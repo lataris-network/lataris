@@ -30,7 +30,7 @@ tauri = { version = "2.13.0", features = [] }
 tauri-plugin-single-instance = "2.5.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-base64 = "0.22"
+base64 = "0.23"
 # The made-up passwords of the check that a port is the app's own child's (`rpc::Client::check_identity`).
 getrandom = "0.4"
 
