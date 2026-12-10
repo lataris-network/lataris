@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cold-import"
+description = "Enables the cold_import command without any pre-configured scope."
+commands.allow = ["cold_import"]
+
+[[permission]]
+identifier = "deny-cold-import"
+description = "Denies the cold_import command without any pre-configured scope."
+commands.deny = ["cold_import"]

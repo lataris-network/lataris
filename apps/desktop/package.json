@@ -1,0 +1,39 @@
+{
+  "name": "@ltr/desktop",
+  "private": true,
+  "license": "MIT",
+  "homepage": "https://lataris.com",
+  "repository": { "type": "git", "url": "git+https://github.com/lataris-network/lataris.git", "directory": "apps/desktop" },
+  "version": "0.1.0",
+  "description": "Lataris desktop app (Tauri 2): runs latarisd and ltr-walletd and shows the web wallet",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "tauri": "tauri",
+    "desktop:dev": "tauri dev",
+    "desktop:build": "tauri build --debug --no-bundle",
+    "desktop:release": "tauri build --no-bundle",
+    "desktop:stage": "node scripts/stage.mjs",
+    "desktop:bundle": "bash scripts/bundle-linux.sh",
+    "desktop:verify": "node scripts/verify-bundle.mjs"
+  },
+  "dependencies": {
+    "@ltr/ui-kit": "workspace:*",
+    "@tauri-apps/api": "2.13.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
+  }
+}

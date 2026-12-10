@@ -1,0 +1,46 @@
+[package]
+name = "ltr-rpc"
+description = "JSON-RPC 2.0, read-only REST and server-sent events for latarisd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]
+ltr-crypto.workspace = true
+ltr-primitives.workspace = true
+ltr-consensus.workspace = true
+ltr-chain.workspace = true
+ltr-mempool.workspace = true
+ltr-node.workspace = true
+ltr-p2p.workspace = true
+axum.workspace = true
+base64 = "0.22"
+getrandom = "0.4"
+hex.workspace = true
+hmac = "0.13"
+serde_json.workspace = true
+sha2 = "0.11"
+tokio = { workspace = true, features = ["sync", "time", "rt", "fs"] }
+tokio-stream = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+ureq.workspace = true
+
+# The running user, to tell its own configuration file from one another user owns (`credentials`).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["process", "std"] }
+
+# Owner-only files (the cookie's mode 0600) through an ACL: the one crate allowed `unsafe`.
+[target.'cfg(windows)'.dependencies]
+ltr-windows.workspace = true
+
+[dev-dependencies]
+ltr-consensus = { workspace = true, features = ["testkit"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
+
+[lints]
+workspace = true

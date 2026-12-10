@@ -1,0 +1,375 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, type Page, test } from "@playwright/test";
+import { documentTitle, NOT_FOUND, ROUTES } from "../src/routes";
+import { capacity, eraRows, p2pqhPayment } from "../src/economics";
+import { DESKTOP_REQUIREMENTS, HASH_RATES, TESTNET, WORST_CASE } from "../src/facts";
+import { formatCoins, formatNumber } from "@ltr/ui-kit";
+import { MAIN, totalSupply } from "../src/monetary";
+import { net } from "../src/networks";
+
+test.use({ baseURL: process.env.LTR_SITE_URL });
+
+/** No WCAG 2.2 A/AA violations that axe can detect. */
+async function accessible(page: Page) {
+  const results = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"])
+    .analyze();
+  expect(
+    results.violations.map((v) => `${v.id} (${v.impact}): ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`),
+  ).toEqual([]);
+}
+
+/** Nothing wider than the viewport, and nothing spilling out of its box. */
+async function fitsWidth(page: Page) {
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+  const spilled = await page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>("main *")]
+      .filter((el) => {
+        const style = getComputedStyle(el);
+        if (style.overflowX !== "visible" || el.closest(".visually-hidden")) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && (r.right > window.innerWidth + 1 || r.left < -1);
+      })
+      .map((el) => `${el.tagName.toLowerCase()}.${el.className}: ${el.textContent?.slice(0, 50)}`),
+  );
+  expect(spilled).toEqual([]);
+}
+
+async function shows(page: Page, path: string, h1: string, title: string) {
+  await page.goto(path);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(h1);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+  await noBanner(page);
+  await expect(page).toHaveTitle(documentTitle(title));
+}
+
+/** No page carries a banner or pre-launch wording (owner, 2026-12-09). */
+async function noBanner(page: Page) {
+  await expect(page.getByTestId("status-banner")).toHaveCount(0);
+  await expect(page.locator("header .site-notice")).toHaveCount(0);
+  await expect(page.getByText(/pre-launch|not audited|hold real value/i)).toHaveCount(0);
+}
+
+for (const r of ROUTES) {
+  test(`${r.label} (${r.path}): its h1 and title, no banner, accessible, fits 320 px`, async ({ page }) => {
+    // The static file for the route exists: a fresh load of the address, not a client-side navigation.
+    const res = await page.request.get(r.path);
+    expect(res.status()).toBe(200);
+    expect(await res.text()).toContain(`<title>${documentTitle(r.title).replace(/&/g, "&amp;")}</title>`);
+
+    await shows(page, r.path, r.h1, r.title);
+    await expect(page.getByRole("main")).toBeVisible();
+    await expect(page.getByRole("banner")).toBeVisible();
+    await expect(page.getByRole("contentinfo")).toBeVisible();
+    await accessible(page);
+    await fitsWidth(page);
+
+    await page.setViewportSize({ width: 320, height: 760 });
+    await fitsWidth(page);
+    // The menu, open, still fits.
+    await page.getByRole("button", { name: "Menu" }).click();
+    await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link").first()).toBeVisible();
+    await fitsWidth(page);
+  });
+}
+
+test("every internal link leads to a page of the site, and every fragment to an element", async ({ page }) => {
+  const known = new Set(ROUTES.map((r) => r.path));
+  const targets = new Map<string, string>();
+  for (const r of ROUTES) {
+    await page.goto(r.path);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    const hrefs = await page.$$eval("a[href]", (as) => as.map((a) => (a as HTMLAnchorElement).href));
+    for (const href of hrefs) {
+      const u = new URL(href);
+      if (u.origin !== new URL(page.url()).origin) continue;
+      expect(known.has(u.pathname), `${r.path} links to ${u.pathname}`).toBe(true);
+      if (u.hash) targets.set(`${u.pathname}${u.hash}`, r.path);
+    }
+  }
+  expect(targets.size).toBeGreaterThan(0);
+  for (const [target, from] of targets) {
+    const [p, hash] = target.split("#");
+    await page.goto(p ?? "/");
+    await expect(page.locator(`[id="${decodeURIComponent(hash ?? "")}"]`), `${target} (linked from ${from})`).toHaveCount(1);
+  }
+});
+
+test("documentation links all start with the one configured base", async ({ page }) => {
+  const bases = new Set<string>();
+  for (const r of ROUTES) {
+    await page.goto(r.path);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    // Every page carries the footer's documentation link.
+    await expect(page.getByRole("contentinfo").locator("a.doc-link")).toHaveCount(1);
+    const hrefs = await page.$$eval("a.doc-link", (as) => as.map((a) => (a as HTMLAnchorElement).href));
+    for (const h of hrefs) {
+      // A directory is under /tree/, a file under /blob/, of the same base.
+      const base = h.replace("/tree/", "/blob/");
+      bases.add(base.replace(/(docs|CONTRIBUTING\.md|SECURITY\.md|README\.md)(\/.*)?$/, ""));
+    }
+  }
+  expect([...bases]).toHaveLength(1);
+});
+
+test("the footer: the page groups, then the project's links", async ({ page }) => {
+  await page.goto("/why");
+  const footer = page.getByRole("contentinfo");
+  const pages = footer.getByRole("navigation", { name: "Pages" });
+  for (const g of ["Learn", "Use", "Build"]) await expect(pages.getByRole("heading", { name: g })).toBeVisible();
+  const project = footer.getByRole("navigation", { name: "Project" });
+  await expect(project.getByRole("link")).toHaveText(["GitHub", "Releases", "Documentation", "Report a vulnerability", "Status", "FAQ"]);
+  await expect(project.getByRole("link", { name: "GitHub" })).toHaveAttribute("href", "https://github.com/lataris-network/lataris");
+  await expect(project.getByRole("link", { name: "Releases" })).toHaveAttribute("href", "https://github.com/lataris-network/lataris/releases");
+  await expect(project.getByRole("link", { name: "Documentation" })).toHaveAttribute(
+    "href",
+    "https://github.com/lataris-network/lataris/tree/main/docs",
+  );
+  await expect(project.getByRole("link", { name: "Report a vulnerability" })).toHaveAttribute(
+    "href",
+    "https://github.com/lataris-network/lataris/security/advisories/new",
+  );
+  await expect(footer.getByText(/financial advice|not an offer/i)).toHaveCount(0);
+});
+
+test("the pages cut from the site are gone: their addresses get the not-found page", async ({ page }) => {
+  for (const path of ["/roadmap", "/research", "/lips", "/brand", "/verify", "/economics"]) {
+    const res = await page.request.get(path);
+    expect(res.status(), path).toBe(404);
+  }
+  await page.goto("/");
+  await expect(page.locator('a[href="/roadmap"], a[href="/verify"], a[href="/economics"], a[href="/brand"]')).toHaveCount(0);
+});
+
+/** The navigation's choices, as a reader finds them: every group opened in turn on a wide screen, the Menu's
+ * sheet on a phone. */
+async function navChoices(page: Page, isMobile: boolean) {
+  const nav = page.getByRole("navigation", { name: "Main" });
+  await expect(nav).toHaveCount(1);
+  if (isMobile) {
+    await nav.getByRole("button", { name: "Menu" }).click();
+    return { groups: [] as string[], links: await nav.getByRole("link").allInnerTexts() };
+  }
+  const groups = (await nav.getByRole("button").allInnerTexts()).map((t) => t.trim());
+  const links: string[] = [];
+  for (const g of groups) {
+    await nav.getByRole("button", { name: g }).click();
+    links.push(...(await nav.getByRole("link").allInnerTexts()));
+    await nav.getByRole("button", { name: g }).click();
+  }
+  return { groups, links: links.map((t) => t.split("\n")[0]?.trim() ?? "") };
+}
+
+test("the home page and the inner pages offer the same navigation", async ({ page, isMobile }) => {
+  await page.goto("/");
+  const home = await navChoices(page, isMobile);
+  const explorer = await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Explorer" }).getAttribute("href");
+  await page.goto("/why");
+  const inner = await navChoices(page, isMobile);
+  if (!isMobile) expect(home.groups).toEqual(["Learn", "Use", "Build"]);
+  expect(home).toEqual(inner);
+  expect(home.links).toContain("Explorer");
+  expect(home.links).toContain("Wallets");
+  await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Explorer" })).toHaveAttribute(
+    "href",
+    explorer ?? "",
+  );
+});
+
+test("client-side navigation moves focus to the new page and updates the title", async ({ page, isMobile }) => {
+  // The same navigation is on every page, the home page's rail included.
+  await page.goto("/why");
+  // On a phone the Menu sheet holds every group; on a wide screen each group opens its own panel.
+  if (isMobile) await page.getByRole("button", { name: "Menu" }).click();
+  else await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Learn" }).click();
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Monetary policy" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Monetary policy");
+  await expect(page).toHaveTitle(documentTitle("Monetary policy"));
+  await expect(page.getByRole("main")).toBeFocused();
+  // The menu closed itself (its button is hidden on wide screens, so found by class).
+  await expect(page.locator(".menu-button")).toHaveAttribute("aria-expanded", "false");
+});
+
+test("the skip link is the first stop and lands on the content", async ({ page, isMobile }) => {
+  test.skip(isMobile, "keyboard test");
+  await page.goto("/why");
+  await page.keyboard.press("Tab");
+  const skip = page.getByRole("link", { name: "Skip to content" });
+  await expect(skip).toBeFocused();
+  await expect(skip).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/#main$/);
+  await page.keyboard.press("Tab");
+  // The next stop is inside the main content, not back in the header.
+  expect(await page.evaluate(() => document.activeElement?.closest("main") !== null)).toBe(true);
+});
+
+test("the menu opens and closes from the keyboard on a small screen", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 760 });
+  await page.goto("/why");
+  const menu = page.getByRole("button", { name: "Menu" });
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Wallets" })).toBeHidden();
+  await menu.focus();
+  await page.keyboard.press("Enter");
+  await expect(menu).toHaveAttribute("aria-expanded", "true");
+  const wallets = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Wallets" });
+  await expect(wallets).toBeVisible();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await expect(menu).toBeFocused();
+});
+
+test("robots.txt and sitemap.xml list every page; each page names its canonical address and its card", async ({ page }) => {
+  const robots = await page.request.get("/robots.txt");
+  expect(robots.status()).toBe(200);
+  expect(await robots.text()).toContain("Sitemap: https://lataris.com/sitemap.xml");
+  const sitemap = await page.request.get("/sitemap.xml");
+  expect(sitemap.status()).toBe(200);
+  const locs = [...(await sitemap.text()).matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
+  const address = (path: string) => (path === "/" ? "https://lataris.com/" : `https://lataris.com${path}`);
+  expect(locs).toEqual(ROUTES.map((r) => address(r.path)));
+  for (const r of ROUTES) {
+    const html = await (await page.request.get(r.path)).text();
+    expect(html, r.path).toContain(`<link rel="canonical" href="${address(r.path)}" />`);
+    expect(html, r.path).toContain(`<meta property="og:url" content="${address(r.path)}" />`);
+    expect(html, r.path).toContain('<meta property="og:image" content="https://lataris.com/og-card.png" />');
+    expect(html, r.path).toContain('<meta name="twitter:card" content="summary_large_image" />');
+    expect(html.match(/rel="canonical"/g), r.path).toHaveLength(1);
+  }
+  const card = await page.request.get("/og-card.png");
+  expect(card.status()).toBe(200);
+  expect(card.headers()["content-type"]).toBe("image/png");
+  const missing = await (await page.request.get("/no-such-page")).text();
+  expect(missing).toContain('<meta name="robots" content="noindex" />');
+  expect(missing).not.toContain('rel="canonical"');
+});
+
+test("the build serves .well-known/security.txt, pointing at private reporting on GitHub", async ({ page }) => {
+  const res = await page.request.get("/.well-known/security.txt");
+  expect(res.status()).toBe(200);
+  expect(res.headers()["content-type"]).toContain("text/plain");
+  expect(await res.text()).toContain("Contact: https://github.com/lataris-network/lataris/security/advisories/new");
+});
+
+test("an unknown address gets the not-found page, with no banner", async ({ page }) => {
+  const res = await page.request.get("/no-such-page");
+  expect(res.status()).toBe(404);
+  await page.goto("/no-such-page");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(NOT_FOUND.h1);
+  await expect(page).toHaveTitle(documentTitle(NOT_FOUND.title));
+  await noBanner(page);
+  await accessible(page);
+});
+
+test("the monetary figures on the page are the exact ones", async ({ page }) => {
+  await page.goto("/monetary-policy");
+  const main = page.getByRole("main");
+  // Every figure as the kit groups it (GROUP_SEPARATOR), never typed here.
+  await expect(main).toContainText(formatNumber(totalSupply()));
+  await expect(main).toContainText(`at most ${formatCoins(totalSupply())} LTR`);
+  await expect(main).toContainText(`every ${formatNumber(MAIN.halvingInterval)} blocks`);
+  await expect(main).toContainText(`Blocks 1 to ${formatNumber(MAIN.launchFreeBlocks)}`);
+  await expect(main).toContainText(`${formatCoins(MAIN.launchFreeBlocks * MAIN.initialSubsidy)} LTR lower`);
+  // The genesis block pays nothing, and the era table starts at height 1.
+  await expect(main).toContainText("height 0 is the genesis block, which pays nothing");
+  await expect(main).toContainText(`1 – ${formatNumber(MAIN.halvingInterval - 1n)}`);
+});
+
+test("Monetary policy: the era table folded away, and what a payment weighs and pays", async ({ page }) => {
+  await page.goto("/monetary-policy");
+  const main = page.getByRole("main");
+  const pay = p2pqhPayment();
+  await expect(main).toContainText(`weighs ${formatNumber(pay.weight)} weight units`);
+  await expect(main).toContainText(`${capacity().paymentsPerBlock}, as the node builds it`);
+  // The era table is folded away until asked for.
+  const eras = eraRows();
+  const eraTable = main.getByRole("table", { name: "The subsidy, era by era (main)" });
+  await expect(eraTable).toBeHidden();
+  await main.getByText(`All ${eras.length} eras with a subsidy`).click();
+  await expect(eraTable.getByRole("row")).toHaveCount(eras.length + 1);
+});
+
+test("the testnet page: the warning first, the public services, the parameters as a table, readable at 320 px", async ({ page }) => {
+  await page.goto("/testnet");
+  const main = page.getByRole("main");
+  // The warning comes before any instruction, and carries no no-value wording.
+  const warning = main.getByText("can be reset at any time");
+  await expect(warning).toBeVisible();
+  await expect(main.getByText(/no value|worthless/i)).toHaveCount(0);
+  const join = main.getByRole("heading", { level: 2, name: "Join" });
+  const warnBox = await warning.boundingBox();
+  const joinBox = await join.boundingBox();
+  expect(warnBox && joinBox && warnBox.y < joinBox.y).toBe(true);
+  // The public services: the seeds, the explorer, the faucet and the pool.
+  const services = main.locator('dl[aria-label="The testnet’s public services"]');
+  for (const s of ["seed1.lataris.com", "explorer.lataris.com", "faucet.lataris.com", "pool.lataris.com"]) {
+    await expect(services).toContainText(s);
+  }
+  await expect(services.getByRole("link", { name: "faucet.lataris.com" })).toHaveAttribute("href", "https://faucet.lataris.com/");
+  // The parameters, from the same values the unit tests check against docs/TESTNET.md.
+  const params = main.getByRole("table", { name: "The testnet’s parameters" });
+  await expect(params.getByRole("row")).toHaveCount(6);
+  await expect(params).toContainText(`P2P ${net("devnet").p2pPort}`);
+  await expect(params).toContainText(TESTNET.genesis);
+  // No progress register.
+  await expect(main.locator(".status-list")).toHaveCount(0);
+  // The 64-digit genesis hash wraps instead of widening the page.
+  await page.setViewportSize({ width: 320, height: 760 });
+  await expect(params).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+  await accessible(page);
+});
+
+test("the measured figures render as tables on Mining and Cryptography", async ({ page }) => {
+  await page.goto("/mining");
+  const rates = page.getByRole("main").getByRole("table", { name: /ltr-miner hash rates on one laptop/ });
+  await expect(rates.getByRole("row")).toHaveCount(HASH_RATES.length + 1);
+  for (const r of HASH_RATES) await expect(rates).toContainText(r.rate);
+
+  await page.goto("/cryptography");
+  const bench = page.getByRole("main").getByRole("table", { name: /Connecting a full block of one kind of spend/ });
+  await expect(bench.getByRole("row")).toHaveCount(WORST_CASE.length + 1);
+  for (const w of WORST_CASE) await expect(bench).toContainText(w.label);
+});
+
+test("the desktop download: the same block on Run a node and Wallets, both installers from the newest release", async ({ page }) => {
+  for (const path of ["/run-a-node#desktop", "/wallets#desktop"]) {
+    await page.goto(path);
+    const section = page.locator("section#desktop");
+    await expect(section).toBeVisible();
+    await expect(section).toContainText("joins the public testnet by default");
+    const deb = section.getByRole("link", { name: "Download the .deb" });
+    const appImage = section.getByRole("link", { name: "Download the AppImage" });
+    await expect(deb).toHaveAttribute("href", "https://github.com/lataris-network/lataris/releases/latest");
+    await expect(appImage).toHaveAttribute("href", "https://github.com/lataris-network/lataris/releases/latest");
+    // The .deb is the view's one key tag; the AppImage a steel button.
+    await expect(deb).toHaveClass(/button-primary/);
+    await expect(appImage).toHaveClass(/button-secondary/);
+    await expect(page.getByRole("main").locator(".button-primary")).toHaveCount(1);
+    await expect(section).toContainText(DESKTOP_REQUIREMENTS);
+    await expect(section).not.toContainText("versions follow");
+    await expect(section.locator("pre")).toContainText("sha256sum -c --ignore-missing SHA256SUMS");
+    // The command stands right under "then run:", in the same column; on a wide screen, where the plate
+    // stands beside the text, no gap opens between the last point and the check.
+    const lastBullet = await section.locator(".section-main li").last().boundingBox();
+    const check = await section.getByRole("heading", { name: "Check a download" }).boundingBox();
+    const thenRun = await section.getByText(/then run:$/).boundingBox();
+    const command = await section.locator("pre").boundingBox();
+    if ((page.viewportSize()?.width ?? 0) >= 1024) {
+      expect(lastBullet && check && check.y - (lastBullet.y + lastBullet.height)).toBeLessThan(64);
+    }
+    expect(thenRun && command && command.y - (thenRun.y + thenRun.height)).toBeLessThan(32);
+    expect(thenRun && command && Math.abs(command.x - thenRun.x)).toBeLessThan(2);
+    await expect(section.getByRole("link", { name: /verify a release/ })).toHaveAttribute("href", /\/blob\/[^/]+\/docs\/RELEASE\.md$/);
+    // No progress chips anywhere on the page.
+    await expect(page.locator(".status-list")).toHaveCount(0);
+    await expect(page.getByText(/Not released yet|None has been built/)).toHaveCount(0);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await fitsWidth(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+  }
+  await accessible(page);
+});

@@ -1,0 +1,106 @@
+# Alert rules of the public testnet, rendered by contrib/deploy/render.sh from site.env.
+# Check with: promtool check rules lataris.rules.yml
+groups:
+  - name: lataris-machines
+    rules:
+      - alert: Watchdog
+        expr: vector(1)
+        labels: { severity: none }
+        annotations:
+          summary: "Always firing, so a missing Watchdog means the alerting itself is down (route it to a heartbeat service)."
+
+      - alert: TargetDown
+        expr: up == 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.job }} on {{ $labels.machine }} does not answer Prometheus"
+          description: "{{ $labels.instance }} has not been scraped for 5 minutes: the machine, Caddy's metrics site or the program is down."
+
+      - alert: DiskAlmostFull
+        expr: (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|ramfs|squashfs|overlay|nsfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|ramfs|squashfs|overlay|nsfs"}) * 100 > ${ALERT_DISK_PERCENT}
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.mountpoint }} on {{ $labels.machine }} is {{ $value | printf \"%.0f\" }}% full"
+
+  - name: lataris-nodes
+    rules:
+      - alert: NodeDown
+        expr: up{job=~"latarisd|latarisd-local"} == 0
+        for: 3m
+        labels: { severity: critical }
+        annotations:
+          summary: "latarisd on {{ $labels.machine }} does not answer"
+
+      - alert: NoNewBlock
+        expr: time() - max(ltr_chain_tip_time_seconds) > ${ALERT_NO_BLOCK_MINUTES} * 60
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "No node has a block newer than ${ALERT_NO_BLOCK_MINUTES} minutes"
+          description: "The newest tip any node reports is {{ $value | humanizeDuration }} old: nobody is mining, or the nodes are cut off."
+
+      - alert: NodeBehind
+        expr: max(ltr_chain_height) - ltr_chain_height > 3
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "latarisd on {{ $labels.machine }} is {{ $value }} blocks behind the highest node"
+
+      - alert: FewPeers
+        expr: sum by (machine, instance) (ltr_peers) < ${ALERT_MIN_PEERS}
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "latarisd on {{ $labels.machine }} has {{ $value }} peers"
+
+      - alert: NodeHealthWarning
+        expr: ltr_health_warning == 1
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "latarisd on {{ $labels.machine }} reports {{ $labels.code }}"
+
+  - name: lataris-services
+    rules:
+      - alert: StatusProbeStale
+        expr: (time() - ltr_probe_generated_timestamp_seconds > 300) or absent(ltr_probe_generated_timestamp_seconds)
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "The status probe has not written a round for 5 minutes"
+          description: "status.json is no longer current: check lataris-status-probe.timer on the status machine."
+
+      - alert: ServiceDown
+        expr: ltr_probe_status == 2
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.service }} ({{ $labels.kind }}) is down for visitors"
+          description: "The status probe could not use it for 5 minutes; status.json carries its message."
+
+      - alert: ServiceDegraded
+        expr: ltr_probe_status == 1
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.service }} ({{ $labels.kind }}) has been degraded for 30 minutes"
+
+      - alert: FaucetBalanceLow
+        expr: ltr_probe_faucet_balance_units < ${ALERT_FAUCET_MIN_PAYOUTS} * ltr_probe_faucet_amount_units
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "The faucet's wallet holds fewer than ${ALERT_FAUCET_MIN_PAYOUTS} payouts"
+          description: "Mine to the faucet's address or send it coins (contrib/deploy/README.md, The faucet)."
+
+      # The hourly budget used up hour after hour: one actor may be taking the whole budget from many
+      # addresses, so other visitors get nothing.
+      - alert: FaucetBudgetExhausted
+        expr: ltr_probe_faucet_budget_units > 0 and ltr_probe_faucet_claimed_hour_units >= ltr_probe_faucet_budget_units
+        for: 2h
+        labels: { severity: warning }
+        annotations:
+          summary: "The faucet's hourly budget has been used up for two hours"
+          description: "Check the faucet's log for the networks claiming most (contrib/deploy/README.md, The faucet)."

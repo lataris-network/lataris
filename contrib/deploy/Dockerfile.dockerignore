@@ -1,0 +1,31 @@
+# Only what contrib/deploy/Dockerfile copies (BuildKit reads this file for that Dockerfile in place of
+# the repository's .dockerignore, which is the devnet image's).
+*
+!rust-toolchain.toml
+!Cargo.toml
+!Cargo.lock
+!.cargo/config.toml
+!crates
+!bins
+!tests/functional
+!benches
+!packages/sdk-rust
+!testdata/wallet/rescue.json
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!apps
+!packages/sdk
+!docs
+!brand
+!contrib/deploy/faucet-init.sh
+!contrib/deploy/miner.sh
+!contrib/deploy/rpc-init.sh
+**/target
+**/node_modules
+**/dist
+**/test-results
+**/playwright-report
+**/*.log
+**/.env
+**/.env.*

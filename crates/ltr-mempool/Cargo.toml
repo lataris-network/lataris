@@ -1,0 +1,28 @@
+[package]
+name = "ltr-mempool"
+description = "Transaction memory pool, fee policy and fee estimation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]
+ltr-primitives.workspace = true
+ltr-consensus.workspace = true
+ltr-chain.workspace = true
+thiserror = "2"
+
+[features]
+# Checks and an unchecked insert for the stateful fuzz target (fuzz/fuzz_targets/mempool_ops.rs).
+fuzzing = []
+
+[dev-dependencies]
+ltr-crypto.workspace = true
+ltr-consensus = { workspace = true, features = ["testkit"] }
+tempfile = "3"
+
+[lints]
+workspace = true

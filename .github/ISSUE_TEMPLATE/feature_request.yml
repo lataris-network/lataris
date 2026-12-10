@@ -1,0 +1,36 @@
+name: Feature request
+description: Propose an improvement to the node, the wallet, the apps or the tooling.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Changes to consensus rules, the P2P protocol or wallet formats go through a Lataris Improvement Proposal (see [docs/LIP.md](https://github.com/lataris-network/lataris/blob/main/docs/LIP.md)). An issue is a good place to discuss the idea first.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do and why the current behaviour does not allow it.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: The proposal
+      description: What should change. Commands, RPC methods, options or screens, as concretely as you can.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Does it change consensus, the P2P protocol or a wallet format?
+      options:
+        - "No"
+        - "Yes: it needs a LIP"
+        - Not sure
+    validations:
+      required: true

@@ -1,0 +1,393 @@
+//! The mining loop.
+//!
+//! - A **template thread** keeps the current [`Job`] fresh with `getblocktemplate` long-polls:
+//!   the node answers when its tip changes, when new transactions have waited 5 s, or after 60 s.
+//! - **Worker threads** search nonces. Each puts `tag ‖ worker ‖ extranonce` in its coinbase, so
+//!   every worker has its own header (the coinbase witness feeds the header's witness root) and
+//!   nonce space. After [`ROLL_AFTER`] nonces a worker rolls its extranonce: a new coinbase, a
+//!   new witness root, a fresh nonce space. The header
+//!   time follows the clock (never below the template's `mintime`).
+//! - The **calling thread** submits solutions with `submitblock` and keeps the statistics.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, PoisonError, RwLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use ltr_primitives::encode::Encode;
+use ltr_primitives::{Block, OutputLock};
+use ltr_rpc::client::Client;
+use serde_json::{Value, json};
+
+use crate::hasher::HEADER_LEN;
+use crate::search::{Cpu, Search, set_time};
+use crate::work::Job;
+
+/// Nonces searched between checks for new work and clock updates.
+pub const CHUNK: u64 = 1 << 16;
+/// Nonces searched before a worker rolls its extranonce.
+pub const ROLL_AFTER: u64 = 1 << 32;
+
+/// Miner settings.
+#[derive(Clone, Debug)]
+pub struct MinerConfig {
+    /// Worker threads.
+    pub threads: usize,
+    /// Where block rewards go.
+    pub payee: OutputLock,
+    /// Coinbase tag.
+    pub tag: Vec<u8>,
+    /// Stop after this many accepted blocks (0: never).
+    pub max_blocks: u64,
+    /// Log the hash rate this often.
+    pub stats_every: Duration,
+    /// Roll the extranonce after this many nonces (tests shorten it).
+    pub roll_after: u64,
+}
+
+/// What a run achieved.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Summary {
+    /// Blocks found.
+    pub found: u64,
+    /// Blocks the node accepted as its new tip.
+    pub accepted: u64,
+    /// Blocks it did not.
+    pub rejected: u64,
+    /// Hashes computed.
+    pub hashes: u64,
+    /// Wall-clock milliseconds.
+    pub elapsed_ms: u64,
+    /// Extranonce rolls.
+    pub rolls: u64,
+    /// Heights of accepted blocks.
+    pub heights: Vec<u32>,
+}
+
+impl Summary {
+    /// Average hashes per second.
+    pub fn hashrate(&self) -> u64 {
+        self.hashes.saturating_mul(1000) / self.elapsed_ms.max(1)
+    }
+}
+
+struct Shared {
+    job: RwLock<Option<Arc<Job>>>,
+    stop: AtomicBool,
+    hashes: AtomicU64,
+    rolls: AtomicU64,
+}
+
+impl Shared {
+    fn current(&self) -> Option<Arc<Job>> {
+        self.job
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn install(&self, job: Option<Arc<Job>>) {
+        let mut slot = self.job.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(old) = slot.as_ref() {
+            old.stale.store(true, Ordering::Relaxed);
+        }
+        *slot = job;
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// `1234567` → `1.23 M`.
+pub fn si(n: u128) -> String {
+    const UNITS: [&str; 7] = ["", " k", " M", " G", " T", " P", " E"];
+    let mut unit = 0;
+    let mut scaled = n.saturating_mul(100);
+    while scaled >= 100_000 && unit + 1 < UNITS.len() {
+        scaled /= 1000;
+        unit += 1;
+    }
+    let suffix = UNITS.get(unit).copied().unwrap_or("");
+    if unit == 0 {
+        format!("{n}")
+    } else {
+        format!("{}.{:02}{suffix}", scaled / 100, scaled % 100)
+    }
+}
+
+/// Fetch templates until stopped. `fetch(None)` is a plain request, `fetch(Some(id))` a
+/// long-poll.
+fn template_loop(shared: &Shared, fetch: &dyn Fn(Option<&str>) -> Result<Value, String>) {
+    let mut next_id = 1u64;
+    let mut longpoll: Option<String> = None;
+    while !shared.stop.load(Ordering::Relaxed) {
+        match fetch(longpoll.as_deref()).and_then(|v| Job::from_template(&v, next_id)) {
+            Ok(job) => {
+                let current = shared.current();
+                let fresh = current.as_ref().is_none_or(|c| {
+                    c.is_stale() || c.prev_hash != job.prev_hash || c.longpollid != job.longpollid
+                });
+                longpoll = Some(job.longpollid.clone());
+                if fresh {
+                    tracing::info!(
+                        height = job.height,
+                        bits = format!("{:08x}", job.bits),
+                        txs = job.txs.len(),
+                        fees = job.fees.units(),
+                        "new work"
+                    );
+                    next_id += 1;
+                    shared.install(Some(Arc::new(job)));
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "no block template; retrying");
+                shared.install(None);
+                longpoll = None;
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    }
+}
+
+fn worker(index: usize, shared: &Shared, config: &MinerConfig, found: &Sender<Block>) {
+    worker_with(index, shared, config, found, &mut Cpu);
+}
+
+fn worker_with(
+    index: usize,
+    shared: &Shared,
+    config: &MinerConfig,
+    found: &Sender<Block>,
+    search: &mut dyn Search,
+) {
+    let mut extranonce = 0u64;
+    while !shared.stop.load(Ordering::Relaxed) {
+        let Some(job) = shared.current().filter(|j| !j.is_stale()) else {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        };
+        'roll: loop {
+            let mut extra = config.tag.clone();
+            extra.extend_from_slice(&u16::try_from(index).unwrap_or(u16::MAX).to_le_bytes());
+            extra.extend_from_slice(&extranonce.to_le_bytes());
+            extranonce = extranonce.wrapping_add(1);
+            let mut block = job.block(&config.payee, &extra, unix_now());
+            let Ok(mut bytes) = <[u8; HEADER_LEN]>::try_from(block.header.encode()) else {
+                tracing::error!("header is not 120 bytes");
+                return;
+            };
+            let mut nonce = 0u64;
+            while nonce < config.roll_after {
+                if job.is_stale() || shared.stop.load(Ordering::Relaxed) {
+                    break 'roll;
+                }
+                let time = unix_now().max(job.min_time);
+                set_time(&mut bytes, time);
+                let count = search.batch().clamp(1, config.roll_after - nonce);
+                let out = match search.search(&bytes, nonce, count, &job.target, 1) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        tracing::error!(backend = search.name(), error = %e, "search failed; worker stops");
+                        return;
+                    }
+                };
+                shared.hashes.fetch_add(out.tried, Ordering::Relaxed);
+                if let Some(hit) = out.hits.first() {
+                    block.header.time = time;
+                    block.header.nonce = hit.nonce;
+                    // Everyone moves on; the next template comes with the new tip.
+                    job.stale.store(true, Ordering::Relaxed);
+                    let _ = found.send(block);
+                    break 'roll;
+                }
+                if out.tried == 0 {
+                    break;
+                }
+                nonce = nonce.saturating_add(out.tried);
+            }
+            shared.rolls.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Mine with `client` until `stop` is set or `config.max_blocks` blocks were accepted.
+pub fn run(client: &Arc<Client>, config: &MinerConfig, stop: &Arc<AtomicBool>) -> Summary {
+    run_with(client, config, Vec::new(), stop)
+}
+
+/// As [`run`], with `extra` backends (GPUs) each driven by a worker thread of its own beside
+/// the `config.threads` CPU workers.
+pub fn run_with(
+    client: &Arc<Client>,
+    config: &MinerConfig,
+    extra: Vec<Box<dyn Search>>,
+    stop: &Arc<AtomicBool>,
+) -> Summary {
+    let shared = Arc::new(Shared {
+        job: RwLock::new(None),
+        stop: AtomicBool::new(false),
+        hashes: AtomicU64::new(0),
+        rolls: AtomicU64::new(0),
+    });
+    let (found_tx, found_rx) = mpsc::channel::<Block>();
+    let mut handles: Vec<JoinHandle<()>> = Vec::new();
+    {
+        let shared = Arc::clone(&shared);
+        let client = Arc::clone(client);
+        handles.push(std::thread::spawn(move || {
+            let fetch = |id: Option<&str>| {
+                let params = id.map_or_else(|| json!([]), |id| json!([{ "longpollid": id }]));
+                client
+                    .request("getblocktemplate", &params)
+                    .map_err(|e| e.to_string())
+            };
+            template_loop(&shared, &fetch);
+        }));
+    }
+    let cpu_threads = if extra.is_empty() {
+        config.threads.max(1)
+    } else {
+        config.threads
+    };
+    for i in 0..cpu_threads {
+        let shared = Arc::clone(&shared);
+        let config = config.clone();
+        let found_tx = found_tx.clone();
+        handles.push(std::thread::spawn(move || {
+            worker(i, &shared, &config, &found_tx);
+        }));
+    }
+    for (k, mut search) in extra.into_iter().enumerate() {
+        let shared = Arc::clone(&shared);
+        let config = config.clone();
+        let found_tx = found_tx.clone();
+        // Worker indices after the CPU threads': every worker has its own coinbase.
+        let i = cpu_threads + k;
+        handles.push(std::thread::spawn(move || {
+            worker_with(i, &shared, &config, &found_tx, search.as_mut());
+        }));
+    }
+    drop(found_tx);
+
+    let start = Instant::now();
+    let mut summary = Summary::default();
+    let mut last_report = (Instant::now(), 0u64);
+    tracing::info!(cpu_threads, "mining");
+    while !stop.load(Ordering::Relaxed) {
+        match found_rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(block) => {
+                summary.found += 1;
+                let hash = block.hash();
+                let hex = hex::encode(block.encode());
+                let height = block.txs.first().map_or(0, |c| c.lock_time);
+                match client.call("submitblock", &[json!(hex)]) {
+                    Ok(Value::Null) => {
+                        summary.accepted += 1;
+                        summary.heights.push(u32::try_from(height).unwrap_or(0));
+                        tracing::info!(height, %hash, "block accepted");
+                    }
+                    Ok(other) => {
+                        summary.rejected += 1;
+                        tracing::warn!(height, %hash, result = %other, "block not accepted");
+                    }
+                    Err(e) => {
+                        summary.rejected += 1;
+                        tracing::warn!(height, %hash, error = %e, "submitblock failed");
+                    }
+                }
+                if config.max_blocks > 0 && summary.accepted >= config.max_blocks {
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        let (at, hashes) = last_report;
+        if at.elapsed() >= config.stats_every {
+            let now_hashes = shared.hashes.load(Ordering::Relaxed);
+            let ms = u64::try_from(at.elapsed().as_millis())
+                .unwrap_or(u64::MAX)
+                .max(1);
+            let rate = u128::from(now_hashes - hashes) * 1000 / u128::from(ms);
+            tracing::info!(
+                hashrate = format!("{}H/s", si(rate)),
+                accepted = summary.accepted,
+                rejected = summary.rejected,
+                "progress"
+            );
+            last_report = (Instant::now(), now_hashes);
+        }
+    }
+    shared.stop.store(true, Ordering::Relaxed);
+    summary.hashes = shared.hashes.load(Ordering::Relaxed);
+    summary.rolls = shared.rolls.load(Ordering::Relaxed);
+    summary.elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    // The template thread may be inside a long-poll (up to 60 s): don't wait for it.
+    drop(handles);
+    summary
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn si_formats() {
+        assert_eq!(si(999), "999");
+        assert_eq!(si(1_234), "1.23 k");
+        assert_eq!(si(16_777_216), "16.77 M");
+        assert_eq!(si(5_000_000_000), "5.00 G");
+    }
+
+    #[test]
+    fn workers_roll_the_extranonce_and_find_easy_blocks() {
+        // A regtest-difficulty job: about every other hash wins.
+        let tmpl = serde_json::json!({
+            "version": 1, "height": 3, "bits": "207fffff",
+            "previousblockhash": "22".repeat(32),
+            "mintime": 1, "curtime": 1, "coinbasevalue": 1000, "fees": 0,
+            "transactions": [], "longpollid": "0:0",
+        });
+        let shared = Arc::new(Shared {
+            job: RwLock::new(Some(Arc::new(
+                Job::from_template(&tmpl, 1).unwrap_or_else(|e| panic!("{e}")),
+            ))),
+            stop: AtomicBool::new(false),
+            hashes: AtomicU64::new(0),
+            rolls: AtomicU64::new(0),
+        });
+        let config = MinerConfig {
+            threads: 1,
+            payee: ltr_consensus::testkit::TestKey::new(1).lock(),
+            tag: b"/test/".to_vec(),
+            max_blocks: 1,
+            stats_every: Duration::from_secs(60),
+            roll_after: 1,
+        };
+        let (tx, rx) = mpsc::channel();
+        let handle = {
+            let shared = Arc::clone(&shared);
+            std::thread::spawn(move || worker(0, &shared, &config, &tx))
+        };
+        let found = rx.recv_timeout(Duration::from_secs(30));
+        shared.stop.store(true, Ordering::Relaxed);
+        assert!(handle.join().is_ok(), "the worker stops when asked");
+        let block = found.unwrap_or_else(|e| panic!("{e}"));
+        let target = ltr_consensus::pow::target_from_compact(block.header.bits).unwrap_or_default();
+        assert!(ltr_consensus::pow::hash_meets_target(
+            block.hash().as_hash(),
+            target
+        ));
+        assert_eq!(block.header.nonce, 0, "one nonce per roll here");
+        assert!(
+            shared.current().is_some_and(|j| j.is_stale()),
+            "a solved job is stale"
+        );
+        assert_eq!(block.compute_merkle_root(), Some(block.header.merkle_root));
+    }
+}

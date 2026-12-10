@@ -1,0 +1,36 @@
+{
+  "name": "@ltr/explorer-web",
+  "private": true,
+  "license": "MIT",
+  "homepage": "https://lataris.com",
+  "repository": { "type": "git", "url": "git+https://github.com/lataris-network/lataris.git", "directory": "apps/explorer-web" },
+  "version": "0.1.0",
+  "description": "Lataris block explorer web app (served by ltr-explorer)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "@ltr/ui-kit": "workspace:*",
+    "@tanstack/react-query": "5.108.5",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-router": "8.5.3"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.65.2",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.1",
+    "vite-plugin-pwa": "2.0.0",
+    "vitest": "5.1.2"
+  }
+}

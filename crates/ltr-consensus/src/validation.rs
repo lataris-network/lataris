@@ -1,0 +1,495 @@
+//! Consensus validation (SPEC §3–§6).
+//!
+//! Validation runs in three stages, in this order:
+//! 1. **context-free** ([`check_transaction`], [`check_block`]): needs nothing but the data;
+//! 2. **header-contextual** ([`check_header_contextual`], [`check_block_contextual`]): needs the
+//!    parent (height, expected bits, median time past);
+//! 3. **connect** ([`check_tx_inputs`], [`verify_tx_witnesses`], sequence locks): needs the UTXO set.
+
+use std::collections::HashSet;
+
+use ltr_crypto::{
+    Hash256, PublicKey, Signature, SlhPublicKey, SlhSignature, TX_SIGNING_CONTEXT, slh_verify,
+    verify,
+};
+use ltr_primitives::lock::{
+    PolicyError, VERSION_P2HYB, VERSION_P2SLH, p2hyb_program, p2slh_program,
+};
+use ltr_primitives::transaction::{LOCKTIME_THRESHOLD, MAX_COINBASE_DATA_LEN};
+use ltr_primitives::{
+    Amount, Block, BlockHash, BlockHeader, LockKind, MultisigPolicy, SEQUENCE_FINAL, SighashCache,
+    Transaction, TxOut,
+};
+
+use crate::coin::Coin;
+use crate::error::ConsensusError;
+use crate::params::{MAX_FUTURE_BLOCK_TIME, Params, WitnessRules};
+use crate::pow::{hash_meets_target, target_from_compact};
+
+type Result<T = ()> = std::result::Result<T, ConsensusError>;
+
+// ---------------------------------------------------------------------------------------------
+// Stage 1: context-free
+// ---------------------------------------------------------------------------------------------
+
+/// Context-free transaction checks: [TX-3]–[TX-6], [LOCK-1], [LOCK-4], weight.
+pub fn check_transaction(tx: &Transaction, max_weight: u64) -> Result {
+    if tx.inputs.is_empty() {
+        return Err(ConsensusError::NoInputs);
+    }
+    if tx.outputs.is_empty() {
+        return Err(ConsensusError::NoOutputs);
+    }
+    let weight = tx.weight();
+    if weight > max_weight {
+        return Err(ConsensusError::TxTooHeavy(weight));
+    }
+    let mut total = Amount::ZERO;
+    for out in &tx.outputs {
+        if !out.value.is_valid_money() {
+            return Err(ConsensusError::OutputTooLarge);
+        }
+        total = total
+            .checked_add(out.value)
+            .ok_or(ConsensusError::OutputSumTooLarge)?;
+        if !total.is_valid_money() {
+            return Err(ConsensusError::OutputSumTooLarge);
+        }
+        match out.lock.kind() {
+            LockKind::DataCarrier(_) if out.value != Amount::ZERO => {
+                return Err(ConsensusError::DataCarrierValue);
+            }
+            LockKind::Malformed => return Err(ConsensusError::MalformedLock),
+            _ => {}
+        }
+    }
+    if tx.is_coinbase() {
+        let input = tx.inputs.first().ok_or(ConsensusError::NoInputs)?;
+        if input.sequence != SEQUENCE_FINAL {
+            return Err(ConsensusError::BadCoinbase("sequence must be 0xFFFFFFFF"));
+        }
+        match input.witness.items() {
+            [data] if data.len() <= MAX_COINBASE_DATA_LEN => {}
+            [_] => {
+                return Err(ConsensusError::BadCoinbase(
+                    "witness item longer than 100 bytes",
+                ));
+            }
+            _ => {
+                return Err(ConsensusError::BadCoinbase(
+                    "witness must have exactly one item",
+                ));
+            }
+        }
+    } else {
+        let mut seen = HashSet::with_capacity(tx.inputs.len());
+        for input in &tx.inputs {
+            if input.prevout.is_null() {
+                return Err(ConsensusError::NullPrevout);
+            }
+            if !seen.insert(input.prevout) {
+                return Err(ConsensusError::DuplicateInput(input.prevout));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// [BLK-1]: `bits` is a valid target within the limit and the header hash meets it.
+pub fn check_pow(header: &BlockHeader, params: &Params) -> Result {
+    let target = target_from_compact(header.bits).map_err(ConsensusError::BadBits)?;
+    if target > params.pow_limit {
+        return Err(ConsensusError::TargetAboveLimit);
+    }
+    if !hash_meets_target(header.hash().as_hash(), target) {
+        return Err(ConsensusError::InsufficientWork);
+    }
+    Ok(())
+}
+
+/// Context-free block checks: [BLK-1]–[BLK-5] and [`check_transaction`] for each transaction.
+///
+/// The merkle roots are checked before any rule about the transactions themselves. A failure
+/// before that point ([`ConsensusError::is_mutation`]) means the data doesn't match its header,
+/// so the header must not be marked invalid: a peer could otherwise get a valid block rejected
+/// for good by sending it with reordered or altered transactions.
+pub fn check_block(block: &Block, params: &Params) -> Result {
+    check_pow(&block.header, params)?;
+    if block.txs.is_empty() {
+        return Err(ConsensusError::NoTransactions);
+    }
+    let txids: Vec<_> = block.txs.iter().map(Transaction::txid).collect();
+    let leaves: Vec<_> = txids.iter().map(|t| t.0).collect();
+    if ltr_crypto::merkle_root(&leaves) != Some(block.header.merkle_root) {
+        return Err(ConsensusError::BadMerkleRoot);
+    }
+    if block.compute_witness_root() != Some(block.header.witness_root) {
+        return Err(ConsensusError::BadWitnessRoot);
+    }
+    // From here on the transactions are exactly what the header commits to.
+    if block.txs.first().is_some_and(|t| !t.is_coinbase()) {
+        return Err(ConsensusError::FirstNotCoinbase);
+    }
+    if block.txs.iter().skip(1).any(Transaction::is_coinbase) {
+        return Err(ConsensusError::ExtraCoinbase);
+    }
+    let weight = block.weight();
+    if weight > params.max_block_weight {
+        return Err(ConsensusError::BlockTooHeavy(weight));
+    }
+    let mut seen = HashSet::with_capacity(txids.len());
+    for txid in &txids {
+        if !seen.insert(*txid) {
+            return Err(ConsensusError::DuplicateTx(*txid));
+        }
+    }
+    for tx in &block.txs {
+        check_transaction(tx, params.max_block_weight)?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Stage 2: header-contextual
+// ---------------------------------------------------------------------------------------------
+
+/// What a header check needs to know about its parent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeaderContext {
+    /// Height of the block being checked.
+    pub height: u32,
+    /// Required bits ([DIFF-1]).
+    pub expected_bits: u32,
+    /// Median time past of the parent ([BLK-7]).
+    pub parent_mtp: u64,
+}
+
+/// [BLK-6], [BLK-7], [BLK-8]. A [BLK-8] failure is temporary (see [`ConsensusError::is_permanent`]).
+pub fn check_header_contextual(
+    header: &BlockHeader,
+    ctx: &HeaderContext,
+    adjusted_time: u64,
+) -> Result {
+    if header.bits != ctx.expected_bits {
+        return Err(ConsensusError::WrongBits {
+            expected: ctx.expected_bits,
+            found: header.bits,
+        });
+    }
+    if header.time <= ctx.parent_mtp {
+        return Err(ConsensusError::TimeTooOld {
+            time: header.time,
+            mtp: ctx.parent_mtp,
+        });
+    }
+    if header.time > adjusted_time.saturating_add(MAX_FUTURE_BLOCK_TIME) {
+        return Err(ConsensusError::TimeTooNew {
+            time: header.time,
+            now: adjusted_time,
+        });
+    }
+    Ok(())
+}
+
+/// Median time past ([BLK-7]): the median of the last up-to-11 `times` (oldest first), taken as
+/// element `n / 2` of the sorted window.
+pub fn median_time_past(times: &[u64]) -> u64 {
+    let start = times.len().saturating_sub(crate::params::MTP_WINDOW);
+    let mut window: Vec<u64> = times.get(start..).unwrap_or_default().to_vec();
+    window.sort_unstable();
+    window.get(window.len() / 2).copied().unwrap_or(0)
+}
+
+/// [TX-7] coinbase height and [TX-8] finality of every transaction ([BLK-9]).
+pub fn check_block_contextual(block: &Block, ctx: &HeaderContext) -> Result {
+    let height = u64::from(ctx.height);
+    if let Some(coinbase) = block.txs.first()
+        && coinbase.lock_time != height
+    {
+        return Err(ConsensusError::CoinbaseHeight {
+            expected: height,
+            found: coinbase.lock_time,
+        });
+    }
+    for tx in block.txs.iter().skip(1) {
+        if !is_final(tx, ctx.height, ctx.parent_mtp) {
+            return Err(ConsensusError::NonFinal(tx.txid()));
+        }
+    }
+    Ok(())
+}
+
+/// [TX-8]: is `tx` final in a block at `height` whose parent has MTP `mtp`?
+pub fn is_final(tx: &Transaction, height: u32, mtp: u64) -> bool {
+    if tx.lock_time == 0 {
+        return true;
+    }
+    let cutoff = if tx.lock_time < LOCKTIME_THRESHOLD {
+        u64::from(height)
+    } else {
+        mtp
+    };
+    tx.lock_time < cutoff || tx.inputs.iter().all(|i| i.sequence == SEQUENCE_FINAL)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Stage 3: connect (needs the coins being spent)
+// ---------------------------------------------------------------------------------------------
+
+/// BIP68: sequence bit 31 disables the relative lock.
+pub const SEQUENCE_DISABLE_FLAG: u32 = 1 << 31;
+/// BIP68: sequence bit 22 selects time (512-second units) rather than height.
+pub const SEQUENCE_TYPE_FLAG: u32 = 1 << 22;
+/// BIP68: low 16 bits hold the value.
+pub const SEQUENCE_MASK: u32 = 0xFFFF;
+
+/// The latest height and time a transaction's relative locks require ([TX-9]).
+/// Satisfied when `min_height < block height` and `min_time < parent MTP`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SequenceLock {
+    /// Last height at which the transaction is still locked (-1: none).
+    pub min_height: i64,
+    /// Last MTP at which the transaction is still locked (-1: none).
+    pub min_time: i64,
+}
+
+/// Compute [TX-9] locks. `coins[i]` is the coin spent by input `i`; `mtp_at(h)` is the median time
+/// past of the active-chain block at height `h`.
+pub fn sequence_lock(
+    tx: &Transaction,
+    coins: &[Coin],
+    mtp_at: impl Fn(u32) -> u64,
+) -> SequenceLock {
+    let mut lock = SequenceLock {
+        min_height: -1,
+        min_time: -1,
+    };
+    if tx.version < 2 {
+        return lock;
+    }
+    for (input, coin) in tx.inputs.iter().zip(coins) {
+        let seq = input.sequence;
+        if seq & SEQUENCE_DISABLE_FLAG != 0 {
+            continue;
+        }
+        let value = i64::from(seq & SEQUENCE_MASK);
+        if seq & SEQUENCE_TYPE_FLAG != 0 {
+            let coin_time =
+                i64::try_from(mtp_at(coin.height.saturating_sub(1))).unwrap_or(i64::MAX);
+            lock.min_time = lock
+                .min_time
+                .max(coin_time.saturating_add((value << 9) - 1));
+        } else {
+            lock.min_height = lock.min_height.max(i64::from(coin.height) + value - 1);
+        }
+    }
+    lock
+}
+
+/// True when `lock` permits inclusion in a block at `height` whose parent has MTP `parent_mtp`.
+pub fn sequence_lock_satisfied(lock: SequenceLock, height: u32, parent_mtp: u64) -> bool {
+    let mtp = i64::try_from(parent_mtp).unwrap_or(i64::MAX);
+    lock.min_height < i64::from(height) && lock.min_time < mtp
+}
+
+/// [BLK-10] maturity and [BLK-11] value checks for a non-coinbase transaction. Returns the fee.
+pub fn check_tx_inputs(
+    tx: &Transaction,
+    coins: &[Coin],
+    spend_height: u32,
+    maturity: u32,
+) -> Result<Amount> {
+    let mut total_in = Amount::ZERO;
+    for (input, coin) in tx.inputs.iter().zip(coins) {
+        if coin.is_coinbase && spend_height.saturating_sub(coin.height) < maturity {
+            return Err(ConsensusError::ImmatureCoinbase(input.prevout));
+        }
+        total_in = total_in
+            .checked_add(coin.output.value)
+            .ok_or(ConsensusError::InputOverflow)?;
+        if !coin.output.value.is_valid_money() || !total_in.is_valid_money() {
+            return Err(ConsensusError::InputOverflow);
+        }
+    }
+    let total_out = Amount::checked_sum(tx.outputs.iter().map(|o| o.value))
+        .ok_or(ConsensusError::OutputSumTooLarge)?;
+    total_in
+        .checked_sub(total_out)
+        .ok_or_else(|| ConsensusError::InsufficientInputs(tx.txid()))
+}
+
+/// Verify the witness of input `index` against the output it spends ([LOCK-1]–[LOCK-7],
+/// [SIG-1]–[SIG-5]) under `rules` (whether [LOCK-6] and [LOCK-7] are active).
+pub fn verify_input(
+    tx: &Transaction,
+    index: usize,
+    spent: &TxOut,
+    cache: &SighashCache,
+    rules: WitnessRules,
+) -> Result {
+    let input = tx
+        .inputs
+        .get(index)
+        .ok_or(ConsensusError::MissingInput(ltr_primitives::OutPoint::NULL))?;
+    let items = input.witness.items();
+    let message = || {
+        cache
+            .sighash(index)
+            .map_err(|_| ConsensusError::BadP2pqhWitness {
+                input: index,
+                reason: "sighash",
+            })
+    };
+    match spent.lock.kind() {
+        LockKind::DataCarrier(_) | LockKind::Malformed => {
+            Err(ConsensusError::SpendUnspendable { input: index })
+        }
+        LockKind::Reserved => match spent.lock.version {
+            VERSION_P2SLH if rules.slh_dsa => {
+                verify_p2slh(index, &spent.lock.program, items, &message()?)
+            }
+            VERSION_P2HYB if rules.slh_dsa => {
+                verify_p2hyb(index, &spent.lock.program, items, &message()?)
+            }
+            _ => Ok(()), // [LOCK-5]: anyone-can-spend by consensus
+        },
+        LockKind::P2pqh(program) => {
+            let bad = |reason| ConsensusError::BadP2pqhWitness {
+                input: index,
+                reason,
+            };
+            let [pk_bytes, sig_bytes] = items else {
+                return Err(bad("witness must be [public key, signature]"));
+            };
+            let pk = PublicKey::from_slice(pk_bytes)
+                .map_err(|_| bad("public key must be 1,952 bytes"))?;
+            let sig = Signature::from_slice(sig_bytes)
+                .map_err(|_| bad("signature must be 3,309 bytes"))?;
+            if ltr_primitives::lock::p2pqh_program(&pk).as_bytes() != program {
+                return Err(bad("public key does not match the output"));
+            }
+            if verify(&pk, message()?.as_bytes(), TX_SIGNING_CONTEXT, &sig) {
+                Ok(())
+            } else {
+                Err(ConsensusError::BadSignature { input: index })
+            }
+        }
+        LockKind::P2pqms(program) => {
+            let bad = |reason| ConsensusError::BadMultisigWitness {
+                input: index,
+                reason,
+            };
+            let [policy_bytes, sigs @ ..] = items else {
+                return Err(bad("witness must start with the policy"));
+            };
+            // [LOCK-3]: the keys must be distinct, on every network and at every height.
+            let policy = MultisigPolicy::from_bytes(policy_bytes).map_err(|e| {
+                bad(match e {
+                    PolicyError::Shape => "malformed policy",
+                    PolicyError::DuplicateKey => "policy lists the same key twice",
+                })
+            })?;
+            if policy.program().as_bytes() != program {
+                return Err(bad("policy does not match the output"));
+            }
+            if sigs.len() != policy.keys().len() {
+                return Err(bad("need one signature slot per key"));
+            }
+            let present = sigs.iter().filter(|s| !s.is_empty()).count();
+            if present != usize::from(policy.threshold()) {
+                return Err(bad("exactly m signatures are required"));
+            }
+            let msg = message()?;
+            for (slot, key) in sigs.iter().zip(policy.keys()) {
+                if slot.is_empty() {
+                    continue;
+                }
+                let sig = Signature::from_slice(slot)
+                    .map_err(|_| bad("signature must be 3,309 bytes"))?;
+                if !verify(key, msg.as_bytes(), TX_SIGNING_CONTEXT, &sig) {
+                    return Err(ConsensusError::BadSignature { input: index });
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// [LOCK-6]: a P2SLH spend. The program may have any length up to 80 bytes ([LOCK-4] does not
+/// cover version 0x03, at any height); only a 32-byte one can equal the key's hash.
+fn verify_p2slh(index: usize, program: &[u8], items: &[Vec<u8>], message: &Hash256) -> Result {
+    let bad = |reason| ConsensusError::BadP2slhWitness {
+        input: index,
+        reason,
+    };
+    let [pk_bytes, sig_bytes] = items else {
+        return Err(bad("witness must be [public key, signature]"));
+    };
+    let pk = SlhPublicKey::from_slice(pk_bytes).map_err(|_| bad("public key must be 32 bytes"))?;
+    let sig =
+        SlhSignature::from_slice(sig_bytes).map_err(|_| bad("signature must be 7,856 bytes"))?;
+    if p2slh_program(&pk).as_bytes() != program {
+        return Err(bad("public key does not match the output"));
+    }
+    if slh_verify(&pk, message.as_bytes(), TX_SIGNING_CONTEXT, &sig) {
+        Ok(())
+    } else {
+        Err(ConsensusError::BadSlhSignature { input: index })
+    }
+}
+
+/// [LOCK-7]: a hybrid spend. Both signatures, over the same message and context.
+fn verify_p2hyb(index: usize, program: &[u8], items: &[Vec<u8>], message: &Hash256) -> Result {
+    let bad = |reason| ConsensusError::BadHybridWitness {
+        input: index,
+        reason,
+    };
+    let [ml_pk, slh_pk, ml_sig, slh_sig] = items else {
+        return Err(bad(
+            "witness must be [ML-DSA key, SLH-DSA key, ML-DSA signature, SLH-DSA signature]",
+        ));
+    };
+    let ml_pk =
+        PublicKey::from_slice(ml_pk).map_err(|_| bad("ML-DSA public key must be 1,952 bytes"))?;
+    let slh_pk =
+        SlhPublicKey::from_slice(slh_pk).map_err(|_| bad("SLH-DSA public key must be 32 bytes"))?;
+    let ml_sig =
+        Signature::from_slice(ml_sig).map_err(|_| bad("ML-DSA signature must be 3,309 bytes"))?;
+    let slh_sig = SlhSignature::from_slice(slh_sig)
+        .map_err(|_| bad("SLH-DSA signature must be 7,856 bytes"))?;
+    if p2hyb_program(&ml_pk, &slh_pk).as_bytes() != program {
+        return Err(bad("public keys do not match the output"));
+    }
+    // The cheaper check first; both must pass.
+    if !verify(&ml_pk, message.as_bytes(), TX_SIGNING_CONTEXT, &ml_sig) {
+        return Err(ConsensusError::BadSignature { input: index });
+    }
+    if !slh_verify(&slh_pk, message.as_bytes(), TX_SIGNING_CONTEXT, &slh_sig) {
+        return Err(ConsensusError::BadSlhSignature { input: index });
+    }
+    Ok(())
+}
+
+/// Verify every input of a non-coinbase transaction under the rules of the network whose genesis
+/// hash is `genesis` ([`WitnessRules::for_genesis`]).
+pub fn verify_tx_witnesses(tx: &Transaction, spent: &[TxOut], genesis: BlockHash) -> Result {
+    verify_tx_witnesses_with(tx, spent, genesis, WitnessRules::for_genesis(genesis))
+}
+
+/// Verify every input of a non-coinbase transaction under explicit `rules`.
+pub fn verify_tx_witnesses_with(
+    tx: &Transaction,
+    spent: &[TxOut],
+    genesis: BlockHash,
+    rules: WitnessRules,
+) -> Result {
+    let cache =
+        SighashCache::new(tx, spent, genesis).map_err(|_| ConsensusError::BadP2pqhWitness {
+            input: 0,
+            reason: "spent outputs do not match inputs",
+        })?;
+    for (index, out) in spent.iter().enumerate() {
+        verify_input(tx, index, out, &cache, rules)?;
+    }
+    Ok(())
+}

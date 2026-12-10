@@ -1,0 +1,510 @@
+//! `ltr-walletd`: the Lataris wallet service (see the library docs).
+#![forbid(unsafe_code)]
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use clap::parser::ValueSource;
+use clap::{ArgMatches, CommandFactory, FromArgMatches};
+use ltr_primitives::Network;
+use ltr_rpc::Auth;
+use ltr_rpc::client::Client;
+use ltr_wallet::WalletOptions;
+use ltr_walletd::node::NodeClient;
+use ltr_walletd::service::{Service, ServiceConfig};
+use ltr_walletd::web::WebConfig;
+use ltr_walletd::webhook::{self, Target, WebhookConfig};
+use tracing_subscriber::EnvFilter;
+use zeroize::Zeroizing;
+
+/// Longest a node call may take (a full block fetch included).
+const NODE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long open connections may delay shutdown.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+
+fn parse_network(s: &str) -> Result<Network, String> {
+    s.parse().map_err(|_| {
+        format!("unknown network '{s}' (expected main, testnet or regtest; devnet is testnet)")
+    })
+}
+
+#[derive(clap::Parser, Debug)]
+#[allow(clippy::struct_excessive_bools)] // command-line switches
+#[command(name = "ltr-walletd", version, about = "Lataris wallet service")]
+#[command(group = clap::ArgGroup::new("node_password").args(["node_rpcpassword", "node_rpcpassword_file"]))]
+#[command(group = clap::ArgGroup::new("webhook").args(["webhook_url", "webhook_url_file"]))]
+struct Args {
+    /// Network: main, testnet or regtest (`devnet` is accepted for testnet, and names its
+    /// directories).
+    #[arg(long, env = "LTR_NETWORK", default_value = "main", value_parser = parse_network)]
+    network: Network,
+    /// Base data directory (default: ~/.lataris), to find the node's cookie and the
+    /// default wallet directory <datadir>/<network>/wallet.
+    #[arg(long, env = "LTR_DATADIR")]
+    datadir: Option<PathBuf>,
+    /// Wallet directory (default: <datadir>/<network>/wallet).
+    #[arg(long, env = "LTR_WALLETDIR")]
+    walletdir: Option<PathBuf>,
+    /// Address the wallet RPC server binds to.
+    #[arg(long, env = "LTR_WALLET_RPCBIND", default_value_t = IpAddr::V4(Ipv4Addr::LOCALHOST))]
+    rpcbind: IpAddr,
+    /// Wallet RPC port (default: the node's RPC port plus two).
+    #[arg(long, env = "LTR_WALLET_RPCPORT")]
+    rpcport: Option<u16>,
+    /// Allow binding to a non-loopback address. The API spends funds: don't.
+    #[arg(long)]
+    allow_nonloopback_rpc: bool,
+    /// Also accept requests that name this host in `Host` (repeatable), besides the loopback
+    /// names and the bind address: for example the service's address on a container network.
+    /// Every other name is refused, which defeats DNS rebinding.
+    #[arg(long = "allow-host", value_name = "NAME")]
+    allow_hosts: Vec<String>,
+    /// Node RPC URL (default: `http://127.0.0.1:<the network's RPC port>/`).
+    #[arg(long, env = "LTR_NODE_URL")]
+    node_url: Option<String>,
+    /// Node cookie file (default: <datadir>/<network>/.cookie).
+    #[arg(long, env = "LTR_NODE_COOKIE")]
+    node_cookie: Option<PathBuf>,
+    /// Node RPC user (instead of the cookie), with --node-rpcpassword-file (or
+    /// `LTR_NODE_RPCPASSWORD`).
+    #[arg(long, env = "LTR_NODE_RPCUSER", requires = "node_password")]
+    node_rpcuser: Option<String>,
+    /// Node RPC password. Prefer --node-rpcpassword-file or `LTR_NODE_RPCPASSWORD`: any user of
+    /// this machine can read a command line (`ps`), and the service warns when it is given there.
+    #[arg(
+        long,
+        env = "LTR_NODE_RPCPASSWORD",
+        hide_env_values = true,
+        requires = "node_rpcuser"
+    )]
+    node_rpcpassword: Option<String>,
+    /// File holding the node RPC password (its first line; a file only you can read).
+    #[arg(
+        long,
+        env = "LTR_NODE_RPCPASSWORD_FILE",
+        value_name = "PATH",
+        requires = "node_rpcuser"
+    )]
+    node_rpcpassword_file: Option<PathBuf>,
+    /// Serve the web wallet from this directory (the built `apps/wallet-web/dist`).
+    #[arg(long, env = "LTR_WALLET_WEB_DIR")]
+    web_dir: Option<PathBuf>,
+    /// Also poll the node this often (milliseconds). The wallet follows the node's event stream and
+    /// syncs as soon as a block or transaction arrives; polling is the fallback.
+    #[arg(long, default_value_t = 30_000)]
+    poll_ms: u64,
+    /// POST a signed JSON event to this URL (http or https) when an invoice's status changes or
+    /// its confirmations reach a step of the confirmation meter (docs/WALLET.md, "Webhooks").
+    /// Set here only, never over the API. Loopback and private addresses are refused unless
+    /// --webhook-allow-private.
+    /// The URL can carry a secret (a token in its path or query): prefer --webhook-url-file or
+    /// `LTR_WALLET_WEBHOOK_URL`, which other users cannot read; given here, the service warns.
+    #[arg(long, env = "LTR_WALLET_WEBHOOK_URL", hide_env_values = true)]
+    webhook_url: Option<String>,
+    /// File holding the webhook URL (its first line), instead of --webhook-url.
+    #[arg(long, env = "LTR_WALLET_WEBHOOK_URL_FILE", value_name = "PATH")]
+    webhook_url_file: Option<PathBuf>,
+    /// Allow a webhook URL on loopback or a private network (a receiver on this machine or LAN).
+    #[arg(long, requires = "webhook")]
+    webhook_allow_private: bool,
+    /// Wait before the first webhook retry (milliseconds); it doubles each time, up to an hour.
+    #[arg(long, default_value_t = 5_000, value_parser = clap::value_parser!(u64).range(100..=3_600_000))]
+    webhook_retry_ms: u64,
+    /// Open a main or testnet wallet file whose Argon2id parameters are below the minimum
+    /// (19 MiB, 2 passes; docs/WALLET.md, "Files"). Only for a file you made yourself: change its
+    /// password afterwards, which re-encrypts it with the defaults. Regtest wallets are never
+    /// checked.
+    #[arg(long)]
+    allow_weak_kdf: bool,
+    /// Log filter.
+    #[arg(long, env = "LTR_LOG", default_value = "info")]
+    log: String,
+    /// Log as JSON lines.
+    #[arg(long)]
+    log_json: bool,
+}
+
+fn init_logging(args: &Args) {
+    let filter = EnvFilter::try_new(&args.log).unwrap_or_else(|_| EnvFilter::new("info"));
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        // Colours only on a terminal: not in log files or `docker logs`.
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()));
+    if args.log_json {
+        builder.json().init();
+    } else {
+        builder.init();
+    }
+}
+
+#[cfg(unix)]
+async fn signal() {
+    let ctrl_c = tokio::signal::ctrl_c();
+    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(mut term) => {
+            tokio::select! {
+                _ = ctrl_c => {}
+                _ = term.recv() => {}
+            }
+        }
+        Err(_) => {
+            let _ = ctrl_c.await;
+        }
+    }
+}
+
+/// Windows: Ctrl-C; Ctrl-Break (what the desktop app sends, as SIGTERM elsewhere); the console
+/// window closing; and the system shutting down (to a service). After a close or a shutdown the
+/// system ends the process within seconds, so the service has that long to save.
+#[cfg(windows)]
+async fn signal() {
+    use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_shutdown};
+    let ctrl_c = tokio::signal::ctrl_c();
+    match (ctrl_break(), ctrl_close(), ctrl_shutdown()) {
+        (Ok(mut brk), Ok(mut close), Ok(mut shutdown)) => {
+            tokio::select! {
+                _ = ctrl_c => {}
+                _ = brk.recv() => {}
+                _ = close.recv() => {}
+                _ = shutdown.recv() => {}
+            }
+        }
+        _ => {
+            let _ = ctrl_c.await;
+        }
+    }
+}
+
+#[cfg(unix)]
+fn default_datadir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".lataris"))
+}
+
+/// Windows has no `HOME`: latarisd's default, `%LOCALAPPDATA%\Lataris`.
+#[cfg(windows)]
+fn default_datadir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Lataris"))
+}
+
+#[cfg(unix)]
+const NO_DATADIR: &str = "no --datadir given and HOME is not set";
+#[cfg(windows)]
+const NO_DATADIR: &str = "no --datadir given and LOCALAPPDATA is not set";
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// The first line of the secret file `path` (its line end removed), in memory wiped when dropped.
+/// An empty one is refused.
+fn read_secret_file(path: &std::path::Path, what: &str) -> Result<Zeroizing<String>, BoxError> {
+    let text = Zeroizing::new(
+        std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read the {what} file {}: {e}", path.display()))?,
+    );
+    let first = text.lines().next().unwrap_or("").trim_end_matches('\r');
+    if first.is_empty() {
+        return Err(format!("the {what} file {} is empty", path.display()).into());
+    }
+    Ok(Zeroizing::new(first.to_owned()))
+}
+
+/// The secrets given as command-line arguments (review finding L2), which any user of this
+/// machine can read: their flags, for a warning.
+fn secrets_on_command_line(matches: &ArgMatches) -> Vec<&'static str> {
+    [
+        ("node_rpcpassword", "--node-rpcpassword"),
+        ("webhook_url", "--webhook-url"),
+    ]
+    .into_iter()
+    .filter(|(id, _)| matches.value_source(id) == Some(ValueSource::CommandLine))
+    .map(|(_, flag)| flag)
+    .collect()
+}
+
+async fn run(args: Args) -> Result<(), BoxError> {
+    if !args.rpcbind.is_loopback() && !args.allow_nonloopback_rpc {
+        return Err(format!(
+            "refusing to bind the wallet RPC to {} (not loopback); see --allow-nonloopback-rpc",
+            args.rpcbind
+        )
+        .into());
+    }
+    // Checked before anything starts, so a bad URL stops the service at once.
+    let webhook_url = match (&args.webhook_url, &args.webhook_url_file) {
+        (_, Some(path)) => Some(read_secret_file(path, "webhook URL")?),
+        (Some(u), None) => Some(Zeroizing::new(u.clone())),
+        (None, None) => None,
+    };
+    let webhook = webhook_url
+        .as_deref()
+        .map(|u| Target::parse(u, args.webhook_allow_private))
+        .transpose()?;
+    let datadir = args
+        .datadir
+        .clone()
+        .or_else(default_datadir)
+        .ok_or(NO_DATADIR)?;
+    let net_dir = datadir.join(args.network.name());
+    let walletdir = args
+        .walletdir
+        .clone()
+        .unwrap_or_else(|| net_dir.join("wallet"));
+    let node_url = args
+        .node_url
+        .clone()
+        .unwrap_or_else(|| format!("http://127.0.0.1:{}/", args.network.default_rpc_port()));
+    let password = match (&args.node_rpcpassword, &args.node_rpcpassword_file) {
+        (_, Some(path)) => Some(read_secret_file(path, "node RPC password")?),
+        (Some(p), None) => Some(Zeroizing::new(p.clone())),
+        (None, None) => None,
+    };
+    let client = if let (Some(u), Some(p)) = (&args.node_rpcuser, &password) {
+        Client::with_user(&node_url, u, p, NODE_TIMEOUT)
+    } else {
+        let cookie = args
+            .node_cookie
+            .clone()
+            .unwrap_or_else(|| net_dir.join(ltr_rpc::auth::COOKIE_FILE));
+        Client::with_cookie(&node_url, &cookie, NODE_TIMEOUT)
+    };
+    let node = NodeClient::new(client);
+    let network = args.network;
+    match tokio::task::spawn_blocking(move || node.network().map(|n| (n, node))).await? {
+        Ok((n, node)) if n == network => start(args, walletdir, node, webhook).await,
+        Ok((n, _)) => Err(format!(
+            "the node at {node_url} is on {}, not {}",
+            n.name(),
+            network.name()
+        )
+        .into()),
+        Err(e) => Err(format!("cannot reach the node at {node_url}: {e}").into()),
+    }
+}
+
+async fn start(
+    args: Args,
+    walletdir: PathBuf,
+    node: NodeClient,
+    webhook: Option<Target>,
+) -> Result<(), BoxError> {
+    let config = ServiceConfig {
+        network: args.network,
+        dir: walletdir,
+        options: WalletOptions {
+            allow_weak_kdf: args.allow_weak_kdf,
+            ..WalletOptions::default()
+        },
+        poll: Duration::from_millis(args.poll_ms.max(50)),
+    };
+    let service =
+        Arc::new(tokio::task::spawn_blocking(move || Service::open(config, node)).await??);
+    if let Some(target) = webhook {
+        let hub = webhook::start(
+            &service,
+            WebhookConfig {
+                target,
+                retry_base: Duration::from_millis(args.webhook_retry_ms),
+            },
+        )?;
+        tracing::info!(origin = %hub.origin(), "invoice webhooks on");
+    }
+    let auth = Arc::new(Auth::create_cookie(service.dir())?);
+    let addr = SocketAddr::new(
+        args.rpcbind,
+        args.rpcport
+            .unwrap_or_else(|| ltr_walletd::default_port(args.network)),
+    );
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            auth.remove_cookie();
+            return Err(format!("cannot listen on {addr}: {e}").into());
+        }
+    };
+    tracing::info!(%addr, network = args.network.name(), dir = %service.dir().display(), node = service.node().url(), "wallet RPC listening");
+    if let Some(dir) = &args.web_dir {
+        if !dir.join("index.html").is_file() {
+            tracing::warn!(dir = %dir.display(), "no index.html in --web-dir: build apps/wallet-web first");
+        }
+        tracing::info!(
+            "web wallet at http://{addr}/ : sign in with the link `ltr-wallet-cli --network {} weburl` prints",
+            args.network.name()
+        );
+    }
+    let web = WebConfig {
+        dir: args.web_dir.clone(),
+        extra_hosts: {
+            let mut h: Vec<String> = args
+                .allow_hosts
+                .iter()
+                .map(|n| n.to_ascii_lowercase())
+                .collect();
+            if !args.rpcbind.is_loopback() {
+                h.push(args.rpcbind.to_string());
+            }
+            h
+        },
+        port: listener.local_addr()?.port(),
+    };
+
+    let syncer = spawn_threads(&service)?;
+    let begin_shutdown = Arc::new(tokio::sync::Notify::new());
+    let graceful = {
+        let b = Arc::clone(&begin_shutdown);
+        async move { b.notified().await }
+    };
+    let server = tokio::spawn(
+        axum::serve(
+            listener,
+            ltr_walletd::router(Arc::clone(&service), Arc::clone(&auth), web),
+        )
+        .with_graceful_shutdown(graceful)
+        .into_future(),
+    );
+    tokio::select! {
+        () = service.shutdown.notified() => tracing::info!("stop requested over RPC"),
+        () = signal() => tracing::info!("signal received"),
+    }
+    begin_shutdown.notify_one();
+    if tokio::time::timeout(SHUTDOWN_GRACE, server).await.is_err() {
+        tracing::info!("closing remaining connections");
+    }
+    auth.remove_cookie();
+    service.stop();
+    let svc = Arc::clone(&service);
+    tokio::task::spawn_blocking(move || join_threads(&svc, syncer)).await??;
+    tracing::info!("shutdown complete");
+    Ok(())
+}
+
+/// Start the service's threads: the sync thread (returned, to be joined at shutdown), the node
+/// event follower, and the unlock timer, which locks the wallet at the instant an unlock ends,
+/// request or not.
+fn spawn_threads(service: &Arc<Service>) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let syncer = {
+        let s = Arc::clone(service);
+        std::thread::Builder::new()
+            .name("wallet-sync".into())
+            .spawn(move || s.run_sync_loop())?
+    };
+    let s = Arc::clone(service);
+    std::thread::Builder::new()
+        .name("wallet-events".into())
+        .spawn(move || s.run_event_loop())?;
+    let s = Arc::clone(service);
+    std::thread::Builder::new()
+        .name("wallet-unlock-timer".into())
+        .spawn(move || s.run_unlock_timer())?;
+    Ok(syncer)
+}
+
+/// Wait for the sync thread, then for the webhook scan (which waits for a sync under way), so a
+/// stop never ends the process between a webhook event and the state that records it.
+fn join_threads(service: &Service, syncer: std::thread::JoinHandle<()>) -> Result<(), BoxError> {
+    syncer.join().map_err(|_| "the sync thread panicked")?;
+    if let Some(hub) = service.webhooks() {
+        hub.join_scan();
+    }
+    Ok(())
+}
+
+#[allow(clippy::print_stderr)] // the last resort when logging can't say why startup failed
+fn main() -> ExitCode {
+    let matches = Args::command().get_matches();
+    let args = match Args::from_arg_matches(&matches) {
+        Ok(a) => a,
+        Err(e) => e.exit(),
+    };
+    init_logging(&args);
+    for flag in secrets_on_command_line(&matches) {
+        tracing::warn!(
+            "{flag} was given on the command line, where any user of this machine can read it: \
+             give it in a file ({flag}-file) or the environment instead (docs/WALLET.md)"
+        );
+    }
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("ltr-walletd: cannot start runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run(args)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!(error = %e, "ltr-walletd failed");
+            eprintln!("ltr-walletd: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secrets_come_from_files_and_the_command_line_ones_are_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pw = tmp.path().join("pw");
+        std::fs::write(&pw, "s3cret\r\nignored\n").unwrap();
+        assert_eq!(read_secret_file(&pw, "x").unwrap().as_str(), "s3cret");
+        std::fs::write(&pw, "\n").unwrap();
+        assert!(read_secret_file(&pw, "x").is_err(), "empty");
+        assert!(read_secret_file(&tmp.path().join("none"), "x").is_err());
+
+        let parse = |argv: &[&str]| {
+            Args::command()
+                .try_get_matches_from(std::iter::once("ltr-walletd").chain(argv.iter().copied()))
+        };
+        let m = parse(&[
+            "--node-rpcuser",
+            "u",
+            "--node-rpcpassword",
+            "p",
+            "--webhook-url",
+            "http://x/",
+        ])
+        .unwrap();
+        assert_eq!(
+            secrets_on_command_line(&m),
+            ["--node-rpcpassword", "--webhook-url"]
+        );
+        let m = parse(&[
+            "--node-rpcuser",
+            "u",
+            "--node-rpcpassword-file",
+            "/p",
+            "--webhook-url-file",
+            "/w",
+            "--webhook-allow-private",
+        ])
+        .unwrap();
+        assert_eq!(secrets_on_command_line(&m), Vec::<&str>::new());
+        let a = Args::from_arg_matches(&m).unwrap();
+        assert_eq!(
+            a.node_rpcpassword_file.as_deref(),
+            Some(std::path::Path::new("/p"))
+        );
+        // A user needs a password, in one form only.
+        assert!(parse(&["--node-rpcuser", "u"]).is_err());
+        assert!(
+            parse(&[
+                "--node-rpcuser",
+                "u",
+                "--node-rpcpassword",
+                "p",
+                "--node-rpcpassword-file",
+                "/p"
+            ])
+            .is_err()
+        );
+        assert!(parse(&["--webhook-allow-private"]).is_err());
+    }
+}

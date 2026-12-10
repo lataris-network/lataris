@@ -1,0 +1,793 @@
+"""Tests of the test tooling's own logic (docs/TESTING.md): the SBOM merge, chaos.py's helpers
+(ASERT, damage to files, the byzantine peer's messages), propagation.py's network and stale-rate model,
+and the reproducible-build scripts (release_build's path maps, repro_containers.sh against a fake docker).
+
+  python3 -I scripts/assurance_test.py        (check.sh runs it; no node, no network, a few seconds)
+
+The scripts are loaded from their files (python3 -I does not put scripts/ on the path). The ASERT
+and compact-bits code of chaos.py is checked against testdata/consensus/consensus.json, which an
+independent Python implementation of SPEC §6 generated.
+"""
+import importlib.util
+import json
+import math
+import os
+import pathlib
+import re
+import random
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+sbom = load("sbom_merge")
+chaos = load("chaos")
+prop = load("propagation")
+
+
+class SbomJs(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.apps, cls.js, cls.graph = sbom.js_components(ROOT)
+        cls.by_name = {c["name"]: c for c in cls.js}
+
+    def test_every_shipped_app_is_an_application_component(self):
+        names = {a["name"] for a in self.apps}
+        for path in sbom.SHIPPED_APPS:
+            manifest = json.loads((ROOT / path / "package.json").read_text())
+            self.assertIn(manifest["name"], names)
+        self.assertTrue(all(a["type"] == "application" for a in self.apps))
+
+    def test_production_dependencies_are_in_and_dev_dependencies_are_not(self):
+        lock = sbom.parse_pnpm_lock((ROOT / "pnpm-lock.yaml").read_text())
+        for path in sbom.SHIPPED_APPS:
+            imp = lock["importers"][path]
+            for dep, spec in (imp.get("dependencies") or {}).items():
+                if not spec["version"].startswith("link:"):
+                    self.assertIn(dep, self.by_name, f"{path}: production dependency {dep} missing")
+            for dep in (imp.get("devDependencies") or {}):
+                reached = [p for p in sbom.SHIPPED_APPS
+                           if dep in ((lock["importers"][p].get("dependencies")) or {})]
+                if not reached and dep in self.by_name:
+                    # Only acceptable if some production dependency needs it transitively.
+                    self.assertIn("lataris:apps", {p["name"] for p in self.by_name[dep]["properties"]})
+        for dev_only in ("vite", "typescript", "vitest", "@playwright/test"):
+            self.assertNotIn(dev_only, self.by_name, f"{dev_only} is a dev dependency only")
+
+    def test_transitive_dependencies_and_hashes(self):
+        # react-dom depends on scheduler: reached only through the lockfile's snapshots.
+        self.assertIn("scheduler", self.by_name)
+        for c in self.js:
+            if c["bom-ref"].startswith("pkg:npm/"):
+                self.assertEqual(c["purl"], c["bom-ref"])
+                self.assertEqual(len(c["hashes"][0]["content"]), 128, c["name"])   # SHA-512, hex
+        self.assertTrue(self.by_name["@tanstack/react-query"]["purl"].startswith("pkg:npm/%40tanstack/"))
+
+    def test_apps_are_tagged_and_workspace_links_followed(self):
+        apps_of = {c["name"]: c["properties"][0]["value"].split(",") for c in self.js}
+        self.assertIn("wallet-web", apps_of["@zxing/library"])
+        self.assertNotIn("explorer-web", apps_of["@zxing/library"])
+        self.assertEqual(sorted(apps_of["react"]),
+                         sorted(pathlib.PurePosixPath(p).name for p in sbom.SHIPPED_APPS))
+        self.assertIn("workspace:apps/ui-kit", self.graph["workspace:apps/wallet-web"])
+
+    def test_optional_only_dependencies_are_marked(self):
+        self.assertEqual(self.by_name["@zxing/text-encoding"].get("scope"), "optional")
+        self.assertNotIn("scope", self.by_name["react"])
+
+    def test_merge_is_a_function_of_its_inputs(self):
+        with tempfile.TemporaryDirectory() as t:
+            src = pathlib.Path(t)
+            shutil.copy(ROOT / "pnpm-lock.yaml", src / "pnpm-lock.yaml")
+            for path in set(sbom.SHIPPED_APPS) | {"apps/ui-kit", "packages/sdk"}:
+                (src / path).mkdir(parents=True)
+                shutil.copy(ROOT / path / "package.json", src / path / "package.json")
+            (src / "crates" / "x").mkdir(parents=True)
+            (src / "crates" / "x" / "x.cdx.json").write_text(json.dumps({
+                "metadata": {"component": {"name": "x", "version": "0.1.0", "purl": "pkg:cargo/x@0.1.0"}},
+                "components": [{"type": "library", "name": "hex", "version": "0.4.3",
+                                "purl": "pkg:cargo/hex@0.4.3"}]}))
+            one = json.dumps(sbom.merge(src, "ab" * 20, 1796428800, "0.1.0"), sort_keys=True)
+            two = json.dumps(sbom.merge(src, "ab" * 20, 1796428800, "0.1.0"), sort_keys=True)
+            self.assertEqual(one, two)
+            bom = json.loads(one)
+            refs = {c.get("purl") or c["bom-ref"] for c in bom["components"]}
+            self.assertIn("pkg:cargo/hex@0.4.3", refs)
+            self.assertIn("pkg:npm/react@19.3.1", refs)
+            meta = {c.get("name") for c in bom["metadata"]["component"]["components"]}
+            self.assertIn("x", meta)
+            self.assertIn("@ltr/wallet-web", meta)
+            self.assertTrue(any(d["ref"] == "workspace:apps/pos" for d in bom["dependencies"]))
+
+    def test_desktop_crates_are_in_and_the_build_path_is_not(self):
+        # cargo cyclonedx names workspace crates by their absolute path; two builds in different directories
+        # must still give the same SBOM. The desktop app's own workspace is merged in.
+        with tempfile.TemporaryDirectory() as t:
+            src = pathlib.Path(t)
+            shutil.copy(ROOT / "pnpm-lock.yaml", src / "pnpm-lock.yaml")
+            for path in set(sbom.SHIPPED_APPS) | {"apps/ui-kit", "packages/sdk"}:
+                (src / path).mkdir(parents=True)
+                shutil.copy(ROOT / path / "package.json", src / path / "package.json")
+            real = str(src.resolve())
+            (src / "crates" / "x").mkdir(parents=True)
+            (src / "crates" / "x" / "x.cdx.json").write_text(json.dumps({
+                "metadata": {"component": {"name": "x", "version": "0.1.0", "purl": "pkg:cargo/x@0.1.0",
+                                           "bom-ref": f"path+file://{real}/crates/x#0.1.0"}},
+                "components": [{"type": "library", "name": "y", "version": "0.1.0",
+                                "bom-ref": f"path+file://{real}/crates/y#0.1.0"}]}))
+            (src / sbom.DESKTOP_CRATE).mkdir(parents=True)
+            (src / sbom.DESKTOP_CRATE / "lataris-desktop.cdx.json").write_text(json.dumps({
+                "metadata": {"component": {"name": "lataris-desktop", "version": "0.1.0",
+                                           "purl": "pkg:cargo/lataris-desktop@0.1.0"}},
+                "components": [{"type": "library", "name": "tauri", "version": "2.13.0",
+                                "purl": "pkg:cargo/tauri@2.13.0"}]}))
+            text = json.dumps(sbom.merge(src, "ab" * 20, 1796428800, "0.1.0"), sort_keys=True)
+            self.assertNotIn(real, text)
+            self.assertIn("path+file:///lataris/crates/y#0.1.0", text)
+            bom = json.loads(text)
+            self.assertIn("pkg:cargo/tauri@2.13.0", {c.get("purl") for c in bom["components"]})
+            self.assertIn("lataris-desktop", {c.get("name") for c in bom["metadata"]["component"]["components"]})
+
+    def test_yaml_subset(self):
+        doc = sbom.parse_yaml_block([
+            "importers:", "", "  apps/a:", "    dependencies:", "      '@s/p':", "        specifier: 1.0.0",
+            "        version: 1.0.0(react@19.3.1)", "  .: {}", "packages:", "  x@1:",
+            "    resolution: {integrity: sha512-AAAA}", "    cpu: [x64]", "list:", "  - one", "  - two"])
+        self.assertEqual(doc["importers"]["apps/a"]["dependencies"]["@s/p"]["version"], "1.0.0(react@19.3.1)")
+        self.assertEqual(doc["importers"]["."], "{}")
+        self.assertEqual(sbom._integrity(doc["packages"]["x@1"]["resolution"]), "sha512-AAAA")
+        self.assertEqual(doc["list"], ["one", "two"])
+
+
+class ChaosHelpers(unittest.TestCase):
+    vectors = json.loads((ROOT / "testdata" / "consensus" / "consensus.json").read_text())
+
+    def test_compact_against_the_reference_vectors(self):
+        for v in self.vectors["compact"]:
+            if v["target"] is None:
+                continue
+            self.assertEqual(chaos.target_from_compact(v["bits"]), int(v["target"], 16), v)
+            self.assertEqual(chaos.compact_from_target(int(v["target"], 16)), v["recompact"], v)
+
+    def test_asert_against_the_reference_vectors(self):
+        n = 0
+        for v in self.vectors["asert"]:
+            if v["network"] != "devnet":
+                continue   # main re-anchors after its launch period; chaos runs devnet
+            self.assertEqual(v["anchor_height"], 1)
+            self.assertEqual(v["anchor_bits"], chaos.NETWORKS["devnet"]["genesis_bits"])
+            if v["parent_height"] == 0:
+                continue   # block 1 takes genesis bits by definition
+            got = chaos.asert_bits("devnet", v["parent_height"], v["parent_time"], v["anchor_time"])
+            self.assertEqual(got, v["bits"], v)
+            n += 1
+        self.assertGreater(n, 50)
+
+    def test_asert_on_schedule_and_behind(self):
+        g = chaos.NETWORKS["devnet"]["genesis_bits"]
+        self.assertEqual(chaos.asert_bits("devnet", 11, 1000 + 300, 1000), g)    # 10 blocks, 300 s
+        behind = chaos.asert_bits("devnet", 11, 1000 + 300 + 1800, 1000)          # a half-life behind
+        self.assertEqual(chaos.target_from_compact(behind), 2 * chaos.target_from_compact(g))
+        self.assertEqual(chaos.asert_bits("devnet", 2, 10 ** 9, 0), chaos.NETWORKS["devnet"]["pow_limit_bits"])
+        self.assertEqual(chaos.asert_bits("regtest", 5, 1, 0), 0x207FFFFF)
+
+    def test_flip_bytes_changes_exactly_those_bytes(self):
+        with tempfile.TemporaryDirectory() as t:
+            f = pathlib.Path(t) / "blk00000.dat"
+            data = bytes(range(256)) * 8
+            f.write_bytes(data)
+            flips = chaos.flip_bytes(f, random.Random(1), 5)
+            new = f.read_bytes()
+            self.assertEqual(len(new), len(data))
+            changed = [i for i in range(len(data)) if data[i] != new[i]]
+            self.assertEqual(changed, [o for o, _, _ in flips])
+            self.assertEqual(len(changed), 5)
+
+    def test_torn_write_cuts_inside_the_last_record_only(self):
+        with tempfile.TemporaryDirectory() as t:
+            f = pathlib.Path(t) / "blk00000.dat"
+            magic = bytes([0xA7, 0x52, 0x45, 0x47])
+            recs = [b"a" * 50, b"b" * 300, b"c" * 70]
+            f.write_bytes(b"".join(magic + struct.pack("<I", len(p)) + b"ck!!" + p for p in recs))
+            self.assertEqual(len(chaos.flat_records(f)), 3)
+            last_start = chaos.flat_records(f)[-1][0]
+            for seed in range(20):
+                f.write_bytes(b"".join(magic + struct.pack("<I", len(p)) + b"ck!!" + p for p in recs))
+                old, new = chaos.truncate_last_record(f, random.Random(seed))
+                self.assertEqual(old, last_start + 12 + 70)
+                self.assertTrue(last_start < new < old)
+                self.assertEqual(len(chaos.flat_records(f)), 2)
+            f.write_bytes(b"short")
+            self.assertIsNone(chaos.truncate_last_record(f, random.Random(0)))
+
+    def tip(self, bits):
+        h = bytearray(120)
+        struct.pack_into("<I", h, 0, 1)
+        struct.pack_into("<Q", h, 100, 1796428800)
+        struct.pack_into("<I", h, 108, bits)
+        return bytes(h) + b"\x01" + b"coinbase..."
+
+    def test_byzantine_headers_are_invalid_for_the_reason_given(self):
+        for net in ("regtest", "devnet"):
+            bits = chaos.NETWORKS[net]["genesis_bits"]
+            raw = self.tip(bits)
+            tip_hash = chaos.sha256d(raw[:120]).hex()
+            rng = random.Random(3)
+            cmd, p = chaos.byzantine_payload("bad-pow-header", net, raw, tip_hash, bits, rng)
+            self.assertEqual((cmd, p[0], len(p)), ("headers", 1, 121))
+            self.assertEqual(p[5:37].hex(), tip_hash)
+            self.assertGreater(int.from_bytes(chaos.sha256d(p[1:]), "big"), chaos.target_from_compact(bits))
+            cmd, p = chaos.byzantine_payload("wrong-bits-header", net, raw, tip_hash, bits, rng)
+            own = struct.unpack_from("<I", p, 1 + 108)[0]
+            self.assertNotEqual(own, bits)
+            self.assertLessEqual(chaos.target_from_compact(own),
+                                 chaos.target_from_compact(chaos.NETWORKS[net]["pow_limit_bits"]))
+            self.assertLessEqual(int.from_bytes(chaos.sha256d(p[1:]), "big"), chaos.target_from_compact(own))
+            cmd, p = chaos.byzantine_payload("not-a-chain", net, raw, tip_hash, bits, rng)
+            self.assertEqual(p[0], 2)
+            self.assertNotEqual(p[1 + 120 + 4:1 + 120 + 36], chaos.sha256d(p[1:121]))
+            cmd, p = chaos.byzantine_payload("too-many-headers", net, raw, tip_hash, bits, rng)
+            self.assertEqual((p[0], struct.unpack_from("<H", p, 1)[0]), (0xFD, 2001))
+            self.assertLess(len(p), 256 * 1024)
+            cmd, p = chaos.byzantine_payload("invalid-block", net, raw, tip_hash, bits, rng)
+            self.assertEqual(cmd, "block")
+            self.assertEqual(p[120:], raw[120:])          # the tip's transactions, roots unchanged
+            self.assertEqual(p[36:100], raw[36:100])
+
+    def test_frame(self):
+        f = chaos.frame(b"\xa7REG", "verack", b"")
+        self.assertEqual(len(f), 24)
+        self.assertEqual(f[4:16], b"verack" + b"\0" * 6)
+        self.assertEqual(f[20:24], chaos.sha256d(b"")[:4])
+        v = chaos.version_payload(1234)
+        self.assertEqual(struct.unpack_from("<I", v, 0)[0], 2)
+        self.assertEqual(len(v), 4 + 8 + 8 + 18 + 2 + 8 + 1 + len(b"/chaos-byzantine/") + 4 + 1)
+
+
+
+def iter_random(values):
+    """A random source returning `values` in turn."""
+    it = iter(values)
+    return types.SimpleNamespace(random=lambda: next(it))
+
+
+class _FakeProc:
+    """Stands in for chaos.Proc: no process, a fixed exit and log."""
+
+    def __init__(self, code=None, log="", capped=False):
+        self.code, self.log, self.capped, self.expected_down = code, log, capped, False
+        self.p = type("P", (), {"returncode": code, "pid": -1})()
+
+    def alive(self):
+        return self.code is None
+
+    def log_since_start(self):
+        return self.log
+
+    def settled_alive(self, secs=5):
+        return self.alive()
+
+    stopped_on_full_disk = chaos.Proc.stopped_on_full_disk
+
+
+class _FakeNode:
+    def __init__(self, i, proc=None, damage=None, damaged_round=None):
+        self.i, self.proc, self.damage, self.damaged_round = i, proc or _FakeProc(), damage, damaged_round
+        self.isolated = False
+
+    def up(self):
+        return True
+
+
+class _RpcNode(_FakeNode):
+    """A _FakeNode that answers RPC calls from a table; a value that is an exception is raised."""
+
+    def __init__(self, i, answers, **kw):
+        super().__init__(i, **kw)
+        self.answers = answers
+
+    def __call__(self, method, *params, timeout=30):
+        a = self.answers[method]
+        if isinstance(a, BaseException):
+            raise a
+        return a
+
+
+def _harness(nodes, rnd=1):
+    """A chaos.Chaos with no directory, processes or RPC: only what the judging code reads."""
+    c = chaos.Chaos.__new__(chaos.Chaos)
+    c.nodes, c.round, c.utxo = nodes, rnd, {}
+    c.report = {"violations": [], "damage": [], "faults": {}, "rounds": []}
+    c.plan = []
+    c.wallet = _FakeProc()
+    c.say = lambda text: None
+    c.wiped = []
+    c.wipe = lambda n, why: (c.wiped.append((n.i, why)), setattr(n, "damage", None), setattr(n, "proc", _FakeProc()))
+    return c
+
+
+class ChaosJudgement(unittest.TestCase):
+    """The harness's verdicts on damaged nodes, without starting any node."""
+
+    def test_a_damaged_node_with_another_utxo_set_is_a_violation(self):
+        d = {"kind": "corrupt", "file": "chain.redb"}
+        c = _harness([_FakeNode(0), _FakeNode(1, damage=d, damaged_round=1)])
+        c.utxo = {0: ("tip", "aaaa"), 1: ("tip", "bbbb")}
+        c.scan_blocks = lambda n: self.fail("the blocks are not scanned once the UTXO set differs")
+        c.check_damaged()
+        self.assertEqual([x["outcome"] for x in c.report["damage"]], ["VIOLATION"])
+        self.assertIn("silent wrong state", c.report["damage"][0]["detail"])
+
+    def test_a_damaged_node_with_the_same_state_is_recovered(self):
+        d = {"kind": "corrupt", "file": "rev00000.dat"}
+        c = _harness([_FakeNode(0), _FakeNode(1, damage=d, damaged_round=1)])
+        c.utxo = {0: ("tip", "aaaa"), 1: ("tip", "aaaa")}
+        c.scan_blocks = lambda n: ("same", 9)
+        c.check_damaged()
+        self.assertEqual([x["outcome"] for x in c.report["damage"]], ["recovered"])
+
+    def test_a_full_disk_stop_of_a_damaged_node_is_not_a_damage_outcome(self):
+        d = {"kind": "tornwrite", "file": "rev00000.dat"}
+        full = _FakeProc(code=1, capped=True, log="ERROR cannot write the chainstate (File too large)\n")
+        c = _harness([_FakeNode(1, proc=full, damage=d, damaged_round=1)])
+        c.wait = lambda *a: None
+        c.wallet = _FakeProc()
+        full.kill = lambda *a, **k: None
+        full.start = lambda *a, **k: None
+        c._capped = lambda n: False
+        c.heal()
+        self.assertEqual(c.report["damage"], [])
+        self.assertEqual(c.report["violations"], [])
+
+    def test_a_panic_of_a_damaged_node_is_a_violation(self):
+        d = {"kind": "corrupt", "file": "chain.redb"}
+        dead = _FakeProc(code=1, log="thread 'p2p' panicked at redb\n")
+        c = _harness([_FakeNode(1, proc=dead, damage=d, damaged_round=1)])
+        c.wait = lambda *a: None
+        c.wallet = _FakeProc()
+        c.heal()
+        self.assertEqual([x["outcome"] for x in c.report["damage"]], ["VIOLATION"])
+        self.assertEqual(len(c.report["violations"]), 1)
+        self.assertEqual(c.wiped, [(1, "refused")])
+
+    def damaged_pair(self, proc, scan_error):
+        d = {"kind": "tornwrite", "file": "blk00000.dat"}
+        c = _harness([_FakeNode(0), _FakeNode(1, proc=proc, damage=d, damaged_round=1)])
+        c.utxo = {0: ("tip", "aaaa"), 1: ("tip", "aaaa")}
+        c.wait = lambda *a: None
+        c.converge = lambda: {}
+
+        def scan(n):
+            raise scan_error
+        c.scan_blocks = scan
+        return c
+
+    def test_no_answer_from_a_running_damaged_node_is_a_hang_not_a_refusal(self):
+        c = self.damaged_pair(_FakeProc(), TimeoutError("timed out"))
+        c.check_damaged()
+        self.assertEqual([x["outcome"] for x in c.report["damage"]], ["VIOLATION"])
+        self.assertEqual(len(c.report["violations"]), 1)
+        self.assertIn("hung", c.report["violations"][0])
+        self.assertEqual(c.wiped, [(1, "hung")])
+
+    def test_a_damaged_node_killed_by_a_signal_while_scanned_is_a_violation(self):
+        c = self.damaged_pair(_FakeProc(code=-11), ConnectionResetError("reset by peer"))
+        c.check_damaged()
+        self.assertEqual([x["outcome"] for x in c.report["damage"]], ["VIOLATION"])
+        self.assertEqual(len(c.report["violations"]), 1)
+
+    def test_a_damaged_node_that_stops_with_an_error_while_scanned_is_refused(self):
+        dead = _FakeProc(code=1, log="ERROR corrupt storage: bad record\n")
+        c = self.damaged_pair(dead, ConnectionRefusedError("refused"))
+        c.check_damaged()
+        self.assertEqual([x["outcome"] for x in c.report["damage"]], ["refused (stopped with an error)"])
+        self.assertEqual(c.report["violations"], [])
+        self.assertEqual(c.wiped, [(1, "refused")])
+
+    def test_an_error_of_node_0_is_not_a_refusal_of_the_damaged_node(self):
+        d = {"kind": "corrupt", "file": "blk00000.dat"}
+        ref = _RpcNode(0, {"getblock": chaos.RpcError("getblock: node 0 is busy")})
+        hurt = _RpcNode(1, {"getblockcount": 0, "getblockhash": "00" * 32, "getblock": "00" * 130},
+                        damage=d, damaged_round=1)
+        c = _harness([ref, hurt])
+        c.utxo = {0: ("tip", "aaaa"), 1: ("tip", "aaaa")}
+        with self.assertRaises(chaos.RpcError):
+            c.check_damaged()
+        self.assertEqual(c.report["damage"], [])
+
+    def test_the_damaged_nodes_own_error_answer_is_a_refusal(self):
+        d = {"kind": "corrupt", "file": "blk00000.dat"}
+        hurt = _RpcNode(1, {"getblockcount": 0, "getblockhash": "00" * 32,
+                            "getblock": chaos.RpcError("getblock: corrupt storage: bad record")},
+                        damage=d, damaged_round=1)
+        c = _harness([_RpcNode(0, {}), hurt])
+        self.assertEqual(c.scan_blocks(hurt)[0], "refused")
+
+
+class ChaosRounds(unittest.TestCase):
+    """run()'s round loop, with setup, faults and rounds stubbed: no process is started."""
+
+    def looped(self, nodes, faults, minutes, plan=(), fault=None, round_body=None):
+        c = _harness(nodes, rnd=0)
+        c.a = types.SimpleNamespace(minutes=minutes, faults=faults)
+        c.rng = random.Random(1)
+        c.plan = list(plan)
+        c.injected = []
+        c.setup = lambda: None
+        c.logs_clean = lambda: None
+        c.fault = fault or (lambda kind: c.injected.append(kind) or kind)
+        c.round_body = round_body or (lambda what: time.sleep(0.2))
+        return c
+
+    def test_each_fault_once_runs_every_fault_even_past_the_deadline(self):
+        orders = []
+        for _ in range(2):
+            with tempfile.TemporaryDirectory() as t:
+                a = types.SimpleNamespace(network="regtest", seed=1, dir=str(pathlib.Path(t) / "c"), bin=t,
+                                          miner_bin=None, nodes=4, base_port=28600, log="info",
+                                          faults=list(chaos.ALL_FAULTS), each_fault_once=True, minutes=0)
+                c = chaos.Chaos(a)
+            c.setup = c.logs_clean = lambda: None
+            c.say = lambda text: None
+            c.check_exits = lambda *a, **k: None
+            c.injected = []
+            c.fault = lambda kind: c.injected.append(kind) or kind
+            c.round_body = lambda what: None
+            self.assertTrue(c.run())
+            self.assertEqual(sorted(c.injected), sorted(chaos.ALL_FAULTS))
+            self.assertEqual(c.report["faults"], {f: 1 for f in chaos.ALL_FAULTS})
+            orders.append(c.injected)
+        self.assertEqual(orders[0], orders[1])   # the order is the seed's alone
+
+    def test_without_the_plan_the_deadline_ends_the_run(self):
+        c = self.looped([_FakeNode(0)], ["churn"], minutes=0)
+        self.assertTrue(c.run())
+        self.assertEqual(c.injected, [])
+
+    def test_a_death_between_rounds_is_reported_before_the_next_fault_can_hide_it(self):
+        nodes = [_FakeNode(0), _FakeNode(1), _FakeNode(2, proc=_FakeProc(code=-6))]
+
+        def restart_node2(kind):
+            nodes[2].proc.expected_down = True   # what Proc.kill does, alive or not
+            return "restarted node2"
+        c = self.looped(nodes, ["restart"], minutes=0.1 / 60, fault=restart_node2)
+        self.assertFalse(c.run())
+        self.assertEqual(c.report["violations"], ["node2 died on its own between rounds (exit -6)"])
+        self.assertFalse(nodes[2].proc.expected_down)   # reported before any fault touched it
+
+    def test_a_death_in_the_last_round_is_reported(self):
+        nodes = [_FakeNode(0), _FakeNode(1), _FakeNode(2)]
+
+        def dies(what):
+            time.sleep(0.2)
+            nodes[2].proc = _FakeProc(code=-9)
+        c = self.looped(nodes, ["churn"], minutes=0.1 / 60, round_body=dies)
+        self.assertFalse(c.run())
+        self.assertIn("node2 died on its own after the last round", c.report["violations"][0])
+
+    def test_a_damaged_node_dead_between_rounds_is_judged_by_its_exit(self):
+        d = {"kind": "corrupt", "file": "rev00000.dat"}
+        dead = _FakeProc(code=1, log="ERROR corrupt storage: bad undo record\n")
+        c = _harness([_FakeNode(0), _FakeNode(1, proc=dead, damage=d, damaged_round=1)])
+        c.check_exits("between rounds")
+        self.assertEqual([x["outcome"] for x in c.report["damage"]], ["refused (stopped with an error)"])
+        self.assertEqual(c.report["violations"], [])
+        self.assertEqual(c.wiped, [(1, "refused")])
+        c.wallet = _FakeProc(code=1)
+        c.check_exits("after the last round", final=True)
+        self.assertEqual(c.report["violations"], ["the wallet service died after the last round"])
+
+
+class GateConfiguration(unittest.TestCase):
+    """What check.sh and the CI workflow run, read from the files themselves."""
+
+    check_sh = (ROOT / "scripts" / "check.sh").read_text()
+
+    def test_the_chaos_gate_injects_every_fault(self):
+        joined = self.check_sh.replace("\\\n", " ")
+        lines = [l for l in joined.splitlines() if "scripts/chaos.py" in l and not l.lstrip().startswith("#")]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("--each-fault-once", lines[0].split())
+        self.assertNotIn("--faults", lines[0])   # every fault of chaos.ALL_FAULTS
+
+    def test_every_check_sh_step_is_in_ci_or_listed_as_not_in_ci(self):
+        import re
+        steps = re.findall(r'^step "([^"]+)"', self.check_sh, re.M)
+        keys = [re.split(r"[:(]", s)[0].strip().lower() for s in steps]
+        self.assertGreater(len(keys), 10)
+        workflow = (ROOT / ".github" / "workflows" / "check.yml").read_text()
+        in_ci = " ".join(m.lower() for m in re.findall(r"^\s*- name: (.+)$", workflow, re.M))
+        doc = (ROOT / "docs" / "TESTING.md").read_text()
+        start = doc.index("\n### Not in CI\n") + len("\n### Not in CI\n")
+        not_in_ci = doc[start:doc.index("\n\n", start)].lower().replace("\n", " ")
+        missing = [k for k in keys if k not in in_ci and k not in not_in_ci]
+        self.assertEqual(missing, [], "check.sh steps neither in check.yml nor in TESTING.md's 'Not in CI'")
+
+
+class Propagation(unittest.TestCase):
+    def test_six_nodes_keep_the_earlier_layout(self):
+        self.assertEqual(prop.continents(6), ["EU", "EU", "US", "US", "AS", "AS"])
+        n = 6
+        old = [(i, (i + k) % n) for i in range(n) for k in (1, 2)] + [(i, i + n // 2) for i in range(n // 2)]
+        self.assertEqual(sorted(prop.topology(6)), sorted(old))
+
+    def test_every_pair_once(self):
+        for n in range(2, 13):
+            pairs = prop.topology(n)
+            self.assertEqual(len(pairs), n * (n - 1) // 2)
+            self.assertEqual(len({frozenset(p) for p in pairs}), len(pairs))
+            self.assertEqual(len(prop.continents(n)), n)
+
+    def test_losses(self):
+        self.assertEqual([prop.losses(0.0, random.Random(1)) for _ in range(5)], [0] * 5)
+        rng = random.Random(2)
+        n = [prop.losses(0.05, rng) for _ in range(100_000)]
+        self.assertTrue(0.04 < sum(1 for x in n if x) / len(n) < 0.06)
+        self.assertEqual(prop.losses(1.0, random.Random(3)), 16)
+
+    def test_link_delivers_in_order_and_paced(self):
+        link = prop.Link(0.05, 1e6, 0.3, random.Random(4))
+        sched = link.schedule(0.0, 100_000)
+        self.assertEqual(sched[0][1], 0)
+        self.assertEqual(sched[-1][2], 100_000)
+        times = link.times()
+        self.assertEqual(times, sorted(times))
+        self.assertGreaterEqual(times[-1], 0.05 + 0.1)
+        plain = prop.Link(0.05, 1e6)
+        self.assertEqual(plain.schedule(0.0, 100_000), [(0, 0, 100_000)])
+        self.assertEqual(plain.times(), [0.05 + 0.1])
+
+    class _Lose:
+        """A random source that loses the segments whose numbers are listed, once each."""
+
+        def __init__(self, lost):
+            self.lost, self.k, self.first = set(lost), 0, True
+
+        def random(self):
+            if self.first and self.k in self.lost:
+                self.first = False
+                return 0.0           # lost
+            self.first, self.k = True, self.k + 1
+            return 0.99              # delivered
+
+    def test_a_loss_at_the_end_of_a_read_is_fast_retransmitted_when_the_stream_goes_on(self):
+        # 20 ms round trip: fast retransmit costs about 20 ms, the timeout 200 ms. Segment 1 is the last of
+        # the first read; the next read of the same stream comes 1 ms later with four more segments.
+        link = prop.Link(0.010, 1e8, 0.01, self._Lose([1]))
+        link.schedule(0.0, 2 * prop.MSS)
+        base = link.bases[1]
+        self.assertIsNone(link.deliver_at(1, 0.001))          # undecided: more may follow
+        link.schedule(0.001, 4 * prop.MSS)
+        at = link.deliver_at(1, 0.002)
+        self.assertLess(at - base, 0.05)
+        self.assertGreaterEqual(at - base, 0.020)
+        self.assertEqual(link.lost, 1)
+
+    def test_a_loss_at_the_end_of_the_stream_waits_for_the_timeout(self):
+        link = prop.Link(0.010, 1e8, 0.01, self._Lose([1]))
+        link.schedule(0.0, 2 * prop.MSS)
+        base = link.bases[1]
+        self.assertIsNone(link.deliver_at(1, base + 0.1))
+        self.assertAlmostEqual(link.deliver_at(1, base + 0.2), base + 0.2)
+        # More of the stream, but only after the timer fired: still the timeout.
+        late = prop.Link(0.010, 1e8, 0.01, self._Lose([1]))
+        late.schedule(0.0, 2 * prop.MSS)
+        late.schedule(0.5, 4 * prop.MSS)
+        self.assertAlmostEqual(late.deliver_at(1, 0.6), late.bases[1] + 0.2)
+        # A segment lost twice: the wait doubles.
+        twice = prop.Link(0.010, 1e8, 0.5, iter_random([0.99, 0.0, 0.0, 0.99]))
+        twice.schedule(0.0, 2 * prop.MSS)
+        self.assertAlmostEqual(twice.deliver_at(1, math.inf), twice.bases[1] + 0.2 + 0.4)
+
+    def test_the_proxy_decides_on_the_stream_not_on_one_read(self):
+        import asyncio
+
+        async def go():
+            link = prop.Link(0.005, 1e8, 0.01, self._Lose([1]))
+            reader = asyncio.StreamReader()
+            got = []
+
+            class W:
+                def write(self, data):
+                    got.append((loop.time(), data))
+
+                async def drain(self):
+                    pass
+
+                def close(self):
+                    pass
+            loop = asyncio.get_running_loop()
+            t0 = loop.time()
+            pump = asyncio.create_task(link.pump(reader, W()))
+            reader.feed_data(b"a" * (2 * prop.MSS))           # one read: segment 1 is its last
+            await asyncio.sleep(0.003)
+            reader.feed_data(b"b" * (4 * prop.MSS))           # the next read, 3 ms later
+            reader.feed_eof()
+            await asyncio.wait_for(pump, 5)
+            return t0, got
+        t0, got = asyncio.run(go())
+        self.assertEqual(b"".join(d for _, d in got), b"a" * (2 * prop.MSS) + b"b" * (4 * prop.MSS))
+        second = got[1][0] - t0
+        self.assertLess(second, 0.1, "the lost segment waited for the timeout although the stream went on")
+        times = [t for t, _ in got]
+        self.assertEqual(times, sorted(times))
+
+    def test_stale_rates(self):
+        rounds = [{"miner": m, "delays": {str(i): 0.3 for i in range(4) if i != m}} for m in range(4)]
+        equal = prop.stale_equal(rounds, 4, 60)
+        w, missing = prop.stale_weighted(rounds, [0.25] * 4, 60)
+        self.assertEqual(missing, [])
+        self.assertAlmostEqual(w, 1 - math.exp(-0.75 * 0.3 / 60), places=12)
+        self.assertAlmostEqual(w, equal, delta=equal * 0.01)   # within 1 % for small delays
+        # All the work on node 0: nobody competes with it, and its blocks are all there is.
+        w, _ = prop.stale_weighted(rounds, [1.0, 0, 0, 0], 60)
+        self.assertEqual(w, 0.0)
+        # Unequal shares: node 0 (40 %) is slow to reach; its blocks race 60 % of the work.
+        slow = [{"miner": 0, "delays": {"1": 2.0, "2": 2.0, "3": 2.0}},
+                {"miner": 1, "delays": {"0": 0.1, "2": 0.1, "3": 0.1}},
+                {"miner": 2, "delays": {"0": 0.1, "1": 0.1, "3": 0.1}},
+                {"miner": 3, "delays": {"0": 0.1, "1": 0.1, "2": 0.1}}]
+        s = prop.parse_shares("40,30,20,10", 4)
+        w, _ = prop.stale_weighted(slow, s, 60)
+        want = (0.4 * (1 - math.exp(-(0.6 * 2.0) / 60)) + 0.3 * (1 - math.exp(-(0.7 * 0.1) / 60))
+                + 0.2 * (1 - math.exp(-(0.8 * 0.1) / 60)) + 0.1 * (1 - math.exp(-(0.9 * 0.1) / 60)))
+        self.assertAlmostEqual(w, want, places=12)
+        w, missing = prop.stale_weighted(slow[:2], s, 60)
+        self.assertEqual(missing, [2, 3])
+
+    def test_parse_shares(self):
+        self.assertEqual(prop.parse_shares(None, 4), [0.25] * 4)
+        self.assertEqual(prop.parse_shares("40,30,20,10", 4), [0.4, 0.3, 0.2, 0.1])
+        for bad in ("1,2,3", "1,-1,1,1", "0,0,0,0"):
+            with self.assertRaises(ValueError):
+                prop.parse_shares(bad, 4)
+
+
+# A docker that does nothing: it logs each call, builds and inspects, and fails the `cargo fetch` container
+# (the run then stops as an interrupted one would, through the script's EXIT trap).
+FAKE_DOCKER = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >>"$FAKE_DOCKER_LOG"
+case "$1" in
+  build|rm) exit 0 ;;
+  image) [ "$2" = inspect ] && echo sha256:fake; exit 0 ;;
+  run) case "$*" in *-fetch*) exit 1 ;; *) exit 0 ;; esac ;;
+esac
+exit 0
+"""
+
+
+class ReproScripts(unittest.TestCase):
+    """scripts/repro_containers.sh and scripts/release-env.sh, without docker, cargo or network."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="repro-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def run_bash(self, script, env=None, args=()):
+        return subprocess.run(["bash", "-c", script, "bash", *args], capture_output=True, text=True,
+                              env=env, timeout=60, check=False)
+
+    def repro_repo(self):
+        """A git repository with the script under test, a stub heavy.sh and a pinned Dockerfile."""
+        base = pathlib.Path(tempfile.mkdtemp(dir=self.tmp))
+        repo = base / "repo"
+        (repo / "scripts").mkdir(parents=True)
+        (repo / "contrib" / "build-image").mkdir(parents=True)
+        for name in ("repro_containers.sh", "release-env.sh", "env.sh"):
+            shutil.copy(ROOT / "scripts" / name, repo / "scripts" / name)
+        (repo / "scripts" / "heavy.sh").write_text('#!/usr/bin/env bash\nexec "$@"\n')
+        (repo / "scripts" / "heavy.sh").chmod(0o755)
+        shutil.copy(ROOT / "contrib" / "build-image" / "Dockerfile", repo / "contrib" / "build-image" / "Dockerfile")
+        want = re.search(r"LATARIS_RUST_TOOLCHAIN=(\S+)", (ROOT / "contrib/build-image/Dockerfile").read_text())
+        (repo / "rust-toolchain.toml").write_text(f'[toolchain]\nchannel = "{want.group(1)}"\n')
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+        subprocess.run(git[:3] + ["init", "-q"], check=True)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "fixture"], check=True)
+        rev = subprocess.run(git[:3] + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout
+        bindir = base / "bin"
+        bindir.mkdir()
+        (bindir / "docker").write_text(FAKE_DOCKER)
+        (bindir / "docker").chmod(0o755)
+        log = base / "docker.log"
+        env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_DOCKER_LOG=str(log),
+                   REPRO_DIR=str(base / "work"), REPRO_UID2=f"{os.getuid() + 1}:{os.getgid() + 1}")
+        return repo, rev.strip(), env, log
+
+    def repro(self, *args):
+        repo, rev, env, log = self.repro_repo()
+        self.work = repo.parent / "work"
+        r = subprocess.run(["bash", str(repo / "scripts" / "repro_containers.sh"), *args], capture_output=True,
+                           text=True, env=env, timeout=60, check=False)
+        return r, rev, (log.read_text() if log.exists() else "")
+
+    def test_pinned_after_the_commit_still_runs_the_pinned_mode(self):
+        # Before the fix --pinned counted only as the first argument: `HEAD --pinned` built the two
+        # unpinned images (tags lataris-repro:...) and never the pinned one.
+        r, rev, calls = self.repro("HEAD", "--pinned")
+        self.assertIn(f"build -q -t lataris-build-image:{rev[:12]}", calls, r.stderr)
+        self.assertNotIn("lataris-repro:", calls)
+        self.assertEqual(r.returncode, 2, r.stderr)        # the fake `cargo fetch` fails
+
+    def test_an_unknown_option_or_a_second_commit_is_refused(self):
+        # Before the fix `--pinnd` reached git rev-parse (exit 128) and `HEAD HEAD` ran the unpinned mode.
+        for args, msg in ((["--pinnd"], "unknown option"), (["HEAD", "HEAD"], "one commit at most"),
+                          (["--pinned", "HEAD", "HEAD~0"], "one commit at most")):
+            r, _, calls = self.repro(*args)
+            self.assertEqual(r.returncode, 2, (args, r.stderr))
+            self.assertIn(msg, r.stderr)
+            self.assertEqual(calls, "", args)
+
+    def test_a_stopped_pinned_run_opens_the_second_users_files_as_root(self):
+        # The container's own trap does not run when `docker rm -f` kills it; before the fix nothing else
+        # opened the files of REPRO_UID2, and the next run could not remove them.
+        r, rev, calls = self.repro("--pinned")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn(f"run --rm --network none --user 0:0 -v {self.work}:/w lataris-build-image:{rev[:12]} "
+                      "chmod -R a+rwX /w", calls)
+        self.assertLess(calls.index("-fetch"), calls.index("chmod -R a+rwX /w"))
+
+    def test_the_toolchain_listing_of_the_image_survives_pipefail(self):
+        # The Dockerfile's RUN steps run under `bash -o pipefail`. With `ldd --version | head -1`, glibc's
+        # ldd (a bash script that writes three times) died of SIGPIPE and failed the step: on this host in
+        # 100 of 100 runs. The listing taken from the Dockerfile is run here as the image runs it.
+        text = (ROOT / "contrib/build-image/Dockerfile").read_text()
+        self.assertRegex(text, r'SHELL \["/bin/bash", "-o", "pipefail"')
+        self.assertNotRegex(text, r"\|\s*head\b", "head closes the pipe early; under pipefail that fails the step")
+        group = re.search(r"\{ rustc -vV;.*?\}", text.replace("\\\n", " "), re.S)
+        self.assertIsNotNone(group)
+        if not shutil.which("ldd") or not shutil.which("cc") or not shutil.which("ld"):
+            self.skipTest("ldd, cc or ld not installed")
+        stub = self.tmp / "stub"
+        stub.mkdir()
+        (stub / "rustc").write_text("#!/bin/sh\necho 'rustc 0 (stub)'\n")
+        (stub / "rustc").chmod(0o755)
+        env = dict(os.environ, PATH=f"{stub}:{os.environ['PATH']}")
+        for _ in range(3):
+            r = subprocess.run(["bash", "-o", "pipefail", "-c", f"set -eu; {group.group(0)} >/dev/null; echo survived"],
+                               capture_output=True, text=True, env=env, timeout=60, check=False)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, "survived"), r.stderr)
+
+    def test_release_build_maps_the_paths_for_the_c_compiler_too(self):
+        # ring's build script compiles C and assembly with -g3; RUSTFLAGS' --remap-path-prefix does not
+        # reach the C compiler, so the cargo home was in ltr-walletd's debug info. Before the fix CFLAGS
+        # carried no map at all.
+        src = self.tmp / "src"
+        src.mkdir()
+        fake = self.tmp / "fakebin"
+        fake.mkdir()
+        (fake / "cargo").write_text('#!/bin/sh\nprintf "CFLAGS=%s\\nRUSTFLAGS=%s\\nPWD=%s\\n" "$CFLAGS" "$RUSTFLAGS" "$PWD"\n')
+        (fake / "cargo").chmod(0o755)
+        env = dict(os.environ, PATH=f"{fake}:{os.environ['PATH']}", CARGO_HOME="/x/cargo", CFLAGS="-O1")
+        script = f'. "{ROOT}/scripts/release-env.sh"; release_build "$1" "$2"'
+        r = self.run_bash(script, env, (str(src), str(self.tmp / "target")))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        real = os.path.realpath(src)
+        self.assertIn(f"CFLAGS=-O1 -ffile-prefix-map={real}=/lataris -ffile-prefix-map=/x/cargo=/cargo\n", r.stdout)
+        self.assertIn(f"RUSTFLAGS=--remap-path-prefix={real}=/lataris --remap-path-prefix=/x/cargo=/cargo\n", r.stdout)
+        # Both variables are split at white space: such a path is refused, not mapped wrongly.
+        spaced = self.tmp / "with space"
+        spaced.mkdir()
+        r = self.run_bash(script, env, (str(spaced), str(self.tmp / "target")))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("white space", r.stderr)
+        self.assertNotIn("CFLAGS=", r.stdout)
+
+
+if __name__ == "__main__":
+    result = unittest.main(exit=False, verbosity=1).result
+    sys.exit(0 if result.wasSuccessful() else 1)

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cold-sign"
+description = "Enables the cold_sign command without any pre-configured scope."
+commands.allow = ["cold_sign"]
+
+[[permission]]
+identifier = "deny-cold-sign"
+description = "Denies the cold_sign command without any pre-configured scope."
+commands.deny = ["cold_sign"]

@@ -1,0 +1,7 @@
+
+# A seed node's name (roles "seed1", "seed2", "seed3"): nothing is served here but a link to the
+# testnet's page; Caddy holds the name's certificate for the metrics site.
+${SEED_HOST} {
+	import security_headers
+	redir https://${WEBSITE_HOST}/testnet 302
+}

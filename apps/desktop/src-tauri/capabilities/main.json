@@ -1,0 +1,22 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The app's own window (first run, status, logs, watch-only setup, offline signer): its commands and nothing else. The wallet window (remote origin http://127.0.0.1:<port>) has no capability, so it cannot call anything.",
+  "local": true,
+  "windows": ["main"],
+  "permissions": [
+    "allow-status",
+    "allow-logs",
+    "allow-configure",
+    "allow-restart",
+    "allow-open-wallet",
+    "allow-create-watch-only",
+    "allow-import-watch-keys",
+    "allow-cold-import",
+    "allow-cold-sign",
+    "allow-cold-frames",
+    "allow-cold-save",
+    "allow-dismiss-backup-reminder",
+    "allow-quit"
+  ]
+}

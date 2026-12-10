@@ -1,0 +1,582 @@
+// What the screens show, computed from the app's status: kept apart from React so it is tested.
+
+import { formatNumber, type Tone } from "@ltr/ui-kit";
+import type {
+  Backup,
+  Chain,
+  Defaults,
+  LogLine,
+  Mode,
+  Network,
+  Phase,
+  ProblemKind,
+  PsltOutput,
+  PsltReview,
+  RemoteNode,
+  Settings,
+  WalletSummary,
+} from "./api";
+import { t } from "./i18n/t";
+
+export interface NetworkOption {
+  /** The identifier the programs and folders use (the public test network's is devnet). */
+  id: Network;
+  /** The name people see (Testnet for devnet). */
+  name: string;
+  detail: string;
+  enabled: boolean;
+  /** Offered under "Developer" on the first-run screen, not among the networks people join. */
+  developer: boolean;
+}
+
+/** The networks in the order the first-run screen offers them: Testnet first (the default), then main (not
+ * available yet), then regtest under "Developer". */
+export const NETWORKS: NetworkOption[] = [
+  {
+    id: "devnet",
+    name: t("model.testnet"),
+    detail: t("model.the_public_test_network_its_coins"),
+    enabled: true,
+    developer: false,
+  },
+  { id: "main", name: t("model.main"), detail: t("model.not_launched"), enabled: false, developer: false },
+  {
+    id: "regtest",
+    name: t("model.regtest"),
+    detail: t("model.a_private_test_network_on_this"),
+    enabled: true,
+    developer: true,
+  },
+];
+
+/** A network's name as people see it: Testnet for the identifier devnet. */
+export function networkName(id: Network): string {
+  return NETWORKS.find((n) => n.id === id)?.name ?? id;
+}
+
+/** The most peers the app passes to the node (`MAX_PEERS` in src-tauri/src/config.rs). */
+export const MAX_PEERS = 8;
+
+/** Where a test network started by devnet/up.sh on this computer takes connections (its node 1): the
+ * example address of the peers field. */
+export const LOCAL_DEVNET_PEER = "127.0.0.1:47433";
+
+/** The peers typed into the form, separated by spaces or commas. */
+export function parsePeers(text: string): string[] {
+  return text.split(/[\s,]+/).filter(Boolean);
+}
+
+function portOk(p: string | undefined): boolean {
+  return p === undefined || (/^\d{1,5}$/.test(p) && Number(p) >= 1 && Number(p) <= 65_535);
+}
+
+/** `ip` or `ip:port`, as latarisd's --addnode takes it here (`[v6]:port` for IPv6). The app checks again. */
+export function peerOk(p: string): boolean {
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::(\d+))?$/.exec(p);
+  if (v4) return v4.slice(1, 5).every((o) => Number(o) <= 255) && portOk(v4[5]);
+  const v6 = /^\[([0-9a-f:.]+)\]:(\d+)$/i.exec(p);
+  if (v6) return (v6[1] ?? "").includes(":") && portOk(v6[2]);
+  return /^[0-9a-f:.]+$/i.test(p) && (p.match(/:/g)?.length ?? 0) >= 2;
+}
+
+export function minPruneMib(network: Network, d: Defaults): number {
+  return network === "regtest" ? d.min_prune_mib_regtest : d.min_prune_mib_devnet;
+}
+
+export interface ModeOption {
+  id: Mode;
+  name: string;
+  detail: string;
+}
+
+export const MODES: ModeOption[] = [
+  {
+    id: "local",
+    name: t("model.node_and_wallet_on_this_computer"),
+    detail: t("model.the_app_runs_its_own_node"),
+  },
+  {
+    id: "remote",
+    name: t("model.wallet_here_node_on_another_computer"),
+    detail: t("model.only_the_wallet_service_runs_here"),
+  },
+  {
+    id: "cold",
+    name: t("model.offline_signer"),
+    detail:
+      t("model.no_node_no_wallet_service_no"),
+  },
+];
+
+/**
+ * What a remote node learns and could do. Shown before the operator saves a remote node, and on the
+ * status screen while one is used. It says what the wallet checks (ltr-walletd: the node's network at
+ * start; each block's hash and that it follows the last one) and what it does not (proof of work).
+ */
+export const REMOTE_WARNING: string[] = [
+  t("model.that_node_learns_your_wallet_s"),
+  t("model.it_could_lie_about_the_chain"),
+  t("model.the_connection_is_plain_http_the"),
+  t("model.your_keys_stay_on_this_computer"),
+];
+
+/** A host name or IP address, as the app accepts it (`check_host` in src-tauri/src/config.rs). */
+export function hostOk(h: string): boolean {
+  if (h.includes(":")) return /^[0-9a-f:.]+$/i.test(h) && (h.match(/:/g)?.length ?? 0) >= 2;
+  if (h.length === 0 || h.length > 253) return false;
+  return h
+    .split(".")
+    .every((l) => l.length > 0 && l.length <= 63 && /^[a-z0-9-]+$/i.test(l) && !l.startsWith("-") && !l.endsWith("-"));
+}
+
+/** An IPv6 address's eight groups, or null when `h` is not one written in hex groups. */
+function ipv6Groups(h: string): number[] | null {
+  const halves = h.split("::");
+  if (halves.length > 2) return null;
+  const groups = (s: string | undefined) => (s ? s.split(":") : []);
+  const head = groups(halves[0]);
+  const tail = groups(halves[1]);
+  if (![...head, ...tail].every((g) => /^[0-9a-f]{1,4}$/i.test(g))) return null;
+  const missing = 8 - head.length - tail.length;
+  if (halves.length === 1 ? missing !== 0 : missing < 1) return null;
+  return [...head, ...Array<string>(halves.length === 1 ? 0 : missing).fill("0"), ...tail].map((g) => parseInt(g, 16));
+}
+
+/**
+ * Whether `host` is this computer: `localhost`, an IPv4 address in 127.0.0.0/8, or the IPv6 loopback `::1`
+ * (`RemoteNode::is_loopback` in src-tauri/src/config.rs). An SSH tunnel's local end is one.
+ */
+export function isLoopbackHost(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  if (h === "localhost") return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (v4) return v4[1] === "127" && v4.slice(2).every((o) => Number(o) <= 255);
+  const v6 = ipv6Groups(h);
+  return v6 !== null && v6.every((g, i) => g === (i === 7 ? 1 : 0));
+}
+
+/**
+ * Whether the wallet would reach a remote node across the network unencrypted: ltr-walletd's node client
+ * speaks plain HTTP only (`RemoteNode::url` in src-tauri/src/config.rs), so that is every node not on this
+ * computer. The node's RPC password or cookie and the wallet's addresses then travel as plain text, and
+ * another machine on the way can pretend to be the node. A host not (yet) valid names no node.
+ */
+export function plainHttpOverNetwork(host: string): boolean {
+  return hostOk(host.trim()) && !isLoopbackHost(host);
+}
+
+export interface SetupForm {
+  network: Network;
+  datadir: string;
+  pruned: boolean;
+  pruneMib: string;
+  /** Peers, separated by spaces or commas. */
+  peers: string;
+  mode: Mode;
+  /** Run a watch-only wallet (its own directory) instead of the spending one. */
+  watchOnly: boolean;
+  remoteHost: string;
+  remotePort: string;
+  remoteAuth: "cookie" | "password";
+  remoteCookie: string;
+  remoteUser: string;
+  /** Empty keeps the saved password, for the same host, port and user. */
+  remotePassword: string;
+  /** The operator has read the remote-node warning (for the node now in the form). */
+  remoteUnderstood: boolean;
+}
+
+/** The form for the current settings (or the defaults). */
+export function initialForm(current: Settings | null, d: Defaults): SetupForm {
+  const r = current?.remote;
+  return {
+    network: current?.network === "regtest" ? "regtest" : "devnet",
+    datadir: current?.datadir ?? d.datadir,
+    pruned: (current?.prune_mib ?? 0) > 0,
+    pruneMib: String(current?.prune_mib || d.prune_mib),
+    peers: current?.peers?.join(" ") ?? "",
+    mode: current?.mode ?? "local",
+    watchOnly: current?.watch_only ?? false,
+    remoteHost: r?.host ?? "",
+    remotePort: r ? String(r.rpc_port) : "",
+    remoteAuth: r?.cookie_file ? "cookie" : "password",
+    remoteCookie: r?.cookie_file ?? "",
+    remoteUser: r?.rpc_user ?? "",
+    remotePassword: "",
+    remoteUnderstood: current?.mode === "remote",
+  };
+}
+
+/** Whether the form names the saved remote node (same host and port). */
+function isSavedNode(f: SetupForm, saved: RemoteNode | undefined): boolean {
+  return saved !== undefined && saved.host === f.remoteHost.trim() && String(saved.rpc_port) === f.remotePort.trim();
+}
+
+/**
+ * The form after a change. The remote-node warning was read for one node: a host or port that no
+ * longer names the saved node unticks it, so another node is never saved on the old acknowledgement.
+ */
+export function updateForm(f: SetupForm, patch: Partial<SetupForm>, saved: RemoteNode | undefined): SetupForm {
+  const next = { ...f, ...patch };
+  const nodeChanged = "remoteHost" in patch || "remotePort" in patch;
+  if (nodeChanged && !("remoteUnderstood" in patch) && !isSavedNode(next, saved)) next.remoteUnderstood = false;
+  return next;
+}
+
+/** Whether saving keeps the saved password: same host, port and user, and nothing new typed. */
+export function keepsSavedPassword(f: SetupForm, saved: RemoteNode | undefined, passwordSaved: boolean): boolean {
+  return (
+    passwordSaved &&
+    f.remotePassword === "" &&
+    saved !== undefined &&
+    saved.host === f.remoteHost.trim() &&
+    String(saved.rpc_port) === f.remotePort.trim() &&
+    (saved.rpc_user ?? "") === f.remoteUser.trim()
+  );
+}
+
+export interface SetupErrors {
+  network?: string;
+  datadir?: string;
+  prune?: string;
+  peers?: string;
+  mode?: string;
+  remoteHost?: string;
+  remotePort?: string;
+  remoteCookie?: string;
+  remoteUser?: string;
+  remotePassword?: string;
+  remoteUnderstood?: string;
+}
+
+/** What the saved settings already hold that the form cannot show (the password). */
+export interface SavedRemote {
+  remote?: RemoteNode;
+  passwordSaved: boolean;
+}
+
+function checkPath(p: string): string | undefined {
+  if (!p) return t("model.enter_a_file");
+  if (!p.startsWith("/") && !p.startsWith("~/")) return t("model.enter_a_full_path_starting_with");
+  if (p.split("/").includes("..")) return t("model.the_path_may_not_contain");
+  return undefined;
+}
+
+function checkRemote(f: SetupForm, saved: SavedRemote, errors: SetupErrors): void {
+  const host = f.remoteHost.trim();
+  if (!host) errors.remoteHost = t("model.enter_the_node_s_address");
+  else if (!hostOk(host)) errors.remoteHost = t("model.host_is_not_a_host_name", { host });
+  const port = f.remotePort.trim();
+  if (!portOk(port) || port === "") errors.remotePort = t("model.enter_the_node_s_rpc_port");
+  if (f.remoteAuth === "cookie") {
+    const e = checkPath(f.remoteCookie.trim());
+    if (e) errors.remoteCookie = e;
+  } else {
+    const user = f.remoteUser.trim();
+    if (!user) errors.remoteUser = t("model.enter_the_node_s_rpc_user");
+    else if (user.includes(":")) errors.remoteUser = t("model.the_rpc_user_may_not_contain");
+    if (f.remotePassword === "" && !keepsSavedPassword(f, saved.remote, saved.passwordSaved))
+      errors.remotePassword = t("model.enter_the_node_s_rpc_password");
+    else if (/[\u0000-\u001f\u007f]/.test(f.remotePassword)) errors.remotePassword = t("model.the_password_may_not_contain_control");
+  }
+  if (!f.remoteUnderstood) errors.remoteUnderstood = t("model.read_the_warning_above_and_tick");
+}
+
+/** Check the first-run form; the app checks again. */
+export function checkSetup(
+  f: SetupForm,
+  d: Defaults,
+  pruneSupported: boolean | null,
+  saved: SavedRemote = { passwordSaved: false },
+): SetupErrors {
+  const errors: SetupErrors = {};
+  // A watch-only box ticked in another mode does not stop an offline signer: the box is hidden in
+  // that mode and `choiceFromForm` sends watch_only false for it.
+  if (f.mode === "remote") checkRemote(f, saved, errors);
+  if (f.network === "main") errors.network = t("model.the_main_network_has_not_launched");
+  const dir = f.datadir.trim();
+  if (!dir) errors.datadir = t("model.enter_a_folder");
+  else if (!dir.startsWith("/") && dir !== "~" && !dir.startsWith("~/"))
+    errors.datadir = t("model.enter_a_full_path_starting_with");
+  else if (dir.split("/").includes("..")) errors.datadir = t("model.the_path_may_not_contain");
+  else if (dir === "/") errors.datadir = t("model.choose_a_folder_not_the_root");
+  // Peers and pruning belong to the app's own node; the other modes run none.
+  if (f.mode !== "local") return errors;
+  const peers = parsePeers(f.peers);
+  const bad = peers.find((p) => !peerOk(p));
+  if (bad !== undefined) errors.peers = t("model.bad_is_not_an_ip_address", { bad, LOCAL_DEVNET_PEER });
+  else if (peers.length > MAX_PEERS) errors.peers = t("model.at_most_max_peers_peers", { MAX_PEERS });
+  if (f.pruned) {
+    const min = minPruneMib(f.network, d);
+    const n = Number(f.pruneMib);
+    if (pruneSupported === false) errors.prune = t("model.this_latarisd_cannot_prune_choose_a");
+    else if (!/^\d+$/.test(f.pruneMib.trim()) || !Number.isSafeInteger(n))
+      errors.prune = t("model.enter_a_whole_number_of_mib");
+    else if (n < min) errors.prune = t("model.at_least_v0_mib_on_network", { v0: formatNumber(min), network: networkName(f.network) });
+  }
+  return errors;
+}
+
+export function hasErrors(e: SetupErrors): boolean {
+  return Object.values(e).some(Boolean);
+}
+
+export const PHASES: Record<Phase, { label: string; tone: Tone }> = {
+  setup: { label: t("model.not_set_up"), tone: "muted" },
+  starting: { label: t("model.starting"), tone: "info" },
+  running: { label: t("model.running"), tone: "ok" },
+  offline: { label: t("model.offline_signer"), tone: "ok" },
+  stopping: { label: t("model.stopping"), tone: "info" },
+  stopped: { label: t("model.stopped"), tone: "muted" },
+  failed: { label: t("model.stopped_by_a_problem"), tone: "danger" },
+};
+
+/**
+ * The node's sync state in words. "Up to date" needs a peer past its handshake whose chain is no
+ * longer than ours: right after a peer connects, the node's best header still equals its own height.
+ */
+export function syncState(
+  chain: Chain | null,
+  settings: Pick<Settings, "network" | "peers"> | null | undefined,
+  nodeRunning = true,
+): { label: string; tone: Tone } {
+  if (!nodeRunning) return { label: t("model.the_node_is_not_running"), tone: "muted" };
+  if (!chain) return { label: t("model.waiting_for_the_node"), tone: "muted" };
+  const target = Math.max(chain.headers, chain.peer_height ?? 0);
+  if (target > chain.blocks)
+    return {
+      label: t("model.syncing_block_v0_of_v1", { v0: formatNumber(chain.blocks), v1: formatNumber(target) }),
+      tone: "info",
+    };
+  const added = settings?.peers?.length ?? 0;
+  if (chain.peers === 0) {
+    if (added > 0) return { label: t("model.no_peers_yet_trying_the_peers"), tone: "warn" };
+    return settings?.network === "regtest"
+      ? { label: t("model.up_to_date_regtest_has_no"), tone: "ok" }
+      : { label: t("model.no_peers_yet_looking_for_testnet"), tone: "warn" };
+  }
+  if (chain.peer_height === null) return { label: t("model.connected_waiting_to_learn_the_peers"), tone: "info" };
+  return { label: t("model.up_to_date_with_its_peers"), tone: "ok" };
+}
+
+/** What the operator can do about a problem. */
+export function advice(kind: ProblemKind): string {
+  switch (kind) {
+    case "settings":
+      return t("model.change_the_settings_and_start_again");
+    case "port_in_use":
+      return t("model.stop_the_other_program_that_uses");
+    case "program_missing":
+      return t("model.an_installed_app_runs_only_the");
+    case "start_failed":
+      return t("model.check_that_the_data_directory_can");
+    case "exited":
+      return t("model.the_program_s_last_lines_are");
+  }
+}
+
+/** Add new log lines, keeping the newest `max`. */
+export function appendLogs(lines: LogLine[], incoming: LogLine[], max: number): LogLine[] {
+  if (incoming.length === 0) return lines;
+  const last = lines.at(-1)?.seq ?? 0;
+  const merged = lines.concat(incoming.filter((l) => l.seq > last));
+  return merged.length > max ? merged.slice(merged.length - max) : merged;
+}
+
+export type LogFilter = "all" | LogLine["source"];
+
+export const SOURCE_NAMES: Record<LogLine["source"], string> = {
+  app: "app",
+  node: "node",
+  wallet: "wallet",
+};
+
+/** The command's choice from the form. */
+export function choiceFromForm(f: SetupForm): import("./api").Choice {
+  const base = {
+    network: f.network,
+    datadir: f.datadir.trim(),
+    mode: f.mode,
+    watch_only: f.mode !== "cold" && f.watchOnly,
+  };
+  if (f.mode === "local")
+    return { ...base, prune_mib: f.pruned ? Number(f.pruneMib) : 0, peers: parsePeers(f.peers) };
+  const choice = { ...base, prune_mib: 0, peers: [] };
+  if (f.mode === "cold") return choice;
+  return {
+    ...choice,
+    remote:
+      f.remoteAuth === "cookie"
+        ? { host: f.remoteHost.trim(), rpc_port: Number(f.remotePort.trim()), cookie_file: f.remoteCookie.trim() }
+        : {
+            host: f.remoteHost.trim(),
+            rpc_port: Number(f.remotePort.trim()),
+            rpc_user: f.remoteUser.trim(),
+            rpc_password: f.remotePassword,
+          },
+  };
+}
+
+// ---- Sync time estimate ----
+
+/** A height seen at a time: the node's blocks, or (with a remote node) the wallet's synced height. */
+export interface Sample {
+  atMs: number;
+  height: number;
+}
+
+/** How far back the recent rate looks. */
+export const SAMPLE_WINDOW_MS = 10 * 60_000;
+/** The shortest span of samples an estimate is made from. */
+export const MIN_SPAN_MS = 30_000;
+
+/**
+ * Add a sample, dropping those older than the window. A height that went down (a restart, a reorg)
+ * or a clock that went back starts the samples again.
+ */
+export function addSample(samples: Sample[], s: Sample, windowMs = SAMPLE_WINDOW_MS): Sample[] {
+  const last = samples.at(-1);
+  if (last && (s.height < last.height || s.atMs < last.atMs)) return [s];
+  if (last && s.atMs === last.atMs) return samples;
+  return [...samples.filter((x) => s.atMs - x.atMs <= windowMs), s];
+}
+
+export interface SyncEstimate {
+  /** Height over target, 0 to 1. */
+  progress: number;
+  /** Blocks still to go. */
+  remaining: number;
+  /** Blocks a minute over the whole window. */
+  perMinute: number;
+  /** The quicker end of the range, in seconds. */
+  lowSecs: number;
+  /** The slower end, or null when some recent stretch made no progress (no upper bound). */
+  highSecs: number | null;
+}
+
+/**
+ * Time left at the recent rate, as a range: the rates of the whole window and of its older and
+ * newer halves, the fastest made 25 % faster and the slowest 25 % slower. Null when there is
+ * nothing to estimate (no target ahead, less than `MIN_SPAN_MS` of samples, or no progress).
+ */
+export function syncEstimate(samples: Sample[], target: number): SyncEstimate | null {
+  const first = samples[0];
+  const last = samples.at(-1);
+  if (!first || !last || target <= last.height) return null;
+  const span = last.atMs - first.atMs;
+  if (span < MIN_SPAN_MS || last.height <= first.height) return null;
+  const rate = (a: Sample, b: Sample) => (b.height - a.height) / ((b.atMs - a.atMs) / 1000);
+  const whole = rate(first, last);
+  const rates = [whole];
+  const mid = first.atMs + span / 2;
+  const split = samples.filter((x) => x.atMs <= mid).at(-1);
+  if (split && split !== first && split !== last) rates.push(rate(first, split), rate(split, last));
+  const fast = Math.max(...rates) * 1.25;
+  const slow = Math.min(...rates) * 0.75;
+  const remaining = target - last.height;
+  return {
+    progress: last.height / target,
+    remaining,
+    perMinute: whole * 60,
+    lowSecs: remaining / fast,
+    highSecs: slow > 0 ? remaining / slow : null,
+  };
+}
+
+function unit(secs: number): [number, string] {
+  if (secs < 90 * 60) return [Math.max(1, Math.round(secs / 60)), "minute"];
+  if (secs < 48 * 3600) return [Math.round(secs / 3600), "hour"];
+  return [Math.round(secs / 86_400), "day"];
+}
+
+function plural(n: number, u: string): string {
+  return `${formatNumber(n)} ${u}${n === 1 ? "" : "s"}`;
+}
+
+/** A range of time in words: "4 to 9 minutes", "50 minutes to 2 hours", "at least 3 hours". */
+export function durationRange(lowSecs: number, highSecs: number | null): string {
+  const [lo, lu] = unit(lowSecs);
+  if (highSecs === null) return `at least ${plural(lo, lu)}`;
+  const [hi, hu] = unit(highSecs);
+  if (lu === hu) return lo === hi ? `about ${plural(lo, lu)}` : `${formatNumber(lo)} to ${plural(hi, hu)}`;
+  return `${plural(lo, lu)} to ${plural(hi, hu)}`;
+}
+
+/** Progress as a percentage that never shows 100 % before the end. */
+export function percent(progress: number): string {
+  const tenths = Math.floor(Math.min(1, Math.max(0, progress)) * 1000);
+  return `${(tenths / 10).toFixed(1)} %`;
+}
+
+/** The estimate in words. It is an estimate with a range, never a promise. */
+export function estimateText(e: SyncEstimate): string {
+  return t("model.estimate_v0_left_at_the_recent", { v0: durationRange(e.lowSecs, e.highSecs), v1: formatNumber(
+    Math.round(e.perMinute),
+  ) });
+}
+
+/** The height that is being synced towards, and the height reached: the node's (local mode) or the wallet's (remote). */
+export function syncTarget(
+  mode: Mode,
+  chain: Chain | null,
+  wallet: { synced_height: number | null; node_height: number | null } | null,
+): { height: number; target: number } | null {
+  if (mode === "local") {
+    if (!chain) return null;
+    return { height: chain.blocks, target: Math.max(chain.headers, chain.peer_height ?? 0) };
+  }
+  if (mode === "remote" && wallet?.synced_height != null && wallet.node_height != null)
+    return { height: wallet.synced_height, target: wallet.node_height };
+  return null;
+}
+
+// ---- Watch-only wallet ----
+
+/**
+ * What a watch-only app has loaded: nothing yet, the watch-only wallet, or a wallet of another kind
+ * (a spending wallet restored or copied into `watch-only/`). Only the first two are called a wallet
+ * that cannot spend, and only a watch-only one gets a wallet window (the app checks again).
+ */
+export function watchOnlyWallet(info: Pick<WalletSummary, "loaded" | "kind"> | null | undefined): "none" | "watchonly" | "other" {
+  if (!info?.loaded) return "none";
+  return info.kind === "watchonly" ? "watchonly" : "other";
+}
+
+// ---- Backup reminder ----
+
+/** How long "Remind me later" puts the reminder off. */
+export const REMINDER_SNOOZE_SECS = 7 * 86_400;
+
+/**
+ * The backup reminder's text, or null when none is due: ltr-walletd says a check is due (never
+ * checked, or more than `reminder_days`, 90, ago) for a wallet with recovery words, and it was not
+ * put off in the last 7 days. No `backup` (an older ltr-walletd, no wallet yet) means no reminder.
+ */
+export function backupReminder(backup: Backup | null, dismissedAt: number | null, nowSecs: number): string | null {
+  if (!backup || !backup.has_words || !backup.check_due) return null;
+  if (dismissedAt !== null && nowSecs >= dismissedAt && nowSecs - dismissedAt < REMINDER_SNOOZE_SECS) return null;
+  if (backup.last_verified === null || backup.days_since === null)
+    return t("model.your_recovery_words_have_never_been");
+  return t("model.your_recovery_words_were_last_checked", { v0: plural(backup.days_since, "day"), reminder_days: backup.reminder_days });
+}
+
+// ---- Offline signer: the signer's own review of an PSLT ----
+
+/** One output, judged by the signing wallet's keys. */
+export function outputVerdict(o: PsltOutput): { label: string; tone: Tone } {
+  if (o.mine === undefined) return { label: t("model.not_judged_no_wallet_here"), tone: "warn" };
+  if (o.mine === "change") return { label: t("model.back_to_this_wallet_change"), tone: "ok" };
+  if (o.mine === "receive") return { label: t("model.to_this_wallet_a_receive_address"), tone: "ok" };
+  if (o.role === "change") return { label: t("model.called_change_but_does_not_pay"), tone: "danger" };
+  return { label: t("model.pays_out_of_this_wallet"), tone: "info" };
+}
+
+/** Why this PSLT should not be signed here, as the signer judged it (empty: nothing found). */
+export function reviewProblems(r: PsltReview): string[] {
+  const out: string[] = [];
+  if (!r.network_matches) out.push(t("model.this_pslt_is_for_another_network"));
+  if (r.outputs.some((o) => o.mine === undefined))
+    out.push(t("model.this_computer_has_no_wallet_to"));
+  out.push(...(r.warnings ?? []));
+  return out;
+}

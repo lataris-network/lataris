@@ -1,0 +1,16 @@
+{
+  "name": "lataris-web",
+  "private": true,
+  "license": "MIT",
+  "homepage": "https://lataris.com",
+  "repository": { "type": "git", "url": "git+https://github.com/lataris-network/lataris.git" },
+  "description": "Lataris web apps: the explorer and the wallet, with their shared design system",
+  "packageManager": "pnpm@12.21.0",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "pnpm -r --filter ./apps/* --filter ./packages/* run build",
+    "typecheck": "pnpm -r --filter ./apps/* --filter ./packages/* run typecheck",
+    "test": "pnpm -r --filter ./apps/* --filter ./packages/* run test",
+    "e2e": "pnpm -r --filter ./apps/* run e2e"
+  }
+}

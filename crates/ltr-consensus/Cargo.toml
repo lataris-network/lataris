@@ -1,0 +1,29 @@
+[package]
+name = "ltr-consensus"
+description = "Consensus rules, network parameters, difficulty and validation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[features]
+testkit = []
+
+[dependencies]
+ltr-crypto.workspace = true
+ltr-primitives.workspace = true
+ruint = { version = "1.21", default-features = false, features = ["std"] }
+thiserror = "2"
+
+[dev-dependencies]
+ltr-primitives = { workspace = true, features = ["test-strategies"] }
+proptest = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+
+[lints]
+workspace = true

@@ -1,0 +1,9 @@
+# latarisd settings for the testnet (docker-compose.yml mounts this file; with systemd put it at
+# /etc/lataris/lataris.toml). Keys are latarisd's long flag names (latarisd --help).
+#
+# The node finds peers through the testnet's DNS seeds (seed1–3.lataris.com, SPEC [P2P-23]) once they are
+# deployed (docs/TESTNET.md). Until then, or to keep a peer connected, put peers you know here, as "host"
+# or "host:port" (the testnet's P2P port is 47433), or "ip:port#fingerprint" to pin a peer's identity
+# ([P2P-16]). A host name here must resolve when the node starts, or it does not start.
+[devnet]
+addnode = []

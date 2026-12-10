@@ -1,0 +1,65 @@
+# ltr-faucet on loopback (put a reverse proxy with TLS in front, and set LTR_FAUCET_REAL_IP_HEADER).
+# The wallet password reaches it as a credential, never in its environment or command line.
+# docs/TESTNET.md.
+# It listens on loopback only, so every connection comes from the local reverse proxy: no cap per
+# address (--max-connections-per-address=0), which would count the proxy; the total cap still applies.
+[Unit]
+Description=Lataris testnet faucet (ltr-faucet)
+After=lataris-walletd.service
+Requires=lataris-walletd.service
+
+[Service]
+Type=exec
+# /etc/lataris/faucet-wallet.password: root-owned, mode 0600 once the wallet exists (0640
+# root:lataris-faucet only while creating it), so only systemd reads it.
+LoadCredential=wallet-password:/etc/lataris/faucet-wallet.password
+# Optional settings: LTR_FAUCET_AMOUNT, LTR_FAUCET_HOURLY_BUDGET, LTR_FAUCET_POW_BITS,
+# LTR_FAUCET_EXPLORER_URL, LTR_FAUCET_OPERATOR, LTR_FAUCET_REAL_IP_HEADER, LTR_FAUCET_TRUSTED_PROXIES.
+EnvironmentFile=-/etc/lataris/faucet.env
+# It runs as lataris-faucet, with the wallet service (whose cookie it reads), apart from the node
+# and the explorer.
+ExecStart=/usr/local/bin/ltr-faucet --network=devnet --datadir=/var/lib/lataris-faucet --wallet-password-file=%d/wallet-password --web-dir=/usr/local/share/lataris/faucet-web --max-connections-per-address=0
+User=lataris-faucet
+Group=lataris-faucet
+StateDirectory=lataris-faucet
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+# Hardening: the services need their state directory and the network, nothing else.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+# Loopback only. It calls the wallet service and is reached by Caddy, both on this machine: no other address.
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

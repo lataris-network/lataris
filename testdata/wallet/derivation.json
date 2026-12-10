@@ -1,0 +1,511 @@
+{
+ "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+ "master_hmac_key": "Lataris ML-DSA seed",
+ "purpose": 204,
+ "cases": [
+  {
+   "passphrase": "",
+   "seed": "408b285c123836004f4b8842c89324c1f01382450c0d439af345ba7fc49acf705489c6fc77dbd4e3dc1dd8cc6bc9f043db8ada1e243c4a0eafb290d399480840",
+   "master_key": "e63de6c0c7be16deaa4121d5366f09ca82d20807ec23e9d560f09a7b1f2e75fc",
+   "master_chain": "156550385aab4b3dd746540880c2174c5dcc5d65dbd50e4bd79a45f176583368",
+   "paths": [
+    {
+     "path": [
+      204,
+      0,
+      0,
+      0,
+      0
+     ],
+     "xi": "51846cf7754b8ca8bf75a5075769b260522017ecd222028d826c3930b8d8bbb8"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      0,
+      1
+     ],
+     "xi": "cd9bc64255f27aae8784170eb58b74ca8e0da5244f4a674d75a81f18d7616f75"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      0,
+      7
+     ],
+     "xi": "a9fdf53bd28f3fef7ea6f923a482a784c979af5b3b43feb71a09e435ce50d293"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      0,
+      1000
+     ],
+     "xi": "b2a47c7389dcb67319c7b12c8fd8eebf6af841ae01ad6ab2e8da61c5edb0bfa8"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      1,
+      0
+     ],
+     "xi": "358af0d6dfc5945146293ca63f2f67a537b9accbbedc50ea984d4ea94b39b5a7"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      1,
+      1
+     ],
+     "xi": "2ca9798dc26a2cfc37e88137b3c13d3f72a1eeebb2998f94b05230c4656778e5"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      1,
+      7
+     ],
+     "xi": "9368824b827a9711249a5d42177a282709b1bed97b0bed02a34e8d00aefa1229"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      1,
+      1000
+     ],
+     "xi": "a31c784b521a445db177bba7bbf71bf8fb441a1afbd306ae026832ad38f8e496"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      0,
+      0
+     ],
+     "xi": "f1454483a663a3e201a7d017ae6fa45590d980297a99b32291862e15ce0d31d5"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      0,
+      1
+     ],
+     "xi": "dadcd04bda343ea9c6b3c42bc4a20f352bc6fe15c107b1562406e9e7eb758d0d"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      0,
+      7
+     ],
+     "xi": "d9f55d23258c6aaeee8da0108a55a1d555ef2c8bf3093aef55cf3531f31de1b4"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      0,
+      1000
+     ],
+     "xi": "3952b9164058faa893c114ff8ad2e2e9c7d8577ef8b7b648181f9d1705fddf42"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      1,
+      0
+     ],
+     "xi": "89f01bcf045ebc9c1396a8dae6ded156075465ff7b9f17b9651e4b6d3b416ee6"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      1,
+      1
+     ],
+     "xi": "cf6fadaf802fc4dac08971270c2f23deb5a21111f7817b63637db91c0d40872a"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      1,
+      7
+     ],
+     "xi": "b9aec246871ccff54136c971675e8993e2a13b2f4e975a25c7e239c8bacb0ee7"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      1,
+      1000
+     ],
+     "xi": "0980618bacfadcd1151aaa1e0f453345a468a2b76612d83c0ee9b32ad3702c55"
+    }
+   ]
+  },
+  {
+   "passphrase": "TREZOR",
+   "seed": "bda85446c68413707090a52022edd26a1c9462295029f2e60cd7c4f2bbd3097170af7a4d73245cafa9c3cca8d561a7c3de6f5d4a10be8ed2a5e608d68f92fcc8",
+   "master_key": "c135927f398c4aa2c5eb9305913d25f2d49cfbf91e2423a160cb21c6fd9227b6",
+   "master_chain": "43d3fd80d49beac3e61c348200662516f1655eaf02a6b6876a99f36117230b6e",
+   "paths": [
+    {
+     "path": [
+      204,
+      0,
+      0,
+      0,
+      0
+     ],
+     "xi": "2de65827b9b8d93bf631a3fbda5228b51b32b357f792e6b97fcba8f8f354e417"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      0,
+      1
+     ],
+     "xi": "dfb449f9fc2a7c906acde15363d2d5b5ac7806bf867f7483d344f99c2923bb4e"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      0,
+      7
+     ],
+     "xi": "172aeefe42f22513102c07b78ebb56e5a8047bdca4b7ef435472dcd3b93c47f5"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      0,
+      1000
+     ],
+     "xi": "693683dd0f1b1e37867e3e2c35394511ac4300c09dbfaafd4611bbf0b62a3142"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      1,
+      0
+     ],
+     "xi": "84e7633fcb7674bf2a055b79023f80e7f81bbfbdfb327863b98ebd9f8bae1143"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      1,
+      1
+     ],
+     "xi": "ab498c1703137bf37763bf959cba27a1400d37dcaf6024621e994f7b20fce828"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      1,
+      7
+     ],
+     "xi": "859153cdce3d62e61caeb53011a1830e6bf13bfafb069762cb9b584cb36ef027"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      1,
+      1000
+     ],
+     "xi": "e40aa3f6a5a92345e4979072561644f74adc7aabe1908582098348fe0d0f72fb"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      0,
+      0
+     ],
+     "xi": "93eb6968380f2736771194b201dec7f8116175089ae77c6a7e24b4dc27b9bed2"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      0,
+      1
+     ],
+     "xi": "c493b3abe611ca8613cda831e627a0c814db4cded78fb51693bb6daa2b6fe445"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      0,
+      7
+     ],
+     "xi": "e2e2c542c6fb553f809df5f7cb5ae2c3a4f81b0887f13008688759d52f8d693a"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      0,
+      1000
+     ],
+     "xi": "643f2ada219fb411c76a2a3eb884233760ebd82a9034dd0a3aeb2ebf57e93fcf"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      1,
+      0
+     ],
+     "xi": "7718c724048f5846d5313d1dea5e171d903f0f20de848cb0f11b19e7f769859d"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      1,
+      1
+     ],
+     "xi": "0951bd38664f0d244a3acf2283fba6f0c249f8ecf13fb9aa062cb005693b5cbc"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      1,
+      7
+     ],
+     "xi": "dd0eb667e4667c7b58fc7e89c431173c5a2e13dcbfa877843d551fc5b9e08430"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      1,
+      1000
+     ],
+     "xi": "e7d66fe3945ce8ad228c53f9d277dd0604158952ac2594a5cfa418b81e3abcf0"
+    }
+   ]
+  },
+  {
+   "passphrase": "pässwörd",
+   "seed": "a96e3047691c6a5bb8c7ab5afd16bb7bafcf3cc9ff415183bdcd91a5b49e114e3b4f7dc2f4f489f33aba1d7a57f66d7a25cc25df5d41150a7bfde534f6237e96",
+   "master_key": "c87451c9118cb60911597afbdccca73802f35bf0392389fc8138c27db553fd48",
+   "master_chain": "8f99ca091f0b6d8d9219efcf459a9aa935599c3607178a17a8032cb2730e5b8d",
+   "paths": [
+    {
+     "path": [
+      204,
+      0,
+      0,
+      0,
+      0
+     ],
+     "xi": "949a380ad40f4cc2f7d6f257bfd0f7f17593550dfc8ea1a59612a389766b06a7"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      0,
+      1
+     ],
+     "xi": "f994d782f74a73a31892902cb350f61344c715be0afbb7dd780d59fd16fdbc1d"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      0,
+      7
+     ],
+     "xi": "c92590a9ced3abac27d87e72eb54058de6348aea91eff417bb2532d085e63ff9"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      0,
+      1000
+     ],
+     "xi": "ecb2bc5e866a2c4dec0c199d929a067eb8539a84901294de11683a0f73c5db17"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      1,
+      0
+     ],
+     "xi": "c5b5ba0d6a35958ba5993876d4bc09f98378928eefc8d6bd9861379c929a9573"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      1,
+      1
+     ],
+     "xi": "d8b8b0553715ce2f33919b58a4dfeb7ef6733b9d84aa8cb812bb694ae77bca29"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      1,
+      7
+     ],
+     "xi": "46d9f3d5fa8a4af4a7c9f493b52a91fe0a4687baf8bef62cd0ba4ed829e40869"
+    },
+    {
+     "path": [
+      204,
+      0,
+      0,
+      1,
+      1000
+     ],
+     "xi": "1186803f5ba334f4482a36d733a02cfa31b8e16e301f33a9f48e21926906537a"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      0,
+      0
+     ],
+     "xi": "f4e72f0d6d3bf19e902e9aa02af06dac82bdffd91a6e948c88361ffd4ea2684d"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      0,
+      1
+     ],
+     "xi": "a3cc73ff25fa1589511c4f2aeed0146be59f9da660bf0a462952e671ee59b844"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      0,
+      7
+     ],
+     "xi": "f847c95430abe746b65efe62a55e9c5e5ede312f21c31f2c15041787c614e228"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      0,
+      1000
+     ],
+     "xi": "2c0819acbf097c2d52816a3d0f1760d03e421e883d7b275ea9f6977bb2ab0246"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      1,
+      0
+     ],
+     "xi": "2470e3f6eb580110ffa833d0f77abf3f26c07fe9bdf0c97b40c1c04e8d7df180"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      1,
+      1
+     ],
+     "xi": "4b6602f85b7077162223029bdfc578368ea88e3f4740cd03421706227011228c"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      1,
+      7
+     ],
+     "xi": "c1e30fb2387d45df718265c3c7b09cb6848f63df33cae23336c84c8ae61dd669"
+    },
+    {
+     "path": [
+      204,
+      1,
+      0,
+      1,
+      1000
+     ],
+     "xi": "9eab76e19ff039abb080a1884f7b942b923711cb8b3724c8aea9ad1557fd20f4"
+    }
+   ]
+  }
+ ]
+}

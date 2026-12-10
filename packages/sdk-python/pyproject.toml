@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lataris-sdk"
+version = "0.1.0"
+description = "Lataris addresses, payment links, exact amounts and JSON-RPC clients for the node and the wallet service"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{ name = "The Lataris developers" }]
+dependencies = []
+
+[project.urls]
+Homepage = "https://lataris.com"
+Repository = "https://github.com/lataris-network/lataris"
+Documentation = "https://github.com/lataris-network/lataris/blob/main/docs/SDK.md"
+
+[tool.setuptools]
+packages = ["lataris_sdk"]

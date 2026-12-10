@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cold-frames"
+description = "Enables the cold_frames command without any pre-configured scope."
+commands.allow = ["cold_frames"]
+
+[[permission]]
+identifier = "deny-cold-frames"
+description = "Denies the cold_frames command without any pre-configured scope."
+commands.deny = ["cold_frames"]

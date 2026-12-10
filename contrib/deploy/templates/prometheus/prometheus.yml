@@ -1,0 +1,29 @@
+# Prometheus on the status machine "${MACHINE}", rendered by contrib/deploy/render.sh from site.env.
+# It scrapes this machine's node_exporter directly and every other machine through its Caddy metrics
+# site (https://<machine>:9443, a password, MONITOR_SOURCES only). Extended from devnet/prometheus.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    deployment: "${DOMAIN} ${NETWORK}"
+
+rule_files:
+  - ${PROM_CONFIG_DIR}/rules/lataris.rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["${ALERTMANAGER_UPSTREAM}"]
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["${PROMETHEUS_UPSTREAM}"]
+        labels: { machine: "${MACHINE}" }
+
+  # This machine: node_exporter, with the status probe's results (textfile collector).
+  - job_name: node
+    static_configs:
+      - targets: ["${NODE_EXPORTER_UPSTREAM}"]
+        labels: { machine: "${MACHINE}" }
+${PROM_REMOTE_JOBS}

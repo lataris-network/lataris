@@ -1,0 +1,136 @@
+# promtool unit tests of lataris.rules.yml (contrib/deploy/check.sh runs them on rules rendered with
+# site.env's default thresholds: 20 minutes without a block, 2 peers, 50 faucet payouts).
+#   promtool test rules lataris.rules.test.yml
+rule_files: [lataris.rules.yml]
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'ltr_probe_faucet_balance_units{service="Faucet",kind="faucet",machine="web"}'
+        values: '4900000000x20'
+      - series: 'ltr_probe_faucet_amount_units{service="Faucet",kind="faucet",machine="web"}'
+        values: '100000000x20'
+    alert_rule_test:
+      # 49 payouts left: below 50 for more than 10 minutes.
+      - eval_time: 5m
+        alertname: FaucetBalanceLow
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: FaucetBalanceLow
+        exp_alerts:
+          - exp_labels: { severity: warning, service: Faucet, kind: faucet, machine: web }
+            exp_annotations:
+              summary: "The faucet's wallet holds fewer than 50 payouts"
+              description: "Mine to the faucet's address or send it coins (contrib/deploy/README.md, The faucet)."
+
+  - interval: 1m
+    input_series:
+      - series: 'ltr_probe_faucet_balance_units{service="Faucet",kind="faucet",machine="web"}'
+        values: '5000000000x20'
+      - series: 'ltr_probe_faucet_amount_units{service="Faucet",kind="faucet",machine="web"}'
+        values: '100000000x20'
+    alert_rule_test:
+      # Exactly 50 payouts: not low.
+      - eval_time: 15m
+        alertname: FaucetBalanceLow
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      # The budget (30 coins) fully claimed from the start, for three hours.
+      - series: 'ltr_probe_faucet_budget_units{service="Faucet",kind="faucet",machine="web"}'
+        values: '3000000000x180'
+      - series: 'ltr_probe_faucet_claimed_hour_units{service="Faucet",kind="faucet",machine="web"}'
+        values: '3000000000x180'
+    alert_rule_test:
+      - eval_time: 1h50m
+        alertname: FaucetBudgetExhausted
+        exp_alerts: []
+      - eval_time: 2h10m
+        alertname: FaucetBudgetExhausted
+        exp_alerts:
+          - exp_labels: { severity: warning, service: Faucet, kind: faucet, machine: web }
+            exp_annotations:
+              summary: "The faucet's hourly budget has been used up for two hours"
+              description: "Check the faucet's log for the networks claiming most (contrib/deploy/README.md, The faucet)."
+
+  - interval: 1m
+    input_series:
+      # Busy but not exhausted (29 of 30 coins), and an exhausted spell shorter than two hours.
+      - series: 'ltr_probe_faucet_budget_units{service="Faucet",kind="faucet",machine="web"}'
+        values: '3000000000x180'
+      - series: 'ltr_probe_faucet_claimed_hour_units{service="Faucet",kind="faucet",machine="web"}'
+        values: '2900000000x80 3000000000x50 0x60'
+    alert_rule_test:
+      - eval_time: 2h50m
+        alertname: FaucetBudgetExhausted
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      # Every node's newest block is from time 0; the clock runs from 0 too.
+      - series: 'ltr_chain_tip_time_seconds{job="latarisd",machine="seed1",instance="seed1.example:9443"}'
+        values: '0x40'
+      - series: 'ltr_chain_tip_time_seconds{job="latarisd",machine="seed2",instance="seed2.example:9443"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: NoNewBlock
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: NoNewBlock
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "No node has a block newer than 20 minutes"
+              description: "The newest tip any node reports is 30m 0s old: nobody is mining, or the nodes are cut off."
+
+  - interval: 1m
+    input_series:
+      - series: 'ltr_peers{job="latarisd",machine="seed1",instance="seed1.example:9443",direction="inbound"}'
+        values: '0x30'
+      - series: 'ltr_peers{job="latarisd",machine="seed1",instance="seed1.example:9443",direction="outbound"}'
+        values: '1x30'
+      - series: 'ltr_peers{job="latarisd",machine="seed2",instance="seed2.example:9443",direction="outbound"}'
+        values: '8x30'
+    alert_rule_test:
+      # seed1 has 1 peer in all (below 2) for more than 15 minutes; seed2 has 8.
+      - eval_time: 20m
+        alertname: FewPeers
+        exp_alerts:
+          - exp_labels: { severity: warning, machine: seed1, instance: "seed1.example:9443" }
+            exp_annotations:
+              summary: "latarisd on seed1 has 1 peers"
+
+  - interval: 1m
+    input_series:
+      - series: 'ltr_probe_status{service="Explorer",kind="explorer",machine="web"}'
+        values: '0 0 2x15'
+      - series: 'ltr_probe_status{service="Website",kind="http",machine="web"}'
+        values: '0x17'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels: { severity: critical, service: Explorer, kind: explorer, machine: web }
+            exp_annotations:
+              summary: "Explorer (explorer) is down for visitors"
+              description: "The status probe could not use it for 5 minutes; status.json carries its message."
+
+  - interval: 1m
+    input_series:
+      - series: 'ltr_probe_generated_timestamp_seconds{machine="web"}'
+        values: '0x20'
+    alert_rule_test:
+      # The last round was at time 0: stale after 300 s, alerting 5 minutes later.
+      - eval_time: 4m
+        alertname: StatusProbeStale
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: StatusProbeStale
+        exp_alerts:
+          - exp_labels: { severity: critical, machine: web }
+            exp_annotations:
+              summary: "The status probe has not written a round for 5 minutes"
+              description: "status.json is no longer current: check lataris-status-probe.timer on the status machine."

@@ -1,0 +1,6 @@
+/src-tauri/target
+/src-tauri/gen/schemas
+# Staged by scripts/stage.mjs for desktop:bundle
+/src-tauri/binaries
+/src-tauri/resources
+/src-tauri/staged.sha256

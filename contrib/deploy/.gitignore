@@ -1,0 +1,3 @@
+# Rendered configuration and the staging rehearsal's secrets: per machine, never committed.
+out/
+staging/out/

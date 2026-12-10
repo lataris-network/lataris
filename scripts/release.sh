@@ -1,0 +1,413 @@
+#!/usr/bin/env bash
+# Release packaging: from one commit, build every file a release ships and write them to dist/:
+#   lataris-VERSION-TARGET.tar.gz    bin/ (RELEASE_BINS of scripts/release-env.sh: latarisd, lataris-cli,
+#                                    ltr-miner, ltr-walletd, ltr-wallet-cli, ltr-explorer, ltr-faucet, ltr-pool);
+#                                    web/wallet, web/explorer, web/faucet (the pages those programs serve
+#                                    with --web-dir); web/website (the website's static build, base "/", its
+#                                    addresses from contrib/deploy/site.env or the defaults in release-env.sh;
+#                                    its documentation links point into the public repository);
+#                                    README.md, SECURITY.md (and LICENSE* when the commit has one).
+#                                    contrib/deploy/provision.sh installs a server from this file
+#   lataris-pos-VERSION.tar.gz       the point-of-sale server and its page: `node server/dist/main.js`
+#                                    (with its one run-time dependency, @ltr/sdk, in node_modules)
+#   Lataris_DV_amd64.deb             the desktop app's Linux installers (--in-image only; DV is the desktop
+#   Lataris_DV_amd64.AppImage        app's version, apps/desktop/src-tauri/tauri.conf.json), built from
+#                                    the tarball above by apps/desktop/scripts/bundle-linux.sh
+#   lataris-VERSION.cdx.json         the software bill of materials (CycloneDX 1.5: the Rust crates of the
+#                                    workspace and of the desktop app, the JS apps and their npm packages)
+#   SHA256SUMS                       the SHA-256 of every file above
+#   SHA256SUMS.<name>.sig            with --sign KEY: an SSH signature of SHA256SUMS (namespace lataris-release)
+#
+# Usage: scripts/release.sh [--in-image] [--no-desktop] [--sign KEY --signer NAME]
+#                           [--dist DIR] [--work DIR] [COMMIT]
+#        scripts/release.sh --verify DIR [--signers FILE] [--min-signers N]
+#
+# --in-image builds in the pinned image of the commit's contrib/build-image/Dockerfile: the image is built
+# (or taken from docker's cache), the commit's dependencies are fetched with network (`cargo fetch
+# --locked` for the workspace and the desktop app, `pnpm fetch --frozen-lockfile`), and then the commit's
+# own scripts/release.sh builds everything in one container with no network (`--network none`). This is
+# how a release is made: the installers are built only this way, and only this way do two builders get
+# the same bytes. Without --in-image the build runs on this machine (each step under scripts/heavy.sh),
+# without the desktop installers. --no-desktop leaves the installers out of an --in-image build.
+# Environment for --in-image: RELEASE_JOBS (cargo jobs, default 4), RELEASE_MEMORY (the container's
+# memory, default 8g), RELEASE_CACHE (downloaded crates and npm packages, kept between runs, default
+# target/release-cache; it holds downloads only, never build output), RELEASE_CONTAINER_DIR (where the
+# work directory is mounted in the container, default /work) and RELEASE_HOSTNAME (default
+# lataris-release); scripts/repro_release.sh changes the last two between its two builds.
+# --dist and --work name the output and work directories (default dist/ and target/release-build/; both
+# are emptied first).
+#
+# --verify checks a downloaded release directory: every file of SHA256SUMS is present with its hash,
+# no other file is there (besides SHA256SUMS and SHA256SUMS.*.sig),
+# and SHA256SUMS carries valid signatures (ssh-keygen -Y verify, namespace lataris-release) from at
+# least N DISTINCT keys of the allowed-signers file (default contrib/release-signers, N = 2). Each
+# SHA256SUMS.*.sig is tried against each listed key on its own, so a key listed under two names, or
+# one key signing twice, counts once. It fails while the signers file lists no key. Use a signers
+# file from a copy of the repository you already trust, not one shipped with the release.
+# Every byte except the signature is a function of the commit: the build reads `git archive` of it,
+# never the working tree; archive dates are the commit time, owners are 0, gzip stores no name or time,
+# the installers are dated and owned the same way, and the SBOM's time and serial number derive from
+# the commit. Verify a release as in docs/RELEASE.md.
+set -euo pipefail
+
+# release_verify DIR SIGNERS MIN: exit 0 only if DIR passes every check above.
+release_verify() {
+  local dir="$1" signers="$2" min="$3" tmp line key keys=() principal sig good name
+  command -v ssh-keygen >/dev/null || { echo "release.sh --verify: ssh-keygen is needed" >&2; return 1; }
+  [ -f "$dir/SHA256SUMS" ] || { echo "release.sh --verify: no SHA256SUMS in $dir" >&2; return 1; }
+  [ -f "$signers" ] || { echo "release.sh --verify: no signers file $signers" >&2; return 1; }
+  # The keys: every line that is not blank or a comment (allowed-signers format).
+  mapfile -t keys < <(grep -vE '^[[:space:]]*(#|$)' "$signers" || true)
+  if [ ${#keys[@]} -eq 0 ]; then
+    echo "release.sh --verify: FAILED: $signers lists no keys, so no release can be verified yet" >&2
+    echo "  (a maintainer adds their key first: docs/RELEASE.md, \"Keys\")" >&2
+    return 1
+  fi
+  if [ ! -s "$dir/SHA256SUMS" ] || ! (cd "$dir" && sha256sum --strict -c SHA256SUMS); then
+    echo "release.sh --verify: FAILED: the files do not match SHA256SUMS" >&2
+    return 1
+  fi
+  # Nothing else may sit in DIR: a file SHA256SUMS does not name (an added install.sh, a second archive)
+  # is not covered by any signature, and an OK for the directory would vouch for it.
+  local listed extra=()
+  listed="$(sed -E 's/^[0-9a-fA-F]{64} [ *]//; s#^\./##' "$dir/SHA256SUMS")"
+  while IFS= read -r name; do
+    case "$name" in
+      SHA256SUMS | SHA256SUMS.*.sig) continue ;;
+    esac
+    grep -qxF -- "$name" <<<"$listed" || extra+=("$name")
+  done < <(cd "$dir" && find . -mindepth 1 ! -type d -printf '%P\n' | LC_ALL=C sort)
+  if [ ${#extra[@]} -gt 0 ]; then
+    echo "release.sh --verify: FAILED: files that SHA256SUMS does not name (not covered by any signature):" >&2
+    printf '  %s\n' "${extra[@]}" >&2
+    echo "  (remove them, or verify a directory holding only the release's files)" >&2
+    return 1
+  fi
+  tmp="$(mktemp -d)"
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp'" RETURN
+  declare -A good_keys=()
+  for sig in "$dir"/SHA256SUMS.*.sig; do
+    [ -e "$sig" ] || continue
+    name="$(basename "$sig")"
+    good=""
+    for line in "${keys[@]}"; do
+      principal="${line%%[[:space:]]*}"
+      principal="${principal%%,*}"
+      # The key itself: the token after the key type (ssh-*, ecdsa-*, sk-*).
+      key="$(awk '{ for (i = 1; i < NF; i++) if ($i ~ /^(ssh-|ecdsa-|sk-)/) { print $i " " $(i + 1); exit } }' <<<"$line")"
+      [ -n "$key" ] || continue
+      printf '%s\n' "$line" > "$tmp/one"
+      if ssh-keygen -Y verify -f "$tmp/one" -I "$principal" -n lataris-release -s "$sig" \
+          < "$dir/SHA256SUMS" >/dev/null 2>&1; then
+        good="$principal"
+        good_keys["$key"]="$principal"
+        printf '%s\n' "$key" > "$tmp/key.pub"
+        break
+      fi
+    done
+    if [ -n "$good" ]; then
+      echo "  $name: valid, by $good, key $(ssh-keygen -l -f "$tmp/key.pub" 2>/dev/null | cut -d' ' -f2 || echo '?')"
+    else
+      echo "  $name: NOT a valid signature by any key of $signers" >&2
+    fi
+  done
+  if [ ${#good_keys[@]} -lt "$min" ]; then
+    echo "release.sh --verify: FAILED: valid signatures from ${#good_keys[@]} distinct key(s); $min required" >&2
+    return 1
+  fi
+  echo "release.sh --verify: OK: files match SHA256SUMS, signed by ${#good_keys[@]} distinct keys (${good_keys[*]})"
+}
+
+if [ "${1:-}" = "--verify" ]; then
+  [ -n "${2:-}" ] || { echo "usage: scripts/release.sh --verify DIR [--signers FILE] [--min-signers N]" >&2; exit 2; }
+  vdir="$(cd "$2" && pwd)"
+  shift 2
+  vsigners="$(cd "$(dirname "$0")/.." && pwd)/contrib/release-signers" vmin=2
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --signers) vsigners="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift 2 ;;
+      --min-signers) vmin="$2"; shift 2 ;;
+      *) echo "release.sh --verify: unknown argument $1" >&2; exit 2 ;;
+    esac
+  done
+  case "$vmin" in ''|*[!0-9]*|0) echo "release.sh --verify: --min-signers needs a number of at least 1" >&2; exit 2 ;; esac
+  echo "==> verifying $vdir against $vsigners (at least $vmin distinct keys)"
+  release_verify "$vdir" "$vsigners" "$vmin"
+  exit $?
+fi
+
+# ---- the build -------------------------------------------------------------------------------------
+
+# run_heavy LABEL COMMAND…: on this machine through scripts/heavy.sh (one heavy job at a time); in the build container directly, because the whole container already runs under heavy.sh.
+run_heavy() {
+  local label="$1"
+  shift
+  if [ -n "${RELEASE_HEAVY:-}" ]; then
+    HEAVY_LABEL="$label" "$RELEASE_HEAVY" "$@"
+  else
+    "$@"
+  fi
+}
+
+# build_all SRC WORK DIST REV EPOCH VERSION DESKTOP: build every file of a release of the tree SRC (the
+# `git archive` of REV) into DIST, with WORK for the build; DESKTOP=1 adds the desktop installers.
+build_all() {
+  local src="$1" work="$2" dist="$3" rev="$4" epoch="$5" version="$6" desktop="$7"
+  local triple name stage site_env site_args w f imports want have line
+  local pnpm_opts=(--frozen-lockfile --offline)
+  triple="$(rustc -vV | sed -n 's/^host: //p')"
+  name="lataris-$version-$triple"
+  stage="$work/stage"
+  export SOURCE_DATE_EPOCH="$epoch"
+  [ -z "${RELEASE_PNPM_STORE:-}" ] || pnpm_opts+=(--store-dir "$RELEASE_PNPM_STORE")
+  site_env="$(release_site_env "$src/contrib/deploy/site.env")"
+  site_args="$(release_website_env "$site_env")"
+  mkdir -p "$stage" "$dist"
+  echo "==> commit $rev, version $version, $triple, SOURCE_DATE_EPOCH $epoch"
+  echo "    addresses ($([ -f "$src/contrib/deploy/site.env" ] && echo "from contrib/deploy/site.env" || echo "defaults: no contrib/deploy/site.env")): $(tr '\n' ' ' <<<"$site_env")"
+
+  echo "==> binaries: ${RELEASE_BINS[*]}"
+  run_heavy release-bins bash -c "$(declare -f release_remap_check release_build); release_build '$src' '$work/target'"
+
+  echo "==> web apps, website, point of sale"
+  # The SDK first: the point-of-sale server and the apps import its dist. The website on its own, with
+  # its base and links.
+  run_heavy release-web bash -c "set -euo pipefail; cd '$src'
+    pnpm install ${pnpm_opts[*]}
+    pnpm -r --filter './packages/*' --if-present run build
+    pnpm -r --filter './apps/*' --filter '!./apps/website' --if-present run build
+    (cd apps/website && env $site_args pnpm run build)"
+
+  echo "==> $name.tar.gz"
+  mkdir -p "$stage/$name/bin" "$stage/$name/web"
+  for f in "${RELEASE_BINS[@]}"; do install -m 0755 "$work/target/release/$f" "$stage/$name/bin/$f"; done
+  for w in "${RELEASE_WEB[@]}"; do
+    [ -f "$src/${w#*:}/dist/index.html" ] || { echo "release.sh: ${w#*:}/dist/index.html was not built" >&2; return 1; }
+    cp -R "$src/${w#*:}/dist" "$stage/$name/web/${w%%:*}"
+  done
+  cp "$src/README.md" "$src/SECURITY.md" "$stage/$name/"
+  for f in "$src"/LICENSE*; do
+    if [ -e "$f" ]; then cp "$f" "$stage/$name/"; fi
+  done
+  release_tar "$stage" "$name" "$dist/$name.tar.gz" "$epoch"
+
+  echo "==> lataris-pos-$version.tar.gz"
+  local pos="$stage/lataris-pos-$version"
+  mkdir -p "$pos/server" "$pos/node_modules/@ltr/sdk"
+  cp -R "$src/apps/pos/server/dist" "$pos/server/dist"
+  cp -R "$src/apps/pos/dist" "$pos/dist"
+  cp -R "$src/packages/sdk/dist" "$pos/node_modules/@ltr/sdk/dist"
+  cp "$src/packages/sdk/package.json" "$pos/node_modules/@ltr/sdk/package.json"
+  if [ -f "$src/docs/POS.md" ]; then cp "$src/docs/POS.md" "$pos/POS.md"; fi
+  # The server may import node: modules and @ltr/sdk only (the page is bundled by vite): anything else
+  # would be missing at run time.
+  imports="$(grep -rhoE "(from|import)[[:space:]]*\(?[\"'][^\"'./][^\"']*[\"']" --include='*.js' \
+      "$pos/server/dist" "$pos/node_modules/@ltr/sdk/dist" |
+    sed -E "s/.*[\"']([^\"']+)[\"']\$/\1/" | grep -vE '^(node:.*|@ltr/sdk|@ltr/sdk/node)$' | LC_ALL=C sort -u || true)"
+  if [ -n "$imports" ]; then
+    echo "release.sh: the point-of-sale server imports packages the bundle does not carry: $imports" >&2
+    return 1
+  fi
+  python3 -I - "$src/apps/pos/package.json" "$src/packages/sdk/package.json" "$pos/package.json" <<'EOF'
+import json, sys
+pos, sdk = (json.load(open(p)) for p in sys.argv[1:3])
+manifest = {
+    "name": pos["name"], "version": pos["version"], "private": True, "description": pos.get("description", ""),
+    "type": pos["type"], "engines": sdk.get("engines", {"node": ">=22"}),
+    "scripts": {"start": "node server/dist/main.js"}, "dependencies": {sdk["name"]: sdk["version"]},
+}
+with open(sys.argv[3], "w") as f:
+    json.dump(manifest, f, indent=2)
+    f.write("\n")
+EOF
+  release_tar "$stage" "lataris-pos-$version" "$dist/lataris-pos-$version.tar.gz" "$epoch"
+
+  if [ "$desktop" = 1 ]; then
+    echo "==> desktop installers, from $name.tar.gz"
+    # stage.mjs checks the tarball against a SHA256SUMS beside it, and BUILD-INFO.txt says so.
+    (cd "$dist" && sha256sum "$name.tar.gz" >SHA256SUMS)
+    run_heavy release-desktop bash "$src/apps/desktop/scripts/bundle-linux.sh" \
+      --from-release "$dist/$name.tar.gz" --out "$dist"
+  fi
+
+  echo "==> SBOM: the workspace, the desktop app, the JS apps"
+  run_heavy release-sbom bash -c "set -euo pipefail; cd '$src'
+    cargo cyclonedx --format json --spec-version 1.5 --all-features >/dev/null
+    cd apps/desktop/src-tauri && cargo cyclonedx --format json --spec-version 1.5 --all-features >/dev/null"
+  python3 -I "$src/scripts/sbom_merge.py" "$src" "$rev" "$epoch" "$version" >"$dist/lataris-$version.cdx.json"
+
+  # Exactly the expected files, then their hashes.
+  want="$(release_artifacts "$src" "$version" "$triple" "$desktop")"
+  have="$(cd "$dist" && find . -maxdepth 1 ! -name . ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort)"
+  if [ "$want" != "$have" ]; then
+    echo "release.sh: $dist does not hold exactly the release's files" >&2
+    diff <(echo "$want") <(echo "$have") | sed 's/^/  /' >&2 || true
+    return 1
+  fi
+  (cd "$dist" && xargs -d '\n' sha256sum <<<"$have" >SHA256SUMS)
+}
+
+# ---- in the container (scripts/release.sh --in-image starts this) --------------------------------------
+if [ "${1:-}" = "--in-container" ]; then
+  [ -n "${2:-}" ] || { echo "usage: scripts/release.sh --in-container DIR" >&2; exit 2; }
+  cdir="$2"
+  cd "$(dirname "$0")/.."
+  # shellcheck source=scripts/release-env.sh
+  . scripts/release-env.sh
+  # release.env is written by the --in-image caller; read, not run.
+  declare -A renv=()
+  while IFS='=' read -r k v; do renv["$k"]="$v"; done <"$cdir/release.env"
+  for k in REV EPOCH VERSION DESKTOP; do
+    [ -n "${renv[$k]:-}" ] || { echo "release.sh --in-container: $k missing from $cdir/release.env" >&2; exit 2; }
+  done
+  echo "==> in $(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"'), as $(id -u):$(id -g), host $(hostname)"
+  rustc -vV | sed -n 's/^\(rustc\|LLVM\)/  &/p'
+  echo "  node $(node --version), pnpm $(pnpm --version), $(cc --version | sed -n 1p)"
+  build_all "$PWD" "$cdir" "$cdir/dist" "${renv[REV]}" "${renv[EPOCH]}" "${renv[VERSION]}" "${renv[DESKTOP]}"
+  echo "==> done: $cdir/dist"
+  exit 0
+fi
+
+caller="$PWD"
+cd "$(dirname "$0")/.."
+ROOT="$PWD"
+# shellcheck source=scripts/env.sh
+. scripts/env.sh
+# shellcheck source=scripts/release-env.sh
+. scripts/release-env.sh
+
+usage() {
+  echo "usage: scripts/release.sh [--in-image] [--no-desktop] [--sign KEY --signer NAME] [--dist DIR] [--work DIR] [COMMIT]" >&2
+  echo "       scripts/release.sh --verify DIR [--signers FILE] [--min-signers N]" >&2
+  exit 2
+}
+abs() { case "$1" in /*) echo "$1" ;; *) echo "$caller/$1" ;; esac; }
+
+key="" signer="" in_image=0 desktop=1 dist="$ROOT/dist" work="$ROOT/target/release-build" commit=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --sign | --signer | --dist | --work)
+      [ $# -ge 2 ] && [ -n "$2" ] || { echo "release.sh: $1 needs a value" >&2; usage; }
+      case "$1" in
+        --sign) key="$(abs "$2")" ;;
+        --signer) signer="$2" ;;
+        --dist) dist="$(abs "$2")" ;;
+        --work) work="$(abs "$2")" ;;
+      esac
+      shift 2 ;;
+    --in-image) in_image=1; shift ;;
+    --no-desktop) desktop=0; shift ;;
+    -*) echo "release.sh: unknown option $1" >&2; usage ;;
+    *)
+      [ -z "$commit" ] || { echo "release.sh: one commit at most" >&2; usage; }
+      commit="$1"; shift ;;
+  esac
+done
+[ -z "$key" ] || [ -n "$signer" ] || { echo "release.sh: --sign needs --signer NAME" >&2; exit 2; }
+case "$signer" in *[!A-Za-z0-9._-]*) echo "release.sh: --signer may hold letters, digits, '.', '_' and '-' only" >&2; exit 2 ;; esac
+for d in "$dist" "$work"; do
+  case "$(realpath -m "$d")" in
+    / | "$HOME" | "$ROOT" | "$(realpath -m "$HOME")") echo "release.sh: refusing to empty $d" >&2; exit 2 ;;
+  esac
+done
+if [ "$in_image" = 0 ] && [ "$desktop" = 1 ]; then
+  echo "release.sh: a build on this machine leaves out the desktop installers (they are built in the pinned image: --in-image)" >&2
+  desktop=0
+fi
+
+rev="$(git rev-parse "${commit:-HEAD}^{commit}")"
+epoch="$(release_epoch "$rev")"
+version="$(git show "$rev:Cargo.toml" | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)"
+[ -n "$version" ] || { echo "release.sh: no version in Cargo.toml of $rev" >&2; exit 2; }
+
+containers=()
+cleanup() {
+  local c
+  for c in "${containers[@]}"; do docker rm -f "$c" >/dev/null 2>&1 || true; done
+}
+trap cleanup EXIT
+
+if [ "$in_image" = 1 ]; then
+  command -v docker >/dev/null || { echo "release.sh --in-image: docker is needed" >&2; exit 2; }
+  dockerfile=contrib/build-image/Dockerfile
+  git cat-file -e "$rev:$dockerfile" 2>/dev/null || {
+    echo "release.sh --in-image: ${rev:0:12} has no $dockerfile (the image is defined by the commit)" >&2
+    exit 2
+  }
+  toolchain="$(git show "$rev:rust-toolchain.toml" | sed -n 's/^channel *= *"\(.*\)"/\1/p')"
+  image_toolchain="$(git show "$rev:$dockerfile" | sed -n 's/^\(ENV\)\{0,1\} *LATARIS_RUST_TOOLCHAIN=\([^ ]*\).*/\2/p')"
+  if [ -z "$toolchain" ] || [ "$image_toolchain" != "$toolchain" ]; then
+    echo "release.sh --in-image: $dockerfile installs Rust '$image_toolchain' but rust-toolchain.toml says '$toolchain'" >&2
+    exit 2
+  fi
+  cdir="${RELEASE_CONTAINER_DIR:-/work}"
+  cache="$(abs "${RELEASE_CACHE:-$ROOT/target/release-cache}")"
+  jobs="${RELEASE_JOBS:-4}" memory="${RELEASE_MEMORY:-8g}" hostname="${RELEASE_HOSTNAME:-lataris-release}"
+  case "$cdir" in /*) ;; *) echo "release.sh: RELEASE_CONTAINER_DIR must be absolute" >&2; exit 2 ;; esac
+  release_remap_check "$cdir" "$cdir/cache/cargo" || exit 2
+  tag="lataris-build-image:${rev:0:12}"
+  rm -rf "$work"
+  mkdir -p "$work/src" "$work/image" "$work/logs" "$work/home" "$work/cache" "$cache/cargo" "$cache/pnpm-store"
+  git archive "$rev" | tar -x -C "$work/src"
+  git show "$rev:$dockerfile" >"$work/image/Dockerfile"
+  printf 'REV=%s\nEPOCH=%s\nVERSION=%s\nDESKTOP=%s\n' "$rev" "$epoch" "$version" "$desktop" >"$work/release.env"
+
+  echo "==> image $tag (from $dockerfile of ${rev:0:12}); log: $work/logs/image.log"
+  HEAVY_LABEL=release-image scripts/heavy.sh docker build -q -t "$tag" "$work/image" >"$work/logs/image.log" 2>&1 || {
+    echo "release.sh --in-image: building the image failed: $work/logs/image.log" >&2
+    tail -20 "$work/logs/image.log" >&2
+    exit 1
+  }
+  # What two builders compare besides the release itself (contrib/build-image/README.md).
+  { echo "image $tag, id $(docker image inspect -f '{{.Id}}' "$tag")"
+    docker run --rm --network none "$tag" bash -c \
+      'cd /usr/share/lataris-build-image && sha256sum packages.txt toolchain.txt tools.txt'
+  } | tee "$work/logs/image.txt"
+  # The build runs as the caller's user ID, which the image's /etc/passwd does not know; Node asks for it.
+  printf 'root:x:0:0:root:/root:/bin/bash\nbuilder:x:%s:%s:builder:%s:/bin/bash\n' \
+    "$(id -u)" "$(id -g)" "$cdir/home" >"$work/passwd"
+  printf 'root:x:0:\nbuilder:x:%s:\n' "$(id -g)" >"$work/group"
+  opts=(--rm --init --user "$(id -u):$(id -g)" --hostname "$hostname"
+        -e HOME="$cdir/home" -e CARGO_HOME="$cdir/cache/cargo" -e RELEASE_PNPM_STORE="$cdir/cache/pnpm-store"
+        -e XDG_CACHE_HOME="$cdir/xdg-cache" -v "$work:$cdir" -v "$cache:$cdir/cache"
+        -v "$work/passwd:/etc/passwd:ro" -v "$work/group:/etc/group:ro")
+  echo "==> fetch (network): cargo fetch --locked (workspace, desktop app), pnpm fetch --frozen-lockfile; log: $work/logs/fetch.log"
+  containers+=("lataris-release-$$-fetch")
+  HEAVY_LABEL=release-fetch scripts/heavy.sh docker run "${opts[@]}" --name "lataris-release-$$-fetch" \
+    -e CARGO_NET_OFFLINE=false "$tag" bash -c 'set -euo pipefail; cd "$1/src"
+      cargo fetch --locked
+      cargo fetch --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+      pnpm fetch --frozen-lockfile --store-dir "$RELEASE_PNPM_STORE"' bash "$cdir" >"$work/logs/fetch.log" 2>&1 || {
+    echo "release.sh --in-image: fetching the dependencies failed: $work/logs/fetch.log" >&2
+    tail -20 "$work/logs/fetch.log" >&2
+    exit 1
+  }
+  echo "==> build (no network, $jobs jobs, $memory) in $tag; log: $work/logs/build.log"
+  containers+=("lataris-release-$$-build")
+  status=0
+  HEAVY_LABEL=release-build scripts/heavy.sh docker run "${opts[@]}" --name "lataris-release-$$-build" \
+    --network none --memory "$memory" -e CARGO_BUILD_JOBS="$jobs" "$tag" \
+    bash "$cdir/src/scripts/release.sh" --in-container "$cdir" >"$work/logs/build.log" 2>&1 || status=$?
+  if [ "$status" != 0 ]; then
+    echo "release.sh --in-image: the build failed (exit $status): $work/logs/build.log" >&2
+    tail -30 "$work/logs/build.log" >&2
+    exit 1
+  fi
+  rm -rf "$dist"
+  mkdir -p "$dist"
+  cp "$work/dist/"* "$dist/"
+else
+  src="$work/src"
+  rm -rf "$work" "$dist"
+  mkdir -p "$src" "$dist"
+  git archive "$rev" | tar -x -C "$src"
+  RELEASE_HEAVY="$ROOT/scripts/heavy.sh" build_all "$src" "$work" "$dist" "$rev" "$epoch" "$version" 0
+fi
+
+if [ -n "$key" ]; then
+  ssh-keygen -Y sign -q -f "$key" -n lataris-release "$dist/SHA256SUMS"
+  mv "$dist/SHA256SUMS.sig" "$dist/SHA256SUMS.$signer.sig"
+fi
+echo "==> $dist"
+(cd "$dist" && cat SHA256SUMS && ls -la)

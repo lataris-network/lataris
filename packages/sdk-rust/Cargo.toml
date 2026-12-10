@@ -1,0 +1,22 @@
+[package]
+name = "lataris-sdk"
+description = "Lataris SDK for Rust: addresses, exact amounts, lataris: payment links, and a blocking JSON-RPC client for latarisd and ltr-walletd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]
+ltr-primitives.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,22 @@
+# latarisd settings for a small machine: 4-8 GB of memory, such as a Raspberry Pi 5 (SPEC [OPS-3]).
+# Put this file at <datadir>/lataris.toml (default ~/.lataris/lataris.toml) or pass --conf <file>.
+# Keys are latarisd's long flag names (latarisd --help); the command line and the environment win.
+#
+# Not tested on a Raspberry Pi: the peak memory figures with and without --profile small, in
+# docs/BENCHMARKS.md ("Initial block download over P2P"), were measured on an x86-64 desktop, on
+# regtest. Treat them as a starting point and check `gethealth` and the process's resident memory
+# on your own machine.
+
+# 40 connections, a 50 MvB mempool, pruning to 4,096 MiB, a 25,000-entry signature cache.
+profile = "small"
+
+# Pruning keeps the last 4 GiB of blocks (at least 2,880 blocks). An SSD is strongly advised over an
+# SD card: block files and the redb databases are written on every block. To keep every block (an
+# archive node, or --txindex / --blockfilterindex), uncomment:
+# prune = 0
+
+# Expose Prometheus metrics (gethealth's warnings are there as ltr_health_warning{code="..."}).
+# metricsport = 9332
+
+# Reach peers through Tor only (Tor's SOCKS5 port, 127.0.0.1:9050 by default; SPEC [OPS-2]):
+# tor-only = true

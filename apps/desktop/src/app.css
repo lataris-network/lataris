@@ -1,0 +1,695 @@
+/* The desktop app's own window in "The Deposit Room"; the rest comes from @ltr/ui-kit (its styles.css).
+   Tokens only: no family names, no raw colours, no radius or shadow of its own. The window is 1 000 × 760
+   at first and no narrower than 560 px (src-tauri/src/lib.rs); everything still fits at 320.
+   The room lends four things: the steel rail, the height on a screwed name plate with the one red key
+   tag under it, states as engraved plates, the log on a recessed sheet in Martian Mono. Setup is one
+   task per raised plate, each with its box number. */
+
+/* =====================================================================================================
+   The rail: the lockup and "Desktop" past a seam, the network tag on a test network, how the app runs,
+   and at the right the phase on an engraved plate and Settings (a plate).
+   ===================================================================================================== */
+.desk-rail .topbar-inner {
+  column-gap: var(--s-6);
+}
+.rail-mode {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.625rem;
+  color: var(--c-text-2);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  font-weight: 600;
+  text-shadow: var(--engrave);
+}
+.topbar-end {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-4);
+  margin-inline-start: auto;
+}
+@media (max-width: 47.99rem) {
+  .desk-rail .topbar-inner {
+    column-gap: var(--s-3);
+  }
+}
+@media (max-width: 30rem) {
+  /* The lockup says Lataris; "Desktop" waits for a wider window (still read by screen readers). */
+  .desk-rail .brand-sub {
+    display: none;
+  }
+}
+
+/* =====================================================================================================
+   Page rhythm. Titles at the h2 size: the name plate stays the largest thing in the window.
+   ===================================================================================================== */
+.page-head h1 {
+  font-size: var(--t-h2);
+  line-height: var(--lh-h2);
+}
+.card p {
+  max-width: var(--measure);
+}
+/* Outside the app (no bridge): the kit's error plate, no wider than its words. */
+.page > .error {
+  max-width: 40rem;
+}
+/* The name of a group of values beside the name plate (Sync): engraved, at the label size. */
+.context-label {
+  margin: 0 0 var(--s-2);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  font-weight: 650;
+  letter-spacing: 0;
+  color: var(--c-text-2);
+}
+/* A full hash does not fit beside its label: it takes its own line, set from the left. */
+.ledger-row dd:has(.hash-full) {
+  flex-basis: 100%;
+  margin-inline-start: 0;
+  text-align: start;
+}
+/* Paths break after a slash (<Path>), and anywhere only when one part is longer than the line. */
+.ledger code,
+.path {
+  overflow-wrap: anywhere;
+}
+
+/* =====================================================================================================
+   The dashboard. From 1024 px two columns: the height on its name plate with the key tag, the mode's own
+   work and the log at the left; the sync ledger and the programs' plate at the right. Narrower, one
+   column in the order height, sync, the mode's work, programs, log.
+   ===================================================================================================== */
+.dash {
+  display: grid;
+  gap: var(--s-6);
+}
+.dash > .page-head {
+  margin-bottom: 0;
+}
+.dash-grid {
+  display: grid;
+  gap: var(--s-8) var(--gutter);
+  align-items: start;
+}
+.dash-main,
+.dash-side {
+  display: contents;
+}
+.dash-height,
+.dash-work,
+.dash-log,
+.dash-programs,
+.side-section {
+  min-width: 0;
+}
+.dash-height {
+  order: 1;
+}
+.dash-side > .side-section {
+  order: 2;
+}
+.dash-work {
+  order: 3;
+}
+.dash-programs {
+  order: 4;
+}
+.dash-log {
+  order: 5;
+}
+.dash-work:empty {
+  display: none;
+}
+@media (min-width: 64rem) {
+  .dash-grid {
+    grid-template-columns: minmax(0, 2fr) minmax(20rem, 1fr);
+  }
+  .dash-main,
+  .dash-side {
+    display: grid;
+    gap: var(--s-8);
+    align-content: start;
+    min-width: 0;
+  }
+  /* The offline signer's side is one short plate (this computer, Restart, Quit): it stays in view while
+     the steps scroll. With a node the side is taller than a small window, so it scrolls with the page. */
+  .dash-grid:not(:has(.dash-height)) > .dash-side {
+    position: sticky;
+    top: var(--s-6);
+  }
+}
+.dash-work {
+  display: grid;
+  gap: var(--s-6);
+  align-content: start;
+}
+
+/* The height on its name plate (the view's key figure), the sync state on the plate's foot, the progress
+   bar in its slot under the plate, then the key tag. */
+.dash-height {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-4);
+}
+.dash-height .figure-plate {
+  min-width: min(100%, 20rem);
+  padding: var(--s-6) var(--s-8) var(--s-6) var(--s-6);
+}
+@media (min-width: 48rem) {
+  .dash-height .figure-value {
+    font-size: var(--t-display);
+  }
+}
+@media (max-width: 40rem) {
+  .dash-height .figure-plate {
+    padding: var(--s-4) var(--s-6) var(--s-4) var(--s-4);
+  }
+}
+/* No height yet: the plate is there with nothing engraved on it, a light dash in the secondary ink. */
+.figure-none {
+  color: var(--c-text-2);
+  font-weight: 400;
+  text-shadow: none;
+}
+/* A state that wraps keeps its lamp on the first line. */
+.figure-source .status,
+.review .status {
+  white-space: normal;
+  align-items: flex-start;
+}
+.figure-source .status .node-glyph,
+.review .status .node-glyph {
+  margin-top: 0.45em;
+}
+/* As wide as the plate above it at its narrowest. */
+.sync-progress {
+  display: grid;
+  gap: var(--s-2);
+  width: min(100%, 20rem);
+}
+.sync-progress .hint {
+  margin: 0;
+}
+/* Sync progress: an ink bar in a recessed slot. */
+.progress {
+  height: 0.625rem;
+  overflow: hidden;
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+}
+.progress svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.progress-done {
+  fill: var(--c-text);
+}
+.primary-action {
+  gap: var(--s-3) var(--s-6);
+}
+
+/* The sync ledger on the wall, its notes under it. */
+.side-hint {
+  margin: var(--s-3) 0 0;
+  max-width: var(--measure);
+}
+
+/* The programs' plate: each program's state on an engraved status plate, its process id and address
+   on the line under it; Restart and Quit at the plate's foot. */
+.dash-programs .ledger-row dd .badge {
+  font-size: var(--t-small);
+}
+.program-actions {
+  margin-top: var(--s-6);
+  gap: var(--s-3) var(--s-6);
+}
+/* Quit alone (a problem offers Restart) starts where the ledger starts. */
+.program-actions .button-quiet {
+  justify-content: flex-start;
+}
+
+/* A problem: one plate with a danger edge holding the message, what to do, Restart and the program's
+   last lines on a recessed sheet. */
+.problem {
+  display: grid;
+  gap: var(--s-4);
+  padding: var(--s-4) var(--s-6) var(--s-6);
+  background: var(--c-plate-hi);
+  border: 1px solid var(--c-danger);
+  border-radius: var(--r-1);
+  box-shadow: var(--plate-edge);
+}
+.problem > .error {
+  padding: 0;
+  background: none;
+  border: 0;
+  box-shadow: none;
+}
+.problem .error-title {
+  max-width: var(--measure);
+}
+.problem .error-detail {
+  max-width: var(--measure);
+}
+@media (max-width: 40rem) {
+  .problem {
+    padding-inline: var(--s-4);
+  }
+}
+
+/* Warnings that are not a dated notice (the remote node, the recovery words): the kit's notice with the
+   warning hue on its whole edge, the warning glyph before the first line. */
+.notice-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  margin: 0;
+}
+.notice-head .icon {
+  align-self: flex-start;
+  margin-top: 0.2em;
+  color: var(--c-warn);
+}
+.notice ul {
+  margin: var(--s-2) 0 0;
+  padding-left: 1.25rem;
+  max-width: var(--measure);
+}
+.notice li + li {
+  margin-top: var(--s-1);
+}
+.notice details {
+  margin-top: var(--s-1);
+}
+.disclosure summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  min-height: 2.75rem;
+  cursor: pointer;
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+  list-style: none;
+}
+.disclosure summary::-webkit-details-marker {
+  display: none;
+}
+.disclosure summary:hover {
+  text-decoration-thickness: 2px;
+}
+/* Regtest, under "Developer" in the network choice. */
+.network-developer {
+  margin-top: var(--s-2);
+}
+.network-developer > .hint,
+.network-developer > .choices {
+  margin-top: var(--s-1);
+}
+.backup-reminder {
+  display: grid;
+  gap: var(--s-2);
+}
+.backup-reminder > * {
+  margin: 0;
+}
+.backup-reminder .actions {
+  margin-top: var(--s-2);
+}
+
+/* A mode's own note (a watch-only wallet cannot spend; the offline signer runs nothing): the glyph, then
+   the sentence. */
+.mode-note {
+  display: flex;
+  gap: var(--s-3);
+  align-items: flex-start;
+  margin: 0;
+  max-width: var(--measure);
+}
+.mode-note .icon {
+  margin-top: 0.15em;
+  color: var(--c-text-2);
+}
+.notice.mode-note {
+  max-width: none;
+}
+
+/* The mode's own work on raised plates (the watch-only wallet, the signer's steps). */
+.work-body > * {
+  margin-block: 0;
+}
+.work-body > * + * {
+  margin-top: var(--s-4);
+}
+
+/* =====================================================================================================
+   Setup and Settings: one task per plate, each with its box number, in a column no wider than its
+   fields; where the settings are kept beside it from 1024 px, after it below.
+   ===================================================================================================== */
+.setup-flow {
+  display: grid;
+  gap: var(--s-6) var(--s-8);
+  align-items: start;
+}
+@media (min-width: 64rem) {
+  .setup-flow {
+    grid-template-columns: minmax(0, 44rem) minmax(14rem, 20rem);
+  }
+  /* The note is one sentence: it stays in view beside the plates as they scroll. */
+  .setup-aside {
+    position: sticky;
+    top: var(--s-6);
+  }
+}
+.setup-form {
+  max-width: none;
+  gap: var(--s-4);
+}
+.setup-aside .hint {
+  margin: 0;
+}
+.setup-aside code {
+  overflow-wrap: anywhere;
+}
+.setup-plate {
+  display: grid;
+  gap: var(--s-4);
+}
+.setup-plate > .box-number {
+  margin-bottom: 0;
+}
+/* The plate's task names it: the group's legend, or the lead field's label, at the h3 size, with the
+   plate's box number engraved before it on the same baseline (as <Card number>). A plate that opens on a
+   warning (.plate-open) keeps its number above. */
+.setup-plate > fieldset > legend,
+.plate-lead > .field:first-of-type > label {
+  margin-bottom: var(--s-3);
+  padding-inline-start: 2.25rem;
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+  font-weight: 700;
+  letter-spacing: -0.005em;
+}
+.setup-plate:not(.plate-open) > .box-number {
+  position: absolute;
+  inset-block-start: calc(var(--s-4) + 0.5rem);
+  inset-inline-start: var(--s-6);
+}
+@media (max-width: 40rem) {
+  .setup-plate:not(.plate-open) > .box-number {
+    inset-inline-start: var(--s-4);
+  }
+}
+.plate-lead > .field:first-of-type {
+  gap: 0;
+}
+.plate-lead > .field:first-of-type > .hint,
+.plate-lead > .field:first-of-type > .field-error {
+  margin-top: var(--s-1);
+}
+.plate-fields {
+  display: grid;
+  gap: var(--s-4);
+}
+.plate-fields > .field,
+.setup-plate > .field {
+  max-width: 32rem;
+}
+/* The modes are long sentences: one per line. */
+.choices-stacked {
+  grid-template-columns: minmax(0, 1fr);
+}
+.choice > span {
+  display: grid;
+  gap: var(--s-1);
+  font-weight: 600;
+}
+.choice small {
+  font-weight: 400;
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+/* A choice that cannot be made says so in words ("Not available yet.") and by form: a dashed outline, no
+   fill, readable words, the not-allowed cursor. */
+.choice[aria-disabled="true"] {
+  cursor: not-allowed;
+  background: transparent;
+  border-style: dashed;
+  border-color: var(--c-outline);
+  box-shadow: none;
+  color: var(--c-text-2);
+}
+.check > span {
+  display: grid;
+  gap: var(--s-1);
+}
+.watch-only-choice > span {
+  font-weight: 600;
+}
+.watch-only-choice small {
+  font-weight: 400;
+  color: var(--c-text-2);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  max-width: var(--measure);
+}
+/* A tick box, a radio and its words make one 44 px target. */
+.check,
+.choice {
+  min-height: 2.75rem;
+}
+.check input,
+.choice input {
+  flex: none;
+}
+.understood .field-error {
+  margin-top: var(--s-2);
+}
+/* Paths, hosts and peers are typed exactly: Martian Mono, like the values they become in the ledger.
+   With a class on the field as well, the rule outweighs the kit's `input[type="text"] { font: inherit }`. */
+.field input.path-input {
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+}
+.form-actions {
+  padding-top: var(--s-2);
+}
+
+/* A file picker's button is a plate like every other secondary control. The kit's `input:disabled`
+   (dashed outline, AA words, not-allowed cursor) draws the disabled picker. */
+.file-pick input[type="file"] {
+  max-width: 100%;
+  font: inherit;
+  font-size: var(--t-small);
+  color: var(--c-text-2);
+}
+.file-pick input[type="file"]::file-selector-button {
+  min-height: var(--btn-height);
+  margin-inline-end: var(--s-3);
+  padding: 0 1.125rem;
+  font: inherit;
+  font-size: var(--t-body);
+  font-weight: 600;
+  color: var(--btn-fg);
+  background: var(--btn-bg);
+  border: 1px solid var(--btn-outline);
+  border-radius: var(--r-1);
+  box-shadow: var(--plate-edge);
+  text-shadow: var(--engrave);
+  cursor: pointer;
+  transition: background-color var(--t-state);
+}
+.file-pick input[type="file"]:not(:disabled)::file-selector-button:hover {
+  background: var(--btn-hover-bg);
+}
+.file-pick input[type="file"]:disabled::file-selector-button {
+  cursor: not-allowed;
+  background: transparent;
+  border-style: dashed;
+  border-color: var(--c-outline);
+  box-shadow: none;
+  text-shadow: none;
+  color: var(--c-disabled-text);
+}
+
+/* =====================================================================================================
+   The offline signer: its four steps on plates; commands and PSLTs in Martian Mono on recessed sheets.
+   ===================================================================================================== */
+.step {
+  display: grid;
+  gap: var(--s-4);
+}
+.step-note {
+  margin: 0;
+  color: var(--c-text-2);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+.command {
+  margin: 0;
+  padding: var(--s-3) var(--s-4);
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+  font-family: var(--font-mono);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  font-variant-numeric: slashed-zero;
+  /* Wraps rather than scrolls: a scrolling box would need its own keyboard focus. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.step textarea,
+#step-take textarea,
+.card textarea {
+  font-family: var(--font-mono);
+  font-size: var(--t-small);
+}
+.review-note {
+  margin: 0 0 var(--s-4);
+}
+.review-head {
+  margin: var(--s-4) 0 var(--s-6);
+}
+.review td {
+  vertical-align: top;
+}
+@media (min-width: 40.01rem) {
+  .review .review-address {
+    min-width: 12rem;
+  }
+}
+/* On a phone each output is a group of labelled lines (the kit's reflow); the address, in full, takes
+   the line under its label. */
+@media (max-width: 40rem) {
+  .table.review .review-address {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--s-1);
+    text-align: start;
+  }
+  .table.review .review-address .hash-full code {
+    overflow-wrap: anywhere;
+  }
+  .table.review td .status {
+    text-align: start;
+  }
+}
+.error ul {
+  margin: var(--s-2) 0 0;
+  padding-left: 1.25rem;
+}
+
+/* =====================================================================================================
+   The log: data on the wall, under its heading, on a recessed sheet in Martian Mono; the source in a
+   narrow column of secondary ink.
+   ===================================================================================================== */
+.block-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-1) var(--s-4);
+  margin-bottom: var(--s-3);
+}
+.block-head h2 {
+  margin: 0;
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+}
+.block-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-6);
+}
+.log {
+  margin: 0;
+  max-height: 22rem;
+  overflow: auto;
+  padding: var(--s-3) var(--s-4);
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+  scrollbar-color: var(--c-outline) var(--c-sheet);
+  color: var(--c-text);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums slashed-zero;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.log:focus-visible {
+  outline-offset: -2px;
+}
+.log-tail {
+  max-height: 14rem;
+}
+.log-line {
+  display: grid;
+  grid-template-columns: 5rem minmax(0, 1fr);
+  column-gap: var(--s-3);
+}
+.log-source {
+  color: var(--c-text-2);
+}
+@media (max-width: 30rem) {
+  .log-line {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .log-line + .log-line {
+    margin-top: var(--s-1);
+  }
+}
+.log-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: var(--t-small);
+  font-weight: 600;
+  color: var(--c-text-2);
+}
+.log-filter select {
+  color: var(--c-text);
+  font-weight: 400;
+}
+.log-follow {
+  align-items: center;
+  font-size: var(--t-small);
+  font-weight: 600;
+}
+.log-follow input {
+  margin-top: 0;
+}
+
+/* The web wallet's animated QR code (its own stylesheet is not loaded here): dark modules on white paper,
+   in a recessed slot. */
+.qr {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.animated-qr {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-2);
+  margin-top: var(--s-4);
+}
+.animated-qr > .qr {
+  box-sizing: content-box;
+  padding: var(--s-3);
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+}

@@ -1,0 +1,60 @@
+# latarisd on the Lataris testnet (the devnet network). docs/TESTNET.md, "Deploying with systemd", and
+# contrib/deploy/README.md. Settings in /etc/lataris/lataris.toml (root:lataris, mode 0640), written by
+# contrib/deploy/rpc-credentials.sh from contrib/deploy/lataris.toml or the file render.sh writes for each
+# machine: the services' RPC users as salted hashes (rpcauth), peers, metrics, and p2pbind on a seed.
+# P2P listens on loopback unless that file sets p2pbind; RPC stays on loopback.
+[Unit]
+Description=Lataris testnet node (latarisd, devnet network)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+# The administrator's RPC user and password (LTR_RPCUSER, LTR_RPCPASSWORD), for lataris-cli as root:
+# root-owned, mode 0600, read by systemd. No service has it: each has a user of its own, with a role.
+EnvironmentFile=/etc/lataris/node-rpc.env
+ExecStart=/usr/local/bin/latarisd --network=devnet --datadir=/var/lib/lataris --conf=/etc/lataris/lataris.toml
+User=lataris
+Group=lataris
+StateDirectory=lataris
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+# The node flushes its UTXO cache and saves the mempool on SIGTERM.
+TimeoutStopSec=300
+# P2P connections, RPC connections and block files all use file handles: room for every one.
+LimitNOFILE=65536
+
+# Hardening: the services need their state directory and the network, nothing else.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,45 @@
+# A snapshot of this machine's Lataris state (contrib/deploy/backup/snapshot.sh, installed as
+# /usr/local/sbin/lataris-snapshot): the services are stopped for the copy and started again.
+# lataris-snapshot.timer runs it weekly; contrib/deploy/README.md, "Backups", says what it keeps.
+[Unit]
+Description=Lataris state snapshot
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/lataris/backup.env
+ExecStart=/usr/local/sbin/lataris-snapshot
+Nice=10
+IOSchedulingClass=idle
+
+# It runs as root, with the least root needs here: reading the services' state directories (owned by
+# their users, mode 0700: CAP_DAC_READ_SEARCH and no other capability), writing /var/backups/lataris
+# only (provision.sh creates it), and asking systemd over its socket to stop and start the services.
+# No network: the archives stay on the machine, encrypted, until the operator copies them off.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/lataris
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+UMask=0077

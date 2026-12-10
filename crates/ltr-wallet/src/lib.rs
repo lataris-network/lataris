@@ -1,0 +1,55 @@
+//! The Lataris wallet library (SPEC §9, ADR 0008).
+#![forbid(unsafe_code)]
+
+pub mod coinselect;
+pub mod dbseal;
+pub mod derive;
+pub mod error;
+pub mod fees;
+pub mod file;
+pub mod frames;
+pub mod labels;
+pub mod message;
+pub mod mnemonic;
+pub mod multisig;
+pub mod payreq;
+pub mod perms;
+pub mod pslt;
+pub mod savings;
+pub mod store;
+pub mod sync;
+pub mod wallet;
+pub mod work;
+
+pub use derive::{KeyChain, KeyPath};
+pub use error::{Result, WalletError};
+pub use fees::{DEFAULT_MAX_FEE, DEFAULT_MAX_FEE_RATE, FeeLimits};
+pub use frames::{FrameCollector, decode_frames, encode_frames, pslt_frames, pslt_from_frames};
+pub use labels::{LabelFile, LabelRecord, LabelRef};
+pub use message::{MessageProof, verify_message};
+pub use mnemonic::Mnemonic;
+pub use multisig::{MULTISIG_ACCOUNT, MultisigSetup};
+pub use payreq::{Invoice, InvoiceState, InvoiceStatus, PaymentUri};
+pub use pslt::{Destination, MAX_FEE_RATE, OutputRole, Pslt, PsltReview, UnknownRecords};
+pub use savings::{SavingsKey, SavingsKind, SavingsPath};
+pub use store::{TxRecord, TxStatus};
+pub use sync::{ChainSource, SyncReport, sync};
+pub use wallet::{
+    BACKUP_REMINDER_SECS, RECENT_EVENT_SECS, RESCANNING, RESTORE_SCANNING, RescueDrill,
+    STUCK_PAYMENT_SECS, StuckPayment, WalletEvent, WalletEventKind,
+};
+pub use wallet::{
+    Balances, CoinControl, ContactLabel, DEFAULT_WATCH_EXPORT, KEY_POOL_WARN, LabelImport,
+    MAX_ADDRESS_SEARCH, MAX_RESCAN_GAP, MIN_PASSWORD_CHARS, ReceiveAddress, SpendOptions,
+    TxSummary, Utxo, WATCH_BUNDLE_FORMAT, Wallet, WalletInfo, WalletKind, WalletOptions, WatchKey,
+    check_new_password, first_receive_address, parse_watch_keys, watch_bundle_json,
+};
+pub use wallet::{
+    MAX_MIGRATION_BATCHES, MIGRATION_PRIVACY_NOTICE, MigrationBatch, MigrationOptions,
+    MigrationPlan, MigrationSchedule, SAVINGS_NOTICE, SavingsBalances,
+};
+
+/// The genesis hash of `network`, which every PSLT commits to ([WAL-4]).
+pub fn genesis_hash(network: ltr_primitives::Network) -> ltr_primitives::BlockHash {
+    ltr_consensus::params(network).genesis_hash
+}

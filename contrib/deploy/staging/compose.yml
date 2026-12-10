@@ -1,0 +1,166 @@
+# The staging rehearsal (contrib/deploy/README.md, "Staging"): laid over contrib/deploy/roles.compose.yml,
+# which runs every role on this machine, on regtest, with Caddy's own CA and *.lataris.test names. This file
+# adds what the smoke test (scripts/staging_smoke.sh) needs around the roles: the names inside the container
+# networks, a user's node and wallet service (the desktop wallet's pair) connected to the seed only, a
+# shop's wallet service (its own RPC user "shop", role wallet) with the point of sale, and a client
+# container with an address of its own. Run it with contrib/deploy/staging/staging.sh, never on its own.
+x-staging-runtime: &runtime
+  image: lataris-testnet:${LTR_IMAGE_TAG:-local}
+  pull_policy: never
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-staging-node-health: &node-health
+  test: ["CMD", "lataris-cli", "--network", "${NETWORK}", "--datadir", "/data", "getblockcount"]
+  interval: 5s
+  timeout: 5s
+  retries: 60
+
+services:
+  # Every public name resolves to Caddy on the front network; the seed answers to its own on the back one.
+  caddy:
+    ports: !override
+      - "127.0.0.1:${STAGING_HTTPS_PORT:-443}:443"
+      - "127.0.0.1:${STAGING_HTTP_PORT:-80}:80"
+    networks: !override
+      front:
+        ipv4_address: ${DOCKER_CADDY_IP:?}
+        aliases: [lataris.test, www.lataris.test, explorer.lataris.test, faucet.lataris.test,
+                  status.lataris.test, pool.lataris.test, pos.lataris.test, wallet.lataris.test]
+
+  seed:
+    ports: !reset []
+    networks: !override
+      back:
+        aliases: [seed1.lataris.test]
+
+  # In public a seed's P2P port is open to anyone, the status probe included. Here a relay on the front and
+  # back networks stands for it, so nothing on the front network shares a network with the seed's RPC.
+  seed-p2p:
+    image: ${PYTHON_IMAGE:-python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    user: "65534:65534"
+    command: [python3, -I, /relay/tcp-relay.py, "${P2P_PORT:?}", seed, "${P2P_PORT:?}"]
+    volumes: ["./staging/tcp-relay.py:/relay/tcp-relay.py:ro"]
+    networks:
+      front: { aliases: [seed1.lataris.test] }
+      back: {}
+    depends_on: [seed]
+
+  node:
+    depends_on: { seed: { condition: service_healthy } }
+
+  # A low limit, so the smoke test can reach it and show that it counts each client apart.
+  explorer:
+    command: !override [ltr-explorer, "--network=${NETWORK}", --datadir=/data, --bind=0.0.0.0, --allow-public,
+              "--port=${EXPLORER_PORT}", "--node-url=http://node:${RPC_PORT}/",
+              --node-cookie=/run/secrets/node-rpc, --web-dir=/srv/explorer-web,
+              --max-connections-per-address=0, --rate-limit=2, --rate-burst=4]
+
+  faucet:
+    environment: { LTR_FAUCET_BATCH_SECS: "5" }
+
+  # Easy shares, so a one-thread miner is accepted at once; miners connect inside the network only.
+  pool:
+    command: !override [ltr-pool, "--network=${NETWORK}", --ledger=/data/ledger.jsonl, "--listen=0.0.0.0:${POOL_PORT}",
+              "--metrics=127.0.0.1:${POOL_STATS_PORT}", "--fee-bps=${POOL_FEE_BPS}",
+              "--node-url=http://node:${RPC_PORT}/", --node-cookie=/run/secrets/node-rpc,
+              --start-work=4096, --min-work=1024, --share-secs=1]
+    ports: !reset []
+
+  # Every 10 s, trusting the rehearsal's own CA.
+  status-probe:
+    command: !override [python3, -I, /app/status_probe.py, --config, /etc/lataris/status-probe.json,
+              --out, /public/status.json, --metrics-out, /textfile/lataris_status.prom, --interval, "10"]
+    environment: { SSL_CERT_FILE: /caddy-data/caddy/pki/authorities/local/root.crt }
+    volumes: ["caddy-data:/caddy-data:ro"]
+    depends_on: [caddy]
+
+  prometheus:
+    ports: !override ["127.0.0.1:${STAGING_PROMETHEUS_PORT:-9090}:9090"]
+
+  alertmanager:
+    ports: !override ["127.0.0.1:${STAGING_ALERTMANAGER_PORT:-9093}:9093"]
+
+  # --- A user: a node connected to the seed only, and its wallet service with the wallet's page. -------
+  user-node:
+    <<: *runtime
+    command: [latarisd, "--network=${NETWORK}", --datadir=/data, --rpcbind=0.0.0.0, --allow-nonloopback-rpc,
+              "--connect=seed1.lataris.test:${P2P_PORT}"]
+    volumes: [user-node:/data]
+    networks: [back]
+    healthcheck: *node-health
+    depends_on: { seed: { condition: service_healthy } }
+
+  user-walletd:
+    <<: *runtime
+    command: [ltr-walletd, "--network=${NETWORK}", --datadir=/data, --rpcbind=0.0.0.0, --allow-nonloopback-rpc,
+              --allow-host=user-walletd, --allow-host=wallet.lataris.test, "--node-url=http://user-node:${RPC_PORT}/",
+              "--node-cookie=/node/${NETWORK}/.cookie", --web-dir=/srv/wallet-web]
+    volumes: [user-wallet:/data, "user-node:/node:ro"]
+    # back: the user's node; front: Caddy serves its page at wallet.lataris.test.
+    networks: [front, back]
+    depends_on: { user-node: { condition: service_healthy } }
+
+  # --- A shop: its wallet service and the point of sale, signed in with an access token. ---------------
+  shop-walletd:
+    <<: *runtime
+    command: [ltr-walletd, "--network=${NETWORK}", --datadir=/data, --rpcbind=0.0.0.0, --allow-nonloopback-rpc,
+              --allow-host=shop-walletd, "--node-url=http://node:${RPC_PORT}/", --node-cookie=/run/secrets/node-rpc]
+    volumes:
+      - shop-wallet:/data
+      - type: bind
+        source: ${LTR_SECRETS_DIR:?}/rpc/shop
+        target: /run/secrets/node-rpc
+        read_only: true
+        bind: { create_host_path: false }
+    networks: [back, shop]
+    depends_on: { node: { condition: service_healthy } }
+
+  pos:
+    image: lataris-pos:${LTR_IMAGE_TAG:-local}
+    build:
+      context: ../..
+      dockerfile: contrib/deploy/Dockerfile
+      target: pos
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # The shop wallet service's user, to read its cookie. Caddy (pos.lataris.test, extra.caddy) holds the
+    # TLS certificate: --public-url is the https:// address the tills open through it.
+    user: "10001:10001"
+    command: ["--network=${NETWORK}", --host=0.0.0.0, --allow-nonloopback, --allow-host=pos.lataris.test,
+              --public-url=https://pos.lataris.test/, "--trusted-proxy=${DOCKER_CADDY_IP:?}", "--port=${POS_PORT}", "--wallet-url=http://shop-walletd:${WALLET_PORT}/",
+              "--wallet-cookie=/shop/${NETWORK}/wallet/.cookie"]
+    environment: { LTR_POS_ACCESS_TOKEN: "${STAGING_POS_TOKEN:?run through staging.sh}" }
+    volumes: ["shop-wallet:/shop:ro"]
+    networks: [front, shop]
+    depends_on: [shop-walletd]
+
+  # --- A second client, with an address of its own (the explorer's limit per client). -------------------
+  client:
+    image: ${CURL_IMAGE:-curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40}
+    profiles: [tools]
+    entrypoint: [curl]
+    read_only: true
+    cap_drop: [ALL]
+    networks:
+      front:
+        ipv4_address: 172.29.61.99
+
+networks:
+  # The shop's point of sale and its wallet service only.
+  shop:
+    internal: true
+
+volumes:
+  user-node: {}
+  user-wallet: {}
+  shop-wallet: {}

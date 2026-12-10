@@ -1,0 +1,28 @@
+{
+  "name": "@ltr/ui-kit",
+  "private": true,
+  "license": "MIT",
+  "homepage": "https://lataris.com",
+  "repository": { "type": "git", "url": "git+https://github.com/lataris-network/lataris.git", "directory": "apps/ui-kit" },
+  "version": "0.1.0",
+  "description": "Lataris design system: tokens, styles, formatting and accessible components",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./styles.css": "./src/styles.css",
+    "./pwa-config": "./src/pwa-config.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "react": "19.3.1",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

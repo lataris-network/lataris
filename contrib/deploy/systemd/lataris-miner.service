@@ -1,0 +1,58 @@
+# ltr-miner on the faucet machine, paying the faucet's wallet, so the testnet has blocks and the
+# faucet has coins from the first day (contrib/deploy/README.md, "The faucet").
+# provision.sh writes /etc/lataris/miner.env (LTR_MINER_ADDRESS, an address of the faucet's wallet,
+# and LTR_MINER_THREADS) and enables this unit when MINER_THREADS in site.env is above 0.
+[Unit]
+Description=Lataris testnet miner paying the faucet (ltr-miner)
+After=lataris-node.service
+Requires=lataris-node.service
+
+[Service]
+Type=exec
+EnvironmentFile=/etc/lataris/miner.env
+# Its own RPC credential, "miner:<password>", role mining (contrib/deploy/rpc-credentials.sh):
+# root-owned, mode 0600; systemd passes it in, readable by this service alone.
+LoadCredential=node-rpc:/etc/lataris/rpc/miner
+ExecStart=/usr/local/bin/ltr-miner --network=devnet --threads=${LTR_MINER_THREADS} --stats-secs=300 --node-cookie=%d/node-rpc
+DynamicUser=yes
+Nice=19
+CPUSchedulingPolicy=idle
+Restart=on-failure
+RestartSec=30
+
+# Hardening: the services need their state directory and the network, nothing else.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+# Loopback only. It mines through the node's RPC on this machine: no other address.
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

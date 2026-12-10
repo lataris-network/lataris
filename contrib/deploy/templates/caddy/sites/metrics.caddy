@@ -1,0 +1,24 @@
+
+# Metrics for Prometheus on the status machine: only from MONITOR_SOURCES (the firewall also allows
+# port 9443 only from there), over TLS, with a password whose bcrypt hash Caddy reads from the
+# environment (LTR_METRICS_HASH, in /etc/lataris/caddy.env, written by provision.sh). The programs
+# themselves serve their metrics on loopback only.
+${MACHINE_HOST}:9443 {
+	@monitor remote_ip ${MONITOR_SOURCES_SPACED}
+	handle @monitor {
+		basic_auth {
+			prometheus {$LTR_METRICS_HASH}
+		}
+		handle /node {
+			rewrite * /metrics
+			reverse_proxy ${NODE_EXPORTER_UPSTREAM}
+		}
+${METRICS_HANDLES}
+		handle {
+			respond "Not found" 404
+		}
+	}
+	handle {
+		abort
+	}
+}

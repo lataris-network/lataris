@@ -1,0 +1,79 @@
+# Reproducible builds (docs/RELEASE.md, docs/TESTING.md): one commit built twice on one runner in two
+# directories (scripts/repro.sh), in two containers with different distributions
+# (scripts/repro_containers.sh), and the whole release (installers included) twice in the pinned image
+# (scripts/repro_release.sh). Weekly, on release tags, and by hand.
+# Actions are pinned by commit SHA; the comment beside each names the release it was taken from.
+name: repro
+
+on:
+  schedule:
+    - cron: "41 3 * * 1"
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  HEAVY_NO_MEMGUARD: "1"
+
+jobs:
+  two-paths:
+    name: scripts/repro.sh (two directories, one runner)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustc -vV
+      - name: repro.sh
+        run: scripts/repro.sh HEAD
+
+  two-distributions:
+    name: scripts/repro_containers.sh (debian:bookworm and ubuntu:24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: repro_containers.sh
+        run: scripts/repro_containers.sh HEAD
+      - name: keep the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repro-containers-report
+          path: target/repro-containers/report.txt
+          if-no-files-found: warn
+
+  whole-release:
+    name: scripts/repro_release.sh (the whole release twice in the pinned image)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: repro_release.sh
+        env:
+          RELEASE_JOBS: "4"
+          RELEASE_MEMORY: 12g
+        run: scripts/repro_release.sh HEAD
+      - name: keep the report and the build logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repro-release-report
+          path: |
+            target/repro-release/report.txt
+            target/repro-release/side*.log
+            target/repro-release/work*/logs/
+          if-no-files-found: warn

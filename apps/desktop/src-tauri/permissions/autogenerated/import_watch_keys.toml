@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-import-watch-keys"
+description = "Enables the import_watch_keys command without any pre-configured scope."
+commands.allow = ["import_watch_keys"]
+
+[[permission]]
+identifier = "deny-import-watch-keys"
+description = "Denies the import_watch_keys command without any pre-configured scope."
+commands.deny = ["import_watch_keys"]

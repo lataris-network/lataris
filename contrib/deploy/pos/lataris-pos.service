@@ -1,0 +1,56 @@
+# The point-of-sale server for a shop (docs/POS.md, "A shop's server"): Node 22 or later, behind Caddy
+# on the same machine, which holds the TLS certificate for the name the tills open.
+#   sudo install -m 0644 contrib/deploy/pos/lataris-pos.service /etc/systemd/system/
+#   sudo systemctl edit lataris-pos      # the till's name and the network, if not those below
+# It runs as the user of the shop's wallet service (here lataris-shop), to read its cookie, and passes on
+# only createinvoice and getinvoice. The access token reaches it from a root-only file.
+[Unit]
+Description=Lataris point of sale (apps/pos server)
+After=network-online.target lataris-shop-walletd.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+# LTR_POS_ACCESS_TOKEN=<32 or more of A-Z a-z 0-9 . _ ~ + / = ->, for example from `openssl rand -hex 32`.
+# Root-owned, mode 0600; systemd reads it, the server gets it in its environment.
+EnvironmentFile=/etc/lataris-pos/pos.env
+# Caddy reaches it on loopback and passes the till's name on: --allow-host names it, and --public-url is the
+# https:// address the tills open through Caddy (the sign-in cookie is then Secure; without it the server
+# refuses to start, as it would serve the tills over plain HTTP).
+# --trusted-proxy: the till's address comes from Caddy's X-Forwarded-For, so wrong access tokens are
+# counted per till rather than for every till behind Caddy at once.
+ExecStart=/usr/bin/node /opt/lataris-pos/server/dist/main.js --network=devnet --allow-host=till.shop.example.com --public-url=https://till.shop.example.com/ --trusted-proxy=127.0.0.1 --static-dir=/opt/lataris-pos/dist --wallet-cookie=/var/lib/lataris-shop/devnet/wallet/.cookie
+User=lataris-shop
+Group=lataris-shop
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+# Loopback only: it calls the shop's wallet service and is reached by Caddy, both on this machine.
+IPAddressDeny=any
+IPAddressAllow=localhost
+# Node's JIT writes code it then runs: MemoryDenyWriteExecute stays off for this one.
+
+[Install]
+WantedBy=multi-user.target

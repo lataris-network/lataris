@@ -1,0 +1,181 @@
+[package]
+name = "ltr-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/lataris-network/lataris"
+homepage = "https://lataris.com"
+description = "Coverage-guided fuzz targets for every decoder and P2P message (docs/FUZZING.md)"
+
+[package.metadata]
+cargo-fuzz = true
+
+# A workspace of its own: it builds with nightly and its own lock file.
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ltr-crypto = { path = "../crates/ltr-crypto" }
+ltr-primitives = { path = "../crates/ltr-primitives" }
+ltr-consensus = { path = "../crates/ltr-consensus", features = ["testkit"] }
+ltr-chain = { path = "../crates/ltr-chain" }
+ltr-mempool = { path = "../crates/ltr-mempool", features = ["fuzzing"] }
+ltr-p2p = { path = "../crates/ltr-p2p" }
+ltr-wallet = { path = "../crates/ltr-wallet" }
+ltr-faucet = { path = "../bins/ltr-faucet" }
+hex = "0.4"
+tempfile = "3"
+fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-65", "default-rng"] }
+
+[dev-dependencies]
+ltr-consensus = { path = "../crates/ltr-consensus", features = ["testkit"] }
+
+[profile.release]
+debug = 1
+# `cargo fuzz build -O` turns these off by default; the main workspace keeps overflow checks on.
+debug-assertions = true
+overflow-checks = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "tx"
+path = "fuzz_targets/tx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "block"
+path = "fuzz_targets/block.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "header"
+path = "fuzz_targets/header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "output_lock"
+path = "fuzz_targets/output_lock.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "p2p_message"
+path = "fuzz_targets/p2p_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "address"
+path = "fuzz_targets/address.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mnemonic"
+path = "fuzz_targets/mnemonic.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pslt"
+path = "fuzz_targets/pslt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wallet_file"
+path = "fuzz_targets/wallet_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "disk"
+path = "fuzz_targets/disk.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mldsa"
+path = "fuzz_targets/mldsa.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transport"
+path = "fuzz_targets/transport.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "asert"
+path = "fuzz_targets/asert.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "addrman"
+path = "fuzz_targets/addrman.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mempool_ops"
+path = "fuzz_targets/mempool_ops.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chain_reorg"
+path = "fuzz_targets/chain_reorg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "payment_uri"
+path = "fuzz_targets/payment_uri.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "slh_witness"
+path = "fuzz_targets/slh_witness.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "faucet_stamp"
+path = "fuzz_targets/faucet_stamp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pslt_frames"
+path = "fuzz_targets/pslt_frames.rs"
+test = false
+doc = false
+bench = false

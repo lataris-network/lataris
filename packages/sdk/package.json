@@ -1,0 +1,36 @@
+{
+  "name": "@ltr/sdk",
+  "private": true,
+  "license": "MIT",
+  "homepage": "https://lataris.com",
+  "repository": { "type": "git", "url": "git+https://github.com/lataris-network/lataris.git", "directory": "packages/sdk" },
+  "version": "0.1.0",
+  "description": "Typed, dependency-free client for the Lataris node RPC and the ltr-walletd API: exact amounts, addresses and lataris: payment links ([WAL-8])",
+  "type": "module",
+  "sideEffects": false,
+  "engines": { "node": ">=22" },
+  "exports": {
+    ".": {
+      "ltr-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./node": {
+      "ltr-source": "./src/node.ts",
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./vectors/wal8.json": "./vectors/wal8.json"
+  },
+  "files": ["dist", "vectors", "README.md"],
+  "scripts": {
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

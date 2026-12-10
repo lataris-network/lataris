@@ -1,0 +1,175 @@
+/* Faucet styles for "The Deposit Room"; the rest comes from @ltr/ui-kit (its styles.css). One task on one
+   raised steel plate: the heading, the address slot, the request as the view's one red key tag, the proof
+   of work as an engraved meter, then the claim or a plain error. The faucet's rules as a ledger on a
+   recessed sheet beside the plate from 1024 px, under it below that. Kit tokens only. */
+
+.faucet {
+  display: grid;
+  gap: var(--s-8) var(--s-12);
+  align-items: start;
+}
+@media (min-width: 64rem) {
+  .faucet {
+    grid-template-columns: minmax(0, 44rem) minmax(16rem, 26rem);
+  }
+}
+
+/* The plate: its parts stacked, each its own gap; the progress under a seam. */
+.faucet-plate {
+  display: grid;
+  gap: var(--s-6);
+  padding-block: var(--s-6) var(--s-8);
+}
+.faucet-plate > * {
+  margin: 0;
+}
+.faucet-plate h1 {
+  font-size: var(--t-h2);
+  line-height: var(--lh-h2);
+}
+.faucet-form {
+  max-width: none;
+}
+.faucet-down {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-4);
+}
+
+.faucet-progress {
+  display: grid;
+  gap: var(--s-4);
+  padding-top: var(--s-6);
+  border-top: 1px solid var(--c-seam);
+}
+.faucet-progress > * {
+  margin: 0;
+}
+.faucet-progress h2 {
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+}
+.faucet-progress h2:focus {
+  outline: none;
+}
+.faucet-progress h2:focus-visible {
+  outline: 2px solid var(--c-focus);
+}
+.faucet-step {
+  color: var(--c-text-2);
+}
+.solving,
+.claim {
+  display: grid;
+  gap: var(--s-4);
+}
+.solving > *,
+.claim > * {
+  margin: 0;
+}
+.solving .hint,
+.claim p {
+  max-width: var(--measure);
+}
+.claim-status {
+  font-size: var(--t-lead);
+  line-height: var(--lh-lead);
+  font-weight: 600;
+}
+
+/* The engraved meter: an ink bar in a recessed slot, a tick engraved at the average (the middle of a
+   scale that runs to twice it). The bar grows as the hashes are counted; with reduced motion it steps. */
+.pow-meter {
+  display: grid;
+  gap: var(--s-2);
+}
+.pow-slot {
+  position: relative;
+  height: 0.75rem;
+  overflow: hidden;
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+}
+.pow-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--c-text);
+  transform: scaleX(var(--share, 0));
+  transform-origin: left center;
+  transition: transform 240ms linear;
+}
+.pow-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: var(--c-outline);
+}
+.pow-scale {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+  min-height: 1.25rem;
+  font-size: var(--t-label);
+  line-height: var(--lh-label);
+  font-weight: 600;
+  color: var(--c-text-2);
+  text-shadow: var(--engrave);
+}
+.pow-average {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+/* A full address or transaction does not fit beside its label: it takes its own line, set from the
+   left, its copy control after it. */
+.ledger-row dd:has(.hash-full) {
+  flex-basis: 100%;
+  margin-inline-start: 0;
+  text-align: start;
+}
+.hash-full code {
+  overflow-wrap: anywhere;
+}
+.txid {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* The transaction's link to the explorer: a 44 px target however its id wraps. */
+.txid a {
+  display: inline-block;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding-block: var(--s-1);
+}
+
+/* The rules: a small ledger on a recessed sheet. */
+.faucet-rules {
+  display: grid;
+  gap: var(--s-3);
+  min-width: 0;
+}
+.faucet-rules > * {
+  margin: 0;
+}
+.faucet-rules h2 {
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  font-weight: 650;
+  letter-spacing: 0;
+  color: var(--c-text-2);
+}
+.rules-sheet {
+  padding-block: var(--s-1);
+}
+.faucet-rules .hint {
+  max-width: var(--measure);
+}

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>ltr-pool</title>
+<link rel="stylesheet" href="/dashboard.css">
+<script src="/dashboard.js" defer></script>
+</head>
+<body>
+<header>
+<h1>ltr-pool <span id="network" class="tag"></span></h1>
+<p class="note">For the pool's operator. Figures come from <a href="/stats">/stats</a> on this machine, read every 10 s. Hash rates are estimates: shares come by luck. Lataris is pre-launch and not audited.</p>
+</header>
+<main>
+<p id="status" role="status" aria-live="polite">Loading…</p>
+<section aria-labelledby="h-now">
+<h2 id="h-now">Now</h2>
+<dl class="grid">
+<div><dt>Pool hash rate (estimate, last 10 min)</dt><dd id="hashrate">–</dd></div>
+<div><dt>Connected workers</dt><dd id="workers">–</dd></div>
+<div><dt>Blocks found</dt><dd id="found">–</dd></div>
+<div><dt>Mining block</dt><dd id="height">–</dd></div>
+</dl>
+</section>
+<section aria-labelledby="h-shares">
+<h2 id="h-shares">Shares</h2>
+<table>
+<caption>Accepted shares per window</caption>
+<thead><tr><th scope="col">Window</th><th scope="col">Shares</th><th scope="col">Hash rate (estimate)</th></tr></thead>
+<tbody id="windows"></tbody>
+</table>
+<p id="totals" class="note"></p>
+</section>
+<section aria-labelledby="h-job">
+<h2 id="h-job">Current job</h2>
+<dl class="grid" id="job"></dl>
+</section>
+<section aria-labelledby="h-blocks">
+<h2 id="h-blocks">Blocks found</h2>
+<table>
+<caption>The latest blocks the node accepted from this pool</caption>
+<thead><tr><th scope="col">Height</th><th scope="col">Hash</th><th scope="col">Found (UTC)</th><th scope="col">Reward (LTR)</th></tr></thead>
+<tbody id="blocks"></tbody>
+</table>
+</section>
+<section aria-labelledby="h-names">
+<h2 id="h-names">Workers</h2>
+<p id="names-note" class="note"></p>
+<ul id="names"></ul>
+</section>
+</main>
+</body>
+</html>

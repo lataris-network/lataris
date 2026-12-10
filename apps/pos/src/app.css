@@ -1,0 +1,752 @@
+/* Point-of-sale styles for "The Deposit Room"; the rest comes from @ltr/ui-kit (its styles.css). A shop's
+   till, used standing at a counter on a phone or a tablet: the amount on a name plate, the keys as steel
+   plates on the wall with their figures engraved, "Charge" as the view's one red key tag. The request: the
+   code on white paper in a recessed slot, the amount on its name plate. Paid: one ink plate across the
+   page that locks into place, readable across the counter. Kit tokens only, but for the paper: the code
+   and the receipt stay black on white in either scheme, because scanners and printers need it. */
+
+:root {
+  /* The paper the code and the receipt are on. The only raw colours of the app. */
+  --paper: #fff;
+  --paper-ink: #000;
+}
+
+/* The large figures here shrink to fit their plate (the whole supply on a 320 px phone): their smaller
+   decimals and unit keep at least 12 px. */
+.pos-page .figure-value .num-minor {
+  font-size: max(0.45em, 0.75rem);
+}
+.pos-page .figure-value .figure-unit {
+  font-size: max(0.38em, 0.75rem);
+}
+
+/* =====================================================================================================
+   Shared: the narrow pages (sign in, server down, a request reopened) and their task plate.
+   ===================================================================================================== */
+.pos-narrow {
+  display: grid;
+  gap: var(--s-6);
+  max-width: 40rem;
+}
+.pos-narrow > * {
+  margin: 0;
+}
+.pos-narrow > h1 {
+  font-size: var(--t-h2);
+  line-height: var(--lh-h2);
+}
+.pos-task {
+  display: grid;
+  gap: var(--s-6);
+}
+.pos-task > * {
+  margin: 0;
+}
+.pos-task .form {
+  max-width: none;
+}
+.pos-lede {
+  max-width: var(--measure);
+}
+
+/* =====================================================================================================
+   The sale. Phone: the name plate, the keys, the note and Charge, in that order. From 768 px: the plate
+   and the form at the left, the keys at the right under the hand that holds the tablet, Charge level
+   with the keys' bottom edge.
+   ===================================================================================================== */
+.sale {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-6) var(--gutter);
+  align-items: start;
+  /* The largest the typed amount is set: a phone, a tablet, a counter screen. */
+  --sale-figure-max: 3.25rem;
+}
+.sale-figure {
+  min-width: 0;
+}
+/* The name plate takes its column, and its figure fits it as digits are typed (`--chars` from App.tsx):
+   up to the size above, smaller once nine digits and eight decimals would run past the plate's edge. */
+.sale-figure .figure-plate {
+  width: 100%;
+  container-type: inline-size;
+}
+.sale-figure .figure-value {
+  font-size: min(var(--sale-figure-max), calc(100cqi / var(--chars, 2) * 1.4));
+  min-height: 1em;
+}
+.sale-figure .figure-source {
+  min-height: calc(var(--t-small) * var(--lh-small) + var(--s-2));
+  max-width: none;
+}
+.sale-why {
+  color: var(--c-warn);
+  font-weight: 600;
+}
+.sale-form {
+  display: grid;
+  gap: var(--s-6);
+  min-width: 0;
+}
+
+/* The keys: twelve raised steel plates on the wall, each figure engraved in Archivo. They take the
+   height the screen has, at least 64 px a key: on a phone what is left after the plate, the note and
+   Charge; on a tablet or a counter screen the page's height less the rail and the footer. Pressed, a key
+   sinks into the wall (the kit's recess). */
+.keys {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: repeat(4, minmax(4rem, 1fr));
+  gap: var(--s-2);
+  height: clamp(17.5rem, calc(100dvh - 31rem), 30rem);
+}
+.key {
+  min-height: 4rem;
+  height: 100%;
+  padding: 0;
+  font-size: 1.875rem;
+  line-height: 1;
+  font-weight: 650;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.key .icon {
+  width: 2rem;
+  height: 2rem;
+}
+
+.pos-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3) var(--s-6);
+}
+.pos-actions .clear-idle {
+  visibility: hidden;
+}
+/* Charge: the key tag at the size of a key. */
+.pos-actions .charge {
+  flex: 1 1 14rem;
+  min-height: 4rem;
+  font-size: 1.25rem;
+}
+
+@media (min-width: 48rem) {
+  /* The name plate is the till's display: it takes the height the keys leave over the note and Charge,
+     its label at the top, the amount and its line at the bottom. */
+  .sale {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: 1fr auto;
+    grid-template-areas:
+      "figure keys"
+      "form keys";
+    align-items: stretch;
+    --sale-figure-max: var(--t-display);
+  }
+  .sale-figure {
+    grid-area: figure;
+    display: grid;
+  }
+  .sale-figure .figure-plate {
+    display: flex;
+    flex-direction: column;
+  }
+  .sale-figure .figure-plate dl {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: var(--s-6);
+  }
+  .sale-form {
+    grid-area: form;
+    align-self: end;
+  }
+  .keys {
+    grid-area: keys;
+    grid-template-rows: repeat(4, minmax(4.5rem, 1fr));
+    height: clamp(20rem, calc(100dvh - 16rem), 40rem);
+  }
+  .key {
+    font-size: 2.25rem;
+  }
+  .sale-figure .figure-plate {
+    padding: var(--s-6) var(--s-8) var(--s-4) var(--s-6);
+  }
+}
+@media (min-width: 64rem) {
+  .sale {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    column-gap: var(--s-12);
+    --sale-figure-max: 6rem;
+  }
+  .key {
+    font-size: 2.5rem;
+  }
+}
+
+/* =====================================================================================================
+   The payment request. Phone: the amount, then the code (or the result in its place), then what the
+   cashier needs. From 768 px: the code at the left, the amount on its name plate at the right with the
+   ledger and the actions under it. Paid: the ink plate across the page, the actions and the ledger under
+   it at the right, the confirmations at the left.
+   ===================================================================================================== */
+.invoice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-6) var(--gutter);
+  align-items: start;
+}
+@media (min-width: 48rem) {
+  .invoice {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr;
+    column-gap: var(--s-8);
+  }
+  .invoice-waiting {
+    grid-template-areas:
+      "left head"
+      "left context"
+      "left actions";
+  }
+  .invoice-ended {
+    grid-template-areas:
+      "left head"
+      "left actions"
+      "left context";
+  }
+  .invoice-paid {
+    grid-template-areas:
+      "plate plate"
+      "left actions"
+      "left context";
+  }
+  .invoice-head {
+    grid-area: head;
+  }
+  .invoice-qr,
+  .invoice-outcome {
+    grid-area: left;
+  }
+  .invoice-context {
+    grid-area: context;
+  }
+  .invoice-actions {
+    grid-area: actions;
+  }
+  .paid-plate {
+    grid-area: plate;
+  }
+}
+@media (min-width: 64rem) {
+  .invoice-waiting,
+  .invoice-ended {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    column-gap: var(--s-12);
+  }
+  .invoice-paid {
+    column-gap: var(--s-12);
+  }
+}
+
+/* The amount on its name plate, as large as the plate holds (`--ems` from App.tsx); the status under it. */
+.invoice-head {
+  display: grid;
+  gap: var(--s-3);
+  min-width: 0;
+}
+.invoice-head .figure-plate {
+  width: 100%;
+  container-type: inline-size;
+}
+.invoice-head .figure-value {
+  font-size: min(var(--t-display), calc(100cqi / var(--ems, 8)));
+}
+.invoice-head .figure-source {
+  max-width: none;
+}
+@media (min-width: 48rem) {
+  .invoice-head .figure-plate {
+    padding: var(--s-6) var(--s-8) var(--s-4) var(--s-6);
+  }
+}
+/* Waiting: a calm line, the lamp a ring in ink. The longest status ("Payment seen after it expired, not
+   in a block yet") wraps on a 320 px phone, its lamp staying on the first line. */
+.invoice-status {
+  margin: 0;
+  font-size: var(--t-lead);
+  line-height: var(--lh-lead);
+  font-weight: 600;
+}
+.invoice-status .status {
+  white-space: normal;
+  align-items: baseline;
+}
+.invoice-status .node-glyph {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+.invoice-advice {
+  margin: 0;
+  font-size: var(--t-lead);
+  line-height: var(--lh-lead);
+  max-width: var(--measure);
+}
+
+/* The code: white paper in a recessed slot, black modules with their quiet zone, in either scheme. */
+.invoice-qr {
+  min-width: 0;
+}
+.qr-sheet {
+  margin: 0;
+  display: grid;
+  justify-items: start;
+  gap: var(--s-3);
+  width: fit-content;
+  max-width: 100%;
+  padding: var(--s-4);
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+}
+.qr-caption {
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  font-weight: 650;
+  color: var(--c-text);
+}
+.qr-paper {
+  max-width: 100%;
+  padding: var(--s-3);
+  background: var(--paper);
+  box-shadow: 0 0 0 1px var(--c-seam);
+}
+.qr {
+  display: block;
+  width: min(100%, 22rem);
+  height: auto;
+}
+@media (min-width: 64rem) {
+  .qr {
+    width: min(100%, 24rem);
+  }
+}
+.qr-none {
+  max-width: 18rem;
+  margin: 0;
+}
+.qr-expiry {
+  margin: 0;
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  color: var(--c-text-2);
+}
+.qr-expiry span {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums lining-nums;
+  color: var(--c-text);
+}
+
+/* What the cashier needs: the advice, the request's ledger on a sheet, the payment link; then the actions. */
+.invoice-context,
+.invoice-actions {
+  display: grid;
+  gap: var(--s-4);
+  min-width: 0;
+}
+.invoice-context > *,
+.invoice-actions > * {
+  margin: 0;
+}
+.invoice-ledger {
+  padding-block: var(--s-1);
+}
+.invoice-actions .hint {
+  max-width: var(--measure);
+}
+.invoice-actions button {
+  min-height: 3.25rem;
+}
+/* The payment link wraps anywhere, so a long label never pushes the page wider than a phone. */
+.pos-link {
+  display: grid;
+  gap: var(--s-1);
+  font-size: var(--t-small);
+}
+.pos-link-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+}
+.pos-link code {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+/* Once the code is gone (seen, underpaid, expired, no longer followed): the result on a raised plate in
+   its place, the state large in its hue with the lamp at size, what qualifies it in ink under it, the
+   advice, and quietly why the code is hidden. */
+.result-plate,
+.invoice-outcome {
+  display: grid;
+  gap: var(--s-4);
+  align-content: start;
+  min-width: 0;
+}
+.result-plate > *,
+.invoice-outcome > * {
+  margin: 0;
+}
+.sale-result {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 0.35em;
+  row-gap: var(--s-1);
+  align-items: baseline;
+  font-size: var(--t-h1);
+  line-height: var(--lh-h1);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  text-shadow: var(--engrave);
+}
+.sale-result .node-glyph {
+  align-self: start;
+  width: 0.42em;
+  height: 0.42em;
+  margin-top: 0.34em;
+}
+.sale-result .node-ring {
+  stroke-width: 1.25;
+}
+.sale-result-word,
+.sale-result-detail {
+  grid-column: 2;
+  min-width: 0;
+}
+.sale-result-word {
+  text-wrap: balance;
+}
+.sale-result-detail {
+  font-size: var(--t-lead);
+  line-height: var(--lh-lead);
+  font-weight: 600;
+  letter-spacing: normal;
+  color: var(--c-text);
+}
+
+/* =====================================================================================================
+   Paid: one ink plate across the page, held by four screws, the check in its recess, "Paid" at the
+   largest size, the amount reversed under it. Ink on steel in the light scheme and light on blackened
+   steel in the dark one: the strongest field either has. It settles into place once, 0.42 s, as the
+   wallet's sent payment does (the one authored motion of the till); with reduced motion it is there.
+   ===================================================================================================== */
+.paid-plate {
+  --paid-ink: var(--c-ground);
+  --paid-ink-2: color-mix(in srgb, var(--c-ground) 72%, var(--c-text));
+  --paid-screw: radial-gradient(circle, var(--c-screw) 0 2px, transparent 2.5px);
+  --figure-minor: var(--paid-ink-2);
+  --figure-rule: color-mix(in srgb, var(--c-ground) 28%, var(--c-text));
+  container-type: inline-size;
+  position: relative;
+  display: grid;
+  align-content: space-between;
+  gap: var(--s-8);
+  min-width: 0;
+  min-height: clamp(18rem, 46dvh, 30rem);
+  padding: var(--s-8);
+  background-color: var(--c-text);
+  background-image: var(--paid-screw), var(--paid-screw), var(--paid-screw), var(--paid-screw);
+  background-size: 6px 6px;
+  background-position:
+    left 10px top 10px,
+    right 10px top 10px,
+    left 10px bottom 10px,
+    right 10px bottom 10px;
+  background-repeat: no-repeat;
+  border: 1px solid var(--c-text);
+  border-radius: var(--r-1);
+  color: var(--paid-ink);
+  animation: pos-lock-in 420ms var(--ease-out) both;
+}
+.paid-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-4) var(--s-6);
+  min-width: 0;
+}
+.paid-mark {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 4.5rem;
+  height: 4.5rem;
+  border: 2px solid var(--paid-ink);
+  border-radius: var(--r-1);
+}
+.paid-mark .icon {
+  width: 2.75rem;
+  height: 2.75rem;
+}
+.paid-mark path {
+  stroke-dasharray: 23;
+  stroke-dashoffset: 23;
+  animation: pos-check 320ms var(--ease-out) 260ms forwards;
+}
+/* "Paid" as large as the plate allows: "Overpaid", one word, still fits a 320 px phone. */
+.paid-plate .sale-result {
+  grid-template-columns: minmax(0, 1fr);
+  font-size: clamp(2rem, 15cqi, 6rem);
+  line-height: 0.95;
+  font-weight: 750;
+  letter-spacing: -0.03em;
+  color: inherit;
+  text-shadow: none;
+}
+.paid-plate .sale-result-word,
+.paid-plate .sale-result-detail {
+  grid-column: 1;
+}
+.paid-plate .sale-result-detail {
+  margin-top: var(--s-2);
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+  color: var(--paid-ink);
+}
+.paid-plate .figure-label,
+.paid-plate .figure-unit,
+.paid-plate .figure-source {
+  color: var(--paid-ink-2);
+  text-shadow: none;
+}
+.paid-plate .figure-value {
+  color: var(--paid-ink);
+  font-size: min(var(--t-display), calc(100cqi / var(--ems, 8)));
+}
+.paid-plate .figure-source {
+  max-width: none;
+}
+/* From 1024 px the amount stands at the plate's lower right, across from "Paid". */
+@media (min-width: 64rem) {
+  .paid-plate .figure {
+    justify-self: end;
+    min-width: min(100%, 30rem);
+  }
+  .paid-plate .figure-value {
+    justify-content: flex-end;
+  }
+  .paid-plate .figure-label,
+  .paid-plate .figure-source {
+    text-align: end;
+  }
+}
+@media (max-width: 40rem) {
+  .paid-plate {
+    padding: var(--s-6);
+  }
+  .paid-mark {
+    width: 3.5rem;
+    height: 3.5rem;
+  }
+  .paid-mark .icon {
+    width: 2.25rem;
+    height: 2.25rem;
+  }
+}
+@keyframes pos-lock-in {
+  from {
+    transform: translateY(-0.75rem);
+    box-shadow: var(--lift);
+  }
+  to {
+    transform: none;
+    box-shadow: var(--plate-edge);
+  }
+}
+@keyframes pos-check {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .paid-plate,
+  .paid-mark path {
+    animation: none;
+  }
+  .paid-mark path {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* The network's work on the payment (ADR 0011): its steps engraved on one rule, each a lamp on it; a
+   reached step's rule is ink. */
+.work-steps h2 {
+  margin: 0 0 var(--s-4);
+}
+.work-steps ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  /* One column per step; steps that need the same confirmations on this network are one (App.tsx). */
+  grid-template-columns: repeat(var(--steps, 3), minmax(0, 1fr));
+  column-gap: var(--s-2);
+}
+.step {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: var(--s-1);
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--c-outline);
+}
+.step-done {
+  border-top: 2px solid var(--c-text);
+}
+.step .node-glyph {
+  position: absolute;
+  top: -6px;
+  left: 0;
+  width: 0.75rem;
+  height: 0.75rem;
+  background: var(--c-ground);
+}
+.step-done .node-glyph {
+  top: -6.5px;
+}
+.result-plate .step .node-glyph {
+  background: var(--c-plate);
+}
+.step-name {
+  font-weight: 600;
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+.step-need {
+  color: var(--c-text-2);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+.work-steps .hint {
+  margin: var(--s-4) 0 0;
+  max-width: var(--measure);
+}
+.qr-note {
+  max-width: var(--measure);
+}
+
+/* =====================================================================================================
+   The receipt: a plain slip of white paper with black ink, on screen as when printed; Print and the
+   caveat beside it.
+   ===================================================================================================== */
+.receipt-page {
+  display: grid;
+  gap: var(--s-6) var(--s-12);
+  align-items: start;
+}
+@media (min-width: 64rem) {
+  .receipt-page {
+    grid-template-columns: minmax(0, 40rem) minmax(14rem, 22rem);
+  }
+}
+.receipt {
+  min-width: 0;
+  padding: var(--s-6) var(--s-8) var(--s-8);
+  background: var(--paper);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+}
+.receipt,
+.receipt * {
+  text-shadow: none;
+}
+.receipt-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2) var(--s-4);
+  padding-bottom: var(--s-3);
+  margin-bottom: var(--s-2);
+  border-bottom: 2px solid var(--c-text);
+}
+.receipt-head h1 {
+  margin: 0;
+  font-size: var(--t-h2);
+  line-height: var(--lh-h2);
+}
+/* A full address or transaction does not fit beside its label: it takes its own line. */
+.receipt .ledger-row dd:has(.hash-full) {
+  flex-basis: 100%;
+  margin-inline-start: 0;
+  text-align: start;
+}
+.receipt .hash-full code {
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+/* The slip's head closes with an ink line; the ledger under it adds no seam of its own. */
+.receipt .ledger {
+  border-top: 0;
+}
+.txids {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--s-1);
+}
+.receipt-side {
+  display: grid;
+  gap: var(--s-4);
+  align-content: start;
+}
+.receipt-note {
+  margin: 0;
+  max-width: 24rem;
+}
+@media (max-width: 40rem) {
+  .receipt {
+    padding: var(--s-4) var(--s-4) var(--s-6);
+  }
+}
+
+@media print {
+  .no-print,
+  .skip-link,
+  .topbar,
+  .footer {
+    display: none !important;
+  }
+  :root {
+    color-scheme: light;
+  }
+  body,
+  .shell,
+  .page {
+    background: var(--paper) !important;
+    color: var(--paper-ink) !important;
+  }
+  .receipt-page {
+    display: block;
+  }
+  .receipt {
+    max-width: none;
+    padding: 0;
+    border: 0;
+  }
+  .receipt,
+  .receipt *,
+  .receipt-note {
+    color: var(--paper-ink) !important;
+  }
+  .receipt-head {
+    border-color: var(--paper-ink);
+  }
+  .receipt-note {
+    margin-top: var(--s-6);
+    max-width: none;
+  }
+}

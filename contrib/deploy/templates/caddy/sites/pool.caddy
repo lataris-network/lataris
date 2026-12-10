@@ -1,0 +1,24 @@
+
+# The pool's public page (role "pool"): ltr-pool's dashboard and /stats, read-only, passed on from its
+# loopback stats server, which answers only to a local Host name: on loopback (systemd), or through the
+# pool-stats relay, which shares the pool container's network namespace and so is reached under the
+# pool's name (Docker). Its metrics are not passed on here
+# (Prometheus reads them through the metrics site). Miners connect to ${POOL_HOST}:${POOL_PORT} directly:
+# the pool protocol is plain TCP, without TLS or passwords (docs/POOL.md §10), so Caddy is not in front.
+${POOL_HOST} {
+	import security_headers
+	encode zstd gzip
+	header /stats ?Cache-Control "no-store"
+	@dashboard {
+		method GET HEAD
+		path / /stats /dashboard.js /dashboard.css
+	}
+	handle @dashboard {
+		reverse_proxy ${POOL_STATS_UPSTREAM} {
+			header_up Host localhost
+		}
+	}
+	handle {
+		respond "Not found" 404
+	}
+}

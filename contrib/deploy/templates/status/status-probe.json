@@ -1,0 +1,6 @@
+{
+  "timeout_secs": 10,
+  "targets": [
+${PROBE_TARGETS}
+  ]
+}

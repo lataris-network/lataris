@@ -1,0 +1,1128 @@
+/* Wallet-only styles for "The Deposit Room"; the rest comes from @ltr/ui-kit (its styles.css). Tokens
+   only: no family names, no raw colours (but the printed card's paper and ink), no radius or shadow of
+   its own. The holder opens their box: the steel header rail, the balance on a name plate, the one red
+   key tag per view, data on recessed sheets, tasks on raised plates with recessed slots. */
+
+/* =====================================================================================================
+   Shell: the header rail. The lockup (and the app's name after a seam), the network tag on a test
+   network, the five groups, the lock at the right. A group with more than one page shows them in a
+   strip of the same rail, under a seam.
+   ===================================================================================================== */
+.app-rail .topbar-inner {
+  column-gap: var(--s-6);
+}
+.lock-status {
+  margin-inline-start: auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-3);
+}
+.lock-status .status {
+  font-size: var(--t-small);
+}
+/* Locked: a quiet link, the closed lock before the word. */
+a.lock-status {
+  gap: var(--s-2);
+}
+.subnav {
+  border-top: 1px solid var(--c-seam);
+}
+.subnav-inner {
+  width: 100%;
+  max-width: calc(var(--content-max) + 2 * var(--margin));
+  margin: 0 auto;
+  padding: 0 var(--margin);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s-6);
+}
+.subnav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  color: var(--c-text-2);
+  text-decoration: none;
+  font-size: var(--t-small);
+  font-weight: 600;
+  text-shadow: var(--engrave);
+}
+.subnav a:hover {
+  color: var(--c-text);
+  text-decoration: underline;
+}
+.subnav a[aria-current="page"] {
+  color: var(--c-text);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.45em;
+}
+@media (max-width: 63.99rem) {
+  /* Below 1024 px: the lockup, the network tag and the lock on the first line where they fit, the five
+     groups on a line of their own, the first aligned with the lockup. */
+  .app-rail .nav {
+    order: 3;
+    flex-basis: 100%;
+    margin-inline-start: -0.625rem;
+  }
+  .lock-status {
+    order: 2;
+  }
+}
+@media (max-width: 47.99rem) {
+  .app-rail .topbar-inner {
+    column-gap: var(--s-3);
+  }
+  .app-rail .nav {
+    margin-inline-start: -0.4rem;
+    gap: 0;
+  }
+  .app-rail .nav a {
+    padding-inline: 0.4rem;
+    font-size: var(--t-small);
+  }
+  .subnav-inner {
+    gap: 0 var(--s-4);
+  }
+}
+@media (max-width: 30rem) {
+  /* The lockup says Lataris; the app's name waits for a wider screen (still read by screen readers). */
+  .app-rail .brand-sub {
+    display: none;
+  }
+}
+
+/* =====================================================================================================
+   Page rhythm. Page titles at the h2 size: the name plate stays the largest thing on the screen.
+   ===================================================================================================== */
+.page-head h1 {
+  font-size: var(--t-h2);
+  line-height: var(--lh-h2);
+}
+.page-head h1:focus,
+.narrow > h1:focus {
+  outline: none;
+}
+/* Paragraphs inside a form or a stack take the container's gap, not their own margins as well; on a
+   plate they keep the reading measure. */
+.form > p,
+.stack > :first-child,
+.stack-s > :first-child {
+  margin-top: 0;
+}
+.form > p {
+  margin-bottom: 0;
+}
+.card p,
+.panel p {
+  max-width: var(--measure);
+}
+/* Pages of one column of task plates (move a payment, messages): plates no wider than their task. */
+.plates {
+  max-width: 56rem;
+}
+.narrow {
+  max-width: 44rem;
+}
+.narrow > h1 {
+  font-size: var(--t-h2);
+  line-height: var(--lh-h2);
+}
+.stack-s > * + * {
+  margin-top: var(--s-4);
+}
+.page > .notice {
+  margin-bottom: var(--s-6);
+}
+/* The name of a group of values (Details, Confirmations): engraved, at the label size. */
+.context-label {
+  margin: 0 0 var(--s-2);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  font-weight: 650;
+  letter-spacing: 0;
+  color: var(--c-text-2);
+}
+.measure {
+  max-width: var(--measure);
+}
+/* A full hash or address does not fit beside its label: it takes its own line, set from the left. */
+.ledger-row dd:has(.hash-full) {
+  flex-basis: 100%;
+  margin-inline-start: 0;
+  text-align: start;
+}
+/* A value that is words, not a figure (a note to the payer, a scheme): proportional figures. */
+.ledger-text {
+  font-variant-numeric: normal;
+  text-wrap: pretty;
+}
+.wrap {
+  overflow-wrap: anywhere;
+}
+
+/* A titled block of data on the wall (Block): its heading and actions, then its recessed sheet. */
+.block-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-1) var(--s-4);
+  margin-bottom: var(--s-3);
+}
+.block-head h2 {
+  margin: 0;
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+}
+.block-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-4);
+}
+.block-actions > a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  font-weight: 600;
+}
+/* An empty list: the empty box in the slot the table would fill. */
+.empty-sheet {
+  padding: var(--s-2) var(--s-6);
+}
+
+/* A plate of options or a task (Section): its note beside the content once the plate is wide enough. */
+.section-body {
+  container-type: inline-size;
+}
+.section-grid {
+  display: grid;
+  gap: var(--s-4) var(--s-8);
+}
+@container (min-width: 46rem) {
+  .section-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(12rem, 18rem);
+    align-items: start;
+  }
+}
+.section-main > * {
+  margin-block: 0;
+}
+.section-main > * + * {
+  margin-top: var(--s-4);
+}
+.section-main > .field {
+  max-width: 36rem;
+}
+
+/* =====================================================================================================
+   Focused flows (Send, sign-in, unlock, create, restore): the task on one raised plate with its slots,
+   the context beside it on a wide screen and after it on a phone. A step track where there are steps.
+   ===================================================================================================== */
+.flow {
+  display: grid;
+  gap: var(--s-6) var(--s-8);
+  align-items: start;
+}
+@media (min-width: 64rem) {
+  .flow {
+    grid-template-columns: minmax(0, 42rem) minmax(16rem, 24rem);
+  }
+  .flow > * {
+    grid-column: 1;
+  }
+  .flow > .flow-aside {
+    grid-column: 2;
+    grid-row: 1;
+  }
+}
+.flow-plate .form {
+  max-width: none;
+}
+.flow-aside > * {
+  margin-block: 0;
+}
+.flow-aside > * + * {
+  margin-top: var(--s-4);
+}
+p.flow-aside {
+  margin: 0;
+  max-width: 24rem;
+}
+
+.flow-head {
+  align-items: center;
+  justify-content: space-between;
+  row-gap: var(--s-3);
+}
+/* The steps as small numbered plates: the current one lighter with an ink edge, the ones done pressed
+   into the wall, the ones to come raised. */
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+.steps li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: 2rem;
+  padding: 0 var(--s-3);
+  background: var(--c-plate);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--plate-edge);
+  color: var(--c-text-2);
+  font-size: var(--t-small);
+  line-height: 1;
+  font-weight: 600;
+  text-shadow: var(--engrave);
+}
+.steps .step-now {
+  background: var(--c-plate-hi);
+  border-color: var(--c-text);
+  box-shadow: inset 0 0 0 1px var(--c-text);
+  color: var(--c-text);
+}
+.steps .step-now .box-number {
+  color: var(--c-text);
+}
+.steps .step-done {
+  background: var(--c-sheet);
+  box-shadow: var(--recess);
+}
+
+/* What cannot be undone, said where the decision is made: a notice with an ink edge and the lock. */
+.final-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-3);
+  border-color: var(--c-text);
+  font-weight: 600;
+}
+.final-note > .icon {
+  margin-top: 0.125rem;
+}
+
+/* =====================================================================================================
+   Overview: the available balance on its name plate with Send (the key tag) and Receive (a plate)
+   under it, the balances as one ledger beside it; recent payments on a sheet; the health plate.
+   ===================================================================================================== */
+.overview-top,
+.tx-top {
+  display: grid;
+  gap: var(--s-8) var(--gutter);
+  align-items: start;
+}
+@media (min-width: 64rem) {
+  .overview-top,
+  .tx-top {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+.balance {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-4);
+  min-width: 0;
+}
+.balance .figure-plate {
+  min-width: min(100%, 20rem);
+  padding: var(--s-6) var(--s-8) var(--s-6) var(--s-6);
+}
+/* The holder's balance is the first thing seen: on the Overview, from 768 px, the plate's figure is set at
+   the display size (on a phone the plate's own size keeps a balance of the whole supply inside it). */
+@media (min-width: 48rem) {
+  .overview .balance .figure-value {
+    font-size: var(--t-display);
+  }
+}
+@media (max-width: 40rem) {
+  .balance .figure-plate {
+    padding: var(--s-4) var(--s-6) var(--s-4) var(--s-4);
+  }
+}
+.balances .hint {
+  margin: var(--s-3) 0 0;
+  max-width: var(--measure);
+}
+.health {
+  row-gap: var(--s-6);
+  align-items: start;
+}
+.health-words p {
+  margin: 0 0 var(--s-3);
+  max-width: var(--measure);
+}
+.findings {
+  margin: 0 0 var(--s-3);
+  padding-inline-start: 1.25rem;
+  max-width: var(--measure);
+}
+.findings li + li {
+  margin-top: var(--s-1);
+}
+
+/* Tables on phones: set at the small size; a cell's second line (the time under the kind, a label under
+   an address) shows only where its own column is hidden. */
+.narrow-only {
+  display: none;
+}
+.tx-kind,
+.addr-cell,
+.payee-cell,
+.contact {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s-1);
+  min-width: 0;
+}
+.tx-kind > a {
+  font-weight: 600;
+}
+.payee-cell .hash-full code,
+.payee-address .hash-full code {
+  overflow-wrap: anywhere;
+}
+.table time {
+  white-space: nowrap;
+}
+/* A link that opens a row (a payment, a request) is a 44 px target without making the row taller. */
+.page .table :is(th, td) > a,
+.tx-kind > a {
+  display: inline-block;
+  padding-block: 0.7rem;
+  margin-block: -0.7rem;
+}
+@media (max-width: 47.99rem) {
+  .page .table {
+    font-size: var(--t-small);
+  }
+  /* Three columns in 348 px: tighter gutters; a heading or a status may take two lines. */
+  .page .table :is(th, td) {
+    padding-inline: var(--s-2);
+  }
+  .page .table thead th {
+    white-space: normal;
+  }
+  /* A status wraps as words, its glyph staying with the first one ("• 2 / confirmations"). */
+  .page .table .status {
+    display: inline;
+    white-space: normal;
+  }
+  .page .table .status > svg {
+    margin-inline-end: 0.4em;
+    vertical-align: -0.05em;
+  }
+  .narrow-only {
+    display: block;
+    color: var(--c-text-2);
+    font-weight: 400;
+    font-size: var(--t-small);
+  }
+}
+
+/* History: the CSV file under the table, its words beside the plate. */
+.csv {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-4);
+}
+.csv .hint,
+.csv .field-error {
+  margin: 0;
+  max-width: var(--measure);
+}
+
+/* =====================================================================================================
+   Send: the form on its plate with what can be sent beside it; the review (the payment on its plate, the
+   amount on a name plate, every address in full) with the decision beside it; then the payment, locked
+   into place.
+   ===================================================================================================== */
+.send-context .hint {
+  margin: 0;
+}
+/* The four fee choices two by two, clear of the helper line above them. */
+.choices.fee-choices {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: var(--s-3);
+}
+.review .card .ledger + .ledger {
+  margin-top: var(--s-6);
+}
+.confirm > * {
+  margin-block: 0;
+}
+.confirm > * + * {
+  margin-top: var(--s-4);
+}
+.confirm-send button {
+  width: 100%;
+}
+.payee {
+  row-gap: var(--s-1);
+}
+.payee dt {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--s-2);
+}
+.payee-name {
+  font-weight: 650;
+}
+.payee .payee-address {
+  flex-basis: 100%;
+  margin: 0;
+  text-align: start;
+  font-size: var(--t-lead);
+  line-height: var(--lh-lead);
+}
+.payee-address .hash-g {
+  margin-inline-end: 0.6ch;
+}
+/* The amount to the payee is the review's key figure, on its name plate; the address in full under it. */
+.payment-head {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-3);
+  margin-bottom: var(--s-6);
+}
+.payment-head .payee-main {
+  margin: 0;
+  font-size: var(--t-lead);
+  line-height: var(--lh-lead);
+}
+/* Groups of four in even lines: no group left alone on the last one. */
+.payee-address .hash-full code,
+.address-big .hash-full code,
+.sent-plate .hash-full code {
+  text-wrap: balance;
+}
+
+/* The payment, sent: one plate with an ink edge, the closed lock in its recess. It settles into place
+   once, 0.4 s (the one authored motion of the wallet); with reduced motion it is simply there. Nothing
+   on it offers a way back: there is none. */
+.sent-plate {
+  display: grid;
+  gap: var(--s-4);
+  border-color: var(--c-text);
+  animation: ltr-lock-in 400ms var(--ease-out) both;
+}
+.sent-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+.sent-lock {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 2.75rem;
+  height: 2.75rem;
+  background: var(--c-sheet);
+  border: 1px solid var(--c-text);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+  animation: ltr-lock-shut 400ms var(--ease-out) both;
+}
+.sent-words {
+  margin: 0;
+  font-size: var(--t-lead);
+  line-height: var(--lh-lead);
+  font-weight: 650;
+  max-width: var(--measure);
+}
+.sent-plate .ledger-row dd .hash-g {
+  margin-inline-end: 0.6ch;
+}
+@keyframes ltr-lock-in {
+  from {
+    transform: translateY(-0.5rem);
+    border-color: var(--c-seam);
+    box-shadow: var(--lift);
+  }
+  to {
+    transform: none;
+    border-color: var(--c-text);
+    box-shadow: var(--plate-edge);
+  }
+}
+@keyframes ltr-lock-shut {
+  from {
+    background-color: var(--c-plate-hi);
+    border-color: var(--c-seam);
+    box-shadow: none;
+  }
+  to {
+    background-color: var(--c-sheet);
+    border-color: var(--c-text);
+    box-shadow: var(--recess);
+  }
+}
+
+/* Coin control: a disclosure whose rows are seams, not boxes. */
+.coin-chooser summary,
+details > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: 2.75rem;
+  cursor: pointer;
+  font-weight: 600;
+  list-style: none;
+}
+.coin-chooser summary::-webkit-details-marker,
+details > summary::-webkit-details-marker {
+  display: none;
+}
+details[open] > summary {
+  margin-bottom: var(--s-3);
+}
+.coin-chooser fieldset {
+  border-top: var(--rule-hair);
+  padding-top: var(--s-3);
+}
+ul.plain {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.coin-list {
+  margin: var(--s-3) 0;
+  background: var(--c-sheet);
+  border: var(--rule-hair);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+  padding: 0 var(--s-3);
+}
+.coin {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--s-1) var(--s-3);
+  align-items: center;
+  padding: var(--s-2) 0;
+  border-bottom: var(--rule-hair);
+}
+.coin:last-child {
+  border-bottom: 0;
+}
+.coin > input {
+  align-self: start;
+  margin-top: 0.35rem;
+}
+/* The whole row is the box's label, so the target is the row (44 px and more), not the 18 px box. */
+.coin > label {
+  cursor: pointer;
+}
+.coin > label::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.coin > button,
+.coin > input {
+  position: relative;
+  z-index: 1;
+}
+.coin > input:disabled + label {
+  cursor: default;
+}
+/* A coin that cannot be chosen (unconfirmed, not mature, frozen), and "Add other coins" before any is
+   chosen: disabled said by form, as the kit says it for fields (a dashed box in the outline colour, over
+   3:1 on either ground), not by the browser's own faint box. Its words stay in ink. */
+.coin-chooser input[type="checkbox"]:disabled {
+  appearance: none;
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  border: 1px dashed var(--c-outline);
+  border-radius: var(--r-1);
+  background: transparent;
+}
+.coin > .hint {
+  grid-column: 2;
+  margin: 0;
+}
+.coin > button {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+}
+.coin-amount {
+  font-variant-numeric: tabular-nums lining-nums;
+  font-weight: 600;
+}
+.coin-ref {
+  display: block;
+  font-size: var(--t-small);
+  color: var(--c-text-2);
+}
+label.check {
+  display: inline-flex;
+  gap: var(--s-2);
+  align-items: flex-start;
+}
+
+/* =====================================================================================================
+   Receive and payment requests: the QR code on its white paper in a recessed slot, the address beside it
+   (under it on a phone) in full and large, grouped by four, with its copy control; the optional fields;
+   the payment link.
+   ===================================================================================================== */
+.address-block {
+  display: grid;
+  gap: var(--s-6) var(--s-8);
+  align-items: start;
+}
+@media (min-width: 48rem) {
+  .address-block {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+}
+.qr-sheet {
+  justify-self: start;
+  max-width: 100%;
+  padding: var(--s-3);
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+}
+/* Dark modules on white in either scheme, as scanners need (qr.tsx): the paper in the slot. */
+.qr {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.qr-none {
+  max-width: 14rem;
+  margin: 0;
+}
+.address-main {
+  display: grid;
+  align-content: start;
+  gap: var(--s-6);
+  min-width: 0;
+}
+.address-main > * {
+  margin: 0;
+}
+.address-big {
+  margin: 0;
+  max-width: 34rem;
+  font-size: clamp(1.125rem, 1rem + 0.5vw, 1.375rem);
+  line-height: 1.55;
+}
+.address-big .hash {
+  align-items: flex-start;
+}
+.address-big .hash-g {
+  margin-inline-end: 0.6ch;
+}
+.address-big .hash-full code {
+  overflow-wrap: anywhere;
+}
+.address-big .copy {
+  margin-top: -0.375rem;
+}
+.address-hint {
+  margin: 0;
+  max-width: var(--measure);
+}
+.link-fields {
+  max-width: 30rem;
+}
+.payment-link .label {
+  margin: 0 0 var(--s-1);
+}
+.payment-link-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin: 0;
+  font-size: var(--t-small);
+}
+.payment-link-row code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.request-hint {
+  margin: var(--s-6) 0 0;
+  max-width: var(--measure);
+}
+.receive-more,
+.contacts {
+  display: grid;
+  gap: var(--s-8) var(--gutter);
+  align-items: start;
+}
+@media (min-width: 64rem) {
+  .receive-more,
+  .contacts {
+    grid-template-columns: minmax(0, 2fr) minmax(18rem, 1fr);
+  }
+}
+.request-new {
+  display: grid;
+  gap: var(--s-4) var(--s-8);
+  align-items: start;
+}
+@media (min-width: 64rem) {
+  .request-new {
+    grid-template-columns: minmax(0, 36rem) minmax(12rem, 20rem);
+  }
+}
+.request-new .marginal {
+  margin: 0;
+}
+.made {
+  margin-top: var(--s-8);
+}
+.request-status {
+  margin: 0;
+  font-size: var(--t-lead);
+}
+
+/* Contacts: the name over its address, the actions at the right. */
+.contact-name {
+  font-weight: 600;
+}
+.row-actions {
+  justify-content: flex-end;
+  gap: var(--s-2);
+}
+@media (max-width: 47.99rem) {
+  .row-actions {
+    flex-direction: column;
+    align-items: flex-end;
+  }
+}
+
+/* =====================================================================================================
+   The transaction: its change to the balance on the name plate, the work on top of it under the plate
+   (words first, then the meter in its slot); the details beside; the id on a sheet; the outputs.
+   ===================================================================================================== */
+.txid-sheet {
+  padding: var(--s-2) var(--s-4);
+}
+.txid-sheet .hash {
+  align-items: center;
+}
+.txid-sheet .hash-full code {
+  overflow-wrap: anywhere;
+}
+
+/* The confirmation meter (ADR 0011): an ink bar in a recessed slot, a tick at each step (a minute, ten
+   minutes, an hour of the network's work). */
+.confirm-meter {
+  display: grid;
+  gap: var(--s-2);
+  max-width: var(--measure);
+}
+.confirm-meter p {
+  margin: 0;
+}
+.meter-words {
+  font-size: var(--t-lead);
+  line-height: var(--lh-lead);
+}
+.meter-scale {
+  position: relative;
+  padding-bottom: var(--s-2);
+}
+.meter-scale meter {
+  display: block;
+  width: 100%;
+  height: 0.625rem;
+  appearance: none;
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+}
+.meter-scale meter::-webkit-meter-bar {
+  height: 100%;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+.meter-scale meter::-webkit-meter-optimum-value,
+.meter-scale meter::-webkit-meter-suboptimum-value,
+.meter-scale meter::-webkit-meter-even-less-good-value {
+  background: var(--c-text);
+  border-radius: 0;
+}
+.meter-scale meter::-moz-meter-bar {
+  background: var(--c-text);
+  border-radius: 0;
+}
+.meter-ticks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.meter-tick {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  height: calc(0.625rem + var(--s-2));
+  background: var(--c-outline);
+  transform: translateX(-1px);
+}
+.work .context-label {
+  margin-bottom: var(--s-3);
+}
+
+/* "Look further for payments": the scan's progress, the same ink bar in a slot. */
+progress {
+  appearance: none;
+  width: 12rem;
+  height: 0.625rem;
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+  vertical-align: middle;
+}
+progress::-webkit-progress-bar {
+  background: transparent;
+}
+progress::-webkit-progress-value {
+  background: var(--c-text);
+}
+progress::-moz-progress-bar {
+  background: var(--c-text);
+}
+
+/* =====================================================================================================
+   Settings: plain plates of options, two columns where there is room.
+   ===================================================================================================== */
+.settings-grid {
+  display: grid;
+  gap: var(--gutter);
+  align-items: start;
+}
+@media (min-width: 64rem) {
+  .settings-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.settings-col {
+  display: grid;
+  gap: var(--gutter);
+  align-content: start;
+  min-width: 0;
+}
+/* A file picker's button is a plate like every other secondary control. */
+input[type="file"] {
+  max-width: 100%;
+  font: inherit;
+  font-size: var(--t-small);
+  color: var(--c-text-2);
+}
+input[type="file"]::file-selector-button {
+  min-height: var(--btn-height);
+  margin-inline-end: var(--s-3);
+  padding: 0 1.125rem;
+  font: inherit;
+  font-size: var(--t-body);
+  font-weight: 600;
+  color: var(--btn-fg);
+  background: var(--btn-bg);
+  border: 1px solid var(--btn-outline);
+  border-radius: var(--r-1);
+  box-shadow: var(--plate-edge);
+  text-shadow: var(--engrave);
+  cursor: pointer;
+  transition: background-color var(--t-state);
+}
+input[type="file"]::file-selector-button:hover {
+  background: var(--btn-hover-bg);
+}
+
+/* =====================================================================================================
+   Commands, frames and the camera: Martian Mono in a recessed sheet with a full seam.
+   ===================================================================================================== */
+.command {
+  margin: 0;
+  padding: var(--s-3) var(--s-4);
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+  /* Wraps rather than scrolls: a scrolling box would need its own keyboard focus on a phone. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--t-small);
+}
+textarea.mono {
+  width: 100%;
+}
+.animated-qr {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-2);
+}
+.animated-qr > .qr {
+  box-sizing: content-box;
+  padding: var(--s-3);
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+}
+.scanner-video {
+  width: 100%;
+  max-width: 24rem;
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+}
+.held-contacts {
+  padding-inline-start: 1.25rem;
+}
+
+/* =====================================================================================================
+   No wallet yet: two box doors side by side, the new one with the key tag.
+   ===================================================================================================== */
+.welcome-doors {
+  display: grid;
+  gap: var(--gutter);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  max-width: 60rem;
+}
+.welcome-door > section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  height: 100%;
+}
+.welcome-door h2 {
+  margin: 0;
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+}
+.welcome-door p {
+  margin: 0;
+  max-width: var(--measure);
+}
+.welcome-door .actions {
+  margin-top: auto;
+  padding-top: var(--s-3);
+}
+
+/* =====================================================================================================
+   The recovery card: on screen a sheet in a slot; printed, white paper and black ink.
+   ===================================================================================================== */
+.recovery-card {
+  max-width: 48rem;
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+}
+.recovery-body {
+  padding: var(--s-6);
+}
+.recovery-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2) var(--s-4);
+  padding-bottom: var(--s-3);
+  margin-bottom: var(--s-4);
+  border-bottom: 1px solid var(--c-text);
+}
+.recovery-head h2 {
+  margin: 0;
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+}
+.recovery-body h3 {
+  margin-top: var(--s-8);
+}
+.recovery-body .ledger {
+  margin-bottom: var(--s-2);
+}
+.word-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* Room for the outside number of the next column's word. */
+  gap: var(--s-6) calc(var(--gutter) + 2.5rem);
+  padding-inline-start: 2rem;
+  margin: var(--s-3) 0 var(--s-6);
+  font-variant-numeric: tabular-nums;
+  color: var(--c-text-2);
+}
+.word-line {
+  display: block;
+  height: 1.4rem;
+  border-bottom: 1px solid var(--c-outline);
+}
+.self-test-address {
+  font-size: var(--t-lead);
+  line-height: var(--lh-lead);
+}
+.self-test-address .hash-g {
+  margin-inline-end: 0.6ch;
+}
+/* Groups of four in even lines, as on Receive: no group left alone on the last one. */
+.self-test-address .hash-full code {
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+@media (max-width: 40rem) {
+  .word-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .recovery-body {
+    padding: var(--s-4);
+  }
+}
+@media print {
+  .topbar,
+  .footer,
+  .skip-link,
+  .no-print,
+  .notice {
+    display: none !important;
+  }
+  body,
+  .shell,
+  .page {
+    background: #fff !important;
+    color: #000 !important;
+  }
+  .recovery-card {
+    max-width: none;
+    background: #fff;
+    border-color: #000;
+    box-shadow: none;
+    break-inside: avoid;
+  }
+  .recovery-head,
+  .word-line {
+    border-color: #000;
+  }
+  .recovery-card,
+  .recovery-card * {
+    color: #000 !important;
+    text-shadow: none !important;
+  }
+}
+
+/* The payee under the amount plate: "To" (and the address-book name) set as a label before the address. */
+.payee-main .payee-to {
+  display: block;
+  margin-bottom: 0.25rem;
+  font-family: var(--font-sans);
+  font-size: var(--t-small);
+  font-weight: 600;
+  color: var(--c-text-2);
+}

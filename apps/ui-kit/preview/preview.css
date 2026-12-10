@@ -1,0 +1,141 @@
+/* Presentation of the style guide page only; the kit's own rules are in ../src/styles.css. */
+.pv-page > * + * {
+  margin-top: var(--s-6);
+}
+.pv-section > * + * {
+  margin-top: var(--s-4);
+}
+.pv-section > .section-label {
+  margin-top: 0;
+}
+.pv-grid {
+  display: grid;
+  gap: var(--gutter);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 34rem), 1fr));
+  align-items: start;
+}
+.pv-gap {
+  margin-top: var(--s-4);
+}
+
+/* In use: the name plate and its actions, the ledger beside it. */
+.pv-inuse {
+  display: grid;
+  gap: var(--s-6) var(--gutter);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  align-items: start;
+}
+.pv-inuse-main {
+  display: grid;
+  gap: var(--s-4);
+  justify-items: start;
+}
+
+.pv-mark-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--s-6);
+  margin-bottom: var(--s-6);
+}
+/* The mark in the key tag's red, on its own here: the guide shows the file brand/logo/lataris-mark-red.svg. */
+.pv-red-mark {
+  color: #c2261c;
+}
+
+.pv-swatches {
+  list-style: none;
+  margin: 0 0 var(--s-6);
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: var(--s-3) var(--gutter);
+}
+.pv-swatch {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+.pv-swatch > span:last-child {
+  display: grid;
+}
+.pv-chip {
+  flex: none;
+  width: 2.75rem;
+  height: 2.75rem;
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+}
+.pv-hex {
+  font-variant-numeric: tabular-nums;
+  color: var(--c-text-2);
+}
+.pv-role {
+  color: var(--c-text-2);
+}
+
+.pv-type > * {
+  margin-block: 0 var(--s-4);
+}
+.pv-boxnums {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s-4);
+}
+
+/* A narrow column, so the hand-written table scrolls and shows its cue at every width. */
+.pv-narrow {
+  max-width: 34rem;
+}
+.pv-wide {
+  min-width: 44rem;
+}
+.pv-hash-full .hash {
+  display: inline;
+}
+.pv-details summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: 2.75rem;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.pv-icons {
+  list-style: none;
+  margin: 0 0 var(--s-4);
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+  gap: var(--s-4) var(--gutter);
+}
+.pv-icons li {
+  display: grid;
+  gap: var(--s-2);
+  font-size: var(--t-small);
+}
+.pv-icon-sizes {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--s-3);
+}
+
+.pv-schemes {
+  display: grid;
+  gap: var(--gutter);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr));
+}
+.pv-scheme {
+  padding: var(--s-6);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+}
+@media (max-width: 40rem) {
+  .pv-scheme {
+    padding: var(--s-3);
+  }
+}

@@ -1,0 +1,139 @@
+# A Lataris testnet node with a wallet service, the explorer and the faucet (docs/TESTNET.md).
+#   docker compose -f contrib/deploy/docker-compose.yml up -d --build
+#   docker compose -f contrib/deploy/docker-compose.yml --profile mining up -d   (also mine, paying the faucet)
+#   docker compose -f contrib/deploy/docker-compose.yml down        (add -v to delete the chain and wallets)
+# The image is built from source (contrib/deploy/Dockerfile). Every published port binds to 127.0.0.1
+# unless you say otherwise: the explorer (47435) and the faucet (47437) are meant to sit behind a
+# reverse proxy with TLS, and the P2P port (47433) is published on all addresses only with
+# LTR_P2P_BIND=0.0.0.0. The node's RPC and the wallet service are never published.
+# Peers: the testnet's DNS seeds once deployed, and contrib/deploy/lataris.toml (or LTR_NODE_CONF=<your file>).
+# The faucet and the explorer have no per-address connection cap (--max-connections-per-address=0):
+# every connection reaches them from the proxy's or Docker's address. Their total caps still apply.
+# The node's admin cookie stays in its own volume: the explorer (role read), the wallet service (wallet)
+# and the miner (mining) each call the node as an RPC user of their own, which the one-shot rpc-init
+# makes (contrib/deploy/rpc-init.sh) and mounts into that client alone.
+name: lataris-testnet
+
+x-image: &image
+  image: lataris-testnet:local
+  build:
+    context: ../..
+    dockerfile: contrib/deploy/Dockerfile
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  # The clients' RPC users: their hashed lines with your settings for the node, each password in a
+  # volume of its client's own. It runs on every `up` (a user that exists keeps its password).
+  rpc-init:
+    <<: *image
+    restart: "no"
+    command: [rpc-init, "explorer:read", "walletd:wallet", "miner:mining"]
+    network_mode: none
+    volumes:
+      - "${LTR_NODE_CONF:-./lataris.toml}:/etc/lataris/in.toml:ro"
+      - nodeconf:/nodeconf
+      - rpc-auth:/rpc-auth
+      - rpc-explorer:/rpc/explorer
+      - rpc-walletd:/rpc/walletd
+      - rpc-miner:/rpc/miner
+
+  node:
+    <<: *image
+    command: [latarisd, --network=devnet, --datadir=/data, --conf=/nodeconf/lataris.toml,
+              --rpcbind=0.0.0.0, --allow-nonloopback-rpc, --p2pbind=0.0.0.0]
+    volumes: [node:/data, "nodeconf:/nodeconf:ro"]
+    networks: { testnet: { ipv4_address: 172.29.48.11 } }
+    ports: ["${LTR_P2P_BIND:-127.0.0.1}:${LTR_P2P_PORT:-47433}:47433"]
+    depends_on: { rpc-init: { condition: service_completed_successfully } }
+    healthcheck:
+      test: ["CMD", "lataris-cli", "--network", "devnet", "--datadir", "/data", "getblockcount"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  walletd:
+    <<: *image
+    command: [ltr-walletd, --network=devnet, --datadir=/data, --rpcbind=0.0.0.0, --allow-nonloopback-rpc,
+              --allow-host=172.29.48.21, --node-url=http://172.29.48.11:47432/,
+              --node-cookie=/rpc/node-rpc]
+    volumes: [wallet:/data, "rpc-walletd:/rpc:ro"]
+    networks: { testnet: { ipv4_address: 172.29.48.21 } }
+    depends_on: { node: { condition: service_healthy } }
+    healthcheck:
+      test: ["CMD", "ltr-wallet-cli", "--network", "devnet", "--datadir", "/data", "call", "getwalletinfo"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  faucet-init:
+    <<: *image
+    restart: "no"
+    command: [faucet-init]
+    environment: { WALLET_HOST: 172.29.48.21 }
+    # The 24 words go to `recovery`, which no other service mounts; `secrets` holds only the password.
+    volumes: ["wallet:/wallet:ro", "secrets:/secrets", "recovery:/recovery"]
+    networks: { testnet: { ipv4_address: 172.29.48.25 } }
+    depends_on: { walletd: { condition: service_healthy } }
+
+  faucet:
+    <<: *image
+    command: [ltr-faucet, --network=devnet, --datadir=/data, --bind=0.0.0.0, --allow-public, --port=47437,
+              --wallet-url=http://172.29.48.21:47434/, --wallet-cookie=/wallet/devnet/wallet/.cookie,
+              --wallet-password-file=/secrets/wallet.password, --web-dir=/srv/faucet-web,
+              --max-connections-per-address=0]
+    environment:
+      # The explorer's public address (https://…/); unset, the page links no transactions.
+      LTR_FAUCET_EXPLORER_URL: "${LTR_EXPLORER_PUBLIC_URL:-}"
+      LTR_FAUCET_OPERATOR: "${LTR_OPERATOR:-}"
+      # Behind a reverse proxy: the header it sets and its address on this network, so the limits
+      # count visitors rather than the proxy (docs/TESTNET.md).
+      LTR_FAUCET_REAL_IP_HEADER: "${LTR_FAUCET_REAL_IP_HEADER:-}"
+      LTR_FAUCET_TRUSTED_PROXIES: "${LTR_FAUCET_TRUSTED_PROXIES:-}"
+      LTR_FAUCET_AMOUNT: "${LTR_FAUCET_AMOUNT:-1}"
+      LTR_FAUCET_HOURLY_BUDGET: "${LTR_FAUCET_HOURLY_BUDGET:-30}"
+      LTR_FAUCET_POW_BITS: "${LTR_FAUCET_POW_BITS:-22}"
+    volumes: [faucet:/data, "wallet:/wallet:ro", "secrets:/secrets:ro"]
+    networks: { testnet: { ipv4_address: 172.29.48.24 } }
+    ports: ["${LTR_FAUCET_BIND:-127.0.0.1}:${LTR_FAUCET_PORT:-47437}:47437"]
+    depends_on:
+      walletd: { condition: service_healthy }
+      faucet-init: { condition: service_completed_successfully }
+
+  explorer:
+    <<: *image
+    command: [ltr-explorer, --network=devnet, --datadir=/data, --bind=0.0.0.0, --allow-public, --port=47435,
+              --node-url=http://172.29.48.11:47432/, --node-cookie=/rpc/node-rpc,
+              --web-dir=/srv/explorer-web, --max-connections-per-address=0]
+    environment:
+      LTR_EXPLORER_OPERATOR: "${LTR_OPERATOR:-}"
+      # Behind a reverse proxy, as for the faucet: so the rate limit counts visitors, not the proxy.
+      LTR_EXPLORER_REAL_IP_HEADER: "${LTR_EXPLORER_REAL_IP_HEADER:-}"
+      LTR_EXPLORER_TRUSTED_PROXIES: "${LTR_EXPLORER_TRUSTED_PROXIES:-}"
+    volumes: [explorer:/data, "rpc-explorer:/rpc:ro"]
+    networks: { testnet: { ipv4_address: 172.29.48.23 } }
+    ports: ["${LTR_EXPLORER_BIND:-127.0.0.1}:${LTR_EXPLORER_PORT:-47435}:47435"]
+    depends_on: { node: { condition: service_healthy } }
+
+  miner:
+    <<: *image
+    profiles: [mining]
+    command: [testnet-miner]
+    environment: { WALLET_HOST: 172.29.48.21, NODE_HOST: 172.29.48.11, NODE_COOKIE: /rpc/node-rpc,
+                   MINER_THREADS: "${LTR_MINER_THREADS:-1}" }
+    volumes: ["wallet:/wallet:ro", "rpc-miner:/rpc:ro"]
+    networks: { testnet: { ipv4_address: 172.29.48.22 } }
+    depends_on:
+      node: { condition: service_healthy }
+      walletd: { condition: service_healthy }
+
+networks:
+  testnet:
+    ipam:
+      config: [{ subnet: 172.29.48.0/24 }]
+
+volumes: { node: {}, wallet: {}, secrets: {}, recovery: {}, faucet: {}, explorer: {}, nodeconf: {}, rpc-auth: {},
+           rpc-explorer: {}, rpc-walletd: {}, rpc-miner: {} }

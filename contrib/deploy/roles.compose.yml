@@ -1,0 +1,361 @@
+# The public testnet's roles, the Docker variant (contrib/deploy/README.md, "The Docker variant"): every
+# role is a profile of this one file. A machine runs the profiles of its roles with the settings render.sh
+# wrote for it:
+#   contrib/deploy/render.sh --target docker <machine>
+#   contrib/deploy/provision.sh --rendered contrib/deploy/out/<machine>     (secrets, then `up`)
+# compose.env sets COMPOSE_PROFILES (the machine's roles), the network's ports and LTR_RENDERED (the
+# rendered configuration, mounted read-only). Secrets come from LTR_SECRETS_DIR on the host (0700; written
+# by docker-secrets.sh: each file is mounted only where it is used, readable by that container's user) and
+# from volumes (the faucet's wallet).
+# The staging rehearsal (contrib/deploy/staging) runs every profile on one machine, on regtest.
+#
+# Three networks keep the node's RPC away from what faces the internet:
+#   front   Caddy (at DOCKER_CADDY_IP) and what it passes requests to: the explorer, the faucet, the pool's
+#           stats relay, node_exporter, the nodes' metrics relays; the status probe, Prometheus, Alertmanager
+#   back    latarisd and only the services that call its RPC, each as its own RPC user with a role (the
+#           explorer: read; the wallet service: wallet; the pool and the miner: mining); the node's
+#           settings hold the users' hashes, never their passwords. The admin cookie stays in the node's
+#           volume, which no other container mounts
+#   wallet  the faucet's wallet service, the faucet, its one-shot setup and the miner; no way out
+# A node's metrics reach Caddy and Prometheus through a relay (seed-metrics, node-metrics) on front and
+# back that forwards the metrics port and nothing else.
+#
+# Caddy and node_exporter run on every machine (no profile). Programs run as an unprivileged user with
+# a read-only root file system, no capabilities and no-new-privileges. Only Caddy (80, 443, 9443), a
+# seed's P2P port and the pool's miner port are published; Docker's published ports bypass the host's
+# nftables input rules, so nothing else is published. Prometheus and Alertmanager publish on 127.0.0.1.
+name: lataris
+
+x-runtime: &runtime
+  image: lataris-testnet:${LTR_IMAGE_TAG:-local}
+  build:
+    context: ../..
+    dockerfile: contrib/deploy/Dockerfile
+    target: runtime
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-node-health: &node-health
+  test: ["CMD", "lataris-cli", "--network", "${NETWORK}", "--datadir", "/data", "getblockcount"]
+  interval: 10s
+  timeout: 5s
+  retries: 30
+
+# A relay for a node's metrics port, on front and back (seed-metrics, node-metrics).
+x-metrics-relay: &metrics-relay
+  image: ${CADDY_IMAGE:-caddy:2.11-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0}
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  user: "65534:65534"
+  environment: { XDG_DATA_HOME: /tmp, XDG_CONFIG_HOME: /tmp }
+  tmpfs: [/tmp]
+  networks: [front, back]
+
+services:
+  # --- Seeds: latarisd with public P2P (roles seed1, seed2, seed3). -------------------------------
+  seed:
+    <<: *runtime
+    profiles: [seed]
+    # RPC (and with it the metrics) listen on the back network, with the cookie, which only this
+    # container reads; no service calls a seed's RPC.
+    command: [latarisd, "--network=${NETWORK}", --datadir=/data, --conf=/etc/lataris/lataris.toml,
+              --rpcbind=0.0.0.0, --allow-nonloopback-rpc]
+    volumes:
+      - seed:/data
+      - ${LTR_RENDERED:?}/etc/lataris/seed.toml:/etc/lataris/lataris.toml:ro
+    networks: [back]
+    ports: ["${P2P_PORT}:${P2P_PORT}"]
+    healthcheck: *node-health
+
+  seed-metrics:
+    <<: *metrics-relay
+    profiles: [seed]
+    command: [caddy, reverse-proxy, --from, ":${METRICS_PORT}", --to, "seed:${METRICS_PORT}"]
+    depends_on: [seed]
+
+  # --- The node the explorer, the faucet and the pool follow (P2P out only). -------------------------
+  node:
+    <<: *runtime
+    profiles: [explorer, faucet, pool]
+    # Its settings: the rendered lataris.toml with the services' hashed RPC users (docker-secrets.sh),
+    # 0640 to the group named here: the image's own (10001, root:10001 as provision.sh writes it), or the
+    # rehearsal user's (LTR_SECRETS_GID, staging.sh), so the node never reads a file every user may.
+    command: [latarisd, "--network=${NETWORK}", --datadir=/data, --conf=/etc/lataris/lataris.toml,
+              --rpcbind=0.0.0.0, --allow-nonloopback-rpc]
+    group_add: ["${LTR_SECRETS_GID:-10001}"]
+    volumes:
+      - node:/data
+      - type: bind
+        source: ${LTR_SECRETS_DIR:?}/node.toml
+        target: /etc/lataris/lataris.toml
+        read_only: true
+        bind: { create_host_path: false }
+    networks: [back]
+    healthcheck: *node-health
+
+  node-metrics:
+    <<: *metrics-relay
+    profiles: [explorer, faucet, pool]
+    command: [caddy, reverse-proxy, --from, ":${METRICS_PORT}", --to, "node:${METRICS_PORT}"]
+    depends_on: [node]
+
+  # --- Explorer. ---------------------------------------------------------------------------------------
+  explorer:
+    <<: *runtime
+    profiles: [explorer]
+    # Behind Caddy: no cap per address (every connection is Caddy's); the rate limit counts visitors by
+    # X-Forwarded-For, believed only from Caddy's address (explorer.env). The RPC user "explorer" (role
+    # read) is its only key to the node.
+    command: [ltr-explorer, "--network=${NETWORK}", --datadir=/data, --bind=0.0.0.0, --allow-public,
+              "--port=${EXPLORER_PORT}", "--node-url=http://node:${RPC_PORT}/",
+              --node-cookie=/run/secrets/node-rpc, --web-dir=/srv/explorer-web,
+              --max-connections-per-address=0]
+    env_file: ["${LTR_RENDERED:?}/etc/lataris/explorer.env"]
+    volumes:
+      - explorer:/data
+      - type: bind
+        source: ${LTR_SECRETS_DIR:?}/rpc/explorer
+        target: /run/secrets/node-rpc
+        read_only: true
+        bind: { create_host_path: false }
+    networks: [front, back]
+    depends_on: { node: { condition: service_healthy } }
+
+  # --- Faucet: its wallet service, the one-shot that creates its wallet, the faucet. ----------------------
+  walletd:
+    <<: *runtime
+    profiles: [faucet]
+    command: [ltr-walletd, "--network=${NETWORK}", --datadir=/data, --rpcbind=0.0.0.0, --allow-nonloopback-rpc,
+              --allow-host=walletd, "--node-url=http://node:${RPC_PORT}/", --node-cookie=/run/secrets/node-rpc]
+    volumes:
+      - wallet:/data
+      - type: bind
+        source: ${LTR_SECRETS_DIR:?}/rpc/walletd
+        target: /run/secrets/node-rpc
+        read_only: true
+        bind: { create_host_path: false }
+    networks: [back, wallet]
+    depends_on: { node: { condition: service_healthy } }
+    healthcheck:
+      test: ["CMD", "ltr-wallet-cli", "--network", "${NETWORK}", "--datadir", "/data", "call", "getwalletinfo"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  faucet-init:
+    <<: *runtime
+    profiles: [faucet]
+    restart: "no"
+    command: [faucet-init]
+    environment: { WALLET_HOST: walletd, WALLET_PORT: "${WALLET_PORT}", NETWORK: "${NETWORK}" }
+    # The 24 words go to `recovery`, which no other service mounts; `secrets` holds only the password.
+    volumes: ["wallet:/wallet:ro", "secrets:/secrets", "recovery:/recovery"]
+    networks: [wallet]
+    depends_on: { walletd: { condition: service_healthy } }
+
+  faucet:
+    <<: *runtime
+    profiles: [faucet]
+    command: [ltr-faucet, "--network=${NETWORK}", --datadir=/data, --bind=0.0.0.0, --allow-public,
+              "--port=${FAUCET_PORT}", "--wallet-url=http://walletd:${WALLET_PORT}/",
+              "--wallet-cookie=/wallet/${NETWORK}/wallet/.cookie", --wallet-password-file=/secrets/wallet.password,
+              --web-dir=/srv/faucet-web, --max-connections-per-address=0]
+    env_file: ["${LTR_RENDERED:?}/etc/lataris/faucet.env"]
+    volumes: [faucet:/data, "wallet:/wallet:ro", "secrets:/secrets:ro"]
+    networks: [front, wallet]
+    depends_on:
+      walletd: { condition: service_healthy }
+      faucet-init: { condition: service_completed_successfully }
+
+  # A miner paying the faucet's wallet, so the testnet has blocks and the faucet coins (MINER_THREADS).
+  miner:
+    <<: *runtime
+    profiles: [miner]
+    command: [testnet-miner]
+    environment:
+      WALLET_HOST: walletd
+      WALLET_PORT: "${WALLET_PORT}"
+      NODE_HOST: node
+      RPC_PORT: "${RPC_PORT}"
+      NODE_COOKIE: /run/secrets/node-rpc
+      NETWORK: "${NETWORK}"
+      MINER_THREADS: "${MINER_THREADS:-1}"
+    volumes:
+      - wallet:/wallet:ro
+      - type: bind
+        source: ${LTR_SECRETS_DIR:?}/rpc/miner
+        target: /run/secrets/node-rpc
+        read_only: true
+        bind: { create_host_path: false }
+    networks: [back, wallet]
+    depends_on:
+      node: { condition: service_healthy }
+      faucet-init: { condition: service_completed_successfully }
+
+  # --- Pool: ltr-pool, and a relay that gives Caddy its loopback-only stats. ------------------------------
+  pool:
+    <<: *runtime
+    profiles: [pool]
+    command: [ltr-pool, "--network=${NETWORK}", --ledger=/data/ledger.jsonl, "--listen=0.0.0.0:${POOL_PORT}",
+              "--metrics=127.0.0.1:${POOL_STATS_PORT}", "--fee-bps=${POOL_FEE_BPS}",
+              "--node-url=http://node:${RPC_PORT}/", --node-cookie=/run/secrets/node-rpc]
+    env_file: ["${LTR_RENDERED:?}/etc/lataris/pool.env"]
+    volumes:
+      - pool:/data
+      - type: bind
+        source: ${LTR_SECRETS_DIR:?}/rpc/pool
+        target: /run/secrets/node-rpc
+        read_only: true
+        bind: { create_host_path: false }
+    # front: Caddy reaches the stats relay, which shares this network namespace; back: the node's RPC.
+    networks: [front, back]
+    ports: ["${POOL_PORT}:${POOL_PORT}"]
+    depends_on: { node: { condition: service_healthy } }
+
+  # ltr-pool serves /stats, its dashboard and metrics on loopback only. This relay shares the pool's
+  # network namespace and passes them on, inside the container network only, to Caddy, with a loopback
+  # Host name as the pool requires. Sharing the namespace, it has no name of its own on the network:
+  # Caddy reaches it as pool:<POOL_STATS_PROXY_PORT> (render.sh's POOL_STATS_UPSTREAM).
+  pool-stats:
+    image: ${CADDY_IMAGE:-caddy:2.11-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0}
+    profiles: [pool]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    network_mode: "service:pool"
+    user: "65534:65534"
+    environment: { XDG_DATA_HOME: /tmp, XDG_CONFIG_HOME: /tmp }
+    tmpfs: [/tmp]
+    command: [caddy, reverse-proxy, --from, ":${POOL_STATS_PROXY_PORT}", --to, "127.0.0.1:${POOL_STATS_PORT}",
+              --change-host-header]
+    depends_on: [pool]
+
+  # --- Status: the probe, Prometheus and Alertmanager. ------------------------------------------------------
+  status-probe:
+    image: ${PYTHON_IMAGE:-python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7}
+    profiles: [status]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [front]
+    command: [python3, -I, /app/status_probe.py, --config, /etc/lataris/status-probe.json,
+              --out, /public/status.json, --metrics-out, /textfile/lataris_status.prom, --interval, "60"]
+    volumes:
+      - ../../scripts/status_probe.py:/app/status_probe.py:ro
+      - ${LTR_RENDERED:?}/etc/lataris/status-probe.json:/etc/lataris/status-probe.json:ro
+      - status-public:/public
+      - textfile:/textfile
+
+  prometheus:
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06}
+    profiles: [status]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [front]
+    command: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.path=/prometheus,
+              --storage.tsdb.retention.time=60d, "--web.listen-address=:9090"]
+    volumes:
+      - ${LTR_RENDERED:?}/etc/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ${LTR_RENDERED:?}/etc/prometheus/rules:/etc/prometheus/rules:ro
+      - type: bind
+        source: ${LTR_SECRETS_DIR:?}/metrics.password
+        target: /etc/prometheus/lataris-metrics.password
+        read_only: true
+        bind: { create_host_path: false }
+      - prometheus:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+
+  alertmanager:
+    image: ${ALERTMANAGER_IMAGE:-prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36}
+    profiles: [status]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [front]
+    command: [--config.file=/etc/alertmanager/alertmanager.yml, --storage.path=/alertmanager,
+              "--web.listen-address=:9093", "--cluster.listen-address="]
+    # The rendered file with the SMTP password filled in (docker-secrets.sh writes it there).
+    volumes:
+      - type: bind
+        source: ${LTR_SECRETS_DIR:?}/alertmanager.yml
+        target: /etc/alertmanager/alertmanager.yml
+        read_only: true
+        bind: { create_host_path: false }
+      - alertmanager:/alertmanager
+    ports: ["127.0.0.1:9093:9093"]
+
+  # --- Every machine: node_exporter and Caddy. --------------------------------------------------------------
+  node-exporter:
+    image: ${NODE_EXPORTER_IMAGE:-prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [front]
+    pid: host
+    command: [--path.rootfs=/host, "--web.listen-address=:9100", --collector.textfile.directory=/textfile]
+    volumes: ["/:/host:ro,rslave", "textfile:/textfile:ro"]
+
+  caddy:
+    image: lataris-caddy:${LTR_IMAGE_TAG:-local}
+    build:
+      context: ../..
+      dockerfile: contrib/deploy/Dockerfile
+      target: caddy
+      args:
+        WEBSITE_URL: "https://${WEBSITE_HOST}/"
+        EXPLORER_URL: "https://${EXPLORER_HOST}/"
+        STATUS_URL: "https://${STATUS_HOST}/status.json"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    # Read by the docker compose command itself (root), not mounted.
+    env_file:
+      - path: ${LTR_SECRETS_DIR:?}/caddy.env
+        required: false
+    tmpfs: [/tmp]
+    volumes:
+      - ${LTR_RENDERED:?}/etc/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+      - status-public:/srv/status:ro
+    ports: ["80:80", "443:443", "443:443/udp", "9443:9443"]
+    networks:
+      front:
+        ipv4_address: ${DOCKER_CADDY_IP:?}
+
+networks:
+  front:
+    ipam:
+      config: [{ subnet: "${DOCKER_SUBNET:?}" }]
+  back: {}
+  wallet:
+    internal: true
+
+volumes:
+  seed: {}
+  node: {}
+  explorer: {}
+  wallet: {}
+  secrets: {}
+  recovery: {}
+  faucet: {}
+  pool: {}
+  status-public: {}
+  textfile: {}
+  prometheus: {}
+  alertmanager: {}
+  caddy-data: {}
+  caddy-config: {}

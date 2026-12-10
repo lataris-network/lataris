@@ -1,0 +1,95 @@
+name: Bug report
+description: Something in the node, the wallet, the apps or the tooling does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time to report a problem.
+
+        **Do not report security vulnerabilities here.** Use [private vulnerability reporting](https://github.com/lataris-network/lataris/security/advisories/new), as described in [SECURITY.md](https://github.com/lataris-network/lataris/blob/main/SECURITY.md).
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - latarisd (node) or lataris-cli
+        - ltr-walletd or ltr-wallet-cli (wallet service)
+        - Web wallet
+        - Desktop app
+        - Explorer (ltr-explorer or its web app)
+        - Faucet
+        - Pool or miner
+        - Point of sale
+        - SDK (TypeScript, Python or Rust)
+        - Deployment kit (contrib/deploy)
+        - Build, tests or CI
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release (`latarisd --version`), or the commit you built (`git rev-parse HEAD`).
+      placeholder: "0.1.0, or a commit hash"
+    validations:
+      required: true
+  - type: dropdown
+    id: network
+    attributes:
+      label: Network
+      options:
+        - Public testnet
+        - Local devnet
+        - Regtest
+        - Not network-related
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and architecture
+      placeholder: "Debian 12, x86_64"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did and what you saw. Include the exact error message.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: What should have happened, with a link to the document that says so if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: The smallest sequence of commands that shows the problem, ideally on regtest.
+      placeholder: |
+        1. latarisd --network regtest --datadir /tmp/ltr &
+        2. lataris-cli --network regtest --datadir /tmp/ltr ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant log lines. Remove passwords, cookies, wallet words and addresses you do not want to share.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the existing issues and docs/KNOWN_ISSUES.md.
+          required: true
+        - label: This is not a security vulnerability.
+          required: true

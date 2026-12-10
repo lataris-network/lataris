@@ -1,0 +1,481 @@
+import {
+  Amount,
+  CopyButton,
+  Digits,
+  ErrorMessage,
+  Field,
+  formatCoins,
+  formatHashrate,
+  formatNumber,
+  Hash,
+  KeyTagButton,
+  Ledger,
+  type LedgerRow,
+  Loading,
+  Logo,
+  NetworkMark,
+  Sheet,
+  SkipLink,
+  Status as StatusWord,
+  useAnnounce,
+  VisuallyHidden,
+} from "@ltr/ui-kit";
+import { type CSSProperties, type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { checkAddress } from "./address";
+import { ApiError, api, askingMore, type Claim, formatWait, type Status, txLink } from "./api";
+import { expectedHashes, type SolveMessage } from "./pow";
+
+type Phase =
+  | { kind: "idle" }
+  | { kind: "challenge" }
+  | { kind: "solving"; tried: number; expected: number; started: number }
+  | { kind: "claiming" }
+  | { kind: "claimed"; claim: Claim }
+  | { kind: "failed"; title: string; detail?: string };
+
+const POLL_MS = 5_000;
+
+/** Why the faucet's status could not be read: no answer at all, or an answer that was an error. Said
+ * once each, so the title and the detail never contradict each other. */
+function statusFailure(e: unknown): { title: string; detail: string } {
+  const later = "It may still be starting. Try again in a minute.";
+  if (e instanceof ApiError && e.reason === "network") {
+    return { title: "The faucet did not answer.", detail: `Check your connection. ${later}` };
+  }
+  return { title: "The faucet could not report its status.", detail: `${e instanceof Error ? e.message : String(e)} ${later}` };
+}
+
+function useStatus() {
+  const [status, setStatus] = useState<Status | null>(null);
+  const [error, setError] = useState<{ title: string; detail: string } | null>(null);
+  const load = useCallback(async () => {
+    try {
+      setStatus(await api.status());
+      setError(null);
+    } catch (e) {
+      setError(statusFailure(e));
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+    const t = window.setInterval(() => void load(), 30_000);
+    return () => window.clearInterval(t);
+  }, [load]);
+  return { status, error, reload: load };
+}
+
+/** What to say when the faucet refuses or fails, by its reason (bins/ltr-faucet/src/api.rs), in the
+ * plain words: what happened, then what to do. */
+export function refusal(e: unknown): { title: string; detail?: string } {
+  if (!(e instanceof ApiError)) return { title: "Something went wrong.", detail: String(e) };
+  const wait = e.retryAfter !== undefined ? ` Try again in ${formatWait(e.retryAfter)}.` : "";
+  switch (e.reason) {
+    case "limit_address":
+      return { title: "This address has already received coins today.", detail: wait.trim() };
+    case "limit_network":
+      return { title: "This internet connection has already received coins today.", detail: wait.trim() };
+    case "limit_share":
+      return { title: "Your network has received its share of this hour’s coins.", detail: wait.trim() };
+    case "limit_budget":
+      return { title: "The faucet has given out all of this hour’s coins.", detail: wait.trim() };
+    case "rate":
+      return { title: "Too many requests from this connection at once.", detail: `Wait a moment, then request again.${wait}` };
+    case "stamp_expired":
+    case "stamp_unknown":
+    case "stamp_reused":
+      return { title: "The faucet’s challenge is no longer valid.", detail: "Request again to get a new one." };
+    case "stamp_raised":
+      return { title: "The faucet got busier and now asks for more work.", detail: "Request again to compute a new proof of work." };
+    case "stamp_malformed":
+    case "stamp_difficulty":
+      return { title: "The faucet did not accept the proof of work.", detail: `Request again to compute a new one. The faucet said: ${e.message}.` };
+    case "busy":
+      return { title: "The faucet is busy.", detail: "Try again in a few minutes." };
+    case "cross_site":
+      return { title: "The faucet takes requests only from its own page.", detail: "Open the faucet’s page directly and request again." };
+    case "address":
+      return { title: "The faucet refused the address.", detail: e.message };
+    case "network":
+      return { title: "The faucet did not answer.", detail: e.message };
+    default:
+      return { title: "The request failed.", detail: e.message };
+  }
+}
+
+/** "minute", "hour", or "5 min": the payout interval after "once every". */
+function everyWords(seconds: number): string {
+  if (seconds === 60) return "minute";
+  if (seconds === 3600) return "hour";
+  return formatWait(seconds);
+}
+
+const CLAIM_WORDS = { queued: "Queued", sending: "Signed, waiting for a block", paid: "Paid" } as const;
+
+function ClaimResult({ claim, status }: { claim: Claim; status: Status | null }) {
+  const explorer = status?.explorer_url ?? null;
+  const every = status ? everyWords(status.queue.batch_secs) : "a minute or so";
+  const link = claim.txid ? txLink(explorer, claim.txid) : null;
+  const amount = `${formatCoins(claim.amount_units)} LTR`;
+  const rows: LedgerRow[] = [
+    { label: "Claim", value: `#${claim.id}` },
+    { label: "Amount", value: <Amount units={claim.amount_units} mode="ledger" /> },
+    { label: "To", value: <Hash value={claim.address} full group={4} copy /> },
+    ...(claim.txid
+      ? [
+          {
+            label: "Transaction",
+            value: (
+              <span className="txid">
+                {link ? (
+                  <a href={link} rel="noopener noreferrer">
+                    <Hash value={claim.txid} full />
+                  </a>
+                ) : (
+                  <Hash value={claim.txid} full />
+                )}
+                <CopyButton text={claim.txid} label="Copy the transaction id" />
+              </span>
+            ),
+          },
+        ]
+      : []),
+  ];
+  return (
+    <div className="claim">
+      <p className="claim-status">
+        <StatusWord kind={claim.status === "paid" ? "done" : "pending"}>{CLAIM_WORDS[claim.status]}</StatusWord>
+      </p>
+      {claim.status === "paid" ? (
+        <p>A block holds the transaction that pays {amount} to your address.</p>
+      ) : claim.status === "sending" ? (
+        <>
+          <p>
+            The transaction paying {amount} is signed and sent. It counts as paid once a block includes it
+            {status?.network === "devnet" ? ". A block comes about every 30 seconds" : ""}. This page updates by itself.
+          </p>
+          {status?.queue.last_error && <p className="hint">{status.queue.last_error}</p>}
+        </>
+      ) : (
+        <p>
+          Your claim is waiting for the next payout. Payouts go out once every {every}. This page updates by itself.
+        </p>
+      )}
+      <Ledger label="Your claim" rows={rows} />
+    </div>
+  );
+}
+
+export function App() {
+  const { status, error: statusError, reload } = useStatus();
+  const [address, setAddress] = useState("");
+  const [addressError, setAddressError] = useState<string | null>(null);
+  const [phase, setPhase] = useState<Phase>({ kind: "idle" });
+  const worker = useRef<Worker | null>(null);
+  const result = useRef<HTMLDivElement>(null);
+  const announce = useAnnounce();
+  const network = status?.network ?? null;
+
+  const stopWorker = () => {
+    worker.current?.terminate();
+    worker.current = null;
+  };
+  useEffect(() => stopWorker, []);
+
+  // Move focus to the outcome when the request finishes, as a page load would.
+  useEffect(() => {
+    if (phase.kind === "claimed" || phase.kind === "failed") result.current?.focus();
+  }, [phase.kind]);
+
+  // Follow a queued claim until it is paid.
+  const claimId = phase.kind === "claimed" && phase.claim.status !== "paid" ? phase.claim.id : null;
+  useEffect(() => {
+    if (claimId === null) return;
+    let last: string | null = null;
+    const t = window.setInterval(async () => {
+      try {
+        const c = await api.claimStatus(claimId);
+        if (c.status === "paid") {
+          announce(`Paid. Transaction ${c.txid ?? ""} is in a block.`);
+          void reload();
+        } else if (c.status === "sending" && last !== "sending") {
+          announce("Signed, waiting for a block.");
+        }
+        last = c.status;
+        setPhase((p) => (p.kind === "claimed" && p.claim.id === c.id ? { kind: "claimed", claim: c } : p));
+      } catch {
+        // Keep the last state; the next poll tries again.
+      }
+    }, POLL_MS);
+    return () => window.clearInterval(t);
+  }, [claimId, announce, reload]);
+
+  const solve = (challenge: string, addr: string, bits: number) =>
+    new Promise<string>((resolve, reject) => {
+      const w = new Worker(new URL("./pow.worker.ts", import.meta.url), { type: "module" });
+      worker.current = w;
+      const expected = expectedHashes(bits);
+      setPhase({ kind: "solving", tried: 0, expected, started: Date.now() });
+      w.onmessage = (e: MessageEvent<SolveMessage>) => {
+        const m = e.data;
+        if (m.type === "progress") {
+          setPhase((p) => (p.kind === "solving" ? { ...p, tried: m.tried } : p));
+        } else if (m.type === "done") {
+          stopWorker();
+          resolve(m.nonce);
+        } else {
+          stopWorker();
+          reject(new Error(m.message));
+        }
+      };
+      w.onerror = (e) => {
+        stopWorker();
+        reject(new Error(e.message || "The proof of work could not run in this browser."));
+      };
+      w.postMessage({ challenge, address: addr, bits });
+    });
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!network) return;
+    const check = checkAddress(address, network);
+    if (!check.ok) {
+      setAddressError(check.error);
+      document.getElementById("address")?.focus();
+      return;
+    }
+    setAddressError(null);
+    const stampAndClaim = async () => {
+      setPhase({ kind: "challenge" });
+      const c = await api.challenge();
+      announce("Computing the proof of work. How long it takes depends on your device.");
+      const nonce = await solve(c.challenge, check.address, c.bits);
+      setPhase({ kind: "claiming" });
+      return api.claim(check.address, c.challenge, nonce);
+    };
+    try {
+      let claim: Claim;
+      try {
+        claim = await stampAndClaim();
+      } catch (err) {
+        // The faucet raised its difficulty while this browser worked: once, solve a new
+        // challenge at the difficulty now in force.
+        if (!(err instanceof ApiError && err.reason === "stamp_raised")) throw err;
+        claim = await stampAndClaim();
+      }
+      announce(claim.status === "queued" ? "Queued for the next payout." : `Status: ${claim.status}.`);
+      setPhase({ kind: "claimed", claim });
+      void reload();
+    } catch (err) {
+      stopWorker();
+      const r = refusal(err);
+      announce(r.title);
+      setPhase({ kind: "failed", ...r });
+    }
+  };
+
+  const cancel = () => {
+    stopWorker();
+    setPhase({ kind: "idle" });
+    announce("Stopped.");
+  };
+
+  const busy = phase.kind === "challenge" || phase.kind === "solving" || phase.kind === "claiming";
+
+  // The steel rail: the lockup (it draws the name; written once more for assistive technology), the
+  // app's name past a seam, and the kit's network tag. One task on one plate; the faucet's rules as a
+  // ledger on a recessed sheet beside it (under it on a phone).
+  return (
+    <div className="shell">
+      <SkipLink />
+      <header className="topbar">
+        <div className="topbar-inner">
+          <span className="brand">
+            <Logo />
+            <VisuallyHidden>Lataris</VisuallyHidden>
+            <span className="brand-sub">Faucet</span>
+          </span>
+          <NetworkMark network={network} />
+        </div>
+      </header>
+      <main id="main" className="page" tabIndex={-1}>
+        <div className="faucet">
+          <section className="panel faucet-plate" aria-labelledby="faucet-title">
+            <h1 id="faucet-title">Get testnet LTR</h1>
+
+            {statusError && !status && (
+              <div className="faucet-down">
+                <ErrorMessage title={statusError.title} detail={statusError.detail} />
+                <KeyTagButton onClick={() => void reload()}>Try again</KeyTagButton>
+              </div>
+            )}
+            {!status && !statusError && <Loading what="the faucet" />}
+
+            {status && (
+              <form className="form faucet-form" onSubmit={submit} noValidate>
+                <Field
+                  id="address"
+                  label="Your address"
+                  hint={`It starts with ${status.hrp}1. The wallet shows it under Receive.`}
+                  error={addressError}
+                >
+                  {(control) => (
+                    <input
+                      {...control}
+                      type="text"
+                      name="address"
+                      value={address}
+                      onChange={(e) => {
+                        setAddress(e.target.value);
+                        if (addressError) setAddressError(null);
+                      }}
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      disabled={busy}
+                      className="mono"
+                    />
+                  )}
+                </Field>
+                <div className="actions">
+                  {/* The view's one red key tag. */}
+                  <KeyTagButton type="submit" disabled={busy} aria-busy={busy || undefined}>
+                    {busy ? "Working…" : `Send me ${formatCoins(status.amount_units)} LTR`}
+                  </KeyTagButton>
+                  {phase.kind === "solving" && (
+                    <button type="button" className="button-secondary" onClick={cancel}>
+                      Stop
+                    </button>
+                  )}
+                </div>
+                <p className="hint">
+                  No account or email. Your browser does a {askingMore(status) ? "" : "small "}proof of work first
+                  (about {formatNumber(expectedHashes(status.pow_bits))} hashes
+                  {askingMore(status) ? ", more than usual while many people are asking for coins" : ""}).
+                </p>
+              </form>
+            )}
+
+            {phase.kind !== "idle" && (
+              <section className="faucet-progress" aria-labelledby="progress-head">
+                <h2 id="progress-head" ref={result} tabIndex={-1}>
+                  {phase.kind === "failed" ? "Not sent" : phase.kind === "claimed" ? "Your claim" : "Working…"}
+                </h2>
+                {phase.kind === "challenge" && (
+                  <p role="status" className="faucet-step">
+                    Asking the faucet for a challenge…
+                  </p>
+                )}
+                {phase.kind === "solving" && <Solving tried={phase.tried} expected={phase.expected} started={phase.started} />}
+                {phase.kind === "claiming" && (
+                  <p role="status" className="faucet-step">
+                    Sending your claim…
+                  </p>
+                )}
+                {phase.kind === "claimed" && <ClaimResult claim={phase.claim} status={status} />}
+                {phase.kind === "failed" && <ErrorMessage title={phase.title} detail={phase.detail} />}
+              </section>
+            )}
+          </section>
+
+          {status && <About status={status} />}
+        </div>
+      </main>
+      {status?.operator && (
+        <footer className="footer">
+          <div className="footer-inner">
+            <span>Run by {status.operator}.</span>
+          </div>
+        </footer>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The proof of work while it runs, honestly: the work is random, so there is no percentage to show.
+ * What is known is how many hashes were tried, how many it takes on average (2^bits, pow.ts), how fast
+ * this device tries them, and so how long it takes on average here.
+ */
+function Solving({ tried, expected, started }: { tried: number; expected: number; started: number }) {
+  const seconds = (Date.now() - started) / 1000;
+  // The rate once there is something to measure: the first slice is 65 536 hashes.
+  const rate = tried > 0 && seconds > 0.25 ? tried / seconds : null;
+  return (
+    <div className="solving">
+      <p className="faucet-step">Computing the proof of work on this device.</p>
+      <WorkMeter tried={tried} expected={expected} />
+      <Ledger
+        label="Proof of work"
+        rows={[
+          { label: "Hashes tried", value: <Digits value={tried} /> },
+          { label: "Average", value: <><Digits value={expected} /> hashes</> },
+          { label: "This device", value: rate !== null ? formatHashrate(rate) : "—", sub: rate === null ? "measuring" : undefined },
+          {
+            label: "Expected time",
+            value: rate !== null ? `about ${formatWait(expected / rate)}` : "—",
+            sub: rate !== null ? "at this device’s rate" : "measuring",
+          },
+        ]}
+      />
+      <p className="hint">The work is random. It can finish well before the average or run past it.</p>
+    </div>
+  );
+}
+
+/**
+ * The hashes tried as an engraved meter: an ink bar in a recessed slot whose scale runs to twice the
+ * average, the average engraved at its middle. It measures the work done, not a share of it: the work
+ * can end anywhere on the scale or past it (then the bar stays full). The ledger beside it says the same
+ * in words, so the meter is hidden from assistive technology.
+ */
+function WorkMeter({ tried, expected }: { tried: number; expected: number }) {
+  const share = expected > 0 ? Math.min(1, tried / (2 * expected)) : 0;
+  return (
+    <div className="pow-meter" aria-hidden="true">
+      <div className="pow-slot">
+        <div className="pow-fill" style={{ "--share": share.toFixed(4) } as CSSProperties} />
+        <span className="pow-tick" />
+      </div>
+      <div className="pow-scale">
+        <span className="pow-average">Average</span>
+        <span className="pow-end">2 × average</span>
+      </div>
+    </div>
+  );
+}
+
+/** The faucet's rules and state, from /api/status: real values, or "—" with the reason. */
+function About({ status }: { status: Status }) {
+  const l = status.limits;
+  const per = formatWait(l.window_secs);
+  const rows: LedgerRow[] = [
+    { label: "Each claim", value: <Amount units={status.amount_units} /> },
+    { label: "Per address", value: `${formatNumber(l.per_address)} every ${per}` },
+    { label: "Per connection", value: `${formatNumber(l.per_network)} every ${per}`, sub: "by IP address" },
+    {
+      label: "This hour",
+      value: <Amount units={l.claimed_last_hour_units} />,
+      sub: (
+        <>
+          of <Amount units={l.hourly_budget_units} /> given out
+        </>
+      ),
+    },
+    { label: "Payouts", value: `every ${formatWait(status.queue.batch_secs)}`, sub: <><Digits value={status.queue.unpaid} /> waiting</> },
+    {
+      label: "Faucet balance",
+      value: status.wallet.balance_units !== null ? <Amount units={status.wallet.balance_units} /> : "—",
+      sub: status.wallet.balance_units !== null ? "confirmed" : "not known yet",
+    },
+    ...(status.wallet.address ? [{ label: "Return coins to", value: <Hash value={status.wallet.address} copy /> }] : []),
+  ];
+  return (
+    <section className="faucet-rules" aria-labelledby="rules-head">
+      <h2 id="rules-head">How this faucet works</h2>
+      <Sheet className="rules-sheet">
+        <Ledger rows={rows} />
+      </Sheet>
+      {status.queue.last_error && <p className="hint">{status.queue.last_error}</p>}
+    </section>
+  );
+}

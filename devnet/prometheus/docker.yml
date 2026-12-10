@@ -1,0 +1,7 @@
+# Prometheus scrape config for the docker devnet: each node's --metricsport serves /metrics.
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: latarisd
+    static_configs:
+      - targets: ["172.29.47.11:47436", "172.29.47.12:47436", "172.29.47.13:47436"]

@@ -1,0 +1,58 @@
+# ltr-walletd holding the faucet's wallet, on loopback, following lataris-node. docs/TESTNET.md.
+# It runs as lataris-faucet, apart from the node and the explorer: only the faucet shares its user, because
+# the faucet reads its owner-only cookie (lataris.sysusers.conf says why that is not split further).
+[Unit]
+Description=Lataris testnet wallet service (ltr-walletd)
+After=lataris-node.service
+Requires=lataris-node.service
+
+[Service]
+Type=exec
+# Its own RPC credential, "walletd:<password>", role wallet (contrib/deploy/rpc-credentials.sh):
+# root-owned, mode 0600; systemd passes it in, readable by this service alone.
+LoadCredential=node-rpc:/etc/lataris/rpc/walletd
+ExecStart=/usr/local/bin/ltr-walletd --network=devnet --datadir=/var/lib/lataris-faucet --node-cookie=%d/node-rpc
+User=lataris-faucet
+Group=lataris-faucet
+StateDirectory=lataris-faucet
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=60
+
+# Hardening: the services need their state directory and the network, nothing else.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+# Loopback only. It calls the node's RPC and is reached by the faucet, both on this machine: no other address.
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

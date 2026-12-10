@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Hardened-runtime entitlements of the app and of the programs it runs (latarisd, ltr-walletd,
+  ltr-wallet-cli, signed with this file before `tauri build` seals them into Contents/Resources/bin).
+  Deliberately empty: none of them needs a runtime exception (no JIT, no unsigned memory, no foreign
+  libraries, no DYLD variables). Listening on 127.0.0.1 and connecting to peers need no entitlement
+  outside the App Sandbox, which the app does not use: it starts programs and keeps its data
+  directory in the home folder.
+-->
+<plist version="1.0">
+<dict/>
+</plist>

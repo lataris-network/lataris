@@ -1,0 +1,19 @@
+# Caddy for a shop's point of sale, with Caddy's own certificate authority (docs/POS.md, "TLS for the
+# tills"). No domain and no internet access needed: Caddy makes a root certificate, which each till
+# trusts once. Replace till.lan with the name the tills open (a name the shop's router or each till's hosts
+# file resolves to this machine), and give the POS server the same name (--allow-host till.lan and
+# --public-url https://till.lan/).
+{
+	# The admin API on a socket only Caddy's own user can open (Debian's caddy user owns /var/lib/caddy),
+	# not on localhost:2019, where any program on this machine could change the configuration.
+	# `systemctl reload caddy` reaches it there.
+	admin unix//var/lib/caddy/admin.sock|0600
+	# No certificate authority on the internet is asked.
+	local_certs
+}
+
+till.lan {
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy 127.0.0.1:47438
+}

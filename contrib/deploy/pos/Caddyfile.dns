@@ -1,0 +1,24 @@
+# Caddy for a shop's point of sale, with a certificate every device already trusts, for a name in a domain
+# the shop controls that resolves only on the shop's network (docs/POS.md, "TLS for the tills"). The
+# certificate authority checks a DNS record instead of reaching the machine (the DNS challenge), so the
+# machine stays off the internet. This needs Caddy built with the DNS provider's module, for example:
+#   caddy add-package github.com/caddy-dns/cloudflare     (then restart Caddy)
+# and an API token that can edit that zone's TXT records, in Caddy's environment (CLOUDFLARE_API_TOKEN).
+# Replace till.shop.example.com, the provider and the address, and give the POS server the same name
+# (--allow-host till.shop.example.com and --public-url https://till.shop.example.com/).
+{
+	# The admin API on a socket only Caddy's own user can open (Debian's caddy user owns /var/lib/caddy),
+	# not on localhost:2019, where any program on this machine could change the configuration.
+	# `systemctl reload caddy` reaches it there.
+	admin unix//var/lib/caddy/admin.sock|0600
+	email owner@shop.example.com
+}
+
+till.shop.example.com {
+	tls {
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+	}
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy 127.0.0.1:47438
+}

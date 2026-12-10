@@ -1,0 +1,194 @@
+import { Card, Figure, formatFeeRate, useAnnounce } from "@ltr/ui-kit";
+import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { useNavigate } from "react-router";
+import { ApiError, Code, type Created, type Decoded, type WalletTx, wallet } from "../api";
+import { type DecodedOutput, reviewPayment } from "../review";
+import { useLoaded } from "../wallet";
+import { errorText, type PaymentLine, PaymentLedger, UnlockFields } from "./common";
+import { t } from "../i18n/t";
+
+/**
+ * How a waiting transaction can be sped up: a payment this wallet sent (and paid the whole fee of)
+ * is replaced; one it received gets a child that pays for both; anything else, not at all.
+ */
+export function speedUpKind(t: WalletTx): "replace" | "child" | null {
+  if (t.status !== "pending" || t.coinbase) return null;
+  if (t.sent_units > 0 && t.fee_units !== undefined) return "replace";
+  if (t.sent_units === 0 && t.received_units > 0) return "child";
+  return null;
+}
+
+/**
+ * Speed up a waiting transaction (review finding R-10). A sent payment is replaced by the same payment at a
+ * higher fee (SPEC [POL-6]): the same coins, the same recipients, the extra fee from the change or
+ * another confirmed coin. A received one gets a child: a payment of it to this wallet whose fee
+ * brings both to the fee rate ([POL-8]).
+ */
+export function SpeedUp({ tx, kind }: { tx: WalletTx; kind: "replace" | "child" }) {
+  const info = useLoaded();
+  const client = useQueryClient();
+  const announce = useAnnounce();
+  const navigate = useNavigate();
+  const [offer, setOffer] = useState<{ created: Created; decoded: Decoded; highFee: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Above the wallet's fee cap (SPEC [WAL-4], docs/WALLET.md "Fee cap"): the service refuses
+  // (-50) until a high fee is allowed for this speed-up, as on Send. The tick counts only while
+  // its notice is shown.
+  const [feeCapError, setFeeCapError] = useState<string | null>(null);
+  const [highFee, setHighFee] = useState(false);
+  const locked = info?.locked ?? true;
+  const rate = Math.ceil((tx.fee_units ?? 0) / Math.max(tx.decoded.vsize, 1));
+
+  const prepare = async () => {
+    setBusy(true);
+    setError(null);
+    const allow = highFee && feeCapError !== null;
+    try {
+      const created =
+        kind === "replace" ? await wallet.createBump(tx.txid, allow) : await wallet.createChild(tx.txid, allow);
+      setOffer({ created, decoded: await wallet.decode(created.pslt), highFee: allow });
+    } catch (e) {
+      if (e instanceof ApiError && e.code === Code.FEE_CAP) {
+        setFeeCapError(e.message);
+        setHighFee(false);
+      } else setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // The new payment in full before it is signed, as this wallet judges its outputs (review.ts): every
+  // payment with its address and amount, the change back, the fee; and signing only if the wallet would
+  // sign it as it is.
+  const review = offer ? reviewPayment(offer.decoded) : null;
+  const signable = review?.signable === true;
+  const numbered = (list: DecodedOutput[], name: (n: number | null, o: DecodedOutput) => string): PaymentLine[] =>
+    list.map((o, i) => ({
+      key: `${o.mine ?? "out"}-${i}`,
+      label: name(list.length > 1 ? i + 1 : null, o),
+      units: o.amount_units,
+      address: o.address,
+      noAddress: t("speedup.an_unknown_lock"),
+    }));
+  const paymentLines = review
+    ? numbered(review.payments, (n, o) =>
+        o.mine === "receive" ? t("speedup.to_your_own_address") : n === null ? t("speedup.pays") : t("speedup.pays_n", { n }),
+      )
+    : [];
+  const changeLines = review ? numbered(review.change, () => t("speedup.change_back_to_you")) : [];
+
+  const replace = async (password?: string) => {
+    if (!offer || !signable) return;
+    setBusy(true);
+    setError(null);
+    let relock = false;
+    try {
+      if (password !== undefined) {
+        await wallet.unlock(password, 60);
+        relock = true;
+      }
+      // A high fee allowed for this speed-up is allowed when signing it too, as on Send.
+      const signed = await wallet.sign(offer.created.pslt, offer.highFee);
+      if (!signed.complete) throw new Error(t("speedup.the_wallet_could_not_sign_every"));
+      const r = await wallet.broadcast(signed.pslt);
+      announce(kind === "replace" ? t("speedup.the_payment_was_replaced_with_a") : t("speedup.a_fee_paying_payment_was_added"));
+      void navigate(`/tx/${r.txid}`);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      if (relock) await wallet.lock().catch(() => undefined);
+      void client.invalidateQueries();
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card title={t("speedup.waiting_too_long")}>
+      <div className="speedup stack-s">
+      {kind === "replace" ? (
+        <p>
+          {t("speedup.this_payment_pays")}{formatFeeRate(rate * 1000)}{t("speedup.you_can_replace_it_with_the")}
+        </p>
+      ) : (
+        <p>
+          {t("speedup.the_sender_chose_a_low_fee")}
+        </p>
+      )}
+      {error && (
+        <p className="field-error" role="alert">
+          {error}
+        </p>
+      )}
+      {!offer && feeCapError && (
+        <div className="notice notice-warn" role="alert">
+          <p>
+            {feeCapError}{t("speedup.the_cap_guards_against_a_mistyped")}
+          </p>
+          <label className="check">
+            <input type="checkbox" checked={highFee} onChange={(e) => setHighFee(e.target.checked)} />{t("speedup.allow_a_high_fee_for_this")}
+          </label>
+        </div>
+      )}
+      {!offer || !review ? (
+        <div className="actions">
+          <button type="button" className="key-tag" onClick={() => void prepare()} disabled={busy}>
+            {busy ? t("speedup.working_out_the_fee") : t("speedup.speed_it_up")}
+          </button>
+        </div>
+      ) : (
+        <>
+          {review.warnings.length > 0 && (
+            <div className="notice notice-warn" role="alert">
+              <p>{t("speedup.do_not_sign_this")}</p>
+              <ul>
+                {review.warnings.map((w) => (
+                  <li key={w}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {/* What leaves the wallet now is the fee: the figure, in ink (the transaction's own change to the
+              balance above is the page's gold figure). */}
+          {kind === "replace" ? (
+            <Figure label={t("speedup.extra_cost")} units={offer.decoded.fee_units - (tx.fee_units ?? 0)} />
+          ) : (
+            <Figure
+              label={t("speedup.fee_you_pay")}
+              units={offer.decoded.fee_units}
+              source={formatFeeRate(offer.created.fee_rate * 1000)}
+            />
+          )}
+          <PaymentLedger
+            label={t("speedup.the_payment_to_sign")}
+            lines={paymentLines}
+            rest={changeLines}
+            fee={{
+              label: kind === "replace" ? t("speedup.new_network_fee") : t("speedup.network_fee"),
+              units: offer.decoded.fee_units,
+              rate: formatFeeRate(offer.created.fee_rate * 1000),
+            }}
+          />
+          {locked ? (
+            <UnlockFields
+              busy={busy}
+              disabled={!signable}
+              error={null}
+              duration={false}
+              submitText={kind === "replace" ? t("speedup.replace_the_payment") : t("speedup.pay_the_fee")}
+              onSubmit={(pw) => void replace(pw)}
+            />
+          ) : (
+            <div className="actions">
+              <button type="button" className="key-tag" onClick={() => void replace()} disabled={busy || !signable}>
+                {busy ? t("speedup.sending") : kind === "replace" ? t("speedup.replace_the_payment") : t("speedup.pay_the_fee")}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      </div>
+    </Card>
+  );
+}

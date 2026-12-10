@@ -1,0 +1,24 @@
+[package]
+name = "ltr-storage"
+description = "Block files and redb-backed indexes and UTXO set"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]
+redb = "5"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[features]
+# `testing::move_raw`, for the [CHAIN-7] tests of other crates.
+testing = []
+
+[lints]
+workspace = true

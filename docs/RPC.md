@@ -1,0 +1,251 @@
+# latarisd API
+
+The wallet service has its own API on the node's RPC port plus two: see `docs/WALLET.md`. It includes
+payment requests (SPEC [WAL-8]): `createinvoice` (`amount`, `label`?, `message`?, `expires_in`?) gives an
+invoice on a fresh address with its `lataris:` URI; `getinvoice` (`id`) and `listinvoices` give each
+invoice's status (`unpaid`, `pending`, `paid`, `underpaid`, `overpaid`, `expired`) with `late`,
+`received`, `unconfirmed` and `confirmations`, recomputed from the wallet's own transactions. The web wallet may call all three. It also has coin control
+(`listunspent` with labels, confirmations and a `frozen` flag; `freezecoins`, `unfreezecoins`; `inputs` and
+`add_inputs` on `send`, `sendmany` and `createpslt`), a fee cap (default 100 units/vB and 0.01 LTR;
+`max_fee_rate`, `max_fee`, `allow_high_fee`, which never lifts the limit of 1,000 units/vB on what the wallet
+builds; error −50) on payments, fee bumps (`bumpfee`, `createbumppslt`)
+and child payments (`cpfp`, `createcpfppslt`) and a dust warning (an output worth less than spending
+it costs is refused unless `allow_uneconomic`; error −51), labels of addresses, transactions and outputs
+(`setlabel` with `ref`, `exportlabels`, `importlabels`, in the BIP-329 wallet-label format, JSON Lines; labels of other people's
+addresses, the address book, are held back unless `include_contacts`), the recovery card
+(`getrecoverycard`, `testrestore`, SPEC [WAL-9]; `testrestore` is refused to a browser session) and animated-QR frames of a PSLT (`encodepsltframes`,
+`decodepsltframes`, SPEC [WAL-10]). With `--webhook-url` it also posts signed invoice events (HMAC-SHA256
+over `timestamp.body`, at-least-once with retries from an outbox on disk) to a receiver; `getwebhookinfo`
+and `getwebhooksecret` serve the command line only (`ltr-wallet-cli invoice webhooks|webhook-secret`), and
+no method sets the URL. `docs/WALLET.md` has the parameters and results (webhooks: "Payment requests",
+"Webhooks").
+
+The node serves one HTTP endpoint on loopback (default RPC ports: main 47332, testnet (devnet) 47432,
+regtest 47532; see `Network::default_rpc_port`). Every request needs HTTP Basic auth:
+
+- **Cookie (default):** at start the node writes `__cookie__:<64 hex>` to
+  `<datadir>/<network>/.cookie` with mode 0600 and deletes it on exit. Clients read it.
+- **Fixed credentials:** `--rpcuser` and `--rpcpassword` (or `LTR_RPCUSER` and `LTR_RPCPASSWORD`),
+  instead of the cookie. An empty password is never accepted: nobody signs in with it. Prefer the
+  environment variable or `lataris.toml` (mode 0600) to the command line, which every user of the
+  machine can read in the process list.
+- **Users for services:** `--rpcauth <name>:<role>:<salt-hex>$<hmac-sha256-hex>`, repeatable, or
+  `rpcauth = ["…", "…"]` in `lataris.toml`. The salt is 16 random bytes; the HMAC is HMAC-SHA256
+  keyed with the salt's bytes over the password's UTF-8 bytes, so the node's configuration holds no
+  password. Each user has a role (below) and may call only that role's methods. A name is 1 to 64
+  letters, digits, `-`, `_` or `.`, appears once, and is neither `__cookie__` nor the `--rpcuser`;
+  a malformed entry stops the node at start. Passwords are checked through the HMAC, compared in
+  constant time.
+
+Every credential check compares two HMACs of a fixed length (the node keeps the cookie and the
+`--rpcpassword` only as HMACs under a key drawn at start, and puts what a request presents through
+the same HMAC), and a request naming an unknown user costs the same work as one naming a known user
+with a wrong password: the time an answer takes shows neither how long a secret is, nor how much of
+a guess was right, nor whether a user name exists. A `lataris.toml` that holds `rpcpassword` or
+`rpcauth` should be readable by its owner only (`chmod 600`).
+
+The cookie and `--rpcuser` may call every method (`admin`). `lataris-cli rpcauth <name> <role>`
+makes a user without asking a node: it prints a random 32-byte password in hex on a line of its own,
+after the line starting `# Password`, then the matching option on the line starting `--rpcauth=`
+(single-quote it in a shell: it contains `$`). The password goes to the service
+(`--node-rpcuser <name> --node-rpcpassword <password>` of the explorer, the pool, the miner and the
+wallet service), the option to latarisd.
+
+| Role | May call | For |
+|---|---|---|
+| `read` | every method that changes nothing (no node state, mempool, peers, bans or files) and shows nothing of the node's place in the network: the `get…` methods except `getblocktemplate` and the peer and address ones below, `decoderawtransaction`, `estimatesmartfee`, `validateaddress`, `verifymessage`, `verifytxoutproof`, `uptime`, `help`; REST and `/events`. Peers are seen as counts only (`getconnectioncount`, `gethealth`) | `ltr-explorer` |
+| `mining` | `read`, `getblocktemplate`, `submitblock` | `ltr-miner`, `ltr-pool` |
+| `wallet` | `read`, `sendrawtransaction` | `ltr-walletd` |
+| `admin` | every method, also `stop`, `generatetoaddress`, `invalidateblock`, `reconsiderblock`, `savemempool`, `dumptxoutset`, `loadtxoutset`, `addnode`, `addpeeraddress`, `disconnectnode`, `setban`, `clearbanned`, `setnetworkactive`, and the methods that show peers' or the node's own network addresses: `getpeerinfo`, `getnodeaddresses`, `getaddednodeinfo`, `listbanned`, `getnetworkinfo` | the cookie, `--rpcuser` |
+
+Every method has one row in `ltr_rpc::access::METHOD_ROLES`; a method without one is served to
+nobody, and the tests fail until it is classified. A method outside the caller's role is answered
+with error −32001 "method not allowed for this user" (nothing runs) and logged with the user's name
+and the method. `help` lists only the methods the caller may call.
+
+`gettxoutsetinfo` reads the whole UTXO set under the node lock. For the administrator it always
+does; for every other role (the explorer's supply check) the totals are computed at most once a
+minute and otherwise answered from the last computation, whose `height` and `bestblock` name the
+block they are at (the same tip is never read twice). With no answer yet and none allowed at the
+moment, the call fails with error −32003 (try again later).
+
+### Limits per role
+| | `admin` | `mining` | `read`, `wallet` |
+|---|---|---|---|
+| Request body | 64 MiB | 33,048,576 bytes (a maximum-weight block in hex, and 1 MiB) | 1 MiB (a standard transaction in hex fits) |
+| Calls in one batch | 1,000 | 100 | 100 |
+| Answer to one request (all of a batch) | 256 MiB | 64 MiB | 64 MiB |
+
+The credentials are checked before any of the body is read, so a client without them never has a
+body read. A body whose declared length is over the caller's limit is refused at once with `413`;
+one sent in chunks is cut off with `413` as soon as it passes the limit. A longer batch is refused
+whole (error −32600) before any call runs. Once an answer passes its size limit, the call that
+passed it and every later call of the batch are answered with error −32002 instead, and the later
+calls are not run: split the batch or ask for less.
+
+A failed login is answered after a 250 ms delay with a plain `401`, without a `WWW-Authenticate`
+challenge, so a browser never offers a password dialog for the port.
+
+Failed logins are limited: 20 a minute from one source and 100 a minute from all sources together
+(token buckets that refill over the minute; a login that succeeds costs nothing). Past either limit a
+request gets `429` at once, with `Retry-After`, and its credentials are not looked at, so sending many
+guesses at the same time reveals nothing more. A credential that has worked since the node started (the
+whole `Authorization` value, remembered as an HMAC, the last 64) passes without counting, so the
+explorer, the wallet service and the pool keep working while someone else guesses. The source is the
+peer's address (an IPv6 /64 as one) when the HTTP server passes it to the handlers; latarisd's server
+does not yet, so all requests share the 20 a minute. Binding to a non-loopback
+address needs `--allow-nonloopback-rpc`; the API is plain HTTP, so credentials cross the network
+unencrypted unless a TLS proxy or a tunnel carries them. Browsers never call this API; the explorer
+and wallet servers do.
+
+## JSON-RPC 2.0: `POST /`
+Request `{"jsonrpc":"2.0","id":…,"method":…,"params":[…]}`. Parameters are positional. Batches
+(a JSON array of requests) are supported; each call in a batch is checked against the caller's role
+on its own. Responses are HTTP 200 with either `result` or `error: {code, message}`.
+
+`POST /` also refuses, before running any method, what a web page in a browser could send: a body not
+declared `Content-Type: application/json` (415; a page can send that type to another origin only
+after a CORS preflight, which the node never answers), an `Origin` header that does not name the
+node itself, and `Sec-Fetch-Site: cross-site` or `same-site` (403). `lataris-cli`, the SDKs and the
+services send `application/json` and neither header.
+
+Answers name a network by its identifier: `main`, `devnet` (the public test network, called
+testnet in every user interface) or `regtest`. `--network testnet` and `--network devnet` select the
+same network.
+
+Amounts appear as an exact decimal string (`"value": "50.00000000"`) and an integer number of
+base units (`"value_units": 5000000000`). Fee rates are in units per virtual byte.
+
+| Method | Params | Result |
+|---|---|---|
+| `getblockchaininfo` | | chain, blocks, headers (best header height), bestblockhash, bits, target, nextbits, time, mediantime, chainwork, genesishash, initialblockdownload (SPEC [OPS-1]: the tip is more than 24 hours older than the node's clock or has less work than the network's minimum; once false it stays false until restart; it turns false when a tip change or the start gives a recent tip with enough work, whether or not anyone asked then), pruned (SPEC [CHAIN-5]: true when the node prunes or has pruned, and while a UTXO snapshot's blocks below its base are not all validated), pruneheight (when pruned: every block from this height to the tip is stored), prune_target_size (bytes, when `--prune` is on), snapshot (SPEC [CHAIN-6], only while a loaded snapshot is being validated: `{status: "assumed-valid snapshot, background validation in progress", base_hash, base_height, validated_height, progress}`) |
+| `getbestblockhash` / `getblockcount` | | tip hash / height |
+| `getblockhash` | height | hash on the active chain |
+| `getblockheader` | hash, verbose=true | header JSON (confirmations −1 off the active chain) or hex |
+| `getblock` | hash, verbosity=1 | 0: hex · 1: JSON with txids · 2: JSON with transactions. A block a pruning node has deleted: error −1 "block not available (pruned data)" |
+| `getrawtransaction` | txid, verbose=false, blockhash? | the mempool, then the given block or, without one, the block the transaction index (`--txindex`) names. Without the index, a confirmed transaction needs its block hash. A pruned block gives the same error as `getblock` |
+| `getindexinfo` | | `{"txindex": {…}, "basic block filter index": {…}}`, each `{"synced", "best_block_height"}` and present only when the node keeps that index; `{}` with neither |
+| `getblockfilter` | blockhash, filtertype="basic" | `{"filter", "header"}` (hex) of the block's compact filter (SPEC [P2P-20]); needs `--blockfilterindex` |
+| `decoderawtransaction` | hex | transaction JSON |
+| `sendrawtransaction` | hex | txid; resending a mempool transaction returns its txid |
+| `gettxout` | txid, n, include_mempool=true | unspent output or `null` |
+| `gettxoutproof` | [txids], blockhash? | hex proof that the transactions (at most 100) are in one block (SPEC [RPC-1]): the block header, its transaction count, and a partial merkle tree. Without a block hash the transaction index (`--txindex`) finds the block of the first txid. Errors: −8 for an empty list, more than 100 txids or a txid given twice, −5 when a txid is not in the block, the `getblock` pruned error for a block deleted by pruning |
+| `verifytxoutproof` | proof (hex) | the txids the proof proves, in block order. Errors: −22 for a proof that does not decode or fails the tree checks (unused hashes or bits, equal siblings, which would repeat a subtree, a subtree marked as proving a txid that proves none), −8 when its root is not its header's or its transaction count is not the block's, −5 when its block is not in the active chain. Needs only the header, so a pruned node verifies proofs of blocks it no longer stores |
+| `gettxoutsetinfo` | | height, bestblock, txouts, total_amount (+ `_units`), hash_serialized: SHA-256 over every coin (outpoint, then `height u32 ‖ is_coinbase u8 ‖ TxOut`) in outpoint-key order. Two nodes on the same tip have the same hash. Reads the whole set: slow on a large chain. Roles other than `admin` get it at most once a minute (see above) |
+| `getmempoolinfo` | | size, bytes (vsize), total_fee_units, maxmempool, minrelayfeerate |
+| `getrawmempool` | verbose=false | txids, or txid → entry |
+| `getmempoolentry` | txid | fee, vsize, feerate, depends, spentby, descendantcount |
+| `savemempool` | | writes `mempool.dat` |
+| `estimatesmartfee` | conf_target (1–1008) | `{feerate, unit, blocks, source}`: `source` is `history` when the rate comes from which transactions confirmed how fast (SPEC [POL-12]), `mempool` while there is not enough history |
+| `getblocktemplate` | `{longpollid}`? | version, height, previousblockhash, bits, target, curtime, mintime, coinbasevalue, fees, transactions (data, txid, wtxid, fee, weight), weightlimit, longpollid. See *Long-poll* below |
+| `submitblock` | hex | `null` (new tip) or `"inconclusive"`, `"duplicate"`, `"duplicate-invalid"`, `"prev-blk-not-found"`, `"bad-prevblk"`, `"rejected: <rule>"` |
+| `generatetoaddress` | n, address, maxtries=1e6 | block hashes (regtest only) |
+| `validateaddress` | address | `{isvalid, address, network, lock}` or `{isvalid:false, error}` |
+| `invalidateblock` / `reconsiderblock` | hash | `null`. While a UTXO snapshot is being validated, a change at or below its base is refused (error −1) |
+| `dumptxoutset` | path | `{coins_written, base_hash, base_height, path, txoutset_hash}`: the UTXO set at the tip in the snapshot format of SPEC [CHAIN-6]; `txoutset_hash` equals `gettxoutsetinfo`'s `hash_serialized`. The file is written only inside the node's data directory: `path` is a name relative to `<datadir>/<network>/` (subfolders allowed); an absolute path or a `..` component is refused (error −8). An existing file is never overwritten. Holds the node lock while it writes |
+| `loadtxoutset` | path | `{coins_loaded, tip_hash, base_height, path, status}`: loads a snapshot as the active chainstate (SPEC [CHAIN-6]). Refused (error −1) unless the file's base, height, coin count and hash are in this release's table of trusted snapshots (empty on main, testnet and regtest today), the base header is known (sync headers first), the active chain is below the base, no snapshot is loaded or was rejected here before, and the node runs without `--txindex` and `--blockfilterindex`. Blocks below the base are then validated in the background; a mismatch stops the node with an error |
+| `getchainstates` | | `{headers, chainstates}`: one entry `{blocks, bestblockhash, validated: true, status: "fully validated"}` (with `snapshot_blockhash` once a snapshot's validation completed), or, while a snapshot is being validated, the validated chainstate `{blocks, bestblockhash, validated: true, status, progress}` then the active snapshot chainstate `{blocks, bestblockhash, snapshot_blockhash, validated: false, status: "assumed-valid snapshot, background validation in progress"}` |
+| `gethealth` | | one summary for operators (SPEC [OPS-1]): `{status, time, chain, peers, disk, mempool, clock, fatal_error, warnings}`. See *`gethealth`* below |
+| `uptime` / `help` / `stop` | | |
+
+#### `gethealth`
+One call for a monitoring system or an operator (SPEC [OPS-1]). It never fails while the node answers RPC;
+what is wrong is in `warnings`.
+
+| Field | Meaning |
+|---|---|
+| `status` | `error` after a fatal failure (the node is stopping), `warning` when `warnings` is not empty, else `ok` |
+| `time` | the node's clock, Unix seconds (shifted on a regtest node started with `--mocktime-offset`, [OPS-4]) |
+| `chain` | `chain` (network), `blocks`, `headers`, `bestblockhash`, `tip_time`, `tip_age_secs` (node clock minus tip time), `initialblockdownload` (as in `getblockchaininfo`), `verificationprogress` (tip height divided by best header height, 4 decimals as a string: a count of blocks, not of transactions or time), `pruned`, `pruneheight` (null unless pruned), `snapshot` (null, or while a UTXO snapshot is validated in the background, [CHAIN-6]: `{status, base_height, validated_height, progress}`) |
+| `peers` | null when the P2P service does not run; else `connections`, `connections_in`, `connections_out`, `handshaken`, `networks` (`{ipv4, ipv6, onion, i2p}` connection counts, [P2P-26]), `networkactive` |
+| `disk` | `free_bytes` (what the node may still write on the fullest of the filesystems its files are on, `statvfs`: the data directory's, and that of each symbolic link inside it, such as `blocks/` moved to another disk; null where the system cannot say), `datadir_bytes` (the files under `<datadir>/<network>/`, those behind symbolic links included, summed on each call), `low_disk_bytes` (the `low_disk` threshold) |
+| `mempool` | `size`, `bytes` (virtual size), `maxmempool`, `usage` (`bytes` over `maxmempool`, 4 decimals as a string) |
+| `clock` | `offset_secs`: the median of the outbound peers' clock offsets (their `version` time minus this node's clock; the upper middle value for an even count); null with no outbound peer. Inbound peers are left out: whoever connects chooses them. `peers`: how many it is over |
+| `fatal_error` | the failure that stopped the node (a storage error, a chain it cannot follow), or null |
+| `warnings` | `[{code, message}]`, in this order of codes: `fatal_error`; `low_disk` (less than 1 GiB free); `network_inactive` (`setnetworkactive false`) or else `no_peers` (no connection finished its handshake); `stale_tip` (the tip is more than 30 target spacings old, 30 minutes on main's one-minute blocks; a node in its initial block download has it too); `clock_offset` (the median offset is more than 10 minutes either way) |
+
+The codes are stable: an alert should match `code`, never `message`. The same facts are on the metrics page
+(below).
+
+#### `getblocktemplate` long-poll
+`longpollid` is `<chain changes>:<mempool additions>`, two counters the node keeps from start-up. Calling
+`getblocktemplate [{"longpollid": "<id from an earlier template>"}]` waits and then returns a fresh template:
+- **at once** when the active chain has changed since that id (a new block, a reorg);
+- after **5 s** of waiting when only the mempool has gained transactions, so a busy mempool does not make miners
+  rebuild their work for every transaction;
+- after **60 s** otherwise. The template may then be identical: poll again.
+- **at once** when the node begins to shut down (`stop` or SIGTERM), so an open long-poll never holds up the
+  exit.
+
+At most 16 long-polls wait at once (each holds one of the node's worker threads). One more is held for 10 s
+without a thread and then answered with the current template, as a long-poll that timed out would be: poll
+again.
+
+An id that is not two integers is error -8. `ltr-miner` keeps one long-poll open at all times; its HTTP timeout
+(90 s) is longer than the node's 60 s.
+
+### Network (SPEC §7)
+Addresses are `ip:port`. A bare IP means the network's P2P port: main 47333, testnet (devnet) 47433,
+regtest 47533.
+
+Every method below but `getconnectioncount` needs the `admin` role: they change the network or show peers'
+or the node's own addresses.
+
+| Method | Params | Result |
+|---|---|---|
+| `getconnectioncount` | | number of peers |
+| `getpeerinfo` | | per peer: id, addr (`name.onion:port` or `name.b32.i2p:port` for an overlay peer), network (`ipv4`, `ipv6`, `onion`, `i2p`; `onion` for every peer on the `--onionbind` listener, [P2P-27]), mapped_as (the peer's AS number under `--asmap`, or null, [P2P-28]), addrlisten, connection_type (inbound/outbound/manual), inbound, handshake, version, services, subver, startingheight, synced_headers, conntime, lastrecv_secs_ago, bytessent, bytesrecv, pingtime (s), misbehavior, inflight_blocks, relaytxes, transport_protocol_type (`v1` or `v2`; empty while negotiating), session_id (v2: 64 hex digits, the same at both ends of the connection unless someone is in the middle; `null` on v1), authenticated (a pinned peer proved its identity, [P2P-16]), timeoffset (the peer's clock minus this node's in seconds, from the time in its `version`; null before it arrives, [OPS-1]) |
+| `getnetworkinfo` | | subversion, protocolversion, localaddress, connections, connections_in, connections_out, networkactive, totalbytessent, totalbytesrecv, p2p_fingerprint (this node's identity, for others to pin, [P2P-16]), proxy (the SOCKS5 proxy outbound connections go through, or null, [P2P-21]), onlynet (the networks dialled, `[]` for all, [P2P-26]), onionaddress (the `--onionbind` listener, or null, [P2P-27]), asmap (the loaded AS map's SHA-256, its `sha256` line, or null, [P2P-28]) |
+| `setnetworkactive` | state | the new state; `false` drops every peer and refuses new ones |
+| `addnode` | addr (`ip:port`, or an onion or I2P `name[:port]`, [P2P-22]), `add`\|`remove`\|`onetry` | `null`; `add` keeps reconnecting (every 2 s). An address on a network `--onlynet` leaves out: error −8 ([P2P-26]) |
+| `getaddednodeinfo` | | `[{addednode, connected}]` |
+| `disconnectnode` | addr, or `""` and node id | `null` |
+| `setban` | ip, `add`\|`remove`, bantime=86400 s, absolute=false | `null` |
+| `listbanned` | | `[{address, banned_until}]` (bans and misbehaviour discouragements) |
+| `clearbanned` | | `null` |
+| `getnodeaddresses` | count=1 | `[{time, services, address, port}]` from the address manager |
+| `addpeeraddress` | ip, port | `{success}` |
+
+Error codes (−32700 to −32603 are the JSON-RPC 2.0 codes):
+
+| Code | Meaning |
+|---|---|
+| −32700 | parse error |
+| −32600 | invalid request |
+| −32601 | unknown method |
+| −32602 | bad params |
+| −32603 | internal error |
+| −32001 | method not allowed for this user (an `--rpcauth` user's role does not include it) |
+| −32002 | the answer would pass the size limit of the caller's role (see *Limits per role*) |
+| −32003 | busy: computed at most once per interval for this user (`gettxoutsetinfo`); try again later |
+| −1 | misc |
+| −5 | not found / bad address |
+| −8 | bad parameter value |
+| −9 | P2P disabled |
+| −22 | decode failure |
+| −23 | node already added |
+| −24 | node not added |
+| −25 | missing inputs |
+| −26 | rejected (the message names the SPEC rule, e.g. `[POL-6] …`) |
+| −27 | already in the chain |
+| −29 | node not connected |
+| −30 | invalid IP |
+
+## REST (read-only, same auth, every role)
+`GET /rest/chaininfo`, `/rest/block/{hash}` (verbosity 2), `/rest/headers/{hash}`,
+`/rest/blockhash/{height}`, `/rest/mempool/info`, `/rest/mempool/contents`.
+Errors: 404 not found, 400 bad parameter, 500 otherwise.
+
+## Events: `GET /events` (server-sent events, every role)
+`block {hash,height}` when a block joins the active chain, `disconnect {hash,height}` when one
+leaves it, `tx {txid, wtxid}` when a transaction enters the mempool (also when it returns after a
+reorganisation), and `lagged {missed}` if the client
+fell behind (re-read state).
+
+## Metrics: `GET /metrics` on `--metricsport` (Prometheus)
+A separate listener, off unless `--metricsport <port>` is given. It binds to the `--rpcbind` address and
+needs no authentication: it is read-only. The metric names are listed in `docs/DEVNET.md`, "Metrics". The
+`gethealth` facts are there too: `ltr_chain_initial_block_download` (0/1), `ltr_chain_verification_progress`,
+`ltr_disk_free_bytes` (absent where the system cannot say), `ltr_datadir_bytes`, `ltr_clock_offset_seconds`
+(absent with no outbound peer) and `ltr_health_warning{code="…"}`, 0 or 1 for every code of `gethealth`'s
+warnings, so an alert names the condition (`ltr_health_warning{code="low_disk"} == 1`).

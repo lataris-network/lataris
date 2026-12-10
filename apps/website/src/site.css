@@ -1,0 +1,1384 @@
+/* Website-only styles, in the deposit room (brand/BRAND.md): the header rail, the reading pages and the
+   footer. Tokens, type, controls, plates, sheets, name plates, tables and both colour schemes come from
+   @ltr/ui-kit; nothing here names a primitive. No gradient (the rail's grain is the kit's), no glow, radius
+   0 or 2 px, engraving on headings and labels only. */
+
+html {
+  scroll-padding-top: 1rem;
+}
+
+/* One container width for the header and the footer: the kit's page width. */
+.site-header-inner,
+.footer-inner {
+  width: 100%;
+  max-width: calc(var(--content-max) + 2 * var(--margin));
+  margin-inline: auto;
+  padding-inline: var(--margin);
+}
+
+/* =====================================================================================================
+   The header rail: a raised steel rail with the kit's brushed grain, the lockup engraved at the left and
+   the three groups and the explorer at the right, an engraved stop between them as on the home page's
+   rail, which carries the same navigation (home-wall.css).
+   ===================================================================================================== */
+.site-header {
+  position: relative;
+  z-index: 30;
+  background-color: var(--c-rail);
+  background-image: var(--rail-grain);
+  border-bottom: 1px solid var(--c-seam);
+  box-shadow: var(--plate-edge);
+}
+.site-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-4);
+  min-height: 4rem;
+}
+.site-header .brand {
+  min-height: 2.75rem;
+  color: var(--c-text);
+}
+.site-nav ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.menu-button {
+  display: none;
+}
+.nav-groups {
+  display: flex;
+  align-items: center;
+}
+.nav-group {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.nav-group + .nav-group::before {
+  content: "";
+  flex: none;
+  width: 1px;
+  height: 1.25rem;
+  background: var(--c-seam);
+  box-shadow: 1px 0 0 var(--c-highlight);
+}
+.group-name {
+  display: none;
+}
+.group-toggle,
+.group-toggle:hover,
+.group-toggle:active {
+  gap: var(--s-1);
+  padding-inline: var(--s-4);
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--c-text);
+  font-weight: 600;
+  text-decoration: none;
+}
+.group-toggle:hover,
+.group-toggle[aria-expanded="true"] {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.35em;
+}
+.nav-group[data-current] > .group-toggle {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.35em;
+}
+/* The explorer: a link on the rail beside the groups, set as they are. */
+.nav-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--btn-height);
+  padding-inline: var(--s-4);
+  color: var(--c-text);
+  font-weight: 600;
+  text-shadow: var(--engrave);
+  text-decoration: none;
+}
+.nav-link:hover {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.35em;
+}
+.nav-group:last-child > :is(.group-toggle, .nav-link) {
+  padding-inline-end: 0;
+}
+.group-mark {
+  flex: none;
+  color: var(--c-text-2);
+}
+.group-toggle[aria-expanded="true"] .group-mark {
+  color: currentColor;
+}
+/* A group's pages: a plate hung under the rail, over the page (the kit's lift, the one shadow allowed). */
+.site-nav .group-panel {
+  display: none;
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 0.6875rem);
+  left: 0;
+  width: 24rem;
+  padding: var(--s-1) var(--s-6);
+  background: var(--c-plate);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--plate-edge), var(--lift);
+}
+.site-nav .group-panel.open {
+  display: block;
+}
+/* The groups before the explorer but the first open leftwards, so their plates stay on the screen. */
+.nav-group:nth-last-child(-n + 3) > .group-panel {
+  left: auto;
+  right: 0;
+}
+.group-panel li + li {
+  border-top: 1px solid var(--c-seam);
+}
+.group-panel a {
+  display: block;
+  padding-block: var(--s-3);
+  color: var(--c-text);
+  text-decoration: none;
+}
+.nav-label {
+  display: block;
+  font-weight: 650;
+}
+.nav-desc {
+  display: block;
+  margin-top: var(--s-1);
+  color: var(--c-text-2);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+.group-panel a:hover .nav-label {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.group-panel a[aria-current="page"] .nav-label {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.2em;
+}
+.nav-sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s-6);
+}
+.group-panel .nav-sections a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: 0;
+  font-size: var(--t-small);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+
+/* Below 1024 px: the kit's steel button "Menu", and a full-height sheet with every group, each group's
+   pages on a plate of their own. */
+@media (max-width: 63.99rem) {
+  .menu-button,
+  .menu-button:hover,
+  .menu-button:active {
+    display: inline-flex;
+  }
+  .group-toggle,
+  .nav-group + .nav-group::before {
+    display: none;
+  }
+  .nav-sheet {
+    display: none;
+  }
+  .sheet-open {
+    overflow: hidden;
+  }
+  .sheet-open .site-bar {
+    position: relative;
+    z-index: 40;
+  }
+  /* The rail had scrolled away: pinned to the top while the sheet is open. */
+  .bar-pinned .site-bar {
+    position: fixed;
+    inset: 0 0 auto;
+    min-height: 4rem;
+    padding-inline: var(--margin);
+    background-color: var(--c-rail);
+    background-image: var(--rail-grain);
+    border-bottom: 1px solid var(--c-seam);
+  }
+  .nav-sheet.open {
+    display: block;
+    position: fixed;
+    inset: var(--sheet-top, 4rem) 0 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: var(--s-6) var(--margin) var(--s-12);
+    background: var(--c-ground);
+    border-top: 1px solid var(--c-seam);
+  }
+  .nav-groups {
+    display: grid;
+    gap: var(--s-6) var(--gutter);
+    align-items: start;
+  }
+  .nav-group {
+    display: block;
+  }
+  .group-name {
+    display: block;
+    margin-bottom: var(--s-2);
+    font-weight: 700;
+    color: var(--c-text);
+    text-shadow: var(--engrave);
+  }
+  .site-nav .group-panel {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--s-4);
+    position: static;
+    width: auto;
+    padding: 0 var(--s-4);
+    box-shadow: var(--plate-edge);
+  }
+  /* A seam above every link, the first row's lying on the plate's own edge. */
+  .group-panel li + li {
+    border-top: 0;
+  }
+  .group-panel li {
+    box-shadow: 0 -1px 0 var(--c-seam);
+  }
+  .group-panel a {
+    display: flex;
+    align-items: center;
+    min-height: 2.75rem;
+    padding-block: var(--s-1);
+  }
+  .nav-desc {
+    display: none;
+  }
+  .nav-sections {
+    grid-column: 1 / -1;
+  }
+  /* The explorer, after the groups, across the sheet: one row on a plate of its own. */
+  .nav-explorer {
+    grid-column: 1 / -1;
+  }
+  .site-nav .nav-explorer > .nav-link {
+    display: flex;
+    min-height: 2.75rem;
+    padding: var(--s-1) var(--s-4);
+    background: var(--c-plate);
+    border: 1px solid var(--c-seam);
+    border-radius: var(--r-1);
+    box-shadow: var(--plate-edge);
+    font-weight: 650;
+    text-shadow: none;
+  }
+}
+@media (min-width: 48rem) and (max-width: 63.99rem) {
+  .nav-groups {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .site-nav .group-panel {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* =====================================================================================================
+   The reading page: the masthead on the wall, a directory of its sections, then one box door per section.
+   ===================================================================================================== */
+/* The reading measure: about 72 characters of Archivo at 16 px. The kit's --measure (68ch) sets about 90,
+   since Archivo's figures, which the ch unit measures, are wider than its average letter. */
+.article,
+.site-footer {
+  --read-measure: 56ch;
+}
+.article {
+  min-width: 0;
+  counter-reset: section;
+}
+/* Lists and terms wrap as paragraphs do in the kit: no word alone on a last line. */
+.article :is(li, dd) {
+  text-wrap: pretty;
+}
+.article p,
+.article li,
+.article dd,
+.article td,
+.article th {
+  overflow-wrap: break-word;
+}
+.article code {
+  overflow-wrap: anywhere;
+}
+
+/* The masthead: the h1 engraved into the wall, the lede and the page's note under it; the page's own
+   object on a raised plate in columns 9–12; the directory across the grid under both. */
+.masthead {
+  row-gap: var(--s-8);
+  align-items: start;
+  padding-block: var(--s-4) var(--s-8);
+}
+.masthead-title h1 {
+  margin: 0;
+  max-width: 15em;
+  /* Filled, not balanced: balancing broke "post-quantum" at its hyphen. */
+  text-wrap: pretty;
+  font-size: clamp(2.25rem, 1.55rem + 2.4vw, 3.5rem);
+  line-height: 1.04;
+  letter-spacing: -0.025em;
+}
+.lede-lg {
+  margin: var(--s-6) 0 0;
+  max-width: 40rem;
+  font-size: var(--t-lead);
+  line-height: var(--lh-lead);
+  color: var(--c-text-2);
+}
+.masthead-note {
+  margin-top: var(--s-8);
+  display: grid;
+  row-gap: var(--s-4);
+  justify-items: start;
+}
+.masthead-note > * {
+  margin: 0;
+}
+.masthead-side {
+  display: grid;
+  row-gap: var(--s-4);
+  align-content: start;
+  min-width: 0;
+  padding: var(--s-4) var(--s-6) var(--s-6);
+  background: var(--c-plate);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--plate-edge);
+}
+.masthead-side > * {
+  margin: 0;
+}
+@media (max-width: 63.99rem) {
+  /* Under the lede: a measure wide, not the page's width, so a label and its value stay one glance. */
+  .masthead-side {
+    max-width: 34rem;
+  }
+}
+@media (max-width: 40rem) {
+  .masthead-side {
+    padding-inline: var(--s-4);
+  }
+}
+@media (min-width: 64rem) {
+  .masthead-title {
+    grid-column: 1 / span 8;
+  }
+  .has-aside .masthead-title {
+    grid-column: 1 / span 7;
+  }
+  .masthead-side {
+    grid-column: 9 / span 4;
+  }
+}
+/* A key figure in the masthead's note or a side column, sized to its column, so its digits never run past
+   the plate. */
+.masthead-note .figure-plate .figure-value {
+  font-size: clamp(1.5rem, 0.95rem + 2.6vw, 3rem);
+}
+.section-side .figure-plate .figure-value {
+  font-size: clamp(1.75rem, 1.2rem + 1.2vw, 2.5rem);
+}
+
+/* The directory: a recessed sheet listing the sections by their box numbers, a seam above each row (the
+   first row's lies on the sheet's own edge). */
+.directory {
+  grid-column: 1 / -1;
+  padding: 0 var(--s-4);
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+}
+.directory ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  column-gap: var(--s-8);
+}
+@media (min-width: 48rem) {
+  .directory ol {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 64rem) {
+  .directory ol {
+    grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr));
+  }
+  /* Beside a masthead object, the directory sits under the lede, in the title's columns, two across. */
+  /* The second row takes what the object's height leaves, so the directory sits right under the lede. */
+  .has-aside:has(> .directory) {
+    grid-template-rows: auto 1fr;
+  }
+  .has-aside:has(> .directory) > .masthead-side {
+    grid-row: 1 / span 2;
+  }
+  .has-aside > .directory {
+    grid-column: 1 / span 7;
+    grid-row: 2;
+    align-self: start;
+  }
+  .has-aside > .directory ol {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+/* The seam above a row runs across the whole list, the column gaps and a short last row's empty cells
+   included: each item draws it from its own left edge to past the list's right edge, where the list clips
+   it, so the first item of every row draws the row's whole line, whatever the number of items. */
+.directory ol {
+  overflow-x: clip;
+}
+.directory li {
+  position: relative;
+}
+.directory li::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 0;
+  right: -100vw;
+  height: 1px;
+  background: var(--c-seam);
+}
+.directory a {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-3);
+  min-height: 2.75rem;
+  padding-block: var(--s-3);
+  color: var(--c-text);
+  font-weight: 600;
+  line-height: var(--lh-small);
+  text-decoration: none;
+}
+.directory .box-number {
+  flex: none;
+  min-width: 2.25rem;
+}
+.directory a:hover .directory-title {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+/* A box door: a raised plate with its seam and lit top edge. Every section, every question of the FAQ,
+   and the not-found page's body. */
+.section,
+.door,
+.faq-pair {
+  margin-top: var(--s-4);
+  padding: var(--s-6) var(--s-8) var(--s-8);
+  background: var(--c-plate);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--plate-edge);
+  scroll-margin-top: var(--s-4);
+}
+@media (max-width: 40rem) {
+  .section,
+  .door,
+  .faq-pair {
+    padding: var(--s-4) var(--s-4) var(--s-6);
+  }
+}
+.section {
+  counter-increment: section;
+}
+/* The door's box number, engraved at its top left: the section's place in the directory. */
+.section-number {
+  display: block;
+  margin-bottom: var(--s-4);
+}
+.section-number::before {
+  content: counter(section, decimal-leading-zero);
+}
+.section-grid {
+  row-gap: var(--s-6);
+  align-items: start;
+}
+.section-grid > h2 {
+  margin: 0;
+  max-width: var(--read-measure);
+}
+/* A run: text in its own flow, its commands and side objects beside it. */
+.section-main,
+.section-side {
+  display: grid;
+  row-gap: var(--s-4);
+  align-content: start;
+  min-width: 0;
+}
+.section-main > * {
+  margin: 0;
+  max-width: var(--read-measure);
+}
+.section-main > h3 {
+  margin-top: var(--s-4);
+}
+.section-side > * {
+  margin: 0;
+}
+.section-main ul,
+.section-main ol {
+  padding-left: 1.25em;
+}
+.section-main li + li {
+  margin-top: var(--s-2);
+}
+.section-main li::marker {
+  color: var(--c-text-2);
+}
+.section-wide {
+  min-width: 0;
+}
+@media (min-width: 64rem) {
+  .section-grid > h2,
+  .section-main {
+    grid-column: 1 / span 7;
+  }
+  .section-main-only {
+    grid-column: 1 / span 8;
+  }
+  .section-side {
+    grid-column: 9 / span 4;
+  }
+  .section-wide {
+    grid-column: 1 / -1;
+  }
+}
+
+/* A section's one link deeper, to a document named in words, on its own line after the text. */
+.more {
+  margin: var(--s-4) 0 0;
+}
+.more a,
+.doc-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+}
+
+/* An engraved label over an object of the masthead or a column: its name, sentence case, no rule. */
+.side-label {
+  margin: 0;
+  font-size: var(--t-body);
+  line-height: var(--lh-h3);
+  font-weight: 700;
+  letter-spacing: -0.005em;
+  color: var(--c-text);
+  text-shadow: var(--engrave);
+}
+
+/* Literal text: commands and formats in Martian Mono on a recessed sheet; wraps, never scrolls. */
+.block {
+  margin: 0;
+  padding: var(--s-3) var(--s-4);
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+  /* break-spaces, not pre-wrap: runs of spaces wrap too, instead of hanging past the edge. */
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+  font-size: var(--t-label);
+  line-height: 1.7;
+}
+.block code {
+  font-size: inherit;
+}
+.block-note {
+  display: block;
+  white-space: normal;
+  color: var(--c-text-2);
+}
+@media (min-width: 64rem) {
+  .block-wide {
+    max-width: calc(var(--read-measure) + 12rem);
+  }
+}
+
+/* A note: the kit's notice (a lighter plate, a full seam; the waiting hue on the whole edge for a
+   warning), its kind engraved over the words. */
+.note {
+  max-width: var(--read-measure);
+}
+.note-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2) var(--s-4);
+  margin: 0 0 var(--s-2);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  font-weight: 650;
+  color: var(--c-text-2);
+  text-shadow: var(--engrave);
+}
+.note-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+.note-warn .note-kind {
+  color: var(--c-warn);
+}
+.note-body > * {
+  margin: 0;
+}
+.note-body > * + * {
+  margin-top: var(--s-2);
+}
+
+/* Terms: ruled label and value rows, the value as prose (components.tsx). */
+.terms {
+  margin: 0;
+  border-top: 1px solid var(--c-seam);
+}
+.term {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-1) var(--s-6);
+  padding-block: var(--s-2);
+  border-bottom: 1px solid var(--c-seam);
+}
+.term dt {
+  color: var(--c-text-2);
+  font-weight: 500;
+}
+.term dd {
+  margin: 0;
+  min-width: 0;
+}
+@media (min-width: 30rem) {
+  .term {
+    grid-template-columns: minmax(8rem, 2fr) 5fr;
+  }
+}
+/* In a side column the terms stack: label over value. */
+.masthead-side .term,
+.section-side .term {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Tables: the kit's, on their recessed sheets. The long tables of figures (Cryptography): cells
+   take the small size, so seven or eight columns fit at 1280 px; narrower, the kit's wrapper scrolls (and
+   is then a focusable region named by the caption). */
+@media (min-width: 40rem) {
+  .stacked .table td,
+  .stacked .table tbody th {
+    font-size: var(--t-small);
+    line-height: var(--lh-small);
+  }
+}
+/* The long tables of prose and figures stack their cells under 40 rem: the label above the value, the
+   value as running text. The kit's reflow sets a cell as one flex row, which cannot wrap a cell that holds
+   several links or a figure with a superscript. */
+@media (max-width: 40rem) {
+  .stacked .table th,
+  .stacked .table td,
+  .stacked .table .num {
+    display: block;
+    text-align: start;
+  }
+  .stacked .table td::before,
+  .stacked .table tbody th::before {
+    display: block;
+    margin-bottom: var(--s-1);
+  }
+}
+/* A table of six prose columns (Cryptography, assurance) cannot be read at 768 px either: below 1024 px
+   its rows stack the same way, the label above each value. */
+@media (max-width: 63.99rem) {
+  .stacked-wide .table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+  .stacked-wide .table,
+  .stacked-wide .table caption,
+  .stacked-wide .table tbody,
+  .stacked-wide .table tr,
+  .stacked-wide .table th,
+  .stacked-wide .table td {
+    display: block;
+    width: 100%;
+  }
+  .stacked-wide .table tr {
+    padding: var(--s-2) var(--s-4);
+    border-bottom: 1px solid var(--c-seam);
+  }
+  .stacked-wide .table tbody tr:last-child {
+    border-bottom: 0;
+  }
+  .stacked-wide .table th,
+  .stacked-wide .table td {
+    border: 0;
+    padding: var(--s-1) 0;
+    text-align: start;
+  }
+  .stacked-wide .table td::before,
+  .stacked-wide .table tbody th::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: var(--s-1);
+    font-size: var(--t-small);
+    font-weight: 600;
+    color: var(--c-text-2);
+  }
+}
+
+/* Disclosures: a 44 px target, the kit's disclosure glyph after the words, turned over while open. */
+details > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: 2.75rem;
+  cursor: pointer;
+  list-style: none;
+  font-weight: 600;
+  color: var(--c-text);
+}
+details > summary::-webkit-details-marker {
+  display: none;
+}
+details > summary::after {
+  content: "";
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  background: var(--field-disclosure) center / contain no-repeat;
+}
+details[open] > summary::after {
+  transform: rotate(180deg);
+}
+details > summary:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+details[open] > summary {
+  margin-bottom: var(--s-4);
+}
+.section-wide details > :not(summary) {
+  max-width: var(--read-measure);
+}
+.section-wide details > .stacked {
+  max-width: none;
+}
+.section-wide details > * + :not(summary) {
+  margin-top: var(--s-4);
+}
+
+/* Something set in the side column with its introducing sentence (components.tsx <Side>). */
+.side-item {
+  display: grid;
+  row-gap: var(--s-3);
+  min-width: 0;
+}
+.side-item > * {
+  margin: 0;
+}
+/* A button with its caption directly under it, as the download plate sets its installers. */
+.captioned {
+  display: grid;
+  justify-items: start;
+  row-gap: var(--s-1);
+}
+
+/* The desktop app's download (components.tsx <DesktopDownload>): the kit's name plate beside the text,
+   holding the two installers as buttons, the .deb as the view's one key tag. */
+.download-plate {
+  display: grid;
+  row-gap: var(--s-4);
+  width: auto;
+  padding-bottom: var(--s-6);
+}
+.download-plate > * {
+  margin: 0;
+}
+.download-files {
+  display: grid;
+  row-gap: var(--s-4);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.download-files li {
+  display: grid;
+  justify-items: start;
+  row-gap: var(--s-1);
+}
+.download-files .button {
+  white-space: nowrap;
+}
+.download-for,
+.caption {
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  color: var(--c-text-2);
+}
+.download-plate .terms {
+  margin: 0;
+}
+/* How to check a download: under the app's text, its command inline under "then run:". From 1024 px the
+   plate beside the text reaches down beside it, so no gap opens under the text when the plate is taller. */
+.download-check {
+  display: grid;
+  row-gap: var(--s-4);
+  align-content: start;
+}
+.download-check > :not(.more) {
+  margin: 0;
+}
+.download-check > h3 {
+  margin-top: var(--s-4);
+}
+@media (min-width: 64rem) {
+  .download .section-side {
+    grid-row: span 2;
+  }
+}
+
+/* =====================================================================================================
+   Page objects
+   ===================================================================================================== */
+/* Why: the two sides, as two ruled lists on the masthead's plate. */
+.two-sides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--s-6);
+}
+.two-sides > div {
+  min-width: 0;
+}
+.two-sides .side-label {
+  margin-bottom: var(--s-2);
+}
+.two-sides ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--c-seam);
+}
+.two-sides li {
+  padding-block: var(--s-2);
+  border-bottom: 1px solid var(--c-seam);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+.two-sides-why {
+  margin: var(--s-3) 0 0;
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  color: var(--c-text-2);
+}
+
+/* FAQ: each question a box door, its number and the question at the left, the answer at the right. */
+.faq {
+  margin: 0;
+}
+.faq-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-4) var(--gutter);
+}
+.faq dt {
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+  font-weight: 650;
+  letter-spacing: -0.005em;
+  text-wrap: balance;
+  color: var(--c-text);
+  text-shadow: var(--engrave);
+}
+.faq dt .box-number {
+  display: block;
+  margin-bottom: var(--s-4);
+}
+.faq dd {
+  margin: 0;
+  max-width: var(--read-measure);
+}
+.faq dd > * {
+  margin: 0;
+}
+.faq dd > * + * {
+  margin-top: var(--s-3);
+}
+@media (min-width: 64rem) {
+  .faq-pair {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+  .faq dt {
+    grid-column: 1 / span 4;
+  }
+  .faq dd {
+    grid-column: 6 / span 7;
+  }
+}
+
+/* Security: each known gap led by an unlit lamp, the kit's sign for "not done". */
+.section-main ul.gaps {
+  list-style: none;
+  padding-left: 0;
+}
+.gaps li {
+  position: relative;
+  padding-left: 1.5rem;
+}
+.gaps li::before {
+  content: "";
+  position: absolute;
+  left: 0.125rem;
+  top: 0.45em;
+  width: 0.5rem;
+  height: 0.5rem;
+  border: 1.5px solid var(--c-text);
+  border-radius: 50%;
+}
+
+/* =====================================================================================================
+   Drawings to scale (drawings.tsx): engraved line work, ink and seams only. A bar is a slot cut into the
+   plate (the sheet's fill, an inner shadow), filled in ink or outlined in ink.
+   ===================================================================================================== */
+.bytes {
+  margin: 0;
+  max-width: 40rem;
+  display: grid;
+  grid-template-columns: 1.5rem minmax(0, 1fr);
+  align-content: start;
+}
+.bytes > * {
+  grid-column: 2;
+}
+.bytes p {
+  margin: 0;
+}
+.bytes figcaption {
+  grid-column: 1 / -1;
+  margin-bottom: var(--s-2);
+}
+.bytes-r2 {
+  grid-row: 2;
+}
+.bytes-r3 {
+  grid-row: 3;
+}
+.bytes-r4 {
+  grid-row: 4;
+}
+.bytes-r5 {
+  grid-row: 5;
+}
+.bytes-r6 {
+  grid-row: 6;
+}
+.bytes-r7 {
+  grid-row: 7;
+}
+.bytes-r8 {
+  grid-row: 8;
+}
+.bytes-head {
+  margin-top: var(--s-4) !important;
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  font-weight: 650;
+}
+.bytes-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--s-4);
+  row-gap: var(--s-1);
+  padding-block: var(--s-2);
+  border-bottom: 1px solid var(--c-seam);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+.bytes-n {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums lining-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+.bytes-bar {
+  grid-column: 1 / -1;
+  display: block;
+  height: 0.875rem;
+  background: var(--c-sheet);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+}
+.bytes-fill {
+  display: block;
+  height: 100%;
+  min-width: 3px;
+  border: 1px solid var(--c-text);
+  border-radius: var(--r-1);
+}
+.bytes-fill.solid {
+  background: var(--c-text);
+}
+/* The bracket: from the middle of the key's bar (row 6) to the middle of the hash's (row 3), each bar
+   sitting var(--s-2) below its row's top and 0.875rem tall; an arrowhead into the hash. */
+.bytes-connector {
+  grid-column: 1;
+  grid-row: 3 / 6;
+  position: relative;
+  margin: calc(var(--s-2) + 0.4375rem) 0 calc(-1 * (var(--s-2) + 0.4375rem)) 0.5rem;
+  border: 1px solid var(--c-text);
+  border-right: 0;
+}
+.bytes-connector::after {
+  content: "";
+  position: absolute;
+  top: -4.5px;
+  right: 0;
+  border-left: 7px solid var(--c-text);
+  border-block: 4px solid transparent;
+}
+.bytes-link {
+  padding: var(--s-2) 0 var(--s-1);
+  font-size: var(--t-small);
+  color: var(--c-text-2);
+}
+.bytes-link code {
+  overflow-wrap: anywhere;
+}
+.sizes {
+  grid-template-columns: minmax(0, 1fr);
+}
+.sizes > * {
+  grid-column: 1;
+}
+
+/* The block header's 120 bytes: one slot, a cell per field, the cells a miner varies filled in ink. */
+.header-drawing {
+  margin: 0;
+}
+.header-drawing figcaption {
+  margin-bottom: var(--s-3);
+}
+.header-bar {
+  display: flex;
+  height: 2.25rem;
+  background: var(--c-sheet);
+  border: 1px solid var(--c-text);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+}
+.header-cell {
+  position: relative;
+  flex-basis: 0;
+  min-width: 2px;
+}
+.header-cell + .header-cell {
+  border-left: 1px solid var(--c-text);
+}
+.header-cell.solid {
+  background: var(--c-text);
+}
+/* Each cell's number under it, so the slot and the list below are read together. */
+.header-cell::after {
+  content: attr(data-n);
+  position: absolute;
+  top: calc(100% + var(--s-1));
+  left: 0;
+  font-stretch: var(--wide);
+  font-size: var(--t-label);
+  line-height: var(--lh-label);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums lining-nums;
+  color: var(--c-text-2);
+}
+.header-fields {
+  list-style: none;
+  margin: var(--s-8) 0 0;
+  padding: 0 !important;
+  border-top: 1px solid var(--c-seam);
+}
+.header-fields li {
+  display: grid;
+  grid-template-columns: 1.75rem minmax(0, auto) minmax(0, 1fr) auto;
+  gap: var(--s-1) var(--s-3);
+  align-items: baseline;
+  margin: 0 !important;
+  padding-block: var(--s-2);
+  border-bottom: 1px solid var(--c-seam);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+.header-what {
+  color: var(--c-text-2);
+}
+.header-bytes {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums lining-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+.header-source {
+  margin: var(--s-3) 0 0;
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  color: var(--c-text-2);
+}
+@media (max-width: 47.99rem) {
+  .header-fields li {
+    grid-template-columns: 1.75rem minmax(0, 1fr) auto;
+  }
+  .header-what {
+    grid-column: 2 / -1;
+    grid-row: 2;
+  }
+}
+/* In a side column, or as the masthead's object, the header drawing takes its narrow layout. */
+.masthead-side .header-fields li,
+.section-side .header-fields li {
+  grid-template-columns: 1.75rem minmax(0, 1fr) auto;
+}
+.masthead-side .header-what,
+.section-side .header-what {
+  grid-column: 2 / -1;
+  grid-row: 2;
+}
+
+/* The supply, era by era: a stepped line in ink over a field cut to the sheet, the ceiling dashed. */
+.supply-drawing {
+  margin: 0;
+  max-width: 48rem;
+}
+.supply-drawing figcaption {
+  display: grid;
+  row-gap: var(--s-2);
+  margin-bottom: var(--s-4);
+}
+.supply-drawing figcaption .label {
+  display: block;
+}
+.supply-sentence {
+  display: block;
+  max-width: var(--read-measure);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+.supply-drawing svg {
+  display: block;
+  overflow: visible;
+}
+.supply-area {
+  fill: var(--c-sheet);
+  stroke: none;
+}
+.supply-line {
+  fill: none;
+  stroke: var(--c-text);
+  stroke-width: 1.5;
+}
+.supply-axis {
+  stroke: var(--c-text);
+  stroke-width: 1;
+}
+.supply-cap-line {
+  stroke: var(--c-text-2);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+.supply-tick {
+  fill: var(--c-text-2);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+/* =====================================================================================================
+   404: an empty box door, the way back as the view's key tag, then where the answers are.
+   ===================================================================================================== */
+.not-found-body {
+  max-width: var(--read-measure);
+}
+.not-found .empty-state .empty {
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+  font-weight: 600;
+  color: var(--c-text);
+}
+.not-found-links {
+  list-style: none;
+  margin: var(--s-6) 0 0;
+  padding: 0;
+  border-top: 1px solid var(--c-seam);
+}
+.not-found-links li {
+  border-bottom: 1px solid var(--c-seam);
+}
+.not-found-links a {
+  display: flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: 0;
+  line-height: var(--lh-body);
+  text-align: start;
+}
+/* The offline page (src/offline.tsx): the 404 page's door, then the pages this device keeps. The door
+   holds its content: with nothing kept it is as wide as its sentence; from 1024 px the kept pages take the
+   door's right column, their heading level with the empty box. */
+.offline-kept {
+  margin: var(--s-8) 0 var(--s-2);
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+}
+.offline .not-found-door:not(:has(.offline-kept-group)) {
+  max-width: 40rem;
+}
+@media (min-width: 64rem) {
+  .offline .not-found-body:has(.offline-kept-group) {
+    max-width: none;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: calc(2 * var(--gutter));
+    align-items: start;
+  }
+  .offline .not-found-body > * {
+    min-width: 0;
+    max-width: var(--read-measure);
+  }
+  .offline-kept-group .offline-kept {
+    margin-top: var(--s-4);
+  }
+}
+
+/* =====================================================================================================
+   The footer: the bottom of the wall, a raised steel plinth under a seam, with the lockup, the pages by
+   their groups, and under a seam the project's own links.
+   ===================================================================================================== */
+.site-footer {
+  background: var(--c-plate);
+  border-top: 1px solid var(--c-seam);
+  box-shadow: var(--plate-edge);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  color: var(--c-text-2);
+}
+.footer-inner {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  column-gap: var(--gutter);
+  row-gap: var(--s-8);
+  padding-block: var(--s-12);
+}
+.footer-inner > * {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.footer-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  min-height: 2.75rem;
+  color: var(--c-text);
+}
+.footer-nav {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-8) var(--gutter);
+}
+.site-footer h2 {
+  margin: 0 0 var(--s-1);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  font-weight: 700;
+  letter-spacing: 0;
+  color: var(--c-text);
+}
+.site-footer ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.footer-group a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  color: var(--c-text);
+  font-size: var(--t-body);
+  text-decoration: none;
+}
+.footer-group a:hover {
+  text-decoration: underline;
+}
+.footer-links {
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--c-seam);
+}
+.footer-links ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s-6);
+}
+.footer-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  color: var(--c-text);
+  text-decoration: none;
+}
+.footer-links a:hover {
+  text-decoration: underline;
+}
+@media (min-width: 48rem) {
+  .footer-inner {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+  .footer-nav {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (min-width: 64rem) {
+  .footer-inner {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+  .footer-mark {
+    grid-column: 1 / span 3;
+    align-self: start;
+  }
+  .footer-nav {
+    grid-column: 4 / -1;
+  }
+  .footer-links {
+    grid-column: 4 / -1;
+  }
+}
+
+/* =====================================================================================================
+   Home: the page runs full width; its wall and the doors under it are in pages/home-wall.css and
+   pages/home.css.
+   ===================================================================================================== */
+.page-home {
+  max-width: none;
+  padding: 0 0 var(--s-24);
+}

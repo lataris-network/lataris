@@ -1,0 +1,2036 @@
+/* Lataris design system: "The Deposit Room" (brand/BRAND.md). A private safe-deposit room: brushed steel
+   planes, numbered box doors with seams, engraved black type with tabular figures, and one red key tag,
+   the only colour and the only primary action. The apps are working tools: the room lends its type,
+   palette, density and a few exact details (seams, screwed name plates, box numbers, the key tag); the
+   layout, navigation and controls stay the standard ones.
+
+   Token layers: primitives (raw values, never used by apps), semantic (what a value is for, per scheme)
+   and component tokens. Light ("steel") and dark ("blackened steel") follow the system setting; a section
+   can force one with .scheme-light or .scheme-dark. tokens.test.ts checks every text colour for 4.5:1 and
+   every outline and focus ring for 3:1 on every surface, in both schemes. */
+
+/* ---------------------------------------------------------------------------------------------------
+   Faces. Two families, named here and in --font-sans and --font-mono, nowhere else. Archivo (Omnibus-Type,
+   OFL), variable in weight and width: the one face for display, interface and figures; its widest cut
+   (Archivo Expanded, font-stretch 125 %) only for the wordmark and box numbers. Martian Mono (Evil
+   Martians, OFL) only for hashes, addresses and code. Subset WOFF2 files from our own origin (fonts/,
+   with their OFL texts and SUBSETS.txt); `swap` and metric-matched local fallbacks, so the swap does not
+   move the layout.
+   --------------------------------------------------------------------------------------------------- */
+@font-face {
+  font-family: "Archivo";
+  src: url("./fonts/Archivo-var.woff2") format("woff2");
+  font-weight: 400 800;
+  font-stretch: 100% 125%;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Martian Mono";
+  src: url("./fonts/MartianMono-var.woff2") format("woff2");
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+}
+/* Extension files, declared after the base files, so a browser downloads one only when a page uses a
+   character in its range: Latin Extended for both faces, Greek for Archivo, Cyrillic for Martian Mono.
+   Archivo has no Cyrillic: such text falls back to the system face. */
+@font-face {
+  font-family: "Archivo";
+  src: url("./fonts/Archivo-var-ext.woff2") format("woff2");
+  font-weight: 400 800;
+  font-stretch: 100% 125%;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0100-024F, U+0259, U+0300-036F, U+0370-03FF, U+1E00-1EFF;
+}
+@font-face {
+  font-family: "Martian Mono";
+  src: url("./fonts/MartianMono-var-ext.woff2") format("woff2");
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0100-024F, U+0259, U+0300-036F, U+1E00-1EFF, U+0400-045F, U+0490-0491, U+04B0-04B1;
+}
+/* Fallbacks scaled to the shipped faces' widths and vertical metrics (measured with fontTools against the
+   metric-compatible Liberation faces, on English text and on hashes). */
+@font-face {
+  font-family: "Archivo fallback";
+  src: local("Arial"), local("Liberation Sans"), local("Helvetica");
+  size-adjust: 98.39%;
+  ascent-override: 89.24%;
+  descent-override: 21.34%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Martian Mono fallback";
+  src: local("Courier New"), local("Liberation Mono"), local("Courier");
+  size-adjust: 108.32%;
+  ascent-override: 92.32%;
+  descent-override: 18.46%;
+  line-gap-override: 0%;
+}
+
+/* =====================================================================================================
+   1. Primitives and constants. Never used by apps directly.
+   ===================================================================================================== */
+:root {
+  color-scheme: light dark;
+
+  /* Steel (the light scheme), lightest to darkest */
+  --steel-50: #f1f2f3; /* the sheet: recessed slots and data sheets */
+  --steel-100: #eceeef; /* the name plate; a plate under the pointer */
+  --steel-150: #e3e5e7; /* a raised plate; the header rail */
+  --steel-200: #d3d6d9; /* the wall: the app's ground */
+  --steel-250: #b9c0c7; /* selected text */
+  --steel-300: #a3a8ad; /* seams */
+  --steel-400: #767b81; /* screw heads */
+  --steel-500: #6a6f75; /* outlines: inputs and controls, 3:1 on every light surface */
+  --steel-700: #41454a; /* secondary text */
+  --steel-900: #111315; /* engraving ink */
+  /* Blackened steel (the dark scheme), darkest to lightest */
+  --black-950: #131518; /* the sheet: a recess is deeper than the plate it is cut into */
+  --black-900: #17191c; /* the wall */
+  --black-850: #1f2226; /* a raised plate; the header rail */
+  --black-800: #262a2f; /* a plate under the pointer */
+  --black-750: #2a2e33; /* the name plate */
+  --black-700: #3e4650; /* selected text */
+  --black-600: #3a3f45; /* seams */
+  --black-550: #676d74; /* screw heads */
+  --black-400: #868c93; /* outlines */
+  --black-200: #a4a9ae; /* secondary text */
+  --black-50: #e6e8ea; /* engraving ink, reversed */
+  --white: #ffffff;
+  /* The key tag: the one colour, on the primary action only. */
+  --red-600: #c2261c;
+  --red-700: #a81f16;
+  --red-800: #8f1a12;
+  --red-500: #d6382d;
+  --red-550: #c42f25;
+  --red-650: #b5291f;
+  /* Status hues: words and glyphs only, never a fill. Danger is a rust, never the key-tag red. */
+  --green-ink: #1a5e3b;
+  --amber-ink: #7a4e00;
+  --rust-ink: #8f1d14;
+  --green-light: #6fcb97;
+  --amber-light: #e0ae52;
+  --rust-light: #f2958a;
+
+  /* Space, 4 px base */
+  --s-1: 0.25rem;
+  --s-2: 0.5rem;
+  --s-3: 0.75rem;
+  --s-4: 1rem;
+  --s-6: 1.5rem;
+  --s-8: 2rem;
+  --s-12: 3rem;
+  --s-16: 4rem;
+  --s-24: 6rem;
+
+  /* Radius: 0, or 2 px on plates and controls. Nothing rounder (screw heads and keyholes are circles). */
+  --r-0: 0;
+  --r-1: 2px;
+
+  /* Motion: a state change is a colour change over 120 ms. */
+  --t-state: 120ms;
+  --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  /* Faces: the only place the families are named (see the @font-face block). */
+  --font-sans: "Archivo", "Archivo fallback", Arial, sans-serif;
+  --font-mono: "Martian Mono", "Martian Mono fallback", "Courier New", monospace;
+  /* Archivo Expanded: the wordmark and box numbers only. */
+  --wide: 125%;
+  --tracking-wide: 0.08em;
+
+  /* Type scale: size and line height. h1, h2 and the figures shrink on phones. */
+  --t-label: 0.8125rem;
+  --lh-label: 1.3;
+  --t-small: 0.875rem;
+  --lh-small: 1.45;
+  --t-body: 1rem;
+  --lh-body: 1.5;
+  --t-lead: 1.1875rem;
+  --lh-lead: 1.45;
+  --t-h3: 1.1875rem;
+  --lh-h3: 1.3;
+  --t-h2: clamp(1.375rem, 1.15rem + 0.9vw, 1.75rem);
+  --lh-h2: 1.2;
+  --t-h1: clamp(1.875rem, 1.35rem + 2vw, 2.625rem);
+  --lh-h1: 1.1;
+  --t-display: clamp(2.5rem, 1.75rem + 3vw, 4.25rem);
+  --lh-display: 1;
+  /* The figure on a name plate. */
+  --t-figure: clamp(2rem, 1.5rem + 2vw, 3rem);
+  --measure: 68ch;
+
+  /* Grid: 4 / 8 / 12 columns, 24 px gutter, 20 px outer margin at 390 rising to 64 px at 1440, content at
+     most 1312 px wide. */
+  --gutter: 1.5rem;
+  --margin: clamp(1.25rem, 0.3rem + 4.2vw, 4rem);
+  --content-max: 82rem;
+
+  /* Controls: every target at least 44 px. */
+  --btn-height: 2.75rem;
+}
+
+/* =====================================================================================================
+   2. Semantic tokens, light ("steel"). Also the scope of .scheme-light, for a light section in a dark page.
+   ===================================================================================================== */
+:root,
+.scheme-light {
+  --c-ground: var(--steel-200);
+  --c-plate: var(--steel-150);
+  --c-plate-hover: var(--steel-100);
+  --c-plate-hi: var(--steel-100);
+  --c-sheet: var(--steel-50);
+  --c-rail: var(--steel-150);
+  --c-seam: var(--steel-300);
+  --c-outline: var(--steel-500);
+  --c-text: var(--steel-900);
+  --c-text-2: var(--steel-700);
+  --c-select: var(--steel-250);
+  --c-screw: var(--steel-400);
+  --c-focus: var(--steel-900);
+  --c-red: var(--red-600);
+  --c-red-hover: var(--red-700);
+  --c-red-active: var(--red-800);
+  --c-on-red: var(--white);
+  --c-ok: var(--green-ink);
+  --c-warn: var(--amber-ink);
+  --c-danger: var(--rust-ink);
+  /* A disabled control's words stay AA; "not available" is said by form (a dashed outline, no fill), the
+     not-allowed cursor and disabled/aria-disabled, never by unreadable text. */
+  --c-disabled-text: var(--steel-700);
+  /* Light on steel: the lit top edge of a plate, the highlight under engraved letters, a recess's shadow,
+     and the brushed grain of the header rail. */
+  --c-highlight: rgb(255 255 255 / 60%);
+  --engrave: 0 1px 0 rgb(255 255 255 / 55%);
+  --recess: inset 0 1px 2px rgb(0 0 0 / 18%);
+  --grain-dark: rgb(17 19 21 / 3%);
+  --grain-light: rgb(255 255 255 / 4%);
+  /* A select's disclosure glyph (brand/icons/disclosure.svg) in the scheme's text colour. */
+  --field-disclosure: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23111315' stroke-width='2' stroke-linecap='square'%3E%3Cpath d='M6 9L12 15L18 9'/%3E%3C/svg%3E");
+}
+
+/* =====================================================================================================
+   3. Semantic tokens, dark ("blackened steel"): the system setting, and .scheme-dark for a dark section in
+   a light page. tokens.test.ts checks the two lists are the same.
+   ===================================================================================================== */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --c-ground: var(--black-900);
+    --c-plate: var(--black-850);
+    --c-plate-hover: var(--black-800);
+    --c-plate-hi: var(--black-750);
+    --c-sheet: var(--black-950);
+    --c-rail: var(--black-850);
+    --c-seam: var(--black-600);
+    --c-outline: var(--black-400);
+    --c-text: var(--black-50);
+    --c-text-2: var(--black-200);
+    --c-select: var(--black-700);
+    --c-screw: var(--black-550);
+    --c-focus: var(--black-50);
+    --c-red: var(--red-500);
+    --c-red-hover: var(--red-550);
+    --c-red-active: var(--red-650);
+    --c-on-red: var(--white);
+    --c-ok: var(--green-light);
+    --c-warn: var(--amber-light);
+    --c-danger: var(--rust-light);
+    --c-disabled-text: var(--black-200);
+    --c-highlight: rgb(255 255 255 / 4%);
+    --engrave: 0 -1px 0 rgb(0 0 0 / 60%);
+    --recess: inset 0 1px 2px rgb(0 0 0 / 50%);
+    --grain-dark: rgb(0 0 0 / 4%);
+    --grain-light: rgb(255 255 255 / 2%);
+    --field-disclosure: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23e6e8ea' stroke-width='2' stroke-linecap='square'%3E%3Cpath d='M6 9L12 15L18 9'/%3E%3C/svg%3E");
+  }
+}
+
+.scheme-dark {
+  --c-ground: var(--black-900);
+  --c-plate: var(--black-850);
+  --c-plate-hover: var(--black-800);
+  --c-plate-hi: var(--black-750);
+  --c-sheet: var(--black-950);
+  --c-rail: var(--black-850);
+  --c-seam: var(--black-600);
+  --c-outline: var(--black-400);
+  --c-text: var(--black-50);
+  --c-text-2: var(--black-200);
+  --c-select: var(--black-700);
+  --c-screw: var(--black-550);
+  --c-focus: var(--black-50);
+  --c-red: var(--red-500);
+  --c-red-hover: var(--red-550);
+  --c-red-active: var(--red-650);
+  --c-on-red: var(--white);
+  --c-ok: var(--green-light);
+  --c-warn: var(--amber-light);
+  --c-danger: var(--rust-light);
+  --c-disabled-text: var(--black-200);
+  --c-highlight: rgb(255 255 255 / 4%);
+  --engrave: 0 -1px 0 rgb(0 0 0 / 60%);
+  --recess: inset 0 1px 2px rgb(0 0 0 / 50%);
+  --grain-dark: rgb(0 0 0 / 4%);
+  --grain-light: rgb(255 255 255 / 2%);
+  --field-disclosure: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23e6e8ea' stroke-width='2' stroke-linecap='square'%3E%3Cpath d='M6 9L12 15L18 9'/%3E%3C/svg%3E");
+  color-scheme: dark;
+  background: var(--c-ground);
+  color: var(--c-text);
+}
+
+.scheme-light {
+  color-scheme: light;
+  background: var(--c-ground);
+  color: var(--c-text);
+}
+
+/* =====================================================================================================
+   4. Component tokens, built from the semantic ones. Declared on every scope, because a custom property
+   resolves its var() where it is declared. An app may override these, never a primitive.
+   ===================================================================================================== */
+:root,
+.scheme-light,
+.scheme-dark {
+  /* Seams: the joints between plates. A seam is quiet (under 3:1); where an edge carries meaning (an
+     input, a control) it is drawn in the outline colour (3:1). */
+  --rule-hair: 1px solid var(--c-seam);
+  --rule: 1px solid var(--c-outline);
+  /* A raised plate's lit top edge; a pressed or recessed one takes --recess instead. */
+  --plate-edge: inset 0 1px 0 var(--c-highlight);
+  /* The only lift: a popover or menu over content. */
+  --lift: 0 0 0 1px var(--c-seam), 0 10px 28px rgb(0 0 0 / 22%);
+  /* The brushed grain, on the header rail only: fine vertical lines at 2–4 % alpha, three periods so it
+     never reads as stripes. No image. */
+  --rail-grain: repeating-linear-gradient(90deg, var(--grain-dark) 0 1px, transparent 1px 3px), repeating-linear-gradient(90deg, var(--grain-light) 0 1px, transparent 1px 5px), repeating-linear-gradient(90deg, var(--grain-dark) 0 1px, transparent 1px 11px);
+  /* A screw head, 3 px, for the four corners of a name plate. */
+  --screw: radial-gradient(circle, var(--c-screw) 0 1.25px, transparent 1.75px);
+
+  --link: var(--c-text);
+  /* Every button starts as a steel plate (secondary) with an engraved label. */
+  --btn-bg: var(--c-plate);
+  --btn-fg: var(--c-text);
+  --btn-hover-bg: var(--c-plate-hover);
+  --btn-active-bg: var(--c-ground);
+  --btn-outline: var(--c-outline);
+  /* The primary action: the red key tag, white words. One per view. */
+  --key-bg: var(--c-red);
+  --key-hover-bg: var(--c-red-hover);
+  --key-active-bg: var(--c-red-active);
+  --key-fg: var(--c-on-red);
+  /* .button-danger: outlined in ink, the words and the warning glyph in the danger hue; never a fill,
+     never the key-tag red. */
+  --btn-danger: var(--c-danger);
+  --btn-danger-rule: var(--c-text);
+  --field-bg: var(--c-sheet);
+  --field-rule: var(--c-outline);
+  --field-rule-focus: var(--c-text);
+  --ledger-rule: var(--c-seam);
+  --ledger-total-rule: 1px solid var(--c-text);
+  --figure-minor: var(--c-text-2);
+  --figure-rule: var(--c-seam);
+  --notice-rule: var(--c-seam);
+}
+
+/* =====================================================================================================
+   Base
+   ===================================================================================================== */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scrollbar-color: var(--c-outline) var(--c-ground);
+}
+
+body {
+  margin: 0;
+  background: var(--c-ground);
+  color: var(--c-text);
+  font: 400 var(--t-body) / var(--lh-body) var(--font-sans);
+  /* Lining figures in running text; tabular figures wherever figures line up (below). */
+  font-variant-numeric: lining-nums;
+  font-kerning: normal;
+  /* Archivo's word space is a display face's (0.2 em): opened a little for running interface text. */
+  word-spacing: 0.05em;
+  -webkit-font-smoothing: antialiased;
+  caret-color: var(--c-text);
+  accent-color: var(--c-text);
+}
+
+::selection {
+  background: var(--c-select);
+  color: var(--c-text);
+}
+
+a {
+  color: var(--link);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+  transition:
+    text-decoration-color var(--t-state),
+    color var(--t-state);
+}
+a:hover {
+  text-decoration-thickness: 2px;
+}
+
+/* Focus: 2 px of ink, 2 px clear of the control. */
+:focus-visible {
+  outline: 2px solid var(--c-focus);
+  outline-offset: 2px;
+}
+
+a,
+button,
+.button,
+input,
+select,
+textarea,
+label,
+summary {
+  touch-action: manipulation;
+}
+
+/* Headings are engraved: ink with a 1 px highlight below (light) or a shadow above (dark). Never body copy
+   or data. */
+h1,
+h2,
+h3 {
+  font-family: var(--font-sans);
+  font-weight: 700;
+  margin: 0 0 0.5em;
+  text-wrap: balance;
+  word-spacing: normal;
+  color: var(--c-text);
+  text-shadow: var(--engrave);
+}
+h1 {
+  font-size: var(--t-h1);
+  line-height: var(--lh-h1);
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+h2 {
+  font-size: var(--t-h2);
+  line-height: var(--lh-h2);
+  letter-spacing: -0.015em;
+}
+h3 {
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+  font-weight: 650;
+  letter-spacing: -0.005em;
+}
+p {
+  text-wrap: pretty;
+}
+small,
+.small {
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+
+/* A label: the name of a value or a group, engraved. Sentence case, no tracking. */
+.label {
+  font-size: var(--t-label);
+  line-height: var(--lh-label);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--c-text-2);
+  text-shadow: var(--engrave);
+}
+
+/* Reading text keeps a 62–72 character measure. */
+.prose p,
+.prose li,
+.measure,
+.lede,
+.card > p,
+.page > p {
+  max-width: var(--measure);
+}
+.prose p:first-child.lead,
+.lead {
+  font-size: var(--t-lead);
+  line-height: var(--lh-lead);
+}
+
+/* Martian Mono: hashes, addresses and code only. It runs large, so it is set a step smaller. */
+code,
+kbd,
+samp,
+.mono {
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  font-variant-numeric: tabular-nums;
+}
+
+abbr[title] {
+  text-decoration: none;
+}
+
+.visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: absolute;
+  left: var(--s-3);
+  top: -4rem;
+  z-index: 10;
+  padding: var(--s-3) var(--s-4);
+  background: var(--c-text);
+  color: var(--c-ground);
+  border-radius: 0 0 var(--r-1) var(--r-1);
+  font-weight: 600;
+}
+.skip-link:focus {
+  top: 0;
+}
+
+/* =====================================================================================================
+   Layout
+   ===================================================================================================== */
+.shell {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+/* The header rail: a raised steel rail across the top, the only place with the brushed grain. */
+.topbar {
+  background-color: var(--c-rail);
+  background-image: var(--rail-grain);
+  border-bottom: 1px solid var(--c-seam);
+  box-shadow: var(--plate-edge);
+}
+.topbar-inner,
+.page,
+.footer-inner {
+  width: 100%;
+  max-width: calc(var(--content-max) + 2 * var(--margin));
+  margin: 0 auto;
+  padding: 0 var(--margin);
+}
+.topbar-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-6);
+  padding-block: var(--s-2);
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-height: 2.75rem;
+  color: var(--c-text);
+  text-decoration: none;
+  font-weight: 600;
+}
+/* The app's name after the lockup, past a seam. */
+.brand-sub {
+  display: inline-block;
+  padding-inline-start: var(--s-3);
+  border-inline-start: 1px solid var(--c-seam);
+  color: var(--c-text-2);
+  font-size: var(--t-body);
+  line-height: 1.5rem;
+  font-weight: 600;
+  text-shadow: var(--engrave);
+}
+/* The network tag (<NetworkMark>): on a test network, a small engraved plate with the network's name. Never
+   red, no sentence, nothing on main. */
+.net-mark {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.625rem;
+  padding: 0 var(--s-2);
+  background: var(--c-plate-hi);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--plate-edge);
+  color: var(--c-text);
+  font-size: var(--t-label);
+  line-height: 1;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  text-shadow: var(--engrave);
+  white-space: nowrap;
+}
+.nav {
+  display: flex;
+  gap: 0 var(--s-1);
+  flex-wrap: wrap;
+}
+.nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  color: var(--c-text-2);
+  text-decoration: none;
+  padding: 0 0.625rem;
+  font-weight: 600;
+  text-shadow: var(--engrave);
+}
+.nav a:hover {
+  color: var(--c-text);
+  text-decoration: underline;
+}
+.nav a[aria-current="page"] {
+  color: var(--c-text);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.45em;
+}
+.search {
+  display: flex;
+  flex: 1 1 18rem;
+  gap: var(--s-2);
+  margin-left: auto;
+  align-items: center;
+}
+.search input {
+  flex: 1;
+  min-width: 0;
+}
+.page {
+  flex: 1;
+  padding-block: var(--s-8) var(--s-16);
+}
+.page:focus {
+  outline: none;
+}
+.footer {
+  border-top: 1px solid var(--c-seam);
+  color: var(--c-text-2);
+  font-size: var(--t-small);
+}
+.footer-inner {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--s-2) var(--s-6);
+  padding-block: var(--s-6);
+}
+.grid-2 {
+  display: grid;
+  gap: var(--gutter);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr));
+}
+.stack > * + * {
+  margin-top: var(--s-6);
+}
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s-2) var(--s-4);
+  margin-bottom: var(--s-6);
+}
+.page-head h1 {
+  margin: 0;
+}
+.lede {
+  color: var(--c-text-2);
+  font-size: var(--t-lead);
+  line-height: var(--lh-lead);
+  margin: 0;
+}
+
+/* The asymmetric grid: text in columns 1–7 with notes in 9–12 (reading pages); a figure in 1–8 with its
+   context in 9–12 (data pages); tables across 1–12. */
+.grid-12 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  column-gap: var(--gutter);
+  row-gap: var(--s-6);
+}
+.grid-12 > * {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+@media (min-width: 48rem) {
+  .grid-12 {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+}
+@media (min-width: 64rem) {
+  .grid-12 {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+  .grid-12 > .col-text {
+    grid-column: 1 / span 7;
+  }
+  .grid-12 > .col-figure {
+    grid-column: 1 / span 8;
+  }
+  .grid-12 > .col-note,
+  .grid-12 > .col-context {
+    grid-column: 9 / span 4;
+  }
+}
+/* A marginal note: beside its line at 1024 px and up; below that, after its paragraph. Smaller, secondary. */
+.marginal {
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  color: var(--c-text-2);
+}
+/* A section heading inside a long page: engraved, no rule. */
+.section-label {
+  font-family: var(--font-sans);
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+  font-weight: 700;
+  letter-spacing: -0.005em;
+  color: var(--c-text);
+  text-shadow: var(--engrave);
+  margin: var(--s-12) 0 var(--s-4);
+}
+
+/* =====================================================================================================
+   Surfaces: the raised plate (a box door), the recessed sheet (a slot holding data), the name plate (a
+   key figure screwed to its door), the box number (a door's engraved serial, used as a section index).
+   ===================================================================================================== */
+.panel,
+.card {
+  position: relative;
+  min-width: 0;
+  background: var(--c-plate);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--plate-edge);
+  padding: var(--s-4) var(--s-6) var(--s-6);
+}
+@media (max-width: 40rem) {
+  .panel,
+  .card {
+    padding-inline: var(--s-4);
+  }
+}
+.panel > .box-number {
+  display: block;
+  margin-bottom: var(--s-3);
+}
+.sheet {
+  min-width: 0;
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+  padding: var(--s-4);
+}
+/* The name plate: a lighter plate held by four 3 px screws, carrying the view's key figure (a balance, a
+   block height, an amount due). <NamePlate>, or <Figure tone="plate">. */
+.nameplate,
+.figure-plate {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+  min-width: min(100%, 15rem);
+  background-color: var(--c-plate-hi);
+  background-image: var(--screw), var(--screw), var(--screw), var(--screw);
+  background-size: 4px 4px;
+  background-position:
+    left 6px top 6px,
+    right 6px top 6px,
+    left 6px bottom 6px,
+    right 6px bottom 6px;
+  background-repeat: no-repeat;
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--plate-edge);
+  padding: var(--s-4) var(--s-6);
+}
+.box-number {
+  display: inline-block;
+  font-family: var(--font-sans);
+  font-stretch: var(--wide);
+  font-size: var(--t-label);
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: var(--tracking-wide);
+  font-variant-numeric: tabular-nums lining-nums;
+  color: var(--c-text-2);
+  text-shadow: var(--engrave);
+}
+
+/* =====================================================================================================
+   Controls: one state change is a colour change over 120 ms; no transforms.
+   ===================================================================================================== */
+/* Inputs are recessed slots: the sheet's fill, an inner shadow, a 1 px outline at 3:1, 44 px, radius 2 px. */
+input[type="search"],
+input[type="text"],
+input[type="password"],
+input[type="number"],
+input[type="email"],
+input[type="url"],
+input[type="tel"],
+input:not([type]) {
+  font: inherit;
+  color: var(--c-text);
+  background: var(--field-bg);
+  border: 1px solid var(--field-rule);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+  padding: 0 var(--s-3);
+  min-height: 2.75rem;
+  transition: border-color var(--t-state);
+}
+input[type="search"]:focus,
+input[type="text"]:focus,
+input[type="password"]:focus,
+input[type="number"]:focus,
+input[type="email"]:focus,
+input[type="url"]:focus,
+input[type="tel"]:focus,
+input:not([type]):focus {
+  border-color: var(--field-rule-focus);
+}
+select {
+  font: inherit;
+  color: var(--c-text);
+  background: var(--field-bg) var(--field-disclosure) no-repeat right 0.625rem center / 1.25rem 1.25rem;
+  appearance: none;
+  border: 1px solid var(--field-rule);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+  padding: 0 2.5rem 0 var(--s-3);
+  min-height: 2.75rem;
+  transition: border-color var(--t-state);
+}
+select:focus {
+  border-color: var(--field-rule-focus);
+}
+textarea {
+  font: inherit;
+  color: var(--c-text);
+  background: var(--field-bg);
+  border: 1px solid var(--field-rule);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+  padding: var(--s-2) var(--s-3);
+  min-height: 2.75rem;
+  transition: border-color var(--t-state);
+}
+textarea:focus {
+  border-color: var(--field-rule-focus);
+}
+/* An address or a code typed into a field: Martian Mono, as everywhere else. */
+input.mono,
+textarea.mono {
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--c-text-2);
+  opacity: 1;
+}
+/* Disabled is said by form, not by fading: a dashed outline, no fill, readable words. */
+input:disabled,
+select:disabled,
+textarea:disabled {
+  color: var(--c-disabled-text);
+  background-color: transparent;
+  box-shadow: none;
+  border-style: dashed;
+  cursor: not-allowed;
+}
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--c-text);
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+/* Buttons. Every button is a raised steel plate with an engraved label (secondary). The primary action is
+   the red key tag: a bare <button>, .button alone, .button-primary or <KeyTagButton>; one per view.
+   .button-quiet is an underlined link (tertiary). .button-danger is outlined in ink, its words and glyph
+   in the danger hue. */
+.button,
+button {
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  border-radius: var(--r-1);
+  border: 1px solid var(--btn-outline);
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  box-shadow: var(--plate-edge);
+  text-shadow: var(--engrave);
+  min-height: var(--btn-height);
+  padding: 0 1.125rem;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  transition:
+    background-color var(--t-state),
+    border-color var(--t-state),
+    color var(--t-state);
+}
+.button:hover,
+button:hover {
+  background: var(--btn-hover-bg);
+}
+.button:active,
+button:active {
+  background: var(--btn-active-bg);
+  box-shadow: var(--recess);
+}
+.button-secondary {
+  background: var(--btn-bg);
+  border-color: var(--btn-outline);
+  color: var(--btn-fg);
+}
+
+/* The key tag. The button's own box stays a plain rectangle (so the focus ring is whole); the tag is drawn
+   behind the words: its left end cut at an angle (a six-point polygon) and a hole punched near it (a
+   radial mask), through which the ground shows. */
+button:not([class]),
+.button:not([class*="button-"]),
+.button-primary,
+.key-tag {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--key-fg);
+  text-shadow: none;
+  padding: 0 1.25rem 0 2.25rem;
+}
+button:not([class])::before,
+.button:not([class*="button-"])::before,
+.button-primary::before,
+.key-tag::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  background: var(--key-bg);
+  border-radius: var(--r-1);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 22%);
+  clip-path: polygon(0.75rem 0, 100% 0, 100% 100%, 0.75rem 100%, 0 calc(100% - 0.75rem), 0 0.75rem);
+  -webkit-mask: radial-gradient(circle at 1.0625rem 50%, transparent 0.25rem, #000 calc(0.25rem + 0.5px));
+  mask: radial-gradient(circle at 1.0625rem 50%, transparent 0.25rem, #000 calc(0.25rem + 0.5px));
+  transition: background-color var(--t-state);
+}
+button:not([class]):hover,
+.button:not([class*="button-"]):hover,
+.button-primary:hover,
+.key-tag:hover {
+  background: transparent;
+  --key-bg: var(--key-hover-bg);
+}
+button:not([class]):active,
+.button:not([class*="button-"]):active,
+.button-primary:active,
+.key-tag:active {
+  background: transparent;
+  box-shadow: none;
+  --key-bg: var(--key-active-bg);
+}
+
+.button-quiet {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  text-shadow: none;
+  color: var(--c-text);
+  /* Flush with the text above it (a next step under a sentence starts where the sentence starts). */
+  padding-inline: 0;
+  /* With no side padding a one-word label could fall under the 44 px target. */
+  min-width: 2.75rem;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+.button-quiet:hover,
+.button-quiet:active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--c-text);
+  text-decoration-thickness: 2px;
+}
+.button-danger {
+  background: transparent;
+  border-color: var(--btn-danger-rule);
+  box-shadow: none;
+  text-shadow: none;
+  color: var(--btn-danger);
+}
+.button-danger:hover {
+  background: transparent;
+  border-color: var(--btn-danger-rule);
+  box-shadow: inset 0 0 0 1px var(--btn-danger-rule);
+  color: var(--btn-danger);
+}
+.button-danger:active {
+  background: transparent;
+  border-color: var(--btn-danger-rule);
+  box-shadow: var(--recess);
+  color: var(--btn-danger);
+}
+/* The danger glyph (brand/icons/warning.svg), drawn in the words' colour. */
+.button-danger::before {
+  content: "";
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='square'%3E%3Cpath d='M12 3L22 20L2 20ZM12 9L12 14M12 17h0.01'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='square'%3E%3Cpath d='M12 3L22 20L2 20ZM12 9L12 14M12 17h0.01'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+button:disabled,
+button[aria-disabled="true"],
+.button[aria-disabled="true"],
+button:disabled:hover,
+button[aria-disabled="true"]:hover,
+.button[aria-disabled="true"]:hover {
+  cursor: not-allowed;
+  background: transparent;
+  border-color: var(--c-outline);
+  border-style: dashed;
+  box-shadow: none;
+  text-shadow: none;
+  color: var(--c-disabled-text);
+  text-decoration: none;
+}
+/* A disabled key tag is said by form too: the tag goes, the dashed outline stays. */
+button:not([class]):disabled::before,
+button:not([class])[aria-disabled="true"]::before,
+.button:not([class*="button-"])[aria-disabled="true"]::before,
+.button-primary:disabled::before,
+.button-primary[aria-disabled="true"]::before,
+.key-tag:disabled::before,
+.key-tag[aria-disabled="true"]::before {
+  display: none;
+}
+button:not([class]):disabled,
+button:not([class])[aria-disabled="true"],
+.button-primary:disabled,
+.button-primary[aria-disabled="true"],
+.key-tag:disabled,
+.key-tag[aria-disabled="true"] {
+  padding-inline: 1.125rem;
+}
+/* Busy keeps its width; the app swaps the label ("Sending…"). */
+button[aria-busy="true"],
+.button[aria-busy="true"] {
+  cursor: progress;
+}
+
+/* =====================================================================================================
+   Forms
+   ===================================================================================================== */
+.form {
+  display: grid;
+  gap: var(--s-6);
+  max-width: 36rem;
+}
+.field {
+  display: grid;
+  gap: var(--s-1);
+}
+.field > label,
+.field-label,
+legend {
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  font-weight: 600;
+  color: var(--c-text);
+  text-shadow: var(--engrave);
+}
+.field input,
+.field select,
+.field textarea {
+  width: 100%;
+}
+.field textarea {
+  min-height: 6.5rem;
+  resize: vertical;
+}
+.hint {
+  color: var(--c-text-2);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  margin: 0;
+}
+.field-error {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4em;
+  color: var(--c-danger);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  font-weight: 600;
+  margin: 0;
+}
+[aria-invalid="true"] {
+  border-color: var(--c-danger) !important;
+}
+fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+legend {
+  padding: 0;
+  margin-bottom: var(--s-2);
+}
+/* Options as small plates; the chosen one takes an ink edge. */
+.choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: var(--s-2);
+}
+.choice {
+  display: flex;
+  gap: 0.625rem;
+  align-items: flex-start;
+  padding: var(--s-3);
+  background: var(--c-plate);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--plate-edge);
+  cursor: pointer;
+}
+.choice:has(input:checked) {
+  border-color: var(--c-text);
+  box-shadow: inset 0 0 0 1px var(--c-text);
+}
+.choice input {
+  margin-top: 0.125rem;
+}
+.choice small {
+  display: block;
+  color: var(--c-text-2);
+}
+.check {
+  display: flex;
+  gap: 0.625rem;
+  align-items: flex-start;
+}
+.check input {
+  margin-top: 0.1875rem;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-3) var(--s-4);
+  align-items: center;
+}
+
+/* Notices: a small lighter plate with a full seam; .notice-warn and .notice-ok take their hue on the whole
+   edge (never a bar down one side). */
+.notice {
+  background: var(--c-plate-hi);
+  border: 1px solid var(--notice-rule);
+  border-radius: var(--r-1);
+  box-shadow: var(--plate-edge);
+  padding: var(--s-3) var(--s-4);
+  color: var(--c-text);
+}
+.notice-warn {
+  --notice-rule: var(--c-warn);
+}
+.notice-ok {
+  --notice-rule: var(--c-ok);
+}
+.notice > :first-child {
+  margin-top: 0;
+}
+.notice > :last-child {
+  margin-bottom: 0;
+}
+.notice p {
+  max-width: var(--measure);
+}
+.notice-dated {
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+
+/* The recovery words: each in its own numbered slot. */
+.words {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
+  gap: var(--s-2);
+  counter-reset: word;
+}
+.words li {
+  counter-increment: word;
+  display: flex;
+  align-items: baseline;
+  gap: 0.5em;
+  padding: var(--s-2) var(--s-3);
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+  font-weight: 600;
+}
+.words li::before {
+  content: counter(word);
+  min-width: 1.5em;
+  color: var(--c-text-2);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* =====================================================================================================
+   Cards, ledgers, figures
+   ===================================================================================================== */
+.card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-2) var(--s-4);
+  margin-bottom: var(--s-4);
+}
+/* Card actions: links and buttons with 44 px targets, on one line with the heading where they fit. */
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-4);
+}
+.card-actions > a,
+.card-actions > button,
+.card-actions > .button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+}
+.card-head h2 {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-3);
+  margin: 0;
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+  font-weight: 700;
+  letter-spacing: -0.005em;
+}
+
+/* Facts: label and value rows over seams. */
+.facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(9rem, max-content) 1fr;
+  column-gap: var(--s-6);
+  border-top: 1px solid var(--c-seam);
+}
+.fact {
+  display: contents;
+}
+.facts dt,
+.facts dd {
+  padding: var(--s-2) 0;
+  border-bottom: 1px solid var(--c-seam);
+}
+.facts dt {
+  color: var(--c-text-2);
+  font-weight: 500;
+}
+.facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Ledger: label left, value right in tabular figures, seams between; a total under an ink line. */
+.ledger {
+  margin: 0;
+  border-top: 1px solid var(--ledger-rule);
+}
+.ledger-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--s-1) var(--s-6);
+  padding: var(--s-2) 0;
+  border-bottom: 1px solid var(--ledger-rule);
+}
+.ledger-row dt {
+  color: var(--c-text-2);
+  font-weight: 500;
+}
+.ledger-row dd {
+  margin: 0 0 0 auto;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums lining-nums;
+  text-align: end;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* In a sheet the sheet's own edge closes the ledger: no seam against it. */
+.sheet > .ledger {
+  border-top: 0;
+}
+.sheet > .ledger > .ledger-row:last-child {
+  border-bottom: 0;
+}
+.ledger-row:has(+ .ledger-total) {
+  border-bottom: 0;
+}
+.ledger-total {
+  border-top: var(--ledger-total-rule);
+  border-bottom: 0;
+  font-weight: 700;
+}
+.ledger-total dt {
+  color: var(--c-text);
+  font-weight: 650;
+}
+.ledger-total dd {
+  font-weight: 700;
+}
+/* A value with a second line under it (LedgerRow.sub): smaller, secondary, aligned to the value's end. */
+.ledger-stack {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.125rem;
+  max-width: 100%;
+}
+.ledger-sub {
+  font-size: var(--t-label);
+  line-height: var(--lh-label);
+  color: var(--c-text-2);
+  font-weight: 400;
+}
+
+/* Figure: the one large value of a view, in Archivo with tabular figures. On a name plate when it is the
+   view's key figure (tone="plate"). */
+.figure dl {
+  margin: 0;
+}
+.figure-label {
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  font-weight: 600;
+  color: var(--c-text-2);
+  text-shadow: var(--engrave);
+}
+.figure-value {
+  margin: var(--s-1) 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.2em;
+  font-family: var(--font-sans);
+  font-size: var(--t-display);
+  line-height: var(--lh-display);
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums lining-nums;
+  color: var(--c-text);
+}
+.figure-plate .figure-value {
+  font-size: var(--t-figure);
+}
+.figure-value .num-minor {
+  font-size: 0.45em;
+  letter-spacing: 0;
+  color: var(--figure-minor);
+  margin-inline-start: 0.15em;
+}
+.figure-value .num-minor .g + .g,
+.figure-value .g + .g {
+  margin-inline-start: 0.16em;
+}
+/* The unit after an amount (LTR), smaller and secondary. */
+.figure-unit {
+  font-size: 0.38em;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: var(--c-text-2);
+}
+/* <Figure as="h1">: the label and value are the page's heading; the heading adds nothing of its own. */
+.figure-heading {
+  margin: 0;
+  font: inherit;
+  letter-spacing: normal;
+  text-wrap: wrap;
+  text-shadow: none;
+}
+.figure-heading .figure-label {
+  display: block;
+}
+.figure-source {
+  margin: var(--s-3) 0 0;
+  padding-top: var(--s-2);
+  border-top: 1px solid var(--figure-rule);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  color: var(--c-text-2);
+  max-width: var(--measure);
+}
+
+/* =====================================================================================================
+   Numbers, hashes, statuses
+   ===================================================================================================== */
+/* Grouped digits: the gap is spacing between spans, not a character, so copying gives the plain number. In
+   running text figures are proportional; where figures line up (below) they are tabular. */
+.num {
+  white-space: nowrap;
+  font-variant-numeric: lining-nums proportional-nums;
+}
+.num .pt {
+  font-variant-numeric: lining-nums proportional-nums;
+}
+.num .g + .g {
+  margin-inline-start: 0.22em;
+}
+.amount {
+  white-space: nowrap;
+}
+.amount abbr {
+  color: var(--c-text-2);
+  font-size: 0.85em;
+}
+/* A signed amount is set in ink: its sign carries the direction (+, or the minus U+2212), not a status hue.
+   The classes stay as hooks. */
+.amount-in,
+.amount-out {
+  color: inherit;
+}
+/* The sign of a number sits inside it and is one figure wide. */
+.num-sign {
+  display: inline-block;
+  min-width: 1ch;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+/* Keep a range or a pair together on one line: "(1–5)", "35 to 59". */
+.nowrap {
+  white-space: nowrap;
+}
+
+.hash {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  max-width: 100%;
+}
+.hash-elided {
+  position: relative;
+  white-space: nowrap;
+}
+.hash-mid {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.hash-tail::before {
+  content: "\00a0…\00a0";
+  content: "\00a0…\00a0" / "";
+  color: var(--c-text-2);
+}
+.hash-full code {
+  min-width: 0;
+}
+/* A hash inside a link: <Hash> is an inline flex box, which the link's underline does not reach, so its code
+   (and each group of the full form) carries the underline itself. :where() keeps this weaker than any app
+   rule. */
+:where(a) .hash code,
+:where(a) .hash-g {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+:where(a:hover) .hash code,
+:where(a:hover) .hash-g {
+  text-decoration-thickness: 2px;
+}
+.hash-g {
+  display: inline-block;
+  margin-inline-end: 0.5ch;
+}
+.hash-g:last-child {
+  margin-inline-end: 0;
+}
+
+.copy,
+.copy:hover,
+.copy:active {
+  position: relative;
+  flex: none;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0.25rem;
+  border: 0;
+  border-radius: var(--r-1);
+  background: transparent;
+  box-shadow: none;
+  text-shadow: none;
+  color: var(--c-text-2);
+  line-height: 0;
+  gap: 0.3rem;
+}
+.copy:hover {
+  color: var(--c-text);
+}
+.copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.copy-done {
+  font-size: var(--t-label);
+  line-height: 1;
+  font-weight: 600;
+  color: var(--c-ok);
+}
+
+.icon {
+  flex: none;
+  vertical-align: -0.2em;
+}
+/* The disclosure glyph points down while closed and up while open, turned at once (no motion). */
+details[open] > summary .icon-disclosure,
+[aria-expanded="true"] > .icon-disclosure {
+  transform: rotate(180deg);
+}
+
+/* Status: a word in its hue after a lamp glyph (filled: done, ring: pending, crossed: failed). <Badge>
+   puts the same on a small plate. */
+.status,
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  font-size: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.badge {
+  min-height: 1.625rem;
+  padding: 0 var(--s-2);
+  font-size: var(--t-small);
+  background: var(--c-plate-hi);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--plate-edge);
+}
+.status-ok,
+.badge-ok {
+  color: var(--c-ok);
+}
+.status-warn,
+.badge-warn {
+  color: var(--c-warn);
+}
+.status-danger,
+.badge-danger {
+  color: var(--c-danger);
+}
+.status-info,
+.badge-info {
+  color: var(--c-text);
+}
+.status-muted,
+.badge-muted {
+  color: var(--c-text-2);
+}
+.node-glyph {
+  flex: none;
+  width: 0.625em;
+  height: 0.625em;
+}
+.node-fill {
+  fill: currentColor;
+}
+.node-ring {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+}
+
+/* Figures that line up: numeric table columns, ledgers, facts, ledger amounts, the pager, typed amounts.
+   Tabular digits only here; in a sentence an <Amount>, <Digits> or <Time> keeps proportional figures. */
+.table .num,
+.table :is(td, th) > .amount,
+.ledger dd,
+.ledger dd :is(.num, .amount),
+.facts dd,
+.facts dd :is(.num, .amount),
+.amount-ledger,
+.amount-ledger .num,
+.pager-pos,
+input[inputmode="decimal"],
+input[inputmode="numeric"] {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+/* =====================================================================================================
+   Tables: on a recessed sheet, seams between rows, numbers right-aligned in tabular figures.
+   ===================================================================================================== */
+/* The containing block for anything absolutely placed inside (visually hidden labels): without it they
+   escape the scroll box and widen the page. */
+.table-wrap {
+  position: relative;
+  overflow-x: auto;
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+  scrollbar-color: var(--c-outline) var(--c-sheet);
+}
+/* While it scrolls, <Table> makes the wrapper a focusable region; its focus ring is drawn inside, so the
+   scroll box does not clip it. */
+.table-wrap[tabindex]:focus-visible {
+  outline-offset: -2px;
+}
+/* The cue under a table that can scroll further right (TableWrap), right-aligned under the edge where the
+   columns continue. Gone at the end, never there when the table fits. */
+.table-more {
+  margin: var(--s-2) 0 0;
+  text-align: end;
+  font-size: var(--t-label);
+  line-height: var(--lh-label);
+  font-weight: 600;
+  color: var(--c-text-2);
+}
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: lining-nums proportional-nums;
+}
+.table caption {
+  text-align: start;
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  font-weight: 700;
+  color: var(--c-text);
+  padding: var(--s-3) var(--s-4) var(--s-2);
+}
+.table th,
+.table td {
+  text-align: start;
+  padding: 0.625rem var(--s-4);
+  border-bottom: 1px solid var(--c-seam);
+  vertical-align: baseline;
+}
+.table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+.table thead th {
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  font-weight: 600;
+  color: var(--c-text-2);
+  padding-block: var(--s-2);
+}
+.table tbody th {
+  font-weight: 600;
+}
+.table tbody tr:hover > * {
+  background: var(--c-plate-hi);
+}
+.table .num {
+  text-align: end;
+}
+/* A numeric column's header keeps the column's alignment but may wrap. */
+.table thead .num {
+  white-space: normal;
+}
+.table th[aria-sort] {
+  cursor: pointer;
+}
+.table tr.fresh > * {
+  animation: none;
+}
+@media (max-width: 47.99rem) {
+  .table .hide-narrow {
+    display: none;
+  }
+}
+
+@media (max-width: 40rem) {
+  .table:not(.table-keep) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+  .table:not(.table-keep),
+  .table:not(.table-keep) tbody,
+  .table:not(.table-keep) tr,
+  .table:not(.table-keep) th,
+  .table:not(.table-keep) td {
+    display: block;
+    width: 100%;
+  }
+  .table:not(.table-keep) caption {
+    display: block;
+  }
+  .table:not(.table-keep) tr {
+    padding: var(--s-2) var(--s-4);
+    border-bottom: 1px solid var(--c-seam);
+  }
+  .table:not(.table-keep) tbody tr:last-child {
+    border-bottom: 0;
+  }
+  /* The cells only: `:is(td, th).num` and never a bare `.num`, which would also catch the number inside an
+     <Amount> and spread its digits apart. */
+  .table:not(.table-keep) th,
+  .table:not(.table-keep) td,
+  .table:not(.table-keep) :is(td, th).num {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--s-4);
+    border: 0;
+    padding: var(--s-1) 0;
+    text-align: end;
+  }
+  /* In a reflowed row a long exact amount or figure may need two lines on a narrow phone: it wraps
+     instead of running past the screen. */
+  .table:not(.table-keep) :is(td, th) > * {
+    min-width: 0;
+  }
+  .table:not(.table-keep) :is(td, th) :is(.amount, .amount-ledger, .nowrap, .num) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .table:not(.table-keep) td::before,
+  .table:not(.table-keep) tbody th::before {
+    content: attr(data-label);
+    font-size: var(--t-small);
+    font-weight: 600;
+    color: var(--c-text-2);
+    text-align: start;
+  }
+  .table:not(.table-keep) .hide-narrow {
+    display: none;
+  }
+  .facts {
+    grid-template-columns: 1fr;
+  }
+  .facts dt {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+}
+
+/* =====================================================================================================
+   Paging, loading, errors, empty states
+   ===================================================================================================== */
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-4);
+  margin-top: var(--s-4);
+  padding-top: var(--s-3);
+  border-top: 1px solid var(--c-seam);
+}
+.pager a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  font-weight: 600;
+}
+.pager-pos {
+  color: var(--c-text-2);
+  font-size: var(--t-small);
+}
+/* The end of a pager that has no link is still read: secondary ink keeps AA; having no underline is what
+   says it is not a link. */
+.pager-off {
+  color: var(--c-text-2);
+  padding: 0.5rem 1rem;
+}
+.loading,
+.empty {
+  color: var(--c-text-2);
+}
+/* Nothing for the first 300 ms; then the words; after 1 s a short ink bar runs along a slot under them
+   until the content arrives. The words are only transparent while held, so screen readers hear them. */
+.loading {
+  overflow: hidden;
+  animation: ltr-hold 300ms;
+}
+.loading::after {
+  content: "";
+  display: block;
+  width: 30%;
+  height: 2px;
+  margin-top: var(--s-2);
+  background: var(--c-text-2);
+  opacity: 0;
+  animation:
+    ltr-hold 1s,
+    ltr-run 1.4s var(--ease-out) 1s infinite;
+}
+@keyframes ltr-hold {
+  from,
+  to {
+    opacity: 0;
+  }
+}
+@keyframes ltr-run {
+  from {
+    opacity: 1;
+    transform: translateX(-100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(340%);
+  }
+}
+.spinner {
+  display: none;
+}
+.error {
+  background: var(--c-plate-hi);
+  border: 1px solid var(--c-danger);
+  border-radius: var(--r-1);
+  box-shadow: var(--plate-edge);
+  padding: var(--s-3) var(--s-4);
+}
+.error p {
+  margin: 0;
+  max-width: var(--measure);
+}
+.error-title {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45em;
+  font-weight: 650;
+  color: var(--c-danger);
+}
+.error-detail {
+  margin-top: var(--s-1) !important;
+}
+/* A lamp: a ring while off, filled in the ok hue while live. */
+.live-dot {
+  display: inline-block;
+  width: 0.5625rem;
+  height: 0.5625rem;
+  border-radius: 50%;
+  margin-right: 0.375rem;
+  background: none;
+  border: 2px solid var(--c-text-2);
+}
+.live-dot.on {
+  background: var(--c-ok);
+  border-color: var(--c-ok);
+}
+.empty-state {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-3);
+  padding: var(--s-4) 0;
+}
+.empty-state .empty {
+  margin: 0;
+  max-width: var(--measure);
+}
+/* The empty box: a small door with its keyhole, in the secondary ink. */
+.empty-box {
+  display: block;
+  color: var(--c-text-2);
+}
+
+/* Bars (fee histogram): ink in a recessed slot. */
+.bar {
+  height: 0.5rem;
+  border-radius: 0;
+  background: var(--c-text);
+  min-width: 2px;
+}
+.bar-track {
+  width: 100%;
+  min-width: 6rem;
+  background: var(--c-sheet);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+}
+
+/* =====================================================================================================
+   The mark (brand/logo, generated by brand/tools/make_marks.py). <Logo> draws the lockup (or the mark
+   alone) in the text colour; tone="full" is the app icon, the light mark on an ink tile.
+   ===================================================================================================== */
+.logo {
+  display: block;
+  flex: none;
+  fill: currentColor;
+}
+.logo-full .logo-tile {
+  fill: var(--steel-900);
+}
+.logo-full .logo-shape {
+  fill: var(--black-50);
+}
+
+/* =====================================================================================================
+   Installable apps (pwa.tsx). The dock: a small raised plate at the foot of the window, over the content,
+   so it takes the popover's lift; its buttons are plates and quiet links, never the key tag. The offline
+   band: under the header rail, a waiting lamp and one sentence, its edge in the waiting ink. While offline
+   the page's figures are the last ones received: they step back to the secondary ink, and the key figure's
+   plate and the sheets of figures and tables take a dashed edge (said by form, as disabled is), with the
+   band's sentence as their description. While the dock is shown the shell keeps its space free.
+   ===================================================================================================== */
+.pwa-dock {
+  position: fixed;
+  z-index: 20;
+  inset-inline-end: var(--margin);
+  inset-block-end: max(var(--s-4), env(safe-area-inset-bottom));
+  width: min(27rem, calc(100vw - 2 * var(--margin)));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-4);
+  padding: var(--s-3) var(--s-4);
+  background: var(--c-plate);
+  color: var(--c-text);
+  border: 0;
+  border-radius: var(--r-1);
+  /* The lift draws the seam around it. */
+  box-shadow: var(--lift);
+  animation: pwa-dock-in 240ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.pwa-dock-install {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: var(--s-1) var(--s-4);
+  padding: var(--s-4);
+}
+.pwa-dock-install .logo-full {
+  grid-row: span 2;
+  border-radius: var(--r-1);
+}
+.pwa-dock-title {
+  margin: 0;
+  font-weight: 650;
+  text-shadow: var(--engrave);
+}
+.pwa-dock-body {
+  margin: 0;
+  color: var(--c-text-2);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+.pwa-dock-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-4);
+  margin-inline-start: auto;
+}
+.pwa-dock-install .pwa-dock-actions {
+  grid-column: 2;
+  margin: var(--s-2) 0 0;
+}
+@keyframes pwa-dock-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.5rem);
+  }
+}
+@media (max-width: 40rem) {
+  .pwa-dock {
+    inset-inline: var(--s-3);
+    width: auto;
+  }
+}
+/* While the dock is shown, the shell keeps its height free at its foot (reserveDockSpace measures it), so
+   the end of every page scrolls clear of the plate. */
+:root[data-pwa-dock] .shell {
+  padding-block-end: calc(var(--pwa-dock-h, 0px) + var(--s-4) + env(safe-area-inset-bottom, 0px));
+}
+
+.offline-band {
+  background: var(--c-plate-hi);
+  border-bottom: 1px solid var(--c-warn);
+}
+.offline-band-inner {
+  width: 100%;
+  max-width: calc(var(--content-max) + 2 * var(--margin));
+  margin: 0 auto;
+  padding: var(--s-3) var(--margin);
+  display: flex;
+  align-items: baseline;
+  gap: 0.45em;
+  font-weight: 600;
+  color: var(--c-text);
+}
+.offline-band .node-glyph {
+  color: var(--c-warn);
+}
+[data-offline] .figure-value,
+[data-offline] .ledger dd,
+[data-offline] .facts dd,
+[data-offline] .table td,
+[data-offline] .table th[scope="row"] {
+  color: var(--c-text-2);
+}
+/* The key figure's plate, and every sheet that holds figures as a ledger, facts or a table: the same dashed
+   edge in both schemes, so what is not current is said by form on every panel, not by the ink alone. */
+[data-offline] .figure-plate,
+[data-offline] .sheet:has(.ledger, .facts, .table),
+[data-offline] .table-wrap {
+  border-style: dashed;
+  border-color: var(--c-outline);
+}
+
+/* The iPhone and iPad hint (<IosInstallHint>): one quiet line in an app's help. */
+.install-hint {
+  margin: 0;
+  color: var(--c-text-2);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+
+@media print {
+  .pwa-dock,
+  .offline-band {
+    display: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .loading::after {
+    animation: none !important;
+  }
+}

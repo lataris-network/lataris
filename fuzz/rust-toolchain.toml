@@ -1,0 +1,5 @@
+# cargo-fuzz needs nightly (libFuzzer, sanitizer flags). Pinned by date; the rest of the
+# repository builds with the stable toolchain in ../rust-toolchain.toml.
+[toolchain]
+channel = "nightly-2026-12-05"
+profile = "minimal"

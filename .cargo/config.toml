@@ -1,0 +1,6 @@
+# One heavy job at a time on a 13 GB machine: cap parallel rustc processes.
+[build]
+jobs = 4
+
+[term]
+color = "auto"

@@ -1,0 +1,11 @@
+# Weekly state snapshot (lataris-snapshot.service), Sunday night, at a random minute within an hour.
+[Unit]
+Description=Lataris state snapshot, weekly
+
+[Timer]
+OnCalendar=Sun 03:00
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

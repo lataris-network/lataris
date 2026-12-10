@@ -1,0 +1,105 @@
+# The devnet in containers, from binaries built on the host:
+#   devnet/up.sh --build && devnet/down.sh     (or just build: see docs/DEVNET.md)
+#   docker compose -f devnet/docker-compose.yml up -d --build
+#   docker compose -f devnet/docker-compose.yml --profile monitoring up -d   (adds Prometheus)
+#   docker compose -f devnet/docker-compose.yml down        (add -v to delete the chain and wallets)
+# Three nodes in a mesh, the miner (paying alice), alice's wallet service with the web wallet, and
+# the explorer. The nodes use no seeds (--noseeds): the devnet's DNS seeds are the public testnet's.
+# Published ports bind to 127.0.0.1 only; they are the native devnet's, so run one or
+# the other (or move them with the DEVNET_*_PORT variables).
+name: lataris-devnet
+
+x-image: &image
+  image: lataris-devnet:local
+  build:
+    context: ..
+    dockerfile: devnet/docker/Dockerfile
+  restart: unless-stopped
+  init: true
+
+x-node: &node
+  <<: *image
+  healthcheck:
+    test: ["CMD", "lataris-cli", "--network", "devnet", "--datadir", "/data", "getblockcount"]
+    interval: 5s
+    timeout: 5s
+    retries: 24
+
+services:
+  node1:
+    <<: *node
+    command: [latarisd, --network=devnet, --datadir=/data, --rpcbind=0.0.0.0, --allow-nonloopback-rpc,
+              --p2pbind=0.0.0.0, --metricsport=47436, --noseeds]
+    volumes: [node1:/data]
+    networks: { devnet: { ipv4_address: 172.29.47.11 } }
+    ports:
+      - "127.0.0.1:${DEVNET_RPC_PORT:-47432}:47432"
+      - "127.0.0.1:${DEVNET_METRICS_PORT:-47436}:47436"
+
+  node2:
+    <<: *node
+    command: [latarisd, --network=devnet, --datadir=/data, --rpcbind=0.0.0.0, --allow-nonloopback-rpc,
+              --p2pbind=0.0.0.0, --metricsport=47436, --noseeds, --addnode=172.29.47.11:47433]
+    volumes: [node2:/data]
+    networks: { devnet: { ipv4_address: 172.29.47.12 } }
+    depends_on: { node1: { condition: service_healthy } }
+
+  node3:
+    <<: *node
+    command: [latarisd, --network=devnet, --datadir=/data, --rpcbind=0.0.0.0, --allow-nonloopback-rpc,
+              --p2pbind=0.0.0.0, --metricsport=47436, --noseeds, --addnode=172.29.47.11:47433,
+              --addnode=172.29.47.12:47433]
+    volumes: [node3:/data]
+    networks: { devnet: { ipv4_address: 172.29.47.13 } }
+    depends_on: { node2: { condition: service_healthy } }
+
+  alice:
+    <<: *image
+    command: [ltr-walletd, --network=devnet, --datadir=/data, --rpcbind=0.0.0.0, --allow-nonloopback-rpc,
+              --allow-host=172.29.47.21,
+              --node-url=http://172.29.47.11:47432/, --node-cookie=/node1/devnet/.cookie,
+              --web-dir=/srv/wallet-web]
+    volumes: [alice:/data, "node1:/node1:ro"]
+    networks: { devnet: { ipv4_address: 172.29.47.21 } }
+    ports: ["127.0.0.1:${DEVNET_WALLET_PORT:-47434}:47434"]
+    depends_on: { node1: { condition: service_healthy } }
+    healthcheck:
+      test: ["CMD", "ltr-wallet-cli", "--network", "devnet", "--datadir", "/data", "call", "getwalletinfo"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
+  miner:
+    <<: *image
+    command: [devnet-miner]
+    environment: { MINER_THREADS: "${DEVNET_MINER_THREADS:-2}" }
+    volumes: [miner:/data, "node3:/node3:ro", "alice:/alice:ro"]
+    networks: { devnet: { ipv4_address: 172.29.47.22 } }
+    depends_on:
+      node3: { condition: service_healthy }
+      alice: { condition: service_healthy }
+
+  explorer:
+    <<: *image
+    command: [ltr-explorer, --network=devnet, --datadir=/data, --bind=0.0.0.0, --allow-public, --port=47435,
+              --node-url=http://172.29.47.12:47432/, --node-cookie=/node2/devnet/.cookie,
+              --web-dir=/srv/explorer-web]
+    volumes: [explorer:/data, "node2:/node2:ro"]
+    networks: { devnet: { ipv4_address: 172.29.47.23 } }
+    ports: ["127.0.0.1:${DEVNET_EXPLORER_PORT:-47435}:47435"]
+    depends_on: { node2: { condition: service_healthy } }
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: [monitoring]
+    command: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.retention.time=7d]
+    volumes: ["./prometheus/docker.yml:/etc/prometheus/prometheus.yml:ro", "prometheus:/prometheus"]
+    networks: { devnet: { ipv4_address: 172.29.47.30 } }
+    ports: ["127.0.0.1:${DEVNET_PROMETHEUS_PORT:-9090}:9090"]
+
+networks:
+  devnet:
+    ipam:
+      config: [{ subnet: 172.29.47.0/24 }]
+
+volumes: { node1: {}, node2: {}, node3: {}, alice: {}, miner: {}, explorer: {}, prometheus: {} }

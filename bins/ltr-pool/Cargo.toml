@@ -1,0 +1,39 @@
+[package]
+name = "ltr-pool"
+description = "Reference Lataris mining pool: Lataris pool protocol v1 (docs/POOL.md), PPLNS payout ledger"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[[bin]]
+name = "ltr-pool"
+path = "src/main.rs"
+
+[dependencies]
+ltr-crypto.workspace = true
+ltr-primitives.workspace = true
+ltr-consensus.workspace = true
+ltr-rpc.workspace = true
+axum.workspace = true
+clap.workspace = true
+getrandom = "0.4"
+hex.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "signal", "time", "macros", "sync"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+ltr-consensus = { workspace = true, features = ["testkit"] }
+ltr-node.workspace = true
+ltr-miner = { path = "../ltr-miner" }
+tempfile.workspace = true
+ureq.workspace = true
+
+[lints]
+workspace = true

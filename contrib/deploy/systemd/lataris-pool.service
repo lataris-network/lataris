@@ -1,0 +1,57 @@
+# ltr-pool, the reference mining pool (docs/POOL.md), following lataris-node on this machine.
+# contrib/deploy/README.md, "The pool". Miners connect to 0.0.0.0:47450 (plain TCP, no TLS and no passwords:
+# docs/POOL.md §10); its metrics, /stats and dashboard stay on 127.0.0.1:47451, which Caddy passes on.
+[Unit]
+Description=Lataris testnet mining pool (ltr-pool)
+After=lataris-node.service
+Requires=lataris-node.service
+
+[Service]
+Type=exec
+# LTR_POOL_ADDRESS (the pool's payout address) and LTR_POOL_FEE_BPS: /etc/lataris/pool.env.
+EnvironmentFile=/etc/lataris/pool.env
+# Its own RPC credential, "pool:<password>", role mining (contrib/deploy/rpc-credentials.sh):
+# root-owned, mode 0600; systemd passes it in, readable by this service alone.
+LoadCredential=node-rpc:/etc/lataris/rpc/pool
+ExecStart=/usr/local/bin/ltr-pool --network=devnet --ledger=/var/lib/lataris-pool/ledger.jsonl --fee-bps=${LTR_POOL_FEE_BPS} --listen=0.0.0.0:47450 --metrics=127.0.0.1:47451 --node-cookie=%d/node-rpc
+User=lataris-pool
+Group=lataris-pool
+StateDirectory=lataris-pool
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+# Hardening: the services need their state directory and the network, nothing else.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

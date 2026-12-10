@@ -1,0 +1,9 @@
+# latarisd on the machine "${MACHINE}" (roles: ${MACHINE_ROLES}), rendered by contrib/deploy/render.sh.
+# Install as /etc/lataris/lataris.toml (the unit passes --conf). Keys are latarisd's long flag names
+# (latarisd --help); the [${NETWORK}] table applies to that network only.
+[${NETWORK}]
+# Prometheus metrics on the RPC address (loopback), read through Caddy's metrics site.
+metricsport = ${METRICS_PORT}
+${NODE_P2P_SETTINGS}
+# Peers kept connected besides the ones the DNS seeds give.
+addnode = [${NODE_ADDNODE}]

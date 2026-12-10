@@ -1,0 +1,668 @@
+/* The home page's first viewport: the wall. Every box comes from the approved comp's measured layout
+   (.impeccable/build/scaffold/layout.css), in % of a 1586 x 992 frame; type sizes are the comp's cap
+   heights over Archivo's cap ratio (0.686), in container-width units so the whole frame scales as one.
+   The steel is a 2x tile (1296 px for 518 comp px: 32.69cqw), so its grain stays as crisp as the comp's. */
+
+@font-face {
+  font-family: "Wall Archivo";
+  src: url("../../../ui-kit/src/fonts/Archivo-var.woff2") format("woff2");
+  font-weight: 400 800;
+  font-stretch: 100% 125%;
+  font-display: swap;
+}
+
+.wall {
+  --wall-ink: #1b1c1e;
+  --wall-how-ink: #101011;
+  --wall-lift-y: 1;
+  --wall-lift-c: rgb(255 255 255 / 0.42);
+  --wall-lift: 0 calc(var(--wall-lift-y) * 0.07cqw) 0 var(--wall-lift-c);
+  background: #8f9194;
+}
+
+/* The dark scheme: the whole wall, this first screen and the boxes below it, is the same steel in low
+   light. One filter (--home-dim, set here for the home page's shell and used by home.css too) dims every
+   steel layer: the wall, rail, seams, doors, open box, open door and the key's steel. The engraving turns
+   to light ink with its shadow above; the red tag keeps its red (its own layer, undimmed), and with it
+   its white label's contrast. */
+@media (prefers-color-scheme: dark) {
+  .shell-home { --home-dim: brightness(0.4) contrast(1.08); }
+  .wall {
+    --wall-ink: #e6e8ea;
+    --wall-how-ink: #e6e8ea;
+    --wall-lift-y: -1;
+    --wall-lift-c: rgb(0 0 0 / 0.6);
+    background: #36373a;
+  }
+}
+
+.wall-frame {
+  position: relative;
+  container-type: inline-size;
+  width: 100%;
+  aspect-ratio: 1586 / 992;
+  overflow: hidden;
+  color: var(--wall-ink);
+  font-family: "Wall Archivo", "Archivo", system-ui, sans-serif;
+  font-stretch: 100%;
+  font-variant-numeric: proportional-nums;
+}
+/* The wall's steel, as a layer of its own so the dark scheme can dim it without dimming the words. */
+.wall-frame::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: #949599 var(--wall-steel) 0 0 / 32.69cqw auto;
+  filter: var(--home-dim, none);
+  pointer-events: none;
+}
+/* Every steel plate of the wall takes the same dim in the dark scheme. */
+.wall-rail,
+.wall-rail-seam,
+.wall-plate,
+.w-open-door,
+.wall-cta-key {
+  filter: var(--home-dim, none);
+}
+.wall-door-pic { display: contents; }
+.wall-frame ::selection {
+  background: #1b1c1e;
+  color: #e6e8ea;
+}
+/* The wall sets its own measure: the kit's balanced and pretty wrapping would re-break the comp's lines. */
+.wall-frame :is(h1, p, dt, dd, a, span) {
+  text-wrap: wrap;
+  font-stretch: 100%;
+}
+
+.wall-rail {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 8.37%;
+  background-image: var(--wall-rail);
+  background-size: 32.69cqw auto;
+}
+
+.wall-rail-seam {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 9.4%;
+  height: 0.5%;
+  background: #85878a;
+  border-top: 0.13cqw solid #3e4042;
+  border-bottom: 0.07cqw solid rgb(255 255 255 / 0.45);
+  box-sizing: border-box;
+}
+
+/* The wide wall's plates, drawn only where the wide wall is (a phone never fetches them). */
+.wall-plate {
+  position: absolute;
+  pointer-events: none;
+  background: no-repeat 0 0 / 100% 100%;
+}
+@media (width > 53.75rem) {
+  .w-doors-upper { background-image: var(--wall-doors-upper); }
+  .w-doors-lower { background-image: var(--wall-doors-lower); }
+  .w-open-box { background-image: var(--wall-open-box); }
+}
+.w-doors-upper { left: 46.6%; top: 9.58%; width: 53.4%; height: 59.98%; }
+.w-doors-lower { left: 0; top: 69.56%; width: 100%; height: 30.44%; }
+.w-open-box { left: 9.77%; top: 9.88%; width: 36.95%; height: 59.68%; }
+/* The open door is a cut-out (door only): it lies over the wall and the next row as in the comp, with no patch of its own steel around it. */
+.w-open-door {
+  position: absolute;
+  left: 1.45%;
+  top: 6.25%;
+  width: 8.45%;
+  height: 65.5%;
+  display: block;
+  object-fit: fill;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Engraved text: ink with a one-pixel highlight below, as if cut into the steel. */
+.wall-headline,
+.wall-subline,
+.wall-how,
+.wall-door-number,
+.wall-nameplate {
+  position: absolute;
+  margin: 0;
+  color: var(--wall-ink);
+  text-shadow: var(--wall-lift);
+}
+
+.wall-box,
+.wall-actions,
+.wall-doors,
+.wall-door { display: contents; }
+
+.wall-headline {
+  left: 13.68%;
+  top: 17.14%;
+  width: 27.5%;
+  font-size: 4.513cqw;
+  font-weight: 700;
+  line-height: 0.9;
+  letter-spacing: -0.02em;
+}
+
+.wall-subline {
+  left: 13.68%;
+  top: 38.31%;
+  width: 28%;
+  font-size: 2.15cqw;
+  font-weight: 400;
+  line-height: 1.04;
+}
+
+/* The primary action is the red key tag itself: the raster key, ring and tag (the ring passes through the
+   tag's punched grommet) are the control, and its words are text laid on the tag. The label's box is
+   the tag's measured face (x 17.9–94.6 %, y 20.6–90.2 % of the plate), clear of the grommet. */
+.wall-cta {
+  position: absolute;
+  left: 12.4%;
+  top: 53.83%;
+  width: 20.8%;
+  height: 9.52%;
+  container-type: inline-size;
+  isolation: isolate;
+  display: block;
+  color: #ffffff;
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.wall-cta-key {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: fill;
+  pointer-events: none;
+  user-select: none;
+}
+.wall-cta-label {
+  position: absolute;
+  z-index: 2;
+  left: 29.4%;
+  right: 6.4%;
+  top: 20.6%;
+  bottom: 9.8%;
+  display: flex;
+  align-items: center;
+  padding-bottom: 0.6cqi;
+  font-size: 7.45cqi;
+  font-weight: 560;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  color: #ffffff;
+  text-shadow: 0 -0.3cqi 0 rgb(0 0 0 / 0.35);
+}
+/* The hit area is never under 44 px tall, wherever the raster is drawn smaller (a 320 px phone). */
+.wall-cta::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: max(100%, 2.75rem);
+  transform: translateY(-50%);
+}
+/* In the dark scheme the key's steel is dimmed with the wall; the tag's red leather (key-tag-red, the
+   tag alone, cut from the same plate) lies over it undimmed. */
+@media (prefers-color-scheme: dark) {
+  .wall-cta::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: url("../../assets/plates/key-tag-red.webp") 0 0 / 100% 100% no-repeat;
+    pointer-events: none;
+  }
+}
+.wall-cta:hover .wall-cta-label {
+  text-decoration: underline;
+  text-decoration-thickness: 0.6cqi;
+  text-underline-offset: 1.2cqi;
+}
+
+.wall-how {
+  left: 34.11%;
+  top: 56.65%;
+  width: 9.9%;
+  height: 4.13%;
+  display: flex;
+  align-items: center;
+  font-size: 1.66cqw;
+  font-weight: 540;
+  line-height: 1;
+  white-space: nowrap;
+  letter-spacing: -0.02em;
+  color: var(--wall-how-ink);
+  text-decoration: underline;
+  text-decoration-thickness: 0.2cqw;
+  text-underline-offset: 0.6cqw;
+}
+
+.wall-cta:focus-visible,
+.wall-how:focus-visible {
+  outline: 0.19cqw solid var(--wall-ink);
+  outline-offset: 0.25cqw;
+}
+
+/* Door numbers at the comp's engraved semibold. The lower row's numbers stand a door's margin inside the
+   plate's own doors (25 % apart). */
+.wall-door-number {
+  font-size: 2.86cqw;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.wall-door-lower { font-size: 2.78cqw; }
+.w-door-1027 { left: 48.3%; top: 12.1%; }
+.w-door-1028 { left: 74.34%; top: 12.1%; }
+.w-door-1029 { left: 48.3%; top: 41.23%; }
+.w-door-1030 { left: 74.34%; top: 41.23%; }
+.w-door-1031 { left: 2.57%; top: 72.28%; }
+.w-door-1032 { left: 26.45%; top: 72.28%; }
+.w-door-1033 { left: 51.4%; top: 72.28%; }
+.w-door-1034 { left: 76.45%; top: 72.28%; }
+.w-door-1035 { left: 2.57%; top: 93.25%; }
+.w-door-1036 { left: 26.45%; top: 93.25%; }
+.w-door-1037 { left: 51.4%; top: 93.25%; }
+.w-door-1038 { left: 76.45%; top: 93.25%; }
+
+/* Name plates: the text sits on the plates as the doors plate draws them, two lines each. */
+.wall-nameplate {
+  font-size: 1.6cqw;
+  font-weight: 500;
+  line-height: 1.22;
+}
+.wall-nameplate dt,
+.wall-nameplate dd {
+  margin: 0;
+  display: block;
+  white-space: nowrap;
+}
+.wall-nameplate dt { font-weight: 450; }
+.wall-nameplate dd { font-weight: 600; }
+.w-plate-supply { left: 53.8%; top: 21.1%; }
+.w-plate-signature { left: 80.5%; top: 21.1%; }
+.w-plate-blocktime { left: 53.8%; top: 51.4%; }
+.w-plate-block { left: 80.5%; top: 51.4%; }
+
+/* Motion, once: the box door swings open on its hinge as the page arrives, and the key turns a little in
+   its lock, tipping the tag, when pointed at. Content never waits for it; reduced motion turns both off. */
+@media (prefers-reduced-motion: no-preference) {
+  .w-open-door {
+    transform-origin: 100% 50%;
+    animation: wall-door-open 900ms cubic-bezier(0.2, 0.7, 0.2, 1) 120ms both;
+  }
+  .wall-cta {
+    transition: transform 220ms cubic-bezier(0.2, 0.7, 0.2, 1);
+    transform-origin: 9% 50%;
+  }
+  .wall-cta:hover,
+  .wall-cta:focus-visible {
+    transform: rotate(-2.4deg);
+  }
+}
+@keyframes wall-door-open {
+  from { transform: perspective(60cqw) rotateY(62deg); }
+  to { transform: none; }
+}
+
+/* Phones and narrow windows: the same wall, reflowed. The rail is one row, the site's header (the logo and
+   the Menu that opens every page) dressed in the rail's steel; the open door stands beside its inner
+   plate (the 9-slice of the open box's plate: recessed frame, four screws) holding the promise and the
+   key tag; then the four closed doors 1027 to 1030, one raster door each with its keyhole and screwed
+   name plate carrying the figure. */
+@media (max-width: 53.75rem) {
+  .wall-frame {
+    container-type: normal;
+    aspect-ratio: auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    --wall-lift: 0 calc(var(--wall-lift-y) * 1px) 0 var(--wall-lift-c);
+  }
+  .wall-frame::before { background-size: 29.44rem auto; }
+  .wall-rail,
+  .wall-rail-seam,
+  .wall-plate,
+  .wall-door-lower { display: none; }
+  .wall-frame :is(.wall-headline, .wall-subline, .wall-cta, .wall-how, .wall-door-number, .wall-nameplate) {
+    left: auto;
+    top: auto;
+  }
+
+  /* The open box: its inner plate (the 9-slice), and its door hung on the box's own frame at the left,
+     swung open, a little taller than the box as in the comp. The door is placed from the box (offsets
+     from the box's padding edge: 2.25rem of frame, then the door), so it stays hinged at every width. */
+  .wall-box {
+    grid-row: 2;
+    grid-column: 1;
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    margin: 0.75rem 0.5rem 1rem 3.25rem;
+    padding: 0.375rem 0.125rem 0.25rem;
+    border: 2.25rem solid transparent;
+  }
+  .wall-box::before {
+    content: "";
+    position: absolute;
+    inset: -2.25rem;
+    z-index: -1;
+    border: 2.25rem solid transparent;
+    border-image: var(--wall-box-plate) 110 / 2.25rem / 0 stretch;
+    background: var(--wall-steel) 0 0 / 29.44rem auto;
+    filter: var(--home-dim, none);
+  }
+  .w-open-door {
+    position: absolute;
+    z-index: 1;
+    left: -5.375rem;
+    top: -2.5rem;
+    width: 3.5rem;
+    height: calc(100% + 5.75rem);
+  }
+  .wall-headline,
+  .wall-subline,
+  .wall-how,
+  .wall-cta { position: static; width: auto; height: auto; }
+  .wall-headline { font-size: clamp(2rem, 9.4vw, 2.875rem); line-height: 0.94; }
+  .wall-subline { font-size: clamp(1.0625rem, 4.5vw, 1.25rem); line-height: 1.3; }
+  .wall-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.75rem;
+    margin-top: 0.25rem;
+  }
+  .wall-cta {
+    position: relative;
+    width: min(100%, 16.5rem);
+    aspect-ratio: 1325 / 379;
+    margin-left: -0.25rem;
+  }
+  .wall-how {
+    min-height: 2.75rem;
+    font-size: 1.0625rem;
+    text-underline-offset: 0.35rem;
+    text-decoration-thickness: 2px;
+  }
+
+  /* The four closed doors, one raster door each: the number at the door's top left, the figure on its
+     name plate (positions measured on door.png, in % of the door so they hold at every width). */
+  .wall-doors {
+    grid-row: 3;
+    grid-column: 1;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  }
+  .wall-door {
+    position: relative;
+    isolation: isolate;
+    display: block;
+    container-type: inline-size;
+    aspect-ratio: 722 / 514;
+    --wall-lift: 0 calc(var(--wall-lift-y) * 0.25cqi) 0 var(--wall-lift-c);
+  }
+  .wall-door::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--wall-door) 0 0 / 100% 100% no-repeat;
+    filter: var(--home-dim, none);
+  }
+  .wall-door .wall-door-number {
+    position: absolute;
+    left: 6.4%;
+    top: 8.4%;
+    font-size: 10.8cqi;
+  }
+  .wall-door .wall-nameplate {
+    position: absolute;
+    left: 27.2%;
+    top: 38.3%;
+    font-size: 6cqi;
+  }
+}
+
+/* The site header on the home page (layout.tsx, class home-phone-header) is the page's one banner, at the
+   top level as a banner must be. On a wide screen it lies transparent over the wall's rail: the kit's
+   lockup engraved at the comp's wordmark place (2.57 % in, 1.25 % down, 2.4cqw tall; owner, 2026-12-09:
+   the same logo as every other page), and the site's navigation (the same groups and explorer as on every
+   other page) engraved at the comp's link place, ending at its right edge (98.42 %), with the rail's
+   stops between the entries. A group's plate hangs under the rail's seam, as under the header elsewhere.
+   Elsewhere the pointer passes through to the wall. On a phone this header is the rail, in the same
+   photographed steel and seam whatever the colour scheme (the hero is a photograph of a lit room), its
+   logo and Menu engraved in the wall's ink; the Menu's sheet keeps the scheme. */
+@media (width > 53.75rem) {
+  .home-phone-header {
+    --rail-ink: #1b1c1e;
+    --rail-lift: 0 0.07cqw 0 rgb(255 255 255 / 0.42);
+    --rail-edge: rgb(255 255 255 / 0.4);
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: 2;
+    container-type: inline-size;
+    background: none;
+    border: 0;
+    box-shadow: none;
+    pointer-events: none;
+  }
+  .home-phone-header .site-header-inner {
+    max-width: none;
+    height: calc(0.0837 * 992 / 1586 * 100cqw);
+    padding: 0;
+  }
+  .home-phone-header .site-bar { min-height: 0; }
+  .home-phone-header .site-nav {
+    position: absolute;
+    left: 44.26cqw;
+    right: 1.58cqw;
+    top: calc(0.0121 * 992 / 1586 * 100cqw);
+    height: calc(0.0373 * 992 / 1586 * 100cqw);
+    pointer-events: auto;
+  }
+  .home-phone-header .site-nav .menu-button,
+  .home-phone-header .site-nav .group-name { display: none; }
+  .home-phone-header .site-nav :is(.nav-sheet, .nav-sheet.open) {
+    display: block;
+    position: static;
+    height: 100%;
+    padding: 0;
+    overflow: visible;
+    background: none;
+    border: 0;
+  }
+  .home-phone-header .site-nav .nav-groups {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 0;
+    height: 100%;
+  }
+  .home-phone-header .site-nav .nav-group {
+    display: flex;
+    align-items: center;
+    height: 100%;
+  }
+  .home-phone-header .site-nav .nav-group + .nav-group::before {
+    display: block;
+    width: 0.13cqw;
+    height: 1.9cqw;
+    margin-inline: 2.2cqw;
+    background: var(--rail-ink);
+    box-shadow: 0.07cqw 0 0 var(--rail-edge);
+  }
+  .home-phone-header .site-nav :is(.group-toggle, .group-toggle:hover, .group-toggle:active, .nav-link) {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5cqw;
+    min-height: max(1.5rem, 100%);
+    padding: 0;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    color: var(--rail-ink);
+    text-shadow: var(--rail-lift);
+    font-family: "Wall Archivo", "Archivo", system-ui, sans-serif;
+    font-stretch: 100%;
+    font-size: 1.7cqw;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    line-height: 1;
+    text-decoration: none;
+  }
+  .home-phone-header .site-nav :is(.group-toggle:hover, .group-toggle[aria-expanded="true"], .nav-link:hover) {
+    text-decoration: underline;
+    text-decoration-thickness: 0.13cqw;
+    text-underline-offset: 0.35cqw;
+  }
+  .home-phone-header .site-nav .group-mark {
+    width: 1.3cqw;
+    height: 1.3cqw;
+    color: currentColor;
+    filter: drop-shadow(var(--rail-lift));
+  }
+  .home-phone-header .site-nav :is(.group-toggle, .nav-link):focus-visible {
+    outline: max(2px, 0.19cqw) solid var(--rail-ink);
+    outline-offset: 0.25cqw;
+  }
+  /* A group's plate: under the rail's seam (9.9 % of the wall down, from the links' middle at 3.08 %),
+     right-aligned to its group so that it stays on the screen at 860 px. */
+  .home-phone-header .site-nav .group-panel {
+    display: none;
+    position: absolute;
+    top: calc(50% + 0.0682 * 992 / 1586 * 100cqw + 1px);
+    left: auto;
+    right: 0;
+    width: 24rem;
+    padding: var(--s-1) var(--s-6);
+    box-shadow: var(--plate-edge), var(--lift);
+  }
+  .home-phone-header .site-nav .group-panel.open { display: block; }
+  .home-phone-header .brand {
+    position: absolute;
+    left: 2.57cqw;
+    top: calc(0.0125 * 992 / 1586 * 100cqw);
+    display: block;
+    min-height: 0;
+    line-height: 0;
+    color: #1b1c1e;
+    pointer-events: auto;
+  }
+  .home-phone-header .brand .logo {
+    width: auto;
+    height: 2.4cqw;
+    fill: currentColor;
+    filter: drop-shadow(0 0.07cqw 0 rgb(255 255 255 / 0.42));
+  }
+  .home-phone-header .brand:focus-visible {
+    outline: 0.19cqw solid currentColor;
+    outline-offset: 0.25cqw;
+  }
+}
+/* Between 860 and 1024 px the site's navigation is otherwise the Menu's sheet (site.css): on the wall its
+   plates keep the wide screen's rows. */
+@media (width > 53.75rem) and (max-width: 63.99rem) {
+  .home-phone-header .site-nav .group-panel li { box-shadow: none; }
+  .home-phone-header .site-nav .group-panel li + li { border-top: 1px solid var(--c-seam); }
+  .home-phone-header .site-nav .group-panel a {
+    display: block;
+    min-height: 0;
+    padding-block: var(--s-3);
+  }
+  .home-phone-header .site-nav .group-panel .nav-sections a {
+    display: inline-flex;
+    min-height: 2.75rem;
+    padding: 0;
+  }
+  .home-phone-header .site-nav .nav-desc { display: block; }
+}
+@media (width > 53.75rem) and (prefers-color-scheme: dark) {
+  .home-phone-header {
+    --rail-ink: #e6e8ea;
+    --rail-lift: 0 -0.07cqw 0 rgb(0 0 0 / 0.6);
+    --rail-edge: rgb(0 0 0 / 0.6);
+  }
+  .home-phone-header .brand { color: #e6e8ea; }
+  .home-phone-header .brand .logo { filter: drop-shadow(0 -0.07cqw 0 rgb(0 0 0 / 0.6)); }
+}
+@media (max-width: 53.75rem) {
+  /* The rail's steel as a layer under the bar's words, dimmed with the wall in the dark scheme. */
+  .home-phone-header,
+  .home-phone-header.bar-pinned .site-bar {
+    background: none;
+  }
+  .home-phone-header::before,
+  .home-phone-header.bar-pinned .site-bar::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: #9c9da1 url("../../assets/plates/top-rail.webp") 0 0 / 29.44rem auto;
+    filter: var(--home-dim, none);
+    pointer-events: none;
+  }
+  .home-phone-header {
+    border-bottom: 2px solid #3e4042;
+    box-shadow: 0 1px 0 rgb(255 255 255 / 0.45);
+  }
+  .home-phone-header :is(.brand, .menu-button) {
+    --c-text: var(--steel-900);
+    --c-text-2: var(--steel-700);
+    --c-plate: var(--steel-150);
+    --c-plate-hover: var(--steel-100);
+    --c-plate-hi: var(--steel-100);
+    --c-seam: var(--steel-300);
+    --c-outline: var(--steel-500);
+    --c-focus: var(--steel-900);
+    --c-highlight: rgb(255 255 255 / 60%);
+    --engrave: 0 1px 0 rgb(255 255 255 / 55%);
+    /* The kit resolves its button tokens at the root, so they are set here, not only the colours above:
+       a raised plate of the same steel, lit at its top edge. */
+    --btn-bg: rgb(255 255 255 / 0.26);
+    --btn-fg: #1b1c1e;
+    --btn-hover-bg: rgb(255 255 255 / 0.4);
+    --btn-active-bg: rgb(0 0 0 / 0.06);
+    --btn-outline: #5d6166;
+    --plate-edge: inset 0 1px 0 rgb(255 255 255 / 0.6);
+    --recess: inset 0 1px 2px rgb(0 0 0 / 0.25);
+    color: #1b1c1e;
+  }
+  .home-phone-header .brand .logo {
+    fill: currentColor;
+    filter: drop-shadow(0 1px 0 rgb(255 255 255 / 0.42));
+  }
+}
+@media (max-width: 53.75rem) and (prefers-color-scheme: dark) {
+  .home-phone-header {
+    border-bottom-color: #18191b;
+    box-shadow: 0 1px 0 rgb(255 255 255 / 0.18);
+  }
+  .home-phone-header :is(.brand, .menu-button) {
+    --c-text: var(--black-50);
+    --c-text-2: var(--black-200);
+    --c-focus: var(--black-50);
+    --engrave: 0 -1px 0 rgb(0 0 0 / 0.6);
+    --btn-bg: rgb(255 255 255 / 0.07);
+    --btn-fg: #e6e8ea;
+    --btn-hover-bg: rgb(255 255 255 / 0.14);
+    --btn-active-bg: rgb(0 0 0 / 0.2);
+    --btn-outline: #868c93;
+    --plate-edge: inset 0 1px 0 rgb(255 255 255 / 0.1);
+    --recess: inset 0 1px 2px rgb(0 0 0 / 0.5);
+    color: #e6e8ea;
+  }
+  .home-phone-header .brand .logo { filter: drop-shadow(0 -1px 0 rgb(0 0 0 / 0.6)); }
+}

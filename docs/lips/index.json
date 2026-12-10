@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "sources": [
+    "docs/LIP.md",
+    "docs/lips/*.md"
+  ],
+  "statuses": [
+    "Draft",
+    "Proposed",
+    "Final",
+    "Rejected",
+    "Withdrawn",
+    "Replaced"
+  ],
+  "counts": {
+    "Draft": 2,
+    "Proposed": 0,
+    "Final": 0,
+    "Rejected": 0,
+    "Withdrawn": 0,
+    "Replaced": 0
+  },
+  "final": [],
+  "note": "No LIP is Final yet, so there is no /upgrades/<number> page.",
+  "lips": [
+    {
+      "path": "docs/lips/draft-policy-tree.md",
+      "number": null,
+      "number_note": "none yet (LIP numbers start at mainnet, docs/LIP.md)",
+      "title": "Policy-tree outputs: several spending branches, each keys and timelocks, one revealed per spend",
+      "status": "Draft",
+      "status_note": "Draft only (ADR 0019): nothing here is decided, in SPEC, or implemented, and no network activates it. Every number is a proposal. Not reviewed by anyone outside the project.",
+      "type": "consensus (soft fork), with policy, address, PSLT and signer parts",
+      "created": "2026-12-07",
+      "created_note": "ADR 0019",
+      "activation": null,
+      "deployment": "By height, after enforcing software has been released and adopted (docs/LIP.md). Open: the height, and the order relative to ADR 0016's activation decision."
+    },
+    {
+      "path": "docs/lips/draft-rescue.md",
+      "number": null,
+      "number_note": "none yet (LIP numbers start at mainnet, docs/LIP.md)",
+      "title": "Hash-preimage rescue of standard coins after an ML-DSA break",
+      "status": "Draft",
+      "status_note": "Not reviewed by an external cryptographer. Two parameters are decided (ADR 0015): D = 1,440 blocks, and coins whose ξ cannot be shown are frozen after activation. W and the rest are proposals. Nothing here is a rule of Lataris.",
+      "type": "consensus (soft fork), with wallet and policy parts",
+      "created": "2026-12-06",
+      "created_note": "review finding R-04; ADR 0015",
+      "activation": null,
+      "deployment": "Only on public evidence of a break (for example a forgery under a key chosen by someone else), at a height announced with node software released well before, after review by external cryptographers. The draft exists now so that wallets keep every key derivable and the decision is never made under pressure."
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lataris</title>
+<!-- The link-preview card, 1200 × 630, rendered to brand/exports/og-card.png by tools/export.sh. One box door of
+     the deposit room (the website's doors plate, apps/website/assets/plates/doors-upper.png): the lockup sits on
+     its name plate and the tagline is engraved on the door below it. Nothing else is written on it. -->
+<style>
+  @font-face {
+    font-family: "Archivo";
+    src: url("../../apps/ui-kit/src/fonts/Archivo-var.woff2") format("woff2");
+    font-weight: 400 800;
+    font-stretch: 100% 125%;
+  }
+  html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; background: #d3d6d9; }
+  /* The door's own pixels: the plate is 1458 px wide; at 1.667 one door (keyhole, name plate, hinges) fills
+     the width. Its name plate lands at 272-1080 × 106-423. */
+  .door {
+    position: relative;
+    width: 1200px;
+    height: 630px;
+    background: url("../../apps/website/assets/plates/doors-upper.png") no-repeat;
+    background-size: 2430px auto;
+    background-position: 0 -147px;
+  }
+  /* The lockup, in engraving ink, centred on the name plate. No shadow on the mark. */
+  .lockup { position: absolute; left: 376px; top: 200px; width: 600px; height: auto; display: block; }
+  /* The tagline, engraved on the door: ink with a 1 px highlight below. */
+  .tag {
+    position: absolute;
+    left: 272px;
+    width: 808px;
+    top: 462px;
+    margin: 0;
+    text-align: center;
+    font-family: "Archivo", sans-serif;
+    font-weight: 650;
+    font-size: 46px;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+    color: #111315;
+    text-shadow: 0 1px 0 rgba(255, 255, 255, 0.5);
+  }
+</style>
+</head>
+<body>
+<div class="door">
+  <img class="lockup" src="../logo/lataris-lockup.svg" alt="Lataris">
+  <p class="tag">Money that outlasts the machine.</p>
+</div>
+</body>
+</html>

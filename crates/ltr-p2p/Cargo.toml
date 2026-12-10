@@ -1,0 +1,43 @@
+[package]
+name = "ltr-p2p"
+description = "Peer-to-peer networking"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]
+ltr-crypto.workspace = true
+ltr-primitives.workspace = true
+ltr-consensus.workspace = true
+ltr-chain.workspace = true
+ltr-mempool.workspace = true
+ltr-node.workspace = true
+getrandom = "0.4"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+hkdf = "0.13"
+sha2 = "0.11"
+sha3 = "0.12"
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"] }
+zeroize = "1.8"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "rt", "time", "sync", "macros"] }
+tracing.workspace = true
+
+hex.workspace = true
+
+# Owner-only files (the identity key's mode 0600) through an ACL: the one crate allowed `unsafe`.
+[target.'cfg(windows)'.dependencies]
+ltr-windows.workspace = true
+
+[dev-dependencies]
+ltr-consensus = { workspace = true, features = ["testkit"] }
+tempfile.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

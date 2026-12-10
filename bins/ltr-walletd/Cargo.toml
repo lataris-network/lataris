@@ -1,0 +1,60 @@
+[package]
+name = "ltr-walletd"
+description = "Lataris wallet service (ltr-walletd) and wallet command-line tool (ltr-wallet-cli)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "ltr-walletd"
+path = "src/main.rs"
+
+[[bin]]
+name = "ltr-wallet-cli"
+path = "src/bin/ltr-wallet-cli.rs"
+
+[dependencies]
+ltr-consensus.workspace = true
+ltr-primitives.workspace = true
+ltr-rpc.workspace = true
+ltr-wallet.workspace = true
+axum.workspace = true
+clap.workspace = true
+getrandom = "0.4"
+hex.workspace = true
+# Invoice webhooks: HMAC-SHA256 signatures, and TLS to https receivers (Mozilla's root store).
+hmac = "0.13"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json.workspace = true
+sha2 = "0.11"
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal", "time", "macros", "sync"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+webpki-roots = "1"
+zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+# ltr-wallet-cli's password prompt turns terminal echo off (termios, no unsafe code of ours).
+# Already in the tree through tempfile; only its termios module is added.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "termios"] }
+
+# Windows: owner-only files through an ACL, and the console prompt with echo off (the one crate
+# allowed `unsafe`).
+[target.'cfg(windows)'.dependencies]
+ltr-windows.workspace = true
+
+[dev-dependencies]
+ltr-consensus = { workspace = true, features = ["testkit"] }
+ltr-node.workspace = true
+tempfile.workspace = true
+ureq.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,68 @@
+[package]
+name = "lataris-desktop"
+version = "0.1.0"
+description = "Lataris desktop app: runs latarisd and ltr-walletd and shows the web wallet"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/lataris-network/lataris"
+homepage = "https://lataris.com"
+publish = false
+default-run = "lataris-desktop"
+
+# Its own workspace, with its own target/ and Cargo.lock: the main workspace and its checks never
+# compile Tauri.
+[workspace]
+
+[lib]
+name = "lataris_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lataris-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.8.0", features = [] }
+
+[dependencies]
+tauri = { version = "2.13.0", features = [] }
+tauri-plugin-single-instance = "2.5.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+# The made-up passwords of the check that a port is the app's own child's (`rpc::Client::check_identity`).
+getrandom = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Windows: the children's job object, Ctrl-Break, and owner-only files through ACLs (the main
+# workspace's one crate that calls the Windows API).
+[target.'cfg(windows)'.dependencies]
+ltr-windows = { path = "../../../crates/ltr-windows" }
+
+[lints.rust]
+missing_docs = "warn"
+unused_qualifications = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+needless_pass_by_value = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+indexing_slicing = "warn"
+
+[profile.release]
+codegen-units = 4
+lto = "thin"
+strip = "debuginfo"

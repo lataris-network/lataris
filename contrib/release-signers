@@ -1,0 +1,3 @@
+# Keys allowed to sign Lataris releases (ssh-keygen ALLOWED SIGNERS format, namespace lataris-release).
+# One line per maintainer: <name> namespaces="lataris-release" <ssh public key>
+# Empty until the first maintainer adds their key in a signed commit (docs/RELEASE.md, "Keys").

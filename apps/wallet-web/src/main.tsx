@@ -1,0 +1,42 @@
+import "@ltr/ui-kit/styles.css";
+import "./app.css";
+import { Announcer, startPwa } from "@ltr/ui-kit";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { BrowserRouter } from "react-router";
+import { ApiError } from "./api";
+import { App } from "./App";
+import { SessionProvider } from "./session";
+
+const client = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 5_000,
+      retry: (count, err) => !(err instanceof ApiError && err.status !== 0) && count < 2,
+    },
+  },
+});
+
+// The installable app (desktop): the shell's service worker (built by vite-plugin-pwa; none in
+// development), the "Reload" plate for a new version and the install offer (the kit's pwa.tsx). Inside the
+// desktop app's wallet window the kit registers no worker and offers no install: that window keeps
+// nothing on disk.
+startPwa({ app: "wallet", serviceWorker: import.meta.env.PROD ? { url: "/sw.js", scope: "/", update: "prompt" } : null });
+
+const root = document.getElementById("root");
+if (root) {
+  createRoot(root).render(
+    <StrictMode>
+      <QueryClientProvider client={client}>
+        <Announcer>
+          <BrowserRouter>
+            <SessionProvider>
+              <App />
+            </SessionProvider>
+          </BrowserRouter>
+        </Announcer>
+      </QueryClientProvider>
+    </StrictMode>,
+  );
+}

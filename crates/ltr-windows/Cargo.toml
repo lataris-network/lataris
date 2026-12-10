@@ -1,0 +1,65 @@
+[package]
+name = "ltr-windows"
+description = "The Windows system calls of the Lataris programs: owner-only files, the console prompt, the desktop app's job object"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+# Empty on every other system: the programs depend on it under `cfg(windows)` only.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }
+zeroize = "1"
+
+[target.'cfg(windows)'.dev-dependencies]
+tempfile.workspace = true
+
+# The workspace's lints, copied, with one change: `unsafe_code` is "deny" here instead of the
+# workspace's "forbid". This is the one crate that calls the Windows API directly, and a "forbid"
+# cannot be lifted, while Cargo refuses `[lints] workspace = true` together with an override. So the
+# crate denies unsafe code and lib.rs allows it on its modules by name (`#[allow(unsafe_code)]`);
+# every unsafe block says why it is sound. Every other crate of the workspace inherits "forbid".
+# Keep the rest equal to [workspace.lints] in ../../Cargo.toml: apps/website/src/claims.test.ts
+# fails when the two differ.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unused_qualifications = "warn"
+unreachable_pub = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+similar_names = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+cast_possible_wrap = "warn"
+indexing_slicing = "warn"
+float_arithmetic = "warn"
+mem_forget = "warn"
+large_stack_arrays = "warn"
+undocumented_unsafe_blocks = "warn"

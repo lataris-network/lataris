@@ -1,0 +1,17 @@
+
+# The faucet (role "faucet"): ltr-faucet serves its page and its API, with its own headers. Its limits
+# (per visitor, per address, per hour) count the visitor's address from X-Forwarded-For. A request body
+# is at most 16 KiB (a claim is far smaller) and Caddy reads it whole before passing the request on, so
+# a client sending its body slowly holds a Caddy connection (cut by the timeouts above), never one of
+# the faucet's.
+${FAUCET_HOST} {
+	import security_headers
+	request_body {
+		max_size 16KB
+	}
+	encode zstd gzip
+	header /api/* ?Cache-Control "no-store"
+	reverse_proxy ${FAUCET_UPSTREAM} {
+		request_buffers 16KB
+	}
+}

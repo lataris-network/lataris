@@ -1,0 +1,24 @@
+
+# The website (role "website"): the static build of apps/website. Its pages read status.json from the
+# status host and may read the explorer's /api/stats (connect-src); everything else is its own.
+${WEBSITE_HOST} {
+	import security_headers
+	import static_cache
+	encode zstd gzip
+	header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://${STATUS_HOST} https://${EXPLORER_HOST}; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
+	# How to report a vulnerability (RFC 9116, apps/website/public/.well-known/security.txt): plain text,
+	# whatever the machine's MIME table says about .txt.
+	@security_txt path /.well-known/security.txt
+	header @security_txt Content-Type "text/plain; charset=utf-8"
+	root * ${WEBSITE_ROOT}
+	# A page's address has no closing slash (/why, its canonical address) and its file is why/index.html:
+	# serve that file at once, rather than file_server's redirect to /why/.
+	try_files {path} {path}/index.html
+	file_server
+	import not_found
+}
+
+${WWW_HOST} {
+	import security_headers
+	redir https://${WEBSITE_HOST}{uri} permanent
+}

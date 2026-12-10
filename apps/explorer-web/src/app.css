@@ -1,0 +1,1007 @@
+/* Explorer-only styles for "The Deposit Room"; the rest comes from @ltr/ui-kit (its styles.css). Tokens only:
+   no family names, no raw colours, no radius or shadow of its own. A search-first data tool: the steel rail
+   with the search slot under its seam, each view's key figure on a name plate, figures and tables on
+   recessed sheets, charts engraved into their sheets in ink and seams. The one red key tag is the overview's
+   Search; every other page has none of its own. */
+
+/* =====================================================================================================
+   Shell: the header rail. First line: the lockup and the app's name, the network tag on a test network, the
+   four links, the live lamp at the right. Under a seam, the search slot.
+   ===================================================================================================== */
+.app-rail .topbar-inner {
+  column-gap: var(--s-6);
+}
+.rail-status {
+  margin: 0 0 0 auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1) var(--s-4);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+.rail-search {
+  border-top: 1px solid var(--c-seam);
+}
+.rail-search-inner {
+  width: 100%;
+  max-width: calc(var(--content-max) + 2 * var(--margin));
+  margin: 0 auto;
+  padding: var(--s-3) var(--margin);
+}
+/* The slot: wide enough for a whole transaction id, never the whole page. What is typed (a hash, an address,
+   a height) is set in Martian Mono; the placeholder stays in the interface face. */
+.rail-search .search {
+  max-width: 56rem;
+  margin: 0;
+  /* Without this the form keeps its input's intrinsic width and pushes the page wider than a phone. */
+  min-width: 0;
+}
+.rail-search .search input {
+  min-height: 3rem;
+}
+.rail-search .search input::placeholder {
+  font-family: var(--font-sans);
+  font-size: var(--t-body);
+}
+.rail-search .search button {
+  flex: none;
+  min-height: 3rem;
+}
+@media (min-width: 64rem) {
+  /* The slot ends where the pages' first eight columns end (the overview's strip, a block's header). */
+  .rail-search .search {
+    max-width: calc((100% - 11 * var(--gutter)) / 12 * 8 + 7 * var(--gutter));
+  }
+}
+@media (max-width: 63.99rem) {
+  /* Below 1024 px: the lockup, the network tag and the lamp on the first line, the four links on a line of
+     their own, the first aligned with the lockup. */
+  .app-rail .nav {
+    order: 3;
+    flex-basis: 100%;
+    margin-inline-start: -0.625rem;
+  }
+  .rail-status {
+    order: 2;
+  }
+}
+@media (max-width: 47.99rem) {
+  .app-rail .topbar-inner {
+    column-gap: var(--s-3);
+  }
+  .app-rail .nav {
+    margin-inline-start: -0.5rem;
+    gap: 0;
+  }
+  .app-rail .nav a {
+    padding-inline: 0.5rem;
+  }
+  .rail-search-inner {
+    padding-block: var(--s-2) var(--s-3);
+  }
+  /* The whole placeholder fits beside the button at 390 px. */
+  .rail-search .search input::placeholder {
+    font-size: var(--t-small);
+  }
+}
+@media (max-width: 30rem) {
+  /* The lockup says Lataris; the app's name waits for a wider screen (still read by screen readers). */
+  .app-rail .brand-sub {
+    display: none;
+  }
+}
+
+/* The explorer has stopped at the last block it accepted (layout.tsx): a band under the rail, on every page,
+   its edge and words in the danger hue. */
+.stopped {
+  background: var(--c-plate-hi);
+  border-bottom: 1px solid var(--c-danger);
+}
+.stopped-inner {
+  width: 100%;
+  max-width: calc(var(--content-max) + 2 * var(--margin));
+  margin: 0 auto;
+  padding: var(--s-3) var(--margin);
+}
+.stopped-alert {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45em;
+  margin: 0;
+  max-width: var(--measure);
+  color: var(--c-danger);
+  font-weight: 600;
+}
+
+/* =====================================================================================================
+   Page rhythm. Page titles at the h2 size: the name plate stays the largest thing on the screen.
+   ===================================================================================================== */
+.page-head h1 {
+  font-size: var(--t-h2);
+  line-height: var(--lh-h2);
+}
+.page .stack > .section {
+  margin-top: var(--s-12);
+}
+/* The name of a group of figures (Network figures, Header, Totals): engraved, at the label size. */
+.context-label {
+  margin: 0 0 var(--s-2);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  font-weight: 650;
+  letter-spacing: 0;
+  color: var(--c-text-2);
+}
+/* Figures on their sheet: the ledger's rows run close to the sheet's edges. */
+.figures-sheet {
+  padding: var(--s-1) var(--s-4);
+}
+.figures-sheet > .ledger + .ledger {
+  margin-top: var(--s-2);
+}
+/* A full hash or address does not fit beside its label below 1024 px: it takes its own line, set from the
+   left. */
+@media (max-width: 63.99rem) {
+  .ledger-row dd:has(.hash-full) {
+    flex-basis: 100%;
+    margin-inline-start: 0;
+    text-align: start;
+  }
+}
+
+/* A titled block of data on the wall (common.tsx Section): its heading and actions, then its sheet. */
+.section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-1) var(--s-4);
+  margin-bottom: var(--s-3);
+}
+.section-head h2 {
+  margin: 0;
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+}
+.section-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-4);
+}
+.section-actions > a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  font-weight: 600;
+}
+.section-note {
+  margin: 0;
+  color: var(--c-text-2);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+/* A table with no rows says so in the slot it would fill. */
+.section > p.empty,
+.split .col-figure > p.empty {
+  margin: 0;
+  padding: var(--s-4);
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+}
+/* An empty list or a lookup that found nothing: the empty box in the slot the data would fill. */
+.empty-sheet,
+.lookup-miss {
+  padding: var(--s-2) var(--s-6);
+}
+/* The search help's iPhone and iPad line, under the empty box's sentence. */
+.empty-sheet .install-hint {
+  margin-block-end: var(--s-4);
+}
+/* Standing alone on a page (a lookup or a search that found nothing, a page that is not there, a failure,
+   figures waiting for the connection), the slot keeps to a reading width. */
+.lookup-miss,
+.not-found .empty-sheet,
+.offline-wait,
+.page > .error {
+  max-width: 48rem;
+}
+.lookup-miss-title {
+  display: block;
+  color: var(--c-text);
+  font-weight: 650;
+}
+.lookup-miss-detail {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+/* Section text. */
+.card-text {
+  margin: 0 0 var(--s-4);
+  max-width: var(--measure);
+}
+.card-subhead {
+  margin: var(--s-8) 0 var(--s-3);
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+  font-weight: 650;
+}
+.estimate-note {
+  color: var(--c-text-2);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+.plain-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+/* A head tag beside a title (the address's kind) sits on the title's baseline. */
+.head-tag {
+  color: var(--c-text-2);
+}
+/* A tag after a value: "coinbase", "estimate". */
+.tag {
+  color: var(--c-text-2);
+  white-space: nowrap;
+}
+
+/* The figure-and-sheet head the data pages share (transaction, address, mempool, supply, mining, outputs):
+   the view's name plate in columns 1–8, its figures on a sheet in 9–12. */
+:is(.tx-split, .address-top, .pool-top, .supply-top, .mining-top, .outputs-top, .block-details) {
+  row-gap: var(--s-8);
+  align-items: start;
+}
+/* The name plate's own padding, as the wallet's balance: a little more room at its right. */
+.page .figure-plate {
+  min-width: min(100%, 20rem);
+  padding: var(--s-6) var(--s-8) var(--s-6) var(--s-6);
+}
+@media (max-width: 40rem) {
+  .page .figure-plate {
+    padding: var(--s-4) var(--s-6) var(--s-4) var(--s-4);
+  }
+}
+/* At 1024 px and up the name plate's top meets the top of the sheet beside it, under that sheet's name. */
+@media (min-width: 64rem) {
+  :is(.overview-figure, .tx-figure, .grid-12 > .col-figure:has(> .figure-plate)) {
+    padding-top: calc(var(--t-small) * var(--lh-small) + var(--s-2));
+  }
+}
+/* The supply ceiling has eight whole digits and all eight decimals: it steps down on a phone so its plate
+   fits 280 px at 320. */
+.supply-top .figure-value {
+  font-size: clamp(1.375rem, 6.2vw, var(--t-figure));
+}
+
+/* =====================================================================================================
+   Overview: the tip height on its name plate (columns 1–8) with the strip of recent blocks under it; the
+   network figures on their sheet at the right (9–12) with the strip's note; the latest blocks across the page.
+   ===================================================================================================== */
+.overview-head {
+  margin-bottom: var(--s-6);
+}
+.overview {
+  row-gap: var(--s-8);
+  align-items: start;
+}
+/* Two stacks at 1024 px and up (Home.tsx), each spaced on its own so neither leaves a hole in the other.
+   Below 1024 px the stacks dissolve into the grid and their parts are ordered: plate, figures, strip, note. */
+.overview-main,
+.overview-side {
+  display: contents;
+}
+.overview-figure,
+.overview-context,
+.overview-strip,
+.overview-note {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.overview-figure {
+  order: 1;
+}
+.overview-context {
+  order: 2;
+}
+.overview-strip {
+  order: 3;
+}
+.overview-note {
+  order: 4;
+  margin-top: calc(var(--s-2) - var(--s-8));
+}
+@media (min-width: 48rem) and (max-width: 63.99rem) {
+  /* From 768 px the plate and the figures stand side by side, the plate's top meeting the sheet's. */
+  .overview-figure {
+    grid-column: 1 / span 4;
+    padding-top: calc(var(--t-small) * var(--lh-small) + var(--s-2));
+  }
+  .overview-context {
+    grid-column: 5 / span 4;
+  }
+}
+@media (min-width: 64rem) {
+  .overview-main,
+  .overview-side {
+    display: grid;
+    row-gap: var(--s-8);
+    align-content: start;
+    min-width: 0;
+  }
+  .overview-main {
+    grid-column: 1 / span 8;
+  }
+  .overview-side {
+    grid-column: 9 / span 4;
+  }
+  .overview-note {
+    margin-top: 0;
+    padding-top: var(--s-3);
+    border-top: 1px solid var(--c-seam);
+  }
+  .overview-note .strip-summary {
+    font-size: var(--t-small);
+    line-height: var(--lh-small);
+  }
+}
+/* A height is short: on the overview and the block page, from 768 px, its plate carries it at the display
+   size. */
+@media (min-width: 48rem) {
+  :is(.overview-figure, .block-top) .figure-value {
+    font-size: var(--t-display);
+  }
+}
+
+/* The strip: the last blocks engraved into a recessed sheet, placed by time, their area by weight, stacking
+   where blocks came close together. Ink only; seams at a quarter, half and three quarters of the plot. */
+.strip {
+  margin: 0;
+}
+.strip-sheet,
+.chart-sheet {
+  padding: var(--s-4) var(--s-4) var(--s-2);
+}
+.strip-plot {
+  position: relative;
+}
+.strip-svg {
+  display: block;
+  max-width: 100%;
+  overflow: visible;
+}
+.strip-svg[data-pointer] {
+  cursor: pointer;
+}
+.strip-seam {
+  stroke: var(--c-seam);
+  stroke-width: 1;
+}
+/* Engraved: each mark keeps the engraving's 1 px light edge (light) or shadow (dark), as the headings do. */
+.strip-marks {
+  filter: drop-shadow(var(--engrave));
+}
+.mark {
+  fill: var(--c-text);
+}
+.mark-empty {
+  fill: var(--c-sheet);
+  stroke: var(--c-text);
+  stroke-width: 1;
+}
+.strip-legend .mark-empty {
+  fill: transparent;
+}
+/* A block found while the page is open drops into its place once (the explorer's one authored motion); with
+   reduced motion it is simply there. */
+.mark-new {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mark-settle 400ms var(--ease-out) both;
+}
+@keyframes mark-settle {
+  from {
+    opacity: 0;
+    transform: translateY(-0.75rem);
+  }
+}
+.strip-cross,
+.chart-cross {
+  stroke: var(--c-text-2);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+.strip-axis,
+.strip-tick line {
+  stroke: var(--c-outline);
+  stroke-width: 1;
+}
+.strip-tick text,
+.strip-gap text,
+.chart-axis text,
+.issuance-cap-label,
+.issuance-tip-label {
+  fill: var(--c-text-2);
+  font-family: var(--font-sans);
+  font-size: var(--t-label);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.strip-gap text,
+.issuance-tip-label {
+  paint-order: stroke;
+  stroke: var(--c-sheet);
+  stroke-width: 5px;
+  stroke-linejoin: round;
+}
+.strip-gap path {
+  fill: none;
+  stroke: var(--c-text-2);
+  stroke-width: 1;
+}
+.strip-readout,
+.chart-readout {
+  min-height: 1.45em;
+  margin: var(--s-1) 0 0;
+  font-size: var(--t-label);
+  line-height: 1.45;
+  color: var(--c-text-2);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.strip-summary {
+  margin: 0;
+  max-width: var(--measure);
+}
+.strip-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1) var(--s-4);
+  margin: var(--s-3) 0 0;
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  color: var(--c-text-2);
+}
+.strip-legend svg {
+  flex: none;
+}
+.strip-key {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+.strip-wait {
+  min-height: 12rem;
+}
+/* The numbers behind a drawing, without a pointer: a quiet link that opens the table. */
+.strip-data,
+.chart-data {
+  margin: var(--s-2) 0 0;
+}
+.chart-data {
+  margin-bottom: var(--s-4);
+}
+:is(.strip-data, .chart-data) summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  min-height: 2.75rem;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+  font-size: var(--t-small);
+  font-weight: 600;
+}
+:is(.strip-data, .chart-data) summary:hover {
+  text-decoration-thickness: 2px;
+}
+:is(.strip-data, .chart-data)[open] summary {
+  margin-bottom: var(--s-2);
+}
+
+/* =====================================================================================================
+   Block page: the height on its name plate, set as the page's heading, the neighbours beside it as two plates;
+   the header fields and the contents on two sheets; the transactions as a table.
+   ===================================================================================================== */
+.block-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--s-4) var(--s-6);
+}
+.neighbours {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-3);
+}
+/* No neighbour on that side: the plate's place, said by form (a dashed outline, no fill), its words readable. */
+.neighbour-off {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--btn-height);
+  padding: 0 1.125rem;
+  border: 1px dashed var(--c-outline);
+  border-radius: var(--r-1);
+  color: var(--c-text-2);
+  font-weight: 600;
+}
+/* The work behind a block or a transaction: a sentence with its link, under its label. */
+.work-behind {
+  margin: var(--s-3) 0 0;
+}
+.figures-sheet > .work-behind {
+  margin: 0;
+  padding-block: var(--s-2);
+}
+.work-behind .ledger-row {
+  display: block;
+  padding: 0;
+  border: 0;
+}
+.work-behind dt {
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  font-weight: 650;
+  color: var(--c-text);
+}
+.work-behind dd {
+  margin: var(--s-1) 0 0;
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  font-weight: 400;
+  font-variant-numeric: lining-nums;
+  text-align: start;
+  color: var(--c-text-2);
+  max-width: var(--measure);
+}
+.tx-cell {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--s-3);
+}
+.tx-kind {
+  color: var(--c-text-2);
+}
+
+/* Tables on these screens: times stay on one line; a link that opens a row is a 44 px target without making
+   the row taller; the latest blocks drop their counts below 1024 px (the strip and the block pages carry
+   them) and keep height, hash, time and reward. */
+.table time {
+  white-space: nowrap;
+}
+.page .table :is(th, td) > a {
+  display: inline-block;
+  padding-block: 0.7rem;
+  margin-block: -0.7rem;
+}
+@media (max-width: 63.99rem) {
+  .latest-blocks .table :is(th, td):is(:nth-child(4), :nth-child(5)) {
+    display: none;
+  }
+}
+@media (max-width: 47.99rem) {
+  /* Table cells on phones are set at the small size, with tighter gutters. */
+  .page .table {
+    font-size: var(--t-small);
+  }
+  .page .table :is(th, td) {
+    padding-inline: var(--s-2);
+  }
+  .page .table thead th {
+    white-space: normal;
+  }
+}
+
+/* =====================================================================================================
+   Transaction: the value moved on its name plate; identity, fee and the work behind it on sheets; inputs and
+   outputs as two numbered lists on sheets, each with its total under an ink line.
+   ===================================================================================================== */
+/* Two stacks at 1024 px and up (Tx.tsx); below that one column in the order plate, fee, identity, work. */
+.tx-main,
+.tx-aside {
+  display: contents;
+}
+.tx-figure,
+.tx-fee,
+.tx-identity,
+.tx-confirm {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.tx-figure {
+  order: 1;
+}
+.tx-fee {
+  order: 2;
+}
+.tx-identity {
+  order: 3;
+}
+.tx-confirm {
+  order: 4;
+}
+@media (min-width: 64rem) {
+  .tx-main,
+  .tx-aside {
+    display: grid;
+    row-gap: var(--s-8);
+    align-content: start;
+    min-width: 0;
+  }
+  .tx-main {
+    grid-column: 1 / span 8;
+  }
+  .tx-aside {
+    grid-column: 9 / span 4;
+  }
+}
+.tx-flow {
+  row-gap: var(--s-8);
+  align-items: start;
+}
+.tx-arrow {
+  display: none;
+}
+@media (min-width: 64rem) {
+  .tx-flow > .tx-in {
+    grid-column: 1 / span 6;
+  }
+  .tx-flow > .tx-out {
+    grid-column: 7 / span 6;
+  }
+}
+.io-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-4);
+  margin: 0 0 var(--s-3);
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+}
+.tx-count {
+  color: var(--c-text-2);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.io-sheet {
+  padding: 0 var(--s-4);
+}
+.io {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.io li {
+  display: grid;
+  grid-template-columns: 2.5rem minmax(0, 1fr) auto;
+  gap: var(--s-1) var(--s-3);
+  align-items: baseline;
+  padding: var(--s-3) 0;
+  border-bottom: 1px solid var(--c-seam);
+}
+.io li:last-child {
+  border-bottom: 0;
+}
+/* The input's or output's index, engraved like a box door's serial. */
+.io-n {
+  font-stretch: var(--wide);
+  font-size: var(--t-label);
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: var(--tracking-wide);
+  font-variant-numeric: tabular-nums lining-nums;
+  color: var(--c-text-2);
+  text-shadow: var(--engrave);
+}
+.io-main {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.io-value {
+  text-align: end;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.io-sub {
+  grid-column: 2 / -1;
+  color: var(--c-text-2);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+.io-data code {
+  overflow-wrap: anywhere;
+}
+.io-total {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--s-1) var(--s-6);
+  margin: 0;
+  padding: var(--s-2) 0;
+  border-top: var(--ledger-total-rule);
+  font-weight: 650;
+}
+.io-total .amount {
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+/* Below 768 px an output's amount takes its own line under its address, set from the right. */
+@media (max-width: 47.99rem) {
+  .io li {
+    grid-template-columns: 2.25rem minmax(0, 1fr);
+  }
+  .io-value {
+    grid-column: 2 / -1;
+  }
+}
+
+/* Address: the whole address in groups of four, large enough to read aloud and compare. */
+.address-full {
+  margin: 0;
+  font-size: var(--t-lead);
+  line-height: var(--lh-lead);
+  max-width: 44rem;
+}
+/* Eight groups to a line at most, balanced, with the copy button right after them. */
+.address-full .hash-full code {
+  max-width: 36ch;
+  text-wrap: balance;
+}
+.address-side {
+  display: grid;
+  row-gap: var(--s-6);
+  align-content: start;
+}
+.privacy-note {
+  margin: 0;
+  max-width: var(--measure);
+}
+
+/* Blocks: the page's range as its heading, in tabular figures. */
+.folio {
+  margin: 0 0 var(--s-3);
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.folio-dash {
+  color: var(--c-text-2);
+}
+
+/* A share drawn as an ink bar in a recessed groove beside its number (mempool fee rates, outputs by type). */
+.share {
+  display: block;
+  min-width: 6rem;
+  height: 0.5rem;
+  background: var(--c-ground);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+}
+.share-bar {
+  display: block;
+  height: 100%;
+  background: var(--c-text);
+  border-radius: var(--r-1);
+}
+
+/* Mining: the window the figures are worked out over, under their sheet. */
+.window-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2) var(--s-4);
+  margin-top: var(--s-3);
+}
+.window-picker label {
+  font-size: var(--t-small);
+  font-weight: 600;
+  color: var(--c-text);
+}
+.window-picker select {
+  width: auto;
+  min-width: 6rem;
+}
+
+/* =====================================================================================================
+   Insights: the three pages as an index on a recessed sheet; the links between them as a strip under a seam,
+   the current one underlined as in the rail.
+   ===================================================================================================== */
+.contents {
+  list-style: none;
+  margin: 0;
+  padding-block: 0;
+}
+.contents > li + li {
+  border-top: 1px solid var(--c-seam);
+}
+.contents-entry {
+  display: grid;
+  grid-template-columns: 3rem minmax(0, 1fr);
+  column-gap: var(--gutter);
+  row-gap: var(--s-2);
+  padding: var(--s-6) var(--s-2);
+  align-items: baseline;
+}
+.contents-n {
+  grid-row: 1 / span 3;
+}
+.contents-title {
+  margin: 0;
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+}
+.contents-about,
+.contents-go {
+  margin: 0;
+  max-width: var(--measure);
+}
+.contents-go a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  font-weight: 600;
+}
+@media (min-width: 64rem) {
+  .contents-entry {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+  .contents-n {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .contents-title {
+    grid-column: 2 / span 3;
+  }
+  .contents-about {
+    grid-column: 5 / span 5;
+  }
+  .contents-go {
+    grid-column: 10 / span 3;
+    justify-self: end;
+    text-align: end;
+  }
+}
+.contents-note {
+  margin: var(--s-6) 0 0;
+  max-width: var(--measure);
+  color: var(--c-text-2);
+}
+.insights-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s-6);
+  margin: calc(-1 * var(--s-2)) 0 var(--s-8);
+  border-bottom: 1px solid var(--c-seam);
+}
+.insights-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  color: var(--c-text-2);
+  text-decoration: none;
+  font-weight: 600;
+  text-shadow: var(--engrave);
+}
+.insights-nav a:hover {
+  color: var(--c-text);
+  text-decoration: underline;
+}
+.insights-nav a[aria-current="page"] {
+  color: var(--c-text);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.45em;
+}
+
+/* Supply: a section's ledger in columns 1–8 and its note in the margin (Supply.tsx Split); the
+   reconciliation's lines carry their reason under the label. */
+.split {
+  row-gap: var(--s-4);
+  align-items: start;
+}
+.split-note .card-text {
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  color: var(--c-text-2);
+}
+.split-note .card-text + .card-text {
+  margin-top: var(--s-3);
+}
+.why {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  max-width: 36rem;
+}
+.why-note {
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  color: var(--c-text-2);
+  font-weight: 400;
+}
+
+/* =====================================================================================================
+   Charts (chart.tsx) and the issuance drawing (Supply.tsx): engraved into a recessed sheet, as the strip. Seams
+   for the grid, the outline colour for the baseline, an ink line with the engraving's edge, bars hatched in
+   ink. No colour and no gradient of their own.
+   ===================================================================================================== */
+.chart,
+.issuance-plot {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+.chart-svg,
+.issuance-svg {
+  display: block;
+  max-width: 100%;
+  overflow: visible;
+}
+.chart-grid {
+  stroke: var(--c-seam);
+  stroke-width: 1;
+}
+.chart-grid.chart-base {
+  stroke: var(--c-outline);
+}
+.chart-line,
+.issuance-line {
+  fill: none;
+  stroke: var(--c-text);
+  stroke-width: 1.5;
+  stroke-linejoin: miter;
+  filter: drop-shadow(var(--engrave));
+}
+.chart-dot {
+  fill: var(--c-text);
+  stroke: var(--c-sheet);
+  stroke-width: 2;
+}
+/* A bar is engraved: hatching (its fill attribute) in a hairline outline; narrow bars and the one under the
+   pointer are solid ink. */
+.chart-bar {
+  stroke: var(--c-text);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+.chart-bar.solid,
+.chart-bar.on {
+  fill: var(--c-text);
+}
+.chart-hatch {
+  stroke: var(--c-text);
+  stroke-width: 1;
+}
+.chart-empty {
+  color: var(--c-text-2);
+}
+.issuance-cap {
+  stroke: var(--c-text-2);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+.issuance-tip {
+  stroke: var(--c-text);
+  stroke-width: 1;
+}
+.issuance-tip-label {
+  fill: var(--c-text);
+}
+.issuance-summary {
+  margin: var(--s-3) 0 0;
+  max-width: var(--measure);
+}
+
+/* Search miss: the query may be long and unbroken. */
+.not-found code {
+  overflow-wrap: anywhere;
+}

@@ -1,0 +1,47 @@
+[package]
+name = "ltr-wallet"
+description = "Wallet: BIP39 mnemonic, hardened ML-DSA key derivation, encrypted wallet file, coin selection, PSLT, chain following"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]
+ltr-crypto.workspace = true
+ltr-primitives.workspace = true
+ltr-consensus.workspace = true
+# `zeroize`: Argon2's working memory (which holds data derived from the password) is wiped when
+# the hash is done (review finding L5).
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+base64 = "0.22"
+# `zeroize`: every cipher instance (each holds a copy of its key) wipes the key when dropped.
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = "0.4"
+hex.workspace = true
+hmac = "0.13"
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+redb = "5"
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.11"
+thiserror.workspace = true
+tracing.workspace = true
+unicode-normalization = "0.1"
+zeroize = { version = "1.8", features = ["zeroize_derive"] }
+
+# Owner-only files (the wallet files' mode 0600) through an ACL: the one crate allowed `unsafe`.
+[target.'cfg(windows)'.dependencies]
+ltr-windows.workspace = true
+
+[dev-dependencies]
+ltr-node.workspace = true
+ltr-consensus = { workspace = true, features = ["testkit"] }
+hex.workspace = true
+proptest = "1"
+tempfile.workspace = true
+
+[lints]
+workspace = true

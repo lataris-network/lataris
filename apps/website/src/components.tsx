@@ -1,0 +1,370 @@
+// Building blocks of the site's pages. A section that needs to send the reader deeper ends with at most one
+// <DocLink> to the document, named in words; the pages carry no per-sentence citations.
+//
+// The reading page, in the deposit room (brand/BRAND.md): the title engraved into the wall with the page's
+// own object on a raised plate beside it, a directory of the sections under them, then one box door per
+// section, each with its engraved box number ("01") as its index. Inside a door, a 12-column grid: text in
+// 1–7 at a reading measure, commands and side objects in 9–12 beside the paragraph they belong to (after it
+// below 1024 px), tables and drawings across 1–12 on recessed sheets.
+
+import { BoxNumber, Icon, NodeGlyph, Table } from "@ltr/ui-kit";
+import {
+  Children,
+  type CSSProperties,
+  Fragment,
+  isValidElement,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { documentTitle, route } from "./routes";
+import { DESKTOP_REQUIREMENTS } from "./facts";
+import { LATEST_RELEASE_URL } from "./links";
+import { DOCS, type DocKey, docUrl } from "./sources";
+
+/** Sets the document title. */
+export function usePageTitle(title: string) {
+  useEffect(() => {
+    document.title = documentTitle(title);
+  }, [title]);
+}
+
+/** The sections of the page, as the contents list names them: read from the page once it is drawn. */
+function useSections(article: RefObject<HTMLElement | null>, path: string) {
+  const [sections, setSections] = useState<{ id: string; title: string }[]>([]);
+  useLayoutEffect(() => {
+    const el = article.current;
+    if (!el) return;
+    const found = [...el.querySelectorAll<HTMLElement>(":scope > section.section")].map((s) => ({
+      id: s.id,
+      title: s.querySelector(":scope h2")?.textContent?.trim() ?? "",
+    }));
+    setSections((old) => (JSON.stringify(old) === JSON.stringify(found) ? old : found));
+  }, [article, path]);
+  return sections;
+}
+
+/** A box number as the sections and the directory print it: two figures, "01". */
+export function boxNumber(i: number): string {
+  return String(i + 1).padStart(2, "0");
+}
+
+/** The directory's columns from 1024 px: four for four, then three or four, whichever leaves the last
+ * row fullest (four on a tie, for fewer rows). */
+export function directoryColumns(n: number): number {
+  if (n <= 4) return Math.max(n, 1);
+  const empty = (c: number) => (c - (n % c)) % c;
+  return empty(4) <= empty(3) ? 4 : 3;
+}
+
+/**
+ * The top of a reading page: the h1 engraved into the wall, the lede under it and the page's note under
+ * that; the page's own object (`aside`) on a raised plate beside them from 1024 px, after them below.
+ */
+export function Masthead({
+  h1,
+  lede,
+  aside,
+  note,
+  children,
+}: {
+  h1: string;
+  lede?: ReactNode;
+  aside?: ReactNode;
+  note?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <header className={aside ? "masthead grid-12 has-aside" : "masthead grid-12"}>
+      <div className="masthead-title">
+        <h1>{h1}</h1>
+        {lede && <p className="lede-lg">{lede}</p>}
+        {note && <div className="masthead-note">{note}</div>}
+      </div>
+      {aside && <div className="masthead-side">{aside}</div>}
+      {children}
+    </header>
+  );
+}
+
+/** The directory: the page's boxes by their numbers, on a recessed sheet. */
+function Directory({ label, items }: { label: string; items: { id: string; title: string }[] }) {
+  return (
+    <nav className="directory" aria-label={label}>
+      <ol style={{ "--cols": directoryColumns(items.length) } as CSSProperties}>
+        {items.map((s, i) => (
+          <li key={s.id}>
+            <a href={`#${s.id}`}>
+              <BoxNumber value={boxNumber(i)} />
+              <span className="directory-title">{s.title}</span>
+            </a>
+          </li>
+        ))}
+      </ol>
+    </nav>
+  );
+}
+
+/**
+ * A page: its title, its one h1 and a lede, from the route table. `aside` is the page's own object (a
+ * figure, a ledger, a drawing) on a plate beside the title; `note` is its warning, under the lede. A page
+ * with three sections or more lists them under the masthead as a directory, each by its box number
+ * (`contents={false}` leaves it out). A page whose boxes are not sections (the FAQ's questions) gives
+ * them as `directory`.
+ */
+export function Page({
+  path,
+  lede,
+  aside,
+  note,
+  contents = true,
+  directory,
+  className,
+  children,
+}: {
+  path: string;
+  lede?: ReactNode;
+  aside?: ReactNode;
+  /** The page's own note or warning, set under the lede in the masthead, before anything else. */
+  note?: ReactNode;
+  contents?: boolean;
+  directory?: { label: string; items: { id: string; title: string }[] };
+  className?: string;
+  children: ReactNode;
+}) {
+  const r = route(path);
+  usePageTitle(r.title);
+  const article = useRef<HTMLElement>(null);
+  const sections = useSections(article, path);
+  const toc = contents && sections.length >= 3;
+  return (
+    <article className={className ? `article ${className}` : "article"} ref={article}>
+      <Masthead h1={r.h1} lede={lede} aside={aside} note={note}>
+        {directory ? (
+          <Directory label={directory.label} items={directory.items} />
+        ) : (
+          toc && <Directory label="On this page" items={sections} />
+        )}
+      </Masthead>
+      {children}
+    </article>
+  );
+}
+
+/** An object set in the section's right-hand column (9–12) beside its text: a drawing, a ledger. */
+export function Side({ children }: { children: ReactNode }) {
+  return <div className="side-item">{children}</div>;
+}
+
+/** Goes in the right-hand column: commands and anything wrapped in <Side>. */
+function isSide(c: ReactNode): boolean {
+  if (!isValidElement(c)) return false;
+  if (c.type === Block) return (c.props as { wide?: boolean }).wide !== true;
+  return c.type === Side;
+}
+
+/** Runs across the grid: tables, folds, and anything marked "wide" or "stacked". */
+function isWide(c: ReactNode): boolean {
+  if (!isValidElement(c)) return false;
+  if (c.type === "details" || c.type === Table) return true;
+  if (c.type === Block) return (c.props as { wide?: boolean }).wide === true;
+  const cls = (c.props as { className?: unknown }).className;
+  return typeof cls === "string" && /\b(stacked|wide)\b/.test(cls);
+}
+
+/**
+ * A numbered section with an anchor: a box door, its box number ("01", counted by the stylesheet in the
+ * page's order, as the directory numbers it) engraved at its top left over the heading, then the grid.
+ * Its children are set in runs: text in columns 1–7 with the commands and side objects that follow it beside
+ * it in 9–12, anchored to the run's first line (below 1024 px they follow the text); text after them starts
+ * the next run. A table or a wide drawing runs across all twelve columns.
+ */
+export function Section({
+  id,
+  title,
+  className,
+  children,
+}: {
+  id: string;
+  title: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  type Run = { wide: ReactNode } | { main: ReactNode[]; side: ReactNode[] };
+  const runs: Run[] = [];
+  for (const c of Children.toArray(children)) {
+    if (isWide(c)) {
+      runs.push({ wide: c });
+      continue;
+    }
+    let last = runs[runs.length - 1];
+    const side = isSide(c);
+    // Text after a side item starts a new run, so each command sits beside the text it belongs to, and
+    // below 1024 px follows it.
+    if (!last || "wide" in last || (!side && last.side.length > 0)) {
+      last = { main: [], side: [] };
+      runs.push(last);
+    }
+    (side ? last.side : last.main).push(c);
+  }
+  return (
+    <section className={className ? `section ${className}` : "section"} aria-labelledby={`${id}-h`} id={id}>
+      <span className="box-number section-number" aria-hidden="true" />
+      <div className="grid-12 section-grid">
+        <h2 id={`${id}-h`}>{title}</h2>
+        {runs.map((r, i) =>
+          "wide" in r ? (
+            <div className="section-wide" key={i}>
+              {r.wide}
+            </div>
+          ) : (
+            <Fragment key={i}>
+              {r.main.length > 0 && (
+                <div className={r.side.length > 0 ? "section-main" : "section-main section-main-only"}>{r.main}</div>
+              )}
+              {r.side.length > 0 && <div className="section-side">{r.side}</div>}
+            </Fragment>
+          ),
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** A link to one of the documents in DOCS, in words ("Read the specification"), never as a path. */
+export function DocLink({ doc, children }: { doc: DocKey; children?: ReactNode }) {
+  return (
+    <a className="doc-link" data-doc={doc} href={docUrl(doc)}>
+      {children ?? DOCS[doc].title}
+    </a>
+  );
+}
+
+/** A section's way deeper: one plain link to a document, on its own line after the text. */
+export function More({ doc, children }: { doc: DocKey; children: ReactNode }) {
+  return (
+    <p className="more">
+      <DocLink doc={doc}>{children}</DocLink>
+    </p>
+  );
+}
+
+/**
+ * A shell command or another block of literal text, in Martian Mono on a recessed sheet. A shell comment
+ * (a "#" after two spaces) is set under its command in the secondary ink. Wraps instead of scrolling.
+ */
+export function Block({ children, wide = false }: { children: string; wide?: boolean }) {
+  const lines = children.split("\n");
+  return (
+    <pre className={wide ? "block block-wide" : "block"}>
+      <code>
+        {lines.map((line, i) => {
+          const at = line.search(/\s{2,}# /);
+          const text = at < 0 ? line : line.slice(0, at).trimEnd();
+          const note = at < 0 ? null : line.slice(at).trim();
+          return (
+            <span className="block-line" key={i}>
+              {text}
+              {note && <span className="block-note">{note}</span>}
+              {i < lines.length - 1 ? "\n" : null}
+            </span>
+          );
+        })}
+      </code>
+    </pre>
+  );
+}
+
+/** A note set apart from the text: the kit's notice, a small lighter plate with a full seam (the waiting
+ * hue on the whole edge for a warning), its kind engraved over the words. */
+export function Note({ tone = "info", children }: { tone?: "info" | "warn"; children: ReactNode }) {
+  return (
+    <div className={tone === "warn" ? "notice notice-warn note note-warn" : "notice note"} role="note">
+      <p className="note-label">
+        <span className="note-kind">
+          {tone === "warn" ? <Icon name="warning" size={16} /> : <NodeGlyph kind="pending" />}
+          {tone === "warn" ? "Warning" : "Note"}
+        </span>
+      </p>
+      <div className="note-body">{children}</div>
+    </div>
+  );
+}
+
+/** Terms and their meaning as a ruled two-column list: the label at the left in the secondary ink, the
+ * value as prose (proportional figures, so a sentence's commas and points sit close). Numbers in a value
+ * come from the kit's formatters. For figures that line up, use the kit's <Ledger>. */
+export function Terms({ items, label }: { items: { label: ReactNode; value: ReactNode; key?: string }[]; label?: string }) {
+  return (
+    <dl className="terms" aria-label={label}>
+      {items.map((i, n) => (
+        <div className="term" key={i.key ?? (typeof i.label === "string" ? i.label : String(n))}>
+          <dt>{i.label}</dt>
+          <dd>{i.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/**
+ * The desktop app's download, one section shared by Run a node and Wallets: what the app does, the two
+ * Linux installers on a name plate beside it (the .deb as the view's key tag), and under the text how to
+ * check a download against the release's SHA256SUMS, its command inline. Both installers are files of the
+ * newest release on GitHub.
+ */
+export function DesktopDownload({ id = "desktop", title }: { id?: string; title: string }) {
+  return (
+    <Section id={id} title={title} className="download">
+      <p>
+        The Lataris desktop app runs a node and a wallet on your computer. It joins the public testnet by default,
+        and your keys never leave your computer.
+      </p>
+      <ul>
+        <li>The first run asks for a data folder and a full or a pruned node, then finds testnet peers by itself.</li>
+        <li>The wallet opens in its own window and signs in by itself. Nothing but your computer can reach it.</li>
+        <li>Quitting stops the wallet and the node. The Developer menu also starts a private Regtest network.</li>
+      </ul>
+      <Side>
+        <div className="nameplate download-plate" role="group" aria-labelledby={`${id}-linux`}>
+          <p className="side-label" id={`${id}-linux`}>
+            Linux, 64-bit
+          </p>
+          <ul className="download-files">
+            <li>
+              <a className="button button-primary" href={LATEST_RELEASE_URL}>
+                Download the .deb
+              </a>
+              <span className="download-for">For Debian and Ubuntu</span>
+            </li>
+            <li>
+              <a className="button button-secondary" href={LATEST_RELEASE_URL}>
+                Download the AppImage
+              </a>
+              <span className="download-for">For other distributions</span>
+            </li>
+          </ul>
+          <Terms items={[{ label: "Requirements", value: DESKTOP_REQUIREMENTS }]} />
+        </div>
+      </Side>
+      {/* One plain block, so the command stays under "then run:" at every width instead of moving to the
+          side column. */}
+      <div className="download-check">
+        <h3>Check a download</h3>
+        <p>
+          Download SHA256SUMS and its signatures from the same release into the folder that holds the installer,
+          then run:
+        </p>
+        <Block>{"sha256sum -c --ignore-missing SHA256SUMS"}</Block>
+        <p>
+          It prints OK beside the file you downloaded. The signatures show that the maintainers built and checked the
+          same files.
+        </p>
+        <More doc="release">How to verify a release’s signatures</More>
+      </div>
+    </Section>
+  );
+}

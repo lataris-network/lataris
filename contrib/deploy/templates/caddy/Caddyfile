@@ -1,0 +1,72 @@
+# Caddy on the machine "${MACHINE}" (roles: ${MACHINE_ROLES}), rendered by contrib/deploy/render.sh from
+# site.env and contrib/deploy/templates/caddy. Change the templates or site.env and render again: edits
+# made here are overwritten. contrib/deploy/README.md explains every block.
+#
+# Caddy is the edge: it trusts no proxy in front of it, so a client's own X-Forwarded-For is replaced
+# by the client's address before it reaches the explorer and the faucet, which count their limits by
+# it. It writes no access log (no `log` directive): only errors reach the journal.
+{
+	# The admin API listens on a Unix socket that only Caddy's own user can open, never on a TCP port
+	# (on localhost:2019 any program on the machine could replace the configuration). `systemctl reload
+	# caddy` (caddy reload) reaches it there.
+	admin ${CADDY_ADMIN}
+	# Slow clients: the headers must arrive within 10 seconds and a request within 60; idle keep-alive
+	# connections close after 2 minutes. Go applies the 60 seconds to a whole HTTP/1.1 exchange, so an
+	# explorer event stream over HTTP/1.1 ends after a minute and the page reconnects (HTTP/2 streams
+	# are not affected).
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 60s
+			idle 2m
+		}
+	}
+${CADDY_GLOBAL}
+}
+
+# Security headers for every site. Set unconditionally: HSTS, two years, every subdomain, and eligible
+# for the browsers' preload list (submitting the domain is the operator's step: contrib/deploy/README.md,
+# "Accounts and DNS"). Set only where the application sent none ("?"): the rest, so the explorer's, the
+# faucet's and the pool's own policies pass unchanged.
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		?X-Content-Type-Options "nosniff"
+		?Referrer-Policy "no-referrer"
+		?X-Frame-Options "DENY"
+		?Cross-Origin-Opener-Policy "same-origin"
+		?Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+		-Server
+		-Via
+	}
+}
+
+# Static sites: the build's content-hashed files under /assets/ never change, every other file
+# (HTML, the manifest, the service worker) is checked with the server on each use.
+(static_cache) {
+	@immutable path /assets/*
+	header @immutable Cache-Control "public, max-age=31536000, immutable"
+	@revalidate not path /assets/*
+	header @revalidate Cache-Control "no-cache"
+	# The web app manifest's own type, which not every MIME table knows.
+	@webmanifest path *.webmanifest
+	header @webmanifest Content-Type "application/manifest+json"
+}
+
+# A static site's own 404 page, with status 404.
+(not_found) {
+	handle_errors {
+		@missing expression `{err.status_code} == 404`
+		handle @missing {
+			rewrite * /404.html
+			file_server {
+				status 404
+			}
+		}
+		handle {
+			respond "{err.status_code} {err.status_text}" {err.status_code}
+		}
+	}
+}
+
+# The sites of this machine's roles follow (contrib/deploy/templates/caddy/sites/<role>.caddy).

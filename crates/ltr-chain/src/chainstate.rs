@@ -1,0 +1,1758 @@
+//! The chainstate: block index, active chain, UTXO set, connect/disconnect and reorgs.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::Path;
+use std::sync::Arc;
+
+use ltr_consensus::asert::{Anchor, next_bits};
+use ltr_consensus::pow::{U256, block_work, target_from_compact};
+use ltr_consensus::sigcache::SigCache;
+use ltr_consensus::validation::{
+    HeaderContext, check_block, check_block_contextual, check_header_contextual, check_tx_inputs,
+    median_time_past, sequence_lock, sequence_lock_satisfied,
+};
+use ltr_consensus::{Coin, ConsensusError, Params};
+use ltr_primitives::encode::{Decode, Encode, Reader, write_compact_size};
+use ltr_primitives::{Amount, Block, BlockHash, BlockHeader, OutPoint, TxOut, decode};
+/// What a node whose stored data is damaged must do ([CHAIN-7]). Defined in `ltr-storage`, whose
+/// panic hook says it too.
+pub use ltr_storage::REINDEX_NEEDED;
+use ltr_storage::{
+    ChainDb, Coins, Damage, FilePos, FlatFiles, META_BEST_BLOCK, META_SNAPSHOT,
+    META_SNAPSHOT_BEST_BLOCK, META_SNAPSHOT_VALIDATED, StorageError,
+};
+use rayon::prelude::*;
+
+use crate::error::ChainError;
+use crate::index::{BlockEntry, FAILED, FAILED_CHILD, HAVE_DATA, MANUAL, PRUNED, VALID};
+
+mod assume;
+mod headers;
+mod presync;
+mod reindex;
+use assume::{Background, decode_record};
+pub use assume::{BackgroundOutcome, DumpInfo, SnapshotStatus};
+pub use headers::{HeadersOutcome, MAX_LOCATOR};
+pub use presync::HeaderWalker;
+pub use reindex::{REINDEX_DIR, ReindexError, ReindexProgress, ReindexReport, reindex};
+
+type Result<T> = std::result::Result<T, ChainError>;
+
+/// Tunables.
+#[derive(Clone, Debug)]
+pub struct ChainConfig {
+    /// Write the UTXO cache to disk after this many connected/disconnected blocks.
+    pub flush_every_blocks: u32,
+    /// Maximum size of one block file.
+    pub max_file_size: u64,
+    /// Signature-cache capacity in transactions ([POL-10]); 0 turns it off.
+    pub sig_cache_entries: usize,
+    /// Prune block and undo files once they take more than this many bytes ([CHAIN-5]); 0 keeps
+    /// everything.
+    pub prune_target: u64,
+    /// Blocks below the tip that pruning always keeps ([CHAIN-5]).
+    pub prune_keep: u32,
+    /// Replaces the network's table of trusted UTXO snapshots ([CHAIN-6]). Honoured on regtest
+    /// only, for tests; ignored on main and devnet.
+    pub assume_utxo: Option<Vec<ltr_consensus::params::AssumeUtxo>>,
+    /// Replaces the network's minimum chain work ([P2P-5], [P2P-19]). Honoured on regtest only,
+    /// for tests; ignored on main and devnet.
+    pub minimum_chain_work: Option<U256>,
+}
+
+/// Blocks pruning always keeps below the tip: two days of one-minute blocks ([CHAIN-5]).
+pub const MIN_BLOCKS_TO_KEEP: u32 = 2_880;
+
+/// How many blocks the start-up check reads back ([CHAIN-7]): the newest of the active chain, and
+/// as many of the newest records of the block and of the undo files (on any branch).
+pub const STARTUP_CHECK_BLOCKS: usize = 6;
+
+impl Default for ChainConfig {
+    fn default() -> Self {
+        Self {
+            flush_every_blocks: 1,
+            max_file_size: 128 << 20,
+            sig_cache_entries: ltr_consensus::sigcache::DEFAULT_CAPACITY,
+            prune_target: 0,
+            prune_keep: MIN_BLOCKS_TO_KEEP,
+            assume_utxo: None,
+            minimum_chain_work: None,
+        }
+    }
+}
+
+/// What happened to a block given to [`Chainstate::process_block`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockOutcome {
+    /// Stored, and the active chain now ends at it.
+    NewTip,
+    /// Stored, but it is not on the best chain (side branch, or less work).
+    Stored,
+    /// Already stored.
+    AlreadyHave,
+}
+
+/// The UTXO set at the tip, summarised ([`Chainstate::utxo_set_info`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UtxoSetInfo {
+    /// Height of the tip.
+    pub height: u32,
+    /// Hash of the tip.
+    pub best_block: BlockHash,
+    /// Number of unspent outputs.
+    pub txouts: u64,
+    /// Their total value in units.
+    pub total_units: u128,
+    /// SHA-256 over every coin as its database key (the outpoint) then its value (the coin), in key
+    /// order. Not consensus: for comparing nodes.
+    pub hash: ltr_crypto::Hash256,
+}
+
+/// A change to the active chain, in the order it happened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainEvent {
+    /// The block was connected as the new tip.
+    Connected(BlockHash),
+    /// The block was disconnected from the tip (reorg or invalidation).
+    Disconnected(BlockHash),
+}
+
+/// The chainstate. Not thread-safe by itself: the node wraps it in a lock.
+pub struct Chainstate {
+    params: &'static Params,
+    config: ChainConfig,
+    db: ChainDb,
+    blocks: FlatFiles,
+    undo: FlatFiles,
+    index: HashMap<BlockHash, BlockEntry>,
+    children: HashMap<BlockHash, Vec<BlockHash>>,
+    /// Blocks whose data and all ancestors' data are stored.
+    linked: HashSet<BlockHash>,
+    /// Linked, not failed, at least as much work as the tip: possible tips ([CHAIN-1]).
+    candidates: BTreeSet<(Reverse<U256>, u64, BlockHash)>,
+    /// Active chain, by height.
+    active: Vec<BlockHash>,
+    /// UTXO changes not yet written: `Some` = unspent coin, `None` = spent.
+    dirty: HashMap<OutPoint, Option<Coin>>,
+    unflushed_blocks: u32,
+    next_seq: u64,
+    /// Blocks found invalid while connecting, since the last `process_block` call.
+    connect_failures: Vec<(BlockHash, ConsensusError)>,
+    /// Active-chain changes not yet taken by [`Chainstate::take_events`].
+    events: Vec<ChainEvent>,
+    /// The valid header (with or without its block) with the most work ([P2P-4]).
+    best_header: BlockHash,
+    /// Every known block at height 1, with its time: the ASERT anchors ([DIFF-1]). Almost
+    /// always one entry, which makes finding a chain's anchor constant-time.
+    firsts: Vec<(BlockHash, u64)>,
+    /// Every known block at the end of the launch period, the later ASERT anchor
+    /// (`Params::launch_until`, ADR 0013), kept for the same reason.
+    relaunches: Vec<(BlockHash, Anchor)>,
+    /// Transactions whose witnesses the mempool verified ([POL-10]).
+    sig_cache: SigCache,
+    /// Some block's data or undo data has been deleted by pruning ([CHAIN-5]).
+    pruned: bool,
+    /// While a loaded UTXO snapshot is not yet validated ([CHAIN-6]): the validated chainstate
+    /// working its way up to the snapshot's base in the background. The fields above are then
+    /// the snapshot chainstate.
+    background: Option<Background>,
+    /// The base of a snapshot whose background validation completed ([CHAIN-6]).
+    validated_snapshot: Option<BlockHash>,
+    /// Damage found in this data directory's database or block files ([CHAIN-7]).
+    damage: Arc<Damage>,
+}
+
+fn outpoint_key(op: &OutPoint) -> Vec<u8> {
+    op.encode()
+}
+
+impl Chainstate {
+    /// Open the chainstate in `dir`, creating it with the genesis block if empty. Blocks stored
+    /// beyond the last flushed state (after a crash) are re-connected.
+    ///
+    /// [CHAIN-7]: damage found while opening (redb's page checksums, a value's checksum, a panic
+    /// inside redb, the start-up check of [`STARTUP_CHECK_BLOCKS`] blocks) is an error that says
+    /// a reindex is needed ([`REINDEX_NEEDED`]).
+    ///
+    /// A reindex ([`reindex`]) that a crash interrupted while it was putting the rebuilt
+    /// database in place is finished first; one interrupted while it was still building is left
+    /// alone (the old state is intact) and only reported.
+    pub fn open(dir: &Path, params: &'static Params, config: ChainConfig) -> Result<Self> {
+        reindex::finish_pending(dir)?;
+        let damage = Arc::new(Damage::default());
+        Self::open_with(dir, params, config, Arc::clone(&damage)).map_err(|e| {
+            if damage.get().is_some() && !e.to_string().contains(REINDEX_NEEDED) {
+                ChainError::Corrupt(format!("stored data is damaged: {e}; {REINDEX_NEEDED}"))
+            } else {
+                e
+            }
+        })
+    }
+
+    fn open_with(
+        dir: &Path,
+        params: &'static Params,
+        config: ChainConfig,
+        damage: Arc<Damage>,
+    ) -> Result<Self> {
+        let magic = params.network.magic();
+        let db_path = dir.join("chain.redb");
+        // [CHAIN-7]: the check reads the whole file, so it takes a while on a large chainstate
+        // and a slow disk; say so before and how long it took after.
+        if let Ok(m) = std::fs::metadata(&db_path) {
+            tracing::info!(
+                mib = m.len() >> 20,
+                "checking chain.redb: redb's page checksums over the whole file"
+            );
+        }
+        let (db, report) = ChainDb::open_with(&db_path, Arc::clone(&damage))?;
+        tracing::info!(
+            mib = report.checked_bytes >> 20,
+            ms = u64::try_from(report.check_time.as_millis()).unwrap_or(u64::MAX),
+            "chain.redb checked"
+        );
+        if report.repaired {
+            tracing::warn!(
+                "chain.redb did not pass redb's integrity check (page checksums, allocator \
+                 state) and redb repaired it, back to its previous commit or with its allocator \
+                 state rebuilt; blocks after that commit are connected or downloaded again"
+            );
+        }
+        if report.migrated > 0 {
+            tracing::info!(
+                records = report.migrated,
+                "chain.redb migrated from storage format 1 to 2: every value now carries a \
+                 checksum ([CHAIN-7])"
+            );
+        }
+        let blocks = FlatFiles::open(&dir.join("blocks"), "blk", magic, config.max_file_size)?
+            .with_damage(Arc::clone(&damage));
+        let undo = FlatFiles::open(&dir.join("blocks"), "rev", magic, config.max_file_size)?
+            .with_damage(Arc::clone(&damage));
+        let sig_cache = SigCache::new(config.sig_cache_entries);
+        let mut cs = Self {
+            params,
+            config,
+            db,
+            blocks,
+            undo,
+            index: HashMap::new(),
+            children: HashMap::new(),
+            linked: HashSet::new(),
+            candidates: BTreeSet::new(),
+            active: Vec::new(),
+            dirty: HashMap::new(),
+            unflushed_blocks: 0,
+            next_seq: 0,
+            connect_failures: Vec::new(),
+            events: Vec::new(),
+            best_header: params.genesis_hash,
+            firsts: Vec::new(),
+            relaunches: Vec::new(),
+            sig_cache,
+            pruned: false,
+            background: None,
+            validated_snapshot: None,
+            damage,
+        };
+        cs.load()?;
+        cs.verify_files(report.repaired)?;
+        cs.verify_recent()?;
+        cs.recompute_best_header();
+        cs.activate_best_chain()?;
+        Ok(cs)
+    }
+
+    /// The damage record of this data directory ([CHAIN-7]): set when a read finds stored data
+    /// damaged (a checksum, a torn record, a panic inside redb). The node stops on it.
+    pub fn damage(&self) -> &Arc<Damage> {
+        &self.damage
+    }
+
+    /// [CHAIN-7]: every block and undo file the block index points into must exist. Pruning
+    /// writes the index before it deletes files, so on intact data they always do. A repair by
+    /// redb at open can undo that index write after the files were deleted: the index then says
+    /// blocks are stored that are gone, and the node would advertise them, fail to serve them and
+    /// never prune them again. Missing files are damage ([`REINDEX_NEEDED`]).
+    fn verify_files(&self, repaired: bool) -> Result<()> {
+        let blk: HashSet<u32> = self.blocks.files()?.into_iter().map(|(f, _)| f).collect();
+        let rev: HashSet<u32> = self.undo.files()?.into_iter().map(|(f, _)| f).collect();
+        let mut missing: BTreeSet<String> = BTreeSet::new();
+        for e in self.index.values() {
+            if let Some(p) = e.data_pos
+                && !blk.contains(&p.file)
+            {
+                missing.insert(format!("blk{:05}.dat", p.file));
+            }
+            if let Some(p) = e.undo_pos
+                && !rev.contains(&p.file)
+            {
+                missing.insert(format!("rev{:05}.dat", p.file));
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let list: Vec<String> = missing.into_iter().collect();
+        let why = if repaired {
+            "; redb repaired chain.redb at this start, back to an earlier commit, which can be \
+             from before a pruning deleted them"
+        } else {
+            ""
+        };
+        let msg = format!(
+            "start-up check: the block index points into files that are not in blocks/ ({}){why}",
+            list.join(", ")
+        );
+        self.damage.report(&msg);
+        Err(ChainError::Corrupt(format!("{msg}; {REINDEX_NEEDED}")))
+    }
+
+    /// The start-up check ([CHAIN-7]): read back the newest [`STARTUP_CHECK_BLOCKS`] blocks of the
+    /// active chain and the blocks of the newest records in the block and undo files. Each block
+    /// must decode, have its index entry's header, and match its header's merkle roots; its undo
+    /// data must decode and hold one coin per input it spends. A failure of the data is damage: the
+    /// node refuses to start ([`REINDEX_NEEDED`]). A file that cannot be read (its permissions, too
+    /// many open files) is a plain error naming it: nothing says the data is damaged.
+    fn verify_recent(&self) -> Result<()> {
+        let mut hashes: Vec<BlockHash> = self
+            .active
+            .iter()
+            .rev()
+            .take(STARTUP_CHECK_BLOCKS)
+            .copied()
+            .collect();
+        for undo in [false, true] {
+            let mut newest: Vec<(u32, u64, BlockHash)> = self
+                .index
+                .values()
+                .filter_map(|e| {
+                    let pos = if undo { e.undo_pos } else { e.data_pos };
+                    pos.map(|p| (p.file, p.offset, e.hash))
+                })
+                .collect();
+            newest.sort_unstable_by_key(|(file, offset, _)| Reverse((*file, *offset)));
+            hashes.extend(
+                newest
+                    .into_iter()
+                    .take(STARTUP_CHECK_BLOCKS)
+                    .map(|(_, _, h)| h),
+            );
+        }
+        let mut seen = HashSet::new();
+        for hash in hashes {
+            if !seen.insert(hash) {
+                continue;
+            }
+            let Some(entry) = self.index.get(&hash) else {
+                continue;
+            };
+            if let Err(e) = self.verify_stored(entry) {
+                let damaged = match &e {
+                    ChainError::Corrupt(_) => true,
+                    ChainError::Storage(s) => s.is_damage(),
+                    _ => false,
+                };
+                if !damaged {
+                    let kind = match &e {
+                        ChainError::Storage(StorageError::Io(io)) => io.kind(),
+                        _ => std::io::ErrorKind::Other,
+                    };
+                    return Err(ChainError::Storage(StorageError::Io(std::io::Error::new(
+                        kind,
+                        format!(
+                            "start-up check: cannot read the stored data of block {hash} \
+                             (height {}): {e}",
+                            entry.height
+                        ),
+                    ))));
+                }
+                let msg = format!(
+                    "start-up check: the stored data of block {hash} (height {}) is damaged: {e}",
+                    entry.height
+                );
+                self.damage.report(&msg);
+                return Err(ChainError::Corrupt(format!("{msg}; {REINDEX_NEEDED}")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Read back one block's data and undo data and check them against its index entry.
+    fn verify_stored(&self, entry: &BlockEntry) -> Result<()> {
+        let block = match entry.data_pos {
+            Some(pos) => {
+                let bytes = self.blocks.read(pos)?;
+                let block = decode::<Block>(&bytes)
+                    .map_err(|e| ChainError::Corrupt(format!("the block does not decode: {e}")))?;
+                if block.header != entry.header {
+                    return Err(ChainError::Corrupt(
+                        "the stored block has another header than its index entry".into(),
+                    ));
+                }
+                if block.compute_merkle_root() != Some(block.header.merkle_root)
+                    || block.compute_witness_root() != Some(block.header.witness_root)
+                {
+                    return Err(ChainError::Corrupt(
+                        "the stored transactions do not match the header's merkle roots".into(),
+                    ));
+                }
+                if entry.tx_count != 0
+                    && usize::try_from(entry.tx_count).ok() != Some(block.txs.len())
+                {
+                    return Err(ChainError::Corrupt(format!(
+                        "the stored block has {} transactions, its index entry {}",
+                        block.txs.len(),
+                        entry.tx_count
+                    )));
+                }
+                Some(block)
+            }
+            None => None,
+        };
+        if let Some(pos) = entry.undo_pos {
+            let undo = decode_undo(&self.undo.read(pos)?)?;
+            if let Some(block) = &block {
+                let inputs: usize = block
+                    .txs
+                    .iter()
+                    .filter(|t| !t.is_coinbase())
+                    .map(|t| t.inputs.len())
+                    .sum();
+                if undo.len() != inputs {
+                    return Err(ChainError::Corrupt(format!(
+                        "the undo data holds {} coins for the block's {inputs} spent inputs",
+                        undo.len()
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Forget everything held in memory and read it again from disk, as a restart would: the
+    /// block index, the active chain (and which UTXO set it uses, [CHAIN-6]), then move to the
+    /// best chain. Unflushed UTXO changes and untaken events are dropped.
+    fn reload(&mut self) -> Result<()> {
+        self.index.clear();
+        self.children.clear();
+        self.linked.clear();
+        self.candidates.clear();
+        self.active.clear();
+        self.dirty.clear();
+        self.unflushed_blocks = 0;
+        self.next_seq = 0;
+        self.connect_failures.clear();
+        self.events.clear();
+        self.best_header = self.params.genesis_hash;
+        self.firsts.clear();
+        self.relaunches.clear();
+        self.pruned = false;
+        self.background = None;
+        self.validated_snapshot = None;
+        self.load()?;
+        self.recompute_best_header();
+        self.activate_best_chain()
+    }
+
+    fn load(&mut self) -> Result<()> {
+        let records = self.db.load_index()?;
+        if records.is_empty() {
+            return self.init_genesis();
+        }
+        // [CHAIN-6]: a loaded snapshot that is not yet validated. Its base is linked without
+        // its ancestors' data, and the active chain is the snapshot chainstate.
+        let snapshot = if let Some(record) = self.db.meta(META_SNAPSHOT)? {
+            Some(decode_record(&record)?)
+        } else {
+            // A snapshot load that crashed before it was activated leaves staged coins.
+            if self.db.coin_count_in(Coins::Snapshot)? > 0 {
+                tracing::info!("removing the coins of an unfinished snapshot load");
+                self.db.clear_snapshot_coins()?;
+            }
+            None
+        };
+        let base = snapshot.as_ref().map(|s| s.block_hash);
+        self.validated_snapshot = self
+            .db
+            .meta(META_SNAPSHOT_VALIDATED)?
+            .and_then(|b| ltr_crypto::Hash256::from_slice(&b))
+            .map(BlockHash);
+        let damage = &self.damage;
+        let damaged = |msg: String| {
+            damage.report(&msg);
+            ChainError::Corrupt(msg)
+        };
+        let mut entries: Vec<BlockEntry> = records
+            .iter()
+            .map(|(k, v)| {
+                let e = decode::<BlockEntry>(v).map_err(|e| damaged(format!("index: {e}")))?;
+                // [CHAIN-7]: an entry is stored under its own hash.
+                if k.as_slice() != e.hash.as_bytes() {
+                    return Err(damaged(format!(
+                        "index: the entry of block {} is stored under another key",
+                        e.hash
+                    )));
+                }
+                Ok(e)
+            })
+            .collect::<Result<_>>()?;
+        entries.sort_by_key(|e| (e.height, e.seq));
+        let genesis = entries.first().map(|e| e.hash);
+        if genesis != Some(self.params.genesis_hash) {
+            return Err(ChainError::Corrupt(format!(
+                "data directory belongs to another network (genesis {genesis:?})"
+            )));
+        }
+        for e in entries {
+            self.next_seq = self.next_seq.max(e.seq + 1);
+            if e.height > 0 {
+                self.children
+                    .entry(e.header.prev_hash)
+                    .or_default()
+                    .push(e.hash);
+            }
+            let linked = !e.is_failed()
+                && ((e.has_data() && (e.height == 0 || self.linked.contains(&e.header.prev_hash)))
+                    || base == Some(e.hash));
+            if linked {
+                self.linked.insert(e.hash);
+            }
+            self.pruned |= e.is_pruned();
+            self.insert_entry(e);
+        }
+        // Active chain: from the flushed best block back to genesis.
+        let best_key = if snapshot.is_some() {
+            META_SNAPSHOT_BEST_BLOCK
+        } else {
+            META_BEST_BLOCK
+        };
+        let best = self
+            .db
+            .meta(best_key)?
+            .and_then(|b| ltr_crypto::Hash256::from_slice(&b))
+            .map(BlockHash)
+            .ok_or_else(|| {
+                self.damage.report("the best-block marker is missing");
+                ChainError::Corrupt("missing best block".into())
+            })?;
+        let mut cursor = Some(best);
+        let mut chain = Vec::new();
+        while let Some(h) = cursor {
+            let e = self.index.get(&h).ok_or_else(|| {
+                self.damage
+                    .report(&format!("the best chain has no index entry for {h}"));
+                ChainError::Corrupt(format!("best chain gap at {h}"))
+            })?;
+            chain.push(h);
+            cursor = (e.height > 0).then_some(e.header.prev_hash);
+        }
+        chain.reverse();
+        self.active = chain;
+        if let Some(data) = snapshot {
+            self.background = Some(self.load_background(data)?);
+        }
+        self.rebuild_candidates();
+        Ok(())
+    }
+
+    fn init_genesis(&mut self) -> Result<()> {
+        let g = &self.params.genesis;
+        let pos = self.blocks.append(&g.encode())?;
+        let target =
+            target_from_compact(g.header.bits).map_err(|e| ChainError::Corrupt(e.to_string()))?;
+        let entry = BlockEntry {
+            hash: self.params.genesis_hash,
+            header: g.header,
+            height: 0,
+            chainwork: block_work(target),
+            status: HAVE_DATA | VALID,
+            seq: 0,
+            tx_count: 1,
+            data_pos: Some(pos),
+            undo_pos: None,
+        };
+        self.persist(&entry)?;
+        self.db
+            .write_coins(&[], self.params.genesis_hash.as_bytes())?;
+        self.linked.insert(entry.hash);
+        self.active = vec![entry.hash];
+        self.index.insert(entry.hash, entry);
+        self.next_seq = 1;
+        self.rebuild_candidates();
+        Ok(())
+    }
+
+    fn persist(&self, e: &BlockEntry) -> Result<()> {
+        self.db.put_index(&[(e.hash.as_bytes(), &e.encode())])?;
+        Ok(())
+    }
+
+    fn rebuild_candidates(&mut self) {
+        let tip_work = self.tip().chainwork;
+        self.candidates = self
+            .linked
+            .iter()
+            .filter_map(|h| self.index.get(h))
+            .filter(|e| !e.is_failed() && e.chainwork >= tip_work)
+            .map(|e| (Reverse(e.chainwork), e.seq, e.hash))
+            .collect();
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Queries
+    // -----------------------------------------------------------------------------------------
+
+    /// Take the active-chain changes since the last call (connects and disconnects, in order).
+    pub fn take_events(&mut self) -> Vec<ChainEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// The signature cache shared with the mempool ([POL-10]).
+    pub fn sig_cache(&self) -> &SigCache {
+        &self.sig_cache
+    }
+
+    /// Consensus parameters.
+    pub fn params(&self) -> &'static Params {
+        self.params
+    }
+
+    /// The active tip.
+    pub fn tip(&self) -> &BlockEntry {
+        self.active
+            .last()
+            .and_then(|h| self.index.get(h))
+            .unwrap_or_else(|| unreachable!("the active chain always contains genesis"))
+    }
+
+    /// Height of the active tip.
+    pub fn height(&self) -> u32 {
+        self.tip().height
+    }
+
+    /// Hash of the active-chain block at `height`.
+    pub fn block_hash(&self, height: u32) -> Option<BlockHash> {
+        self.active.get(height as usize).copied()
+    }
+
+    /// Index entry for `hash`.
+    pub fn entry(&self, hash: &BlockHash) -> Option<&BlockEntry> {
+        self.index.get(hash)
+    }
+
+    /// True if `hash` is on the active chain.
+    pub fn is_active(&self, hash: &BlockHash) -> bool {
+        self.index
+            .get(hash)
+            .is_some_and(|e| self.block_hash(e.height) == Some(*hash))
+    }
+
+    /// Read a stored block.
+    pub fn read_block(&self, hash: &BlockHash) -> Result<Option<Block>> {
+        let Some(pos) = self.index.get(hash).and_then(|e| e.data_pos) else {
+            return Ok(None);
+        };
+        let bytes = self.blocks.read(pos)?;
+        decode::<Block>(&bytes)
+            .map(Some)
+            .map_err(|e| ChainError::Corrupt(format!("block {hash}: {e}")))
+    }
+
+    /// The coins block `hash` spent, in input order, if it is connected or was ([P2P-20] needs
+    /// their locks). `None` for a block never connected, and for genesis.
+    pub fn read_undo(&self, hash: &BlockHash) -> Result<Option<Vec<Coin>>> {
+        let Some(pos) = self.index.get(hash).and_then(|e| e.undo_pos) else {
+            return Ok(None);
+        };
+        decode_undo(&self.undo.read(pos)?).map(Some)
+    }
+
+    /// The unspent coin at `op`, if any.
+    pub fn coin(&self, op: &OutPoint) -> Result<Option<Coin>> {
+        if let Some(c) = self.dirty.get(op) {
+            return Ok(c.clone());
+        }
+        match self.db.coin_in(self.active_set(), &outpoint_key(op))? {
+            Some(bytes) => decode::<Coin>(&bytes)
+                .map(Some)
+                .map_err(|e| ChainError::Corrupt(format!("coin: {e}"))),
+            None => Ok(None),
+        }
+    }
+
+    /// Median time past of `hash` (it and up to 10 ancestors).
+    pub fn median_time_past(&self, hash: &BlockHash) -> u64 {
+        let mut times = Vec::with_capacity(ltr_consensus::params::MTP_WINDOW);
+        let mut cursor = self.index.get(hash);
+        while let Some(e) = cursor {
+            times.push(e.header.time);
+            if times.len() == ltr_consensus::params::MTP_WINDOW || e.height == 0 {
+                break;
+            }
+            cursor = self.index.get(&e.header.prev_hash);
+        }
+        times.reverse();
+        median_time_past(&times)
+    }
+
+    /// The `bits` a block on top of the active tip must have.
+    pub fn next_bits(&self) -> u32 {
+        self.bits_after(self.tip())
+    }
+
+    /// The `bits` a child of `parent` must have ([DIFF-1]).
+    pub fn bits_after(&self, parent: &BlockEntry) -> u32 {
+        next_bits(
+            self.params,
+            parent.height,
+            parent.header.time,
+            self.asert_anchor(parent),
+        )
+    }
+
+    /// The block ASERT measures from for a child of `parent` ([DIFF-1]): its height-1 ancestor,
+    /// or the block at the end of the launch period once the chain has passed it.
+    pub(crate) fn asert_anchor(&self, parent: &BlockEntry) -> Anchor {
+        let first = Anchor {
+            time: self.anchor_time(parent),
+            bits: self.params.genesis.header.bits,
+        };
+        let height = self.params.asert_anchor_height(parent.height);
+        if parent.height == 0 || height == 1 {
+            return first;
+        }
+        if let [(_, a)] = self.relaunches.as_slice() {
+            return *a;
+        }
+        self.ancestor(&parent.hash, height)
+            .map_or(first, |e| Anchor {
+                time: e.header.time,
+                bits: e.header.bits,
+            })
+    }
+
+    /// The time of `entry`'s height-1 ancestor (0 for genesis).
+    fn anchor_time(&self, entry: &BlockEntry) -> u64 {
+        if entry.height == 0 {
+            return 0;
+        }
+        if let [(_, time)] = self.firsts.as_slice() {
+            return *time;
+        }
+        self.ancestor(&entry.hash, 1).map_or(0, |a| a.header.time)
+    }
+
+    /// Add an entry to the block index.
+    fn insert_entry(&mut self, entry: BlockEntry) {
+        if entry.height == 1 && !self.index.contains_key(&entry.hash) {
+            self.firsts.push((entry.hash, entry.header.time));
+        }
+        let end = self.params.launch_until;
+        if end > 0 && entry.height == end && !self.index.contains_key(&entry.hash) {
+            let a = Anchor {
+                time: entry.header.time,
+                bits: entry.header.bits,
+            };
+            self.relaunches.push((entry.hash, a));
+        }
+        self.index.insert(entry.hash, entry);
+    }
+
+    /// Every unspent coin (writes the cache to disk first). For tests and diagnostics.
+    pub fn utxo_snapshot(&mut self) -> Result<Vec<(OutPoint, Coin)>> {
+        self.flush()?;
+        self.db
+            .all_coins_in(self.active_set())?
+            .into_iter()
+            .map(|(k, v)| {
+                let op = decode::<OutPoint>(&k).map_err(|e| ChainError::Corrupt(e.to_string()))?;
+                let coin = decode::<Coin>(&v).map_err(|e| ChainError::Corrupt(e.to_string()))?;
+                Ok((op, coin))
+            })
+            .collect()
+    }
+
+    /// A summary of the UTXO set that two nodes on the same tip must agree on exactly
+    /// (`gettxoutsetinfo`). Writes the cache to disk first, then reads every coin once.
+    pub fn utxo_set_info(&mut self) -> Result<UtxoSetInfo> {
+        self.flush()?;
+        let mut hasher = ltr_crypto::hash::Sha256Writer::new();
+        let (mut txouts, mut total) = (0_u64, 0_u128);
+        self.db.for_each_coin_in(self.active_set(), |k, v| {
+            let coin = decode::<Coin>(v).map_err(|e| StorageError::Corrupt(e.to_string()))?;
+            txouts += 1;
+            total += u128::from(coin.output.value.units());
+            hasher.update(k);
+            hasher.update(v);
+            Ok(())
+        })?;
+        let tip = self.tip();
+        Ok(UtxoSetInfo {
+            height: tip.height,
+            best_block: tip.hash,
+            txouts,
+            total_units: total,
+            hash: hasher.finalize(),
+        })
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Accepting blocks
+    // -----------------------------------------------------------------------------------------
+
+    /// Validate and store `block`, then move to the best chain. `now` is the local adjusted time
+    /// in Unix seconds ([BLK-8]).
+    pub fn process_block(&mut self, block: &Block, now: u64) -> Result<BlockOutcome> {
+        self.accept_block(block, now, None)
+    }
+
+    /// [`Chainstate::process_block`]; with `stored`, the block is already in the block files at
+    /// that position (a reindex reads it from there) and is not appended again.
+    fn accept_block(
+        &mut self,
+        block: &Block,
+        now: u64,
+        stored: Option<FilePos>,
+    ) -> Result<BlockOutcome> {
+        let hash = block.hash();
+        if let Some(e) = self.index.get(&hash) {
+            if e.is_failed() {
+                return Err(ChainError::KnownInvalid(hash));
+            }
+            if e.has_data() {
+                return Ok(BlockOutcome::AlreadyHave);
+            }
+        }
+        let parent_hash = block.header.prev_hash;
+        let Some(parent) = self.index.get(&parent_hash).cloned() else {
+            // Context-free checks first so garbage is rejected as such, not as an orphan.
+            check_block(block, self.params).map_err(ChainError::Invalid)?;
+            return Err(ChainError::Orphan {
+                block: hash,
+                parent: parent_hash,
+            });
+        };
+
+        if let Err(e) = check_block(block, self.params) {
+            if !e.is_mutation() {
+                self.store_failed(&block.header, &parent, FAILED)?;
+            }
+            return Err(ChainError::Invalid(e));
+        }
+        if parent.is_failed() {
+            self.store_failed(&block.header, &parent, FAILED_CHILD)?;
+            return Err(ChainError::InvalidAncestor(hash));
+        }
+        let height = parent.height + 1;
+        let ctx = HeaderContext {
+            height,
+            expected_bits: self.bits_after(&parent),
+            parent_mtp: self.median_time_past(&parent_hash),
+        };
+        let contextual = check_header_contextual(&block.header, &ctx, now)
+            .and_then(|()| check_block_contextual(block, &ctx));
+        if let Err(e) = contextual {
+            if e.is_permanent() {
+                self.store_failed(&block.header, &parent, FAILED)?;
+            }
+            return Err(ChainError::Invalid(e));
+        }
+
+        let pos = match stored {
+            Some(pos) => pos,
+            None => self.blocks.append(&block.encode())?,
+        };
+        let target = target_from_compact(block.header.bits)
+            .map_err(|e| ChainError::Invalid(ConsensusError::BadBits(e)))?;
+        // [CHAIN-6]: a block of a snapshot chainstate's active chain (at or below its base)
+        // arriving for background validation keeps its place in chain selection.
+        let (seq, kept) = match self.index.get(&hash) {
+            Some(e) if self.is_active(&hash) => (e.seq, e.status),
+            _ => (self.take_seq(), 0),
+        };
+        let entry = BlockEntry {
+            hash,
+            header: block.header,
+            height,
+            chainwork: parent.chainwork + block_work(target),
+            status: HAVE_DATA | kept,
+            seq,
+            tx_count: u32::try_from(block.txs.len()).unwrap_or(u32::MAX),
+            data_pos: Some(pos),
+            undo_pos: None,
+        };
+        self.persist(&entry)?;
+        let known_header = self.index.contains_key(&hash);
+        if !known_header {
+            self.children.entry(parent_hash).or_default().push(hash);
+        }
+        self.note_header(&entry);
+        self.insert_entry(entry);
+        self.link(hash);
+        self.connect_failures.clear();
+        self.activate_best_chain()?;
+        // A block can pass every check above and still fail when connected (inputs, fees,
+        // signatures). Report that to the caller, which may need to penalise the sender.
+        if let Some((_, e)) = self.connect_failures.iter().find(|(h, _)| *h == hash) {
+            return Err(ChainError::Invalid(e.clone()));
+        }
+        if self.index.get(&hash).is_some_and(BlockEntry::is_failed) {
+            return Err(ChainError::InvalidAncestor(hash));
+        }
+        Ok(if self.tip().hash == hash {
+            BlockOutcome::NewTip
+        } else {
+            BlockOutcome::Stored
+        })
+    }
+
+    /// The blocks that failed when connected during the last [`Chainstate::process_block`], in
+    /// the order they were tried, with the rule each broke. When that call returned
+    /// [`ChainError::InvalidAncestor`], the block that made its chain the best was fine itself:
+    /// the rule its chain broke is here.
+    pub fn connect_failures(&self) -> &[(BlockHash, ConsensusError)] {
+        &self.connect_failures
+    }
+
+    fn take_seq(&mut self) -> u64 {
+        let s = self.next_seq;
+        self.next_seq += 1;
+        s
+    }
+
+    /// Record an invalid block's header so it is never downloaded or processed again.
+    fn store_failed(
+        &mut self,
+        header: &BlockHeader,
+        parent: &BlockEntry,
+        status: u8,
+    ) -> Result<()> {
+        let hash = header.hash();
+        if let Some(e) = self.index.get_mut(&hash) {
+            // Known as a header: just mark it (and its descendants) failed.
+            e.status |= status;
+            let e = e.clone();
+            self.persist(&e)?;
+            if let Some(kids) = self.children.get(&hash).cloned() {
+                for k in kids {
+                    self.mark_failed_from(k, FAILED_CHILD)?;
+                }
+            }
+            self.recompute_best_header();
+            return Ok(());
+        }
+        let entry = BlockEntry {
+            hash,
+            header: *header,
+            height: parent.height + 1,
+            chainwork: parent.chainwork,
+            status,
+            seq: self.take_seq(),
+            tx_count: 0,
+            data_pos: None,
+            undo_pos: None,
+        };
+        self.persist(&entry)?;
+        self.children.entry(parent.hash).or_default().push(hash);
+        self.insert_entry(entry);
+        Ok(())
+    }
+
+    /// Mark `hash` linked if its parent is, and then any stored descendants waiting on it.
+    fn link(&mut self, hash: BlockHash) {
+        let mut queue = VecDeque::from([hash]);
+        while let Some(h) = queue.pop_front() {
+            let Some(e) = self.index.get(&h) else {
+                continue;
+            };
+            let parent_linked = e.height == 0 || self.linked.contains(&e.header.prev_hash);
+            if !e.has_data() || e.is_failed() || !parent_linked || self.linked.contains(&h) {
+                continue;
+            }
+            self.linked.insert(h);
+            if e.chainwork >= self.tip().chainwork {
+                self.candidates.insert((Reverse(e.chainwork), e.seq, h));
+            }
+            if let Some(kids) = self.children.get(&h) {
+                queue.extend(kids.iter().copied());
+            }
+        }
+    }
+
+    /// Mark `hash` invalid and all its descendants as having an invalid ancestor.
+    fn mark_failed(&mut self, hash: BlockHash) -> Result<()> {
+        self.mark_failed_from(hash, FAILED)?;
+        self.recompute_best_header();
+        Ok(())
+    }
+
+    fn mark_failed_from(&mut self, hash: BlockHash, flag: u8) -> Result<()> {
+        let mut queue = VecDeque::from([(hash, flag)]);
+        while let Some((h, flag)) = queue.pop_front() {
+            if let Some(e) = self.index.get_mut(&h) {
+                e.status |= flag;
+                let e = e.clone();
+                self.candidates.remove(&(Reverse(e.chainwork), e.seq, h));
+                self.linked.remove(&h);
+                self.persist(&e)?;
+            }
+            if let Some(kids) = self.children.get(&h) {
+                queue.extend(kids.iter().map(|k| (*k, FAILED_CHILD)));
+            }
+        }
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Chain selection
+    // -----------------------------------------------------------------------------------------
+
+    /// Move the active chain to the valid chain with the most work ([CHAIN-1]).
+    ///
+    /// A chain that can only be reached through pruned blocks ([CHAIN-5]) is refused before
+    /// anything is disconnected: it leaves the candidates, the active chain stays as it was, and
+    /// the call returns [`ChainError::Pruned`] once the other candidates have been tried.
+    pub fn activate_best_chain(&mut self) -> Result<()> {
+        let mut refused: Option<BlockHash> = None;
+        while let Some(&(Reverse(work), seq, best)) = self.candidates.iter().next() {
+            let tip = self.tip();
+            // [CHAIN-1]: more work wins, and equal work goes to the block seen first. The tip is
+            // normally the first seen of its work; after a failed reorg it can be a later block
+            // than the tip the node left, which then wins again.
+            let better = work > tip.chainwork || (work == tip.chainwork && seq < tip.seq);
+            if best == tip.hash || !better {
+                break;
+            }
+            // Path from the fork point (exclusive) to `best`.
+            let mut path = Vec::new();
+            let mut cursor = best;
+            while !self.is_active(&cursor) {
+                path.push(cursor);
+                let e = self
+                    .index
+                    .get(&cursor)
+                    .ok_or_else(|| ChainError::Corrupt("path gap".into()))?;
+                cursor = e.header.prev_hash;
+            }
+            let fork = cursor;
+            if let Some(base) = self.below_snapshot_base(&fork) {
+                tracing::error!(
+                    candidate = %best,
+                    fork = %fork,
+                    snapshot_base = %base,
+                    "refusing a reorganisation below the UTXO snapshot's base"
+                );
+                self.candidates.remove(&(Reverse(work), seq, best));
+                refused.get_or_insert(base);
+                continue;
+            }
+            if let Some(pruned) = self.pruned_between(&fork, &path) {
+                tracing::error!(
+                    candidate = %best,
+                    fork = %fork,
+                    pruned = %pruned,
+                    "refusing a reorganisation through pruned blocks"
+                );
+                self.candidates.remove(&(Reverse(work), seq, best));
+                refused.get_or_insert(pruned);
+                continue;
+            }
+            while self.tip().hash != fork {
+                self.disconnect_tip()?;
+            }
+            for h in path.into_iter().rev() {
+                match self.connect(h) {
+                    Ok(()) => {}
+                    Err(ChainError::Invalid(e)) => {
+                        // [CHAIN-7]: never a verdict from a lookup damage sent astray.
+                        self.verify_coin_verdict(self.active_set(), &e, &self.dirty)?;
+                        tracing::warn!(block = %h, error = %e, "invalid block while activating best chain");
+                        self.mark_failed(h)?;
+                        self.connect_failures.push((h, e));
+                        break;
+                    }
+                    Err(other) => return Err(other),
+                }
+            }
+        }
+        // Drop candidates that can no longer win.
+        let tip_work = self.tip().chainwork;
+        self.candidates.retain(|(Reverse(w), _, _)| *w >= tip_work);
+        if self.unflushed_blocks >= self.config.flush_every_blocks {
+            self.flush()?;
+        }
+        refused.map_or(Ok(()), |h| Err(ChainError::Pruned(h)))
+    }
+
+    /// The first pruned block among those a move to `path` (fork point excluded, tip first)
+    /// would disconnect (the active blocks above `fork`) or connect ([CHAIN-5]).
+    fn pruned_between(&self, fork: &BlockHash, path: &[BlockHash]) -> Option<BlockHash> {
+        let above = self
+            .index
+            .get(fork)
+            .map_or(0, |e| e.height as usize)
+            .saturating_add(1);
+        self.active
+            .get(above..)
+            .unwrap_or_default()
+            .iter()
+            .chain(path)
+            .find(|h| self.index.get(h).is_some_and(BlockEntry::is_pruned))
+            .copied()
+    }
+
+    /// Write the UTXO cache and the best-block marker to disk atomically.
+    pub fn flush(&mut self) -> Result<()> {
+        let changes: Vec<_> = self
+            .dirty
+            .drain()
+            .map(|(op, coin)| (outpoint_key(&op), coin.map(|c| c.encode())))
+            .collect();
+        let tip = self.tip().hash;
+        self.db
+            .write_coins_in(self.active_set(), &changes, tip.as_bytes())?;
+        self.unflushed_blocks = 0;
+        self.flush_background()?;
+        if self.config.prune_target > 0 {
+            self.prune()?;
+        }
+        Ok(())
+    }
+
+    /// True when this node prunes old blocks ([CHAIN-5]).
+    pub fn is_pruning(&self) -> bool {
+        self.config.prune_target > 0
+    }
+
+    /// The size block and undo files are pruned to, in bytes; 0 when pruning is off ([CHAIN-5]).
+    pub fn prune_target(&self) -> u64 {
+        self.config.prune_target
+    }
+
+    /// True once pruning has deleted any block's data or undo data, in this run or an earlier
+    /// one ([CHAIN-5]), and while a UTXO snapshot's blocks below its base are not all validated
+    /// ([CHAIN-6]). Such a node cannot serve or re-read every block, even with pruning off.
+    pub fn has_pruned(&self) -> bool {
+        self.pruned || self.background.is_some()
+    }
+
+    /// Once pruning has deleted any active block ([CHAIN-5]): the height from which every
+    /// active block up to the tip is still stored with its undo data. `None` while nothing on the
+    /// active chain is pruned.
+    ///
+    /// While a UTXO snapshot is being validated ([CHAIN-6]) it is at least the height above the
+    /// snapshot's base: the snapshot chainstate stores no block at or below its base.
+    pub fn prune_height(&self) -> Option<u32> {
+        let last_pruned = self
+            .active
+            .iter()
+            .rposition(|h| self.index.get(h).is_some_and(BlockEntry::is_pruned))
+            .map(|i| u32::try_from(i.saturating_add(1)).unwrap_or(u32::MAX));
+        let above_base = self
+            .background
+            .as_ref()
+            .map(|b| b.data.height.saturating_add(1));
+        last_pruned.max(above_base)
+    }
+
+    /// Bytes of block and undo files on disk.
+    pub fn block_files_size(&self) -> Result<u64> {
+        let blk = self.blocks.files()?;
+        let rev = self.undo.files()?;
+        Ok(blk.iter().chain(&rev).map(|(_, n)| n).sum())
+    }
+
+    /// [CHAIN-5]: while the block and undo files take more than the target, delete the oldest
+    /// files whose every block is more than `prune_keep` below the tip, on any branch. The index
+    /// is updated (positions cleared, [`PRUNED`] set) and written before any file is deleted,
+    /// so a crash in between leaves only unused files behind. If that write fails, nothing is
+    /// marked pruned and no file is deleted. Called by [`Chainstate::flush`]
+    /// after the UTXO set is written, so no block that a restart would reconnect is deleted.
+    fn prune(&mut self) -> Result<()> {
+        let mut files: Vec<(u32, bool, u64)> = Vec::new();
+        let (blk_tail, rev_tail) = (self.blocks.tail_file()?, self.undo.tail_file()?);
+        for (f, n) in self.blocks.files()? {
+            files.push((f, false, n));
+        }
+        for (f, n) in self.undo.files()? {
+            files.push((f, true, n));
+        }
+        let mut total: u64 = files.iter().map(|(_, _, n)| n).sum();
+        if total <= self.config.prune_target {
+            return Ok(());
+        }
+        let mut limit = self.height().saturating_sub(self.config.prune_keep);
+        // [CHAIN-6]: blocks the background validation has not reached yet stay.
+        if let Some(bg) = &self.background {
+            limit = limit.min(bg.height.saturating_add(1));
+        }
+        // Blocks in events the caller has not taken yet are read when it does (the node updates
+        // the mempool from them), so they stay.
+        for ev in &self.events {
+            let (ChainEvent::Connected(h) | ChainEvent::Disconnected(h)) = ev;
+            if let Some(e) = self.index.get(h) {
+                limit = limit.min(e.height);
+            }
+        }
+        // The highest block in each file.
+        let mut highest: HashMap<(u32, bool), u32> = HashMap::new();
+        for e in self.index.values() {
+            for (pos, undo) in [(e.data_pos, false), (e.undo_pos, true)] {
+                if let Some(p) = pos {
+                    let h = highest.entry((p.file, undo)).or_insert(0);
+                    *h = (*h).max(e.height);
+                }
+            }
+        }
+        files.sort_by_key(|(f, undo, _)| (*f, *undo));
+        let mut doomed: HashSet<(u32, bool)> = HashSet::new();
+        for (f, undo, n) in files {
+            if total <= self.config.prune_target {
+                break;
+            }
+            let tail = if undo { rev_tail } else { blk_tail };
+            let old = highest.get(&(f, undo)).is_none_or(|h| *h < limit);
+            if f < tail && old {
+                doomed.insert((f, undo));
+                total = total.saturating_sub(n);
+            }
+        }
+        if doomed.is_empty() {
+            return Ok(());
+        }
+        // The new entries are built on copies: the index in memory changes only once the disk
+        // has it, so a failed write leaves both saying the blocks are stored.
+        let mut changed: Vec<BlockEntry> = Vec::new();
+        for e in self.index.values() {
+            let data_pos = e.data_pos.filter(|p| !doomed.contains(&(p.file, false)));
+            let undo_pos = e.undo_pos.filter(|p| !doomed.contains(&(p.file, true)));
+            if data_pos != e.data_pos || undo_pos != e.undo_pos {
+                let mut n = e.clone();
+                n.data_pos = data_pos;
+                n.undo_pos = undo_pos;
+                n.status |= PRUNED;
+                changed.push(n);
+            }
+        }
+        let encoded: Vec<(Vec<u8>, Vec<u8>)> = changed
+            .iter()
+            .map(|e| (e.hash.as_bytes().to_vec(), e.encode()))
+            .collect();
+        let records: Vec<(&[u8], &[u8])> = encoded
+            .iter()
+            .map(|(k, v)| (k.as_slice(), v.as_slice()))
+            .collect();
+        self.write_index(&records)?;
+        let blocks = changed.len();
+        for e in changed {
+            self.index.insert(e.hash, e);
+        }
+        self.pruned = true;
+        // Nothing points into these files any more. One that cannot be deleted now (another
+        // program holds it open, say) is harmless, and the next prune tries again.
+        for (f, undo) in &doomed {
+            let removed = if *undo {
+                self.undo.remove(*f)
+            } else {
+                self.blocks.remove(*f)
+            };
+            if let Err(e) = removed {
+                tracing::warn!(file = *f, undo = *undo, error = %e, "cannot delete a pruned block file");
+            }
+        }
+        tracing::info!(
+            files = doomed.len(),
+            blocks,
+            below = limit,
+            "pruned old block files"
+        );
+        Ok(())
+    }
+
+    /// Write block-index records in one transaction. Unit tests can make it fail.
+    fn write_index(&self, records: &[(&[u8], &[u8])]) -> Result<()> {
+        #[cfg(test)]
+        if tests::FAIL_INDEX_WRITE.with(std::cell::Cell::get) {
+            return Err(ChainError::Storage(StorageError::Io(
+                std::io::Error::other("index write failed (test)"),
+            )));
+        }
+        self.db.put_index(records)?;
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Connect / disconnect
+    // -----------------------------------------------------------------------------------------
+
+    fn connect(&mut self, hash: BlockHash) -> Result<()> {
+        if self.index.get(&hash).is_some_and(BlockEntry::is_pruned) {
+            return Err(ChainError::Pruned(hash));
+        }
+        let block = self
+            .read_block(&hash)?
+            .ok_or_else(|| ChainError::Corrupt(format!("no data for {hash}")))?;
+        let entry = self
+            .index
+            .get(&hash)
+            .cloned()
+            .ok_or_else(|| ChainError::Corrupt("no entry".into()))?;
+        if entry.header.prev_hash != self.tip().hash {
+            return Err(ChainError::Corrupt(
+                "connect: block does not extend the tip".into(),
+            ));
+        }
+        let (changes, undo) = self.connect_block(&block, entry.height)?;
+        let undo_pos = self.undo.append(&encode_undo(&undo))?;
+        self.dirty.extend(changes);
+        if let Some(e) = self.index.get_mut(&hash) {
+            e.status |= VALID;
+            e.undo_pos = Some(undo_pos);
+            let e = e.clone();
+            self.persist(&e)?;
+        }
+        self.active.push(hash);
+        self.unflushed_blocks += 1;
+        self.events.push(ChainEvent::Connected(hash));
+        Ok(())
+    }
+
+    /// [CHAIN-7]: a block found invalid because a coin was absent (or present) is marked failed
+    /// for good, so first check that the database's answer can be trusted
+    /// ([`ChainDb::verify_coin_lookup`], a full read of the set): redb checks its page checksums
+    /// only at open, and a lookup that a damaged key or branch page sends astray finds nothing,
+    /// without any value checksum seeing it. Damage is then an error that stops the node, not a
+    /// verdict on the block. An outpoint in `unflushed` (the set's changes not yet written) was
+    /// not read from disk. The cost is paid only for such blocks, which must carry valid
+    /// proof of work to be connected at all.
+    pub(crate) fn verify_coin_verdict(
+        &self,
+        set: Coins,
+        e: &ConsensusError,
+        unflushed: &HashMap<OutPoint, Option<Coin>>,
+    ) -> Result<()> {
+        let (ConsensusError::MissingInput(op) | ConsensusError::OutputOverwrite(op)) = e else {
+            return Ok(());
+        };
+        if unflushed.contains_key(op) {
+            return Ok(());
+        }
+        self.db.verify_coin_lookup(set, &outpoint_key(op))?;
+        Ok(())
+    }
+
+    /// Check a block against the UTXO set ([BLK-9]–[BLK-13]) and compute its UTXO changes and undo
+    /// data, without applying anything.
+    #[allow(clippy::type_complexity)]
+    fn connect_block(
+        &self,
+        block: &Block,
+        height: u32,
+    ) -> Result<(HashMap<OutPoint, Option<Coin>>, Vec<Coin>)> {
+        self.connect_block_on(block, height, &self.tip().hash, &|op| self.coin(op))
+    }
+
+    /// [`Chainstate::connect_block`] on the UTXO set `coins` whose best block is `parent` (the
+    /// background validation of a snapshot, [CHAIN-6], uses its own set). `parent` must be on
+    /// the active chain: lock times read the active chain's blocks below it.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn connect_block_on(
+        &self,
+        block: &Block,
+        height: u32,
+        parent: &BlockHash,
+        coins: &dyn Fn(&OutPoint) -> Result<Option<Coin>>,
+    ) -> Result<(HashMap<OutPoint, Option<Coin>>, Vec<Coin>)> {
+        let parent_mtp = self.median_time_past(parent);
+        let mut view: HashMap<OutPoint, Option<Coin>> = HashMap::new();
+        let get = |view: &HashMap<OutPoint, Option<Coin>>, op: &OutPoint| -> Result<Option<Coin>> {
+            match view.get(op) {
+                Some(c) => Ok(c.clone()),
+                None => coins(op),
+            }
+        };
+        let mut undo = Vec::new();
+        let mut fees = Amount::ZERO;
+        let mut to_verify: Vec<(usize, Vec<TxOut>)> = Vec::with_capacity(block.txs.len());
+        for (i, tx) in block.txs.iter().enumerate() {
+            let txid = tx.txid();
+            if !tx.is_coinbase() {
+                let mut coins = Vec::with_capacity(tx.inputs.len());
+                for input in &tx.inputs {
+                    let coin = get(&view, &input.prevout)?.ok_or(ChainError::Invalid(
+                        ConsensusError::MissingInput(input.prevout),
+                    ))?;
+                    coins.push(coin);
+                }
+                let fee = check_tx_inputs(tx, &coins, height, self.params.coinbase_maturity)
+                    .map_err(ChainError::Invalid)?;
+                fees = fees
+                    .checked_add(fee)
+                    .ok_or(ChainError::Invalid(ConsensusError::InputOverflow))?;
+                let lock = sequence_lock(tx, &coins, |h| {
+                    self.block_hash(h)
+                        .map_or(0, |bh| self.median_time_past(&bh))
+                });
+                if !sequence_lock_satisfied(lock, height, parent_mtp) {
+                    return Err(ChainError::Invalid(ConsensusError::SequenceLocked(txid)));
+                }
+                for input in &tx.inputs {
+                    view.insert(input.prevout, None);
+                }
+                to_verify.push((i, coins.iter().map(|c| c.output.clone()).collect()));
+                undo.extend(coins);
+            }
+            for (vout, out) in tx.outputs.iter().enumerate() {
+                if out.lock.is_unspendable() {
+                    continue;
+                }
+                let op = OutPoint::new(txid, u32::try_from(vout).unwrap_or(u32::MAX));
+                if get(&view, &op)?.is_some() {
+                    return Err(ChainError::Invalid(ConsensusError::OutputOverwrite(op)));
+                }
+                view.insert(
+                    op,
+                    Some(Coin {
+                        output: out.clone(),
+                        height,
+                        is_coinbase: tx.is_coinbase(),
+                    }),
+                );
+            }
+        }
+        // [BLK-11] coinbase value.
+        let allowed = self
+            .params
+            .subsidy(height)
+            .checked_add(fees)
+            .ok_or(ChainError::Invalid(ConsensusError::InputOverflow))?;
+        let paid = block
+            .txs
+            .first()
+            .and_then(|cb| Amount::checked_sum(cb.outputs.iter().map(|o| o.value)))
+            .ok_or(ChainError::Invalid(ConsensusError::OutputSumTooLarge))?;
+        if paid > allowed {
+            return Err(ChainError::Invalid(ConsensusError::CoinbaseTooLarge {
+                paid: paid.units(),
+                allowed: allowed.units(),
+            }));
+        }
+        // [BLK-12] witnesses, verified in parallel.
+        let genesis = self.params.genesis_hash;
+        to_verify
+            .par_iter()
+            .try_for_each(|(i, spent)| match block.txs.get(*i) {
+                Some(tx) => self.sig_cache.verify_for_block(tx, spent, genesis),
+                None => Ok(()),
+            })
+            .map_err(ChainError::Invalid)?;
+        Ok((view, undo))
+    }
+
+    fn disconnect_tip(&mut self) -> Result<()> {
+        let tip = self.tip().clone();
+        if tip.height == 0 {
+            return Err(ChainError::Corrupt("cannot disconnect genesis".into()));
+        }
+        if tip.is_pruned() {
+            return Err(ChainError::Pruned(tip.hash));
+        }
+        if let Some(base) = self.below_snapshot_base(&tip.header.prev_hash) {
+            return Err(ChainError::Pruned(base));
+        }
+        let block = self
+            .read_block(&tip.hash)?
+            .ok_or_else(|| ChainError::Corrupt("no data".into()))?;
+        let undo_pos = tip
+            .undo_pos
+            .ok_or_else(|| ChainError::Corrupt("no undo data".into()))?;
+        let mut undo = decode_undo(&self.undo.read(undo_pos)?)?;
+        let mut changes: HashMap<OutPoint, Option<Coin>> = HashMap::new();
+        for tx in block.txs.iter().rev() {
+            let txid = tx.txid();
+            for (vout, out) in tx.outputs.iter().enumerate() {
+                if !out.lock.is_unspendable() {
+                    changes.insert(
+                        OutPoint::new(txid, u32::try_from(vout).unwrap_or(u32::MAX)),
+                        None,
+                    );
+                }
+            }
+            if !tx.is_coinbase() {
+                for input in tx.inputs.iter().rev() {
+                    let coin = undo
+                        .pop()
+                        .ok_or_else(|| ChainError::Corrupt("undo data too short".into()))?;
+                    changes.insert(input.prevout, Some(coin));
+                }
+            }
+        }
+        if !undo.is_empty() {
+            return Err(ChainError::Corrupt("undo data too long".into()));
+        }
+        self.dirty.extend(changes);
+        self.active.pop();
+        self.unflushed_blocks += 1;
+        self.events.push(ChainEvent::Disconnected(tip.hash));
+        // The disconnected block may become the tip again.
+        self.candidates
+            .insert((Reverse(tip.chainwork), tip.seq, tip.hash));
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Manual intervention
+    // -----------------------------------------------------------------------------------------
+
+    /// Treat `hash` as invalid (and its descendants), leaving it if active (RPC `invalidateblock`).
+    pub fn invalidate_block(&mut self, hash: BlockHash) -> Result<()> {
+        let entry = self
+            .index
+            .get(&hash)
+            .cloned()
+            .ok_or(ChainError::UnknownBlock(hash))?;
+        if entry.height == 0 {
+            return Err(ChainError::Corrupt("cannot invalidate genesis".into()));
+        }
+        // [CHAIN-5]: refuse before disconnecting anything if a block to disconnect is pruned.
+        if self.is_active(&hash) {
+            let pruned = self
+                .active
+                .get(entry.height as usize..)
+                .unwrap_or_default()
+                .iter()
+                .find(|h| self.index.get(h).is_some_and(BlockEntry::is_pruned));
+            if let Some(h) = pruned {
+                return Err(ChainError::Pruned(*h));
+            }
+            // [CHAIN-6]: nothing at or below a snapshot's base leaves the active chain.
+            if let Some(base) = self.below_snapshot_base(&entry.header.prev_hash) {
+                return Err(ChainError::Pruned(base));
+            }
+        }
+        while self.is_active(&hash) {
+            self.disconnect_tip()?;
+        }
+        // A block already invalid by the rules stays a punishable offence.
+        let flag = if entry.status & FAILED == 0 {
+            FAILED | MANUAL
+        } else {
+            FAILED
+        };
+        self.mark_failed_from(hash, flag)?;
+        self.recompute_best_header();
+        self.rebuild_candidates_after_change();
+        self.activate_best_chain()
+    }
+
+    /// Whether `hash` is invalid only because the operator invalidated it or an ancestor
+    /// ([P2P-10]: peers that relay it are not punished).
+    pub fn invalidated_by_operator(&self, hash: &BlockHash) -> bool {
+        let mut at = *hash;
+        while let Some(e) = self.index.get(&at) {
+            if e.status & FAILED != 0 {
+                return e.status & MANUAL != 0;
+            }
+            if e.status & FAILED_CHILD == 0 || e.height == 0 {
+                return false;
+            }
+            at = e.header.prev_hash;
+        }
+        false
+    }
+
+    /// Clear manual or recorded invalidity of `hash` and its descendants (RPC `reconsiderblock`).
+    pub fn reconsider_block(&mut self, hash: BlockHash) -> Result<()> {
+        if !self.index.contains_key(&hash) {
+            return Err(ChainError::UnknownBlock(hash));
+        }
+        let mut queue = VecDeque::from([hash]);
+        while let Some(h) = queue.pop_front() {
+            if let Some(e) = self.index.get_mut(&h) {
+                e.status &= !(FAILED | FAILED_CHILD | MANUAL);
+                let e = e.clone();
+                self.persist(&e)?;
+            }
+            if let Some(kids) = self.children.get(&h) {
+                queue.extend(kids.iter().copied());
+            }
+        }
+        let entries: Vec<_> = self
+            .index
+            .values()
+            .filter(|e| e.height > 0)
+            .map(|e| e.hash)
+            .collect();
+        self.linked
+            .retain(|h| self.index.get(h).is_some_and(|e| e.height == 0));
+        // [CHAIN-6]: a snapshot's base is linked without its ancestors' data.
+        if let Some(base) = self.snapshot_base()
+            && self.index.get(&base).is_some_and(|e| !e.is_failed())
+        {
+            self.linked.insert(base);
+        }
+        let mut sorted: Vec<_> = entries
+            .into_iter()
+            .filter_map(|h| self.index.get(&h))
+            .map(|e| (e.height, e.hash))
+            .collect();
+        sorted.sort();
+        for (_, h) in sorted {
+            self.link(h);
+        }
+        self.rebuild_candidates_after_change();
+        self.recompute_best_header();
+        self.activate_best_chain()
+    }
+
+    fn rebuild_candidates_after_change(&mut self) {
+        // Allow chains with less work than the (possibly lowered) tip to compete again.
+        self.candidates = self
+            .linked
+            .iter()
+            .filter_map(|h| self.index.get(h))
+            .filter(|e| !e.is_failed())
+            .map(|e| (Reverse(e.chainwork), e.seq, e.hash))
+            .collect();
+    }
+}
+
+/// Undo data of one block: the coins its transactions spent, in order (the `.rev` record).
+pub fn encode_undo(coins: &[Coin]) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_compact_size(&mut out, coins.len() as u64);
+    for c in coins {
+        c.encode_to(&mut out);
+    }
+    out
+}
+
+/// Parse undo data written by [`encode_undo`]; read back from disk, so it is not trusted.
+pub fn decode_undo(bytes: &[u8]) -> Result<Vec<Coin>> {
+    let mut r = Reader::new(bytes);
+    let n = r
+        .length("undo coins", 1_000_000)
+        .map_err(|e| ChainError::Corrupt(e.to_string()))?;
+    let mut coins = Vec::with_capacity(n.min(bytes.len() / 10));
+    for _ in 0..n {
+        coins.push(Coin::decode_from(&mut r).map_err(|e| ChainError::Corrupt(e.to_string()))?);
+    }
+    r.finish().map_err(|e| ChainError::Corrupt(e.to_string()))?;
+    Ok(coins)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ltr_consensus::testkit::{TestKey, build_block};
+    use ltr_primitives::Network;
+
+    thread_local! {
+        /// Makes [`Chainstate::write_index`] fail, as a full disk would.
+        pub(super) static FAIL_INDEX_WRITE: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn a_failed_index_write_while_pruning_changes_nothing() {
+        // covers: [CHAIN-5]
+        let dir = tempfile::tempdir().expect("tmp");
+        let params = ltr_consensus::params(Network::Regtest);
+        let config = ChainConfig {
+            // No flush while mining: the test calls it.
+            flush_every_blocks: 1_000,
+            max_file_size: 1024,
+            prune_target: 6 * 1024,
+            prune_keep: 10,
+            ..ChainConfig::default()
+        };
+        let mut cs = Chainstate::open(dir.path(), params, config.clone()).expect("open");
+        let k = TestKey::new(1);
+        let mut parent = params.genesis.header;
+        for height in 1..=120 {
+            let b = build_block(
+                params,
+                &parent,
+                height,
+                parent.time + 1,
+                &k.lock(),
+                Amount::ZERO,
+                vec![],
+            );
+            assert_eq!(
+                cs.process_block(&b, 4_000_000_000).expect("accept"),
+                BlockOutcome::NewTip
+            );
+            parent = b.header;
+        }
+        let _ = cs.take_events();
+        let blk0 = dir.path().join("blocks/blk00000.dat");
+
+        // The index write fails: memory still says every block is stored, and it is.
+        FAIL_INDEX_WRITE.with(|f| f.set(true));
+        let failed = cs.flush();
+        FAIL_INDEX_WRITE.with(|f| f.set(false));
+        assert!(matches!(failed, Err(ChainError::Storage(_))), "{failed:?}");
+        assert!(!cs.has_pruned());
+        assert_eq!(cs.prune_height(), None);
+        assert!(blk0.exists());
+        for h in 0..=cs.height() {
+            let hash = cs.block_hash(h).expect("active");
+            assert!(!cs.entry(&hash).expect("entry").is_pruned(), "height {h}");
+            assert!(cs.read_block(&hash).expect("read").is_some(), "block {h}");
+            if h > 0 {
+                assert!(cs.read_undo(&hash).expect("read").is_some(), "undo {h}");
+            }
+        }
+
+        // The next flush prunes, and the index on disk agrees with memory after a restart:
+        // every block is either marked pruned or readable.
+        cs.flush().expect("flush");
+        assert!(cs.has_pruned());
+        assert!(!blk0.exists());
+        let first = cs.prune_height();
+        assert!(first.is_some());
+        drop(cs);
+        let cs = Chainstate::open(dir.path(), params, config).expect("reopen");
+        assert_eq!(cs.prune_height(), first);
+        for h in 0..=cs.height() {
+            let hash = cs.block_hash(h).expect("active");
+            let pruned = cs.entry(&hash).expect("entry").is_pruned();
+            let read = cs.read_block(&hash).expect("read").is_some()
+                && (h == 0 || cs.read_undo(&hash).expect("read").is_some());
+            assert!(
+                pruned != read,
+                "height {h}: pruned {pruned}, readable {read}"
+            );
+        }
+    }
+
+    #[test]
+    fn blk13_output_overwrite_is_rejected() {
+        // covers: [BLK-13]
+        // Creating an outpoint that already exists unspent needs a txid collision, so plant the
+        // coin directly and check the rule fires.
+        let dir = tempfile::tempdir().expect("tmp");
+        let params = ltr_consensus::params(Network::Regtest);
+        let mut cs = Chainstate::open(dir.path(), params, ChainConfig::default()).expect("open");
+        let k = TestKey::new(1);
+        let g = params.genesis.header;
+        let block = build_block(params, &g, 1, g.time + 1, &k.lock(), Amount::ZERO, vec![]);
+        let cb = block.txs.first().expect("coinbase");
+        let op = OutPoint::new(cb.txid(), 0);
+        cs.dirty.insert(
+            op,
+            Some(Coin {
+                output: k.out(1),
+                height: 0,
+                is_coinbase: false,
+            }),
+        );
+        match cs.connect_block(&block, 1) {
+            Err(ChainError::Invalid(ConsensusError::OutputOverwrite(o))) => assert_eq!(o, op),
+            other => panic!("expected OutputOverwrite, got {other:?}"),
+        }
+    }
+}

@@ -1,0 +1,29 @@
+[package]
+name = "ltr-chain"
+description = "Chainstate: chain selection, connect/disconnect, reorgs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]
+ltr-crypto.workspace = true
+ltr-primitives.workspace = true
+ltr-consensus.workspace = true
+ltr-storage.workspace = true
+rayon = "1.10"
+thiserror = "2"
+tracing = "0.1"
+
+[dev-dependencies]
+ltr-consensus = { workspace = true, features = ["testkit"] }
+ltr-storage = { workspace = true, features = ["testing"] }
+tempfile = "3"
+hex.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

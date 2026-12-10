@@ -1,0 +1,31 @@
+[package]
+name = "ltr-crypto"
+description = "ML-DSA-65 and SLH-DSA-SHA2-128s signatures, tagged SHA-256 hashing and merkle trees"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]
+sha2 = "0.11"
+hex = "0.4"
+thiserror = "2"
+zeroize = { version = "1.8", features = ["zeroize_derive"] }
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
+getrandom = { version = "0.4", features = ["sys_rng"] }
+ml-kem = { version = "0.3", default-features = false, features = ["hazmat", "zeroize"] }
+# Default features: 0.2.0 does not build with "alloc" alone (it needs "pkcs8/alloc", in default).
+slh-dsa = { version = "0.2", features = ["zeroize"] }
+
+[dev-dependencies]
+fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-65", "default-rng"] }
+fips205 = { version = "0.5", default-features = false, features = ["slh-dsa-sha2-128s", "default-rng"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+proptest = "1"
+
+[lints]
+workspace = true

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/lataris-network/lataris/security/advisories/new
+    about: Report vulnerabilities privately, never in a public issue. SECURITY.md explains what to include.
+  - name: Ask a question
+    url: https://github.com/lataris-network/lataris/discussions
+    about: Questions about running a node, the wallet, mining or the testnet, and ideas that are not yet a concrete proposal.
+  - name: Website and documentation
+    url: https://lataris.com
+    about: An overview of Lataris, with links to the documents in docs/.

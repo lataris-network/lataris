@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-create-watch-only"
+description = "Enables the create_watch_only command without any pre-configured scope."
+commands.allow = ["create_watch_only"]
+
+[[permission]]
+identifier = "deny-create-watch-only"
+description = "Denies the create_watch_only command without any pre-configured scope."
+commands.deny = ["create_watch_only"]

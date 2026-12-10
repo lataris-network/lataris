@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cold-save"
+description = "Enables the cold_save command without any pre-configured scope."
+commands.allow = ["cold_save"]
+
+[[permission]]
+identifier = "deny-cold-save"
+description = "Denies the cold_save command without any pre-configured scope."
+commands.deny = ["cold_save"]

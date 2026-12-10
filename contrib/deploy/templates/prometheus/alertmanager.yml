@@ -1,0 +1,19 @@
+# Alertmanager on the status machine "${MACHINE}", rendered by contrib/deploy/render.sh from site.env.
+# With ALERT_EMAIL_TO empty, alerts are kept here and in Prometheus only (reach both over SSH:
+# contrib/deploy/README.md, Monitoring). provision.sh fills in the SMTP password (auth_password, below).
+route:
+  receiver: operator
+  group_by: [alertname, machine, service]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # The always-firing Watchdog: send it to a heartbeat service to learn when alerting itself stops.
+    - matchers: ['alertname="Watchdog"']
+      receiver: watchdog
+      repeat_interval: 5m
+
+receivers:
+  - name: watchdog
+  - name: operator
+${AM_OPERATOR_CONFIG}

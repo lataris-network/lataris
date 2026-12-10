@@ -1,0 +1,679 @@
+//! The wallet service: one wallet directory, the node it follows, and the sync thread.
+
+use std::fs::{File, TryLockError};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
+use std::time::{Duration, Instant};
+
+use ltr_primitives::Network;
+use ltr_wallet::{SyncReport, Wallet, WalletError, WalletOptions};
+use tokio::sync::Notify;
+
+use crate::attempts::PasswordGuard;
+use crate::node::NodeClient;
+use crate::webhook::Hub;
+
+/// How the service runs.
+#[derive(Clone, Debug)]
+pub struct ServiceConfig {
+    /// Network the wallet and node must be on.
+    pub network: Network,
+    /// The wallet directory (holds `wallet.ltw`, `wallet.redb`, the cookie and the lock).
+    pub dir: PathBuf,
+    /// Wallet tunables.
+    pub options: WalletOptions,
+    /// How often to poll the node when nothing wakes the sync thread earlier.
+    pub poll: Duration,
+}
+
+/// What the sync thread last saw.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncStatus {
+    /// The node's tip height at the last successful contact: read when each sync starts (so a
+    /// long catch-up shows how far it has to go), and the wallet's height after a sync that
+    /// reached the tip.
+    pub node_height: Option<u32>,
+    /// The last sync error (cleared by a successful sync).
+    pub error: Option<String>,
+    /// When a sync last brought the wallet to the node's tip (Unix seconds); `None` until the
+    /// first one since the service started.
+    pub last_synced: Option<u64>,
+}
+
+fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Who unlocked the wallet last.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UnlockOrigin {
+    /// The command-line client (the cookie-authenticated API).
+    Cli,
+    /// The browser session with this id, for at most [`crate::web::MAX_WEB_UNLOCK_SECS`]: only
+    /// that session may sign with it; every other one sees the wallet locked.
+    Web(String),
+}
+
+/// The current unlock, as the service tracks it: who made it, and when it ends.
+#[derive(Clone, Debug, Default)]
+struct UnlockState {
+    origin: Option<UnlockOrigin>,
+    deadline: Option<Instant>,
+}
+
+/// How far the wallet's view of the chain can be trusted as it stands (see
+/// [`Service::with_synced_wallet`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct ChainView {
+    /// The last sync succeeded.
+    settled: bool,
+    /// [`Service::resets`] when that sync started.
+    resets: u64,
+}
+
+/// The running service.
+pub struct Service {
+    config: ServiceConfig,
+    node: NodeClient,
+    wallet: RwLock<Option<Arc<Mutex<Wallet>>>>,
+    /// Held from building a transaction to recording it, so two sends never pick the same coins.
+    pub(crate) send_lock: Mutex<()>,
+    status: Mutex<SyncStatus>,
+    wake: (Mutex<bool>, Condvar),
+    stopping: AtomicBool,
+    /// Notified by the `stop` method.
+    pub shutdown: Arc<Notify>,
+    /// Invoice webhooks, when `--webhook-url` is set: woken after each sync, never waited for.
+    webhooks: OnceLock<Arc<Hub>>,
+    /// Held for the whole of each sync, so nothing reading through
+    /// [`Service::with_synced_wallet`] sees a sync half done: a reorganisation rolled back
+    /// while its replacement blocks are still being fetched.
+    view: Mutex<ChainView>,
+    /// Rescans and wallets installed so far: each puts the wallet's view of the chain back
+    /// until the next sync.
+    resets: AtomicU64,
+    /// Wrong wallet passwords in a row, and the wait they impose ([`crate::attempts`]).
+    passwords: PasswordGuard,
+    /// The current unlock's origin and deadline; the unlock timer waits on it.
+    unlock: (Mutex<UnlockState>, Condvar),
+    _lock: File,
+}
+
+impl Service {
+    /// Lock the wallet directory and open the wallet in it, if there is one.
+    pub fn open(config: ServiceConfig, node: NodeClient) -> Result<Self, String> {
+        // Mode 0700: the cookie, the wallet files and the webhook secret are in it.
+        if ltr_wallet::perms::create_private_dir(&config.dir)
+            .map_err(|e| format!("cannot create {}: {e}", config.dir.display()))?
+        {
+            tracing::warn!(dir = %config.dir.display(), "the wallet directory was readable by other users: made it private (0700)");
+        }
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(config.dir.join(".lock"))
+            .map_err(|e| format!("cannot open the lock file: {e}"))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(format!(
+                    "{} is in use by another ltr-walletd",
+                    config.dir.display()
+                ));
+            }
+            Err(TryLockError::Error(e)) => return Err(format!("cannot lock the wallet dir: {e}")),
+        }
+        let wallet = if Wallet::exists(&config.dir) {
+            let w = Wallet::open(&config.dir, config.network, config.options)
+                .map_err(|e| format!("cannot open the wallet: {e}"))?;
+            tracing::info!(dir = %config.dir.display(), synced = ?w.synced_height(), "wallet opened (locked)");
+            Some(Arc::new(Mutex::new(w)))
+        } else {
+            tracing::info!(dir = %config.dir.display(), "no wallet yet: create or restore one over RPC");
+            None
+        };
+        Ok(Self {
+            config,
+            node,
+            wallet: RwLock::new(wallet),
+            send_lock: Mutex::new(()),
+            status: Mutex::new(SyncStatus::default()),
+            wake: (Mutex::new(false), Condvar::new()),
+            stopping: AtomicBool::new(false),
+            shutdown: Arc::new(Notify::new()),
+            webhooks: OnceLock::new(),
+            view: Mutex::new(ChainView::default()),
+            resets: AtomicU64::new(0),
+            passwords: PasswordGuard::default(),
+            unlock: (Mutex::new(UnlockState::default()), Condvar::new()),
+            _lock: lock,
+        })
+    }
+
+    /// The wallet's password attempts: every method that checks the password goes through it.
+    pub fn passwords(&self) -> &PasswordGuard {
+        &self.passwords
+    }
+
+    /// Record an unlock by `origin` ending at `deadline` (`None`: until locked), and wake the
+    /// unlock timer. Called with the wallet's lock held, right after the unlock.
+    pub fn note_unlock(&self, origin: UnlockOrigin, deadline: Option<Instant>) {
+        *guard(&self.unlock.0) = UnlockState {
+            origin: Some(origin),
+            deadline,
+        };
+        self.unlock.1.notify_all();
+    }
+
+    /// Record that the wallet was locked (or is about to be unlocked again).
+    pub fn note_lock(&self) {
+        *guard(&self.unlock.0) = UnlockState::default();
+        self.unlock.1.notify_all();
+    }
+
+    /// Who made the current unlock, if the wallet is unlocked. A browser session may sign and
+    /// spend only with an unlock it made itself ([`UnlockOrigin::Web`] with its id).
+    pub fn unlock_origin(&self) -> Option<UnlockOrigin> {
+        let w = self.wallet()?;
+        let unlocked = !guard(&w).is_locked();
+        let origin = guard(&self.unlock.0).origin.clone();
+        unlocked.then_some(origin).flatten()
+    }
+
+    /// The unlock timer: locks the wallet, wiping its keys (and with an encrypted database
+    /// everything read from it) from memory, at the instant its unlock ends, whether or not any
+    /// request comes then. The wallet already refuses its keys from that instant
+    /// ([`Wallet::lock_if_expired`]); this makes sure they do not stay in memory. Runs until
+    /// [`Service::stop`].
+    pub fn run_unlock_timer(&self) {
+        let (lock, cv) = &self.unlock;
+        let mut st = guard(lock);
+        while !self.stopping.load(Ordering::SeqCst) {
+            let now = Instant::now();
+            match st.deadline {
+                Some(at) if now >= at => {
+                    *st = UnlockState::default();
+                    // Never hold the timer's lock while waiting for the wallet's: an unlock
+                    // takes them the other way round.
+                    drop(st);
+                    if let Some(w) = self.wallet()
+                        && guard(&w).lock_if_expired()
+                    {
+                        tracing::info!(
+                            "the unlock timed out: wallet locked, keys wiped from memory"
+                        );
+                    }
+                    st = guard(lock);
+                }
+                Some(at) => {
+                    st = cv
+                        .wait_timeout(st, at.saturating_duration_since(now))
+                        .map_or_else(|e| e.into_inner().0, |(g, _)| g);
+                }
+                None => {
+                    st = cv.wait(st).unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+        }
+    }
+
+    /// The network.
+    pub fn network(&self) -> Network {
+        self.config.network
+    }
+
+    /// The wallet directory.
+    pub fn dir(&self) -> &Path {
+        &self.config.dir
+    }
+
+    /// Wallet tunables.
+    pub fn options(&self) -> WalletOptions {
+        self.config.options
+    }
+
+    /// The node.
+    pub fn node(&self) -> &NodeClient {
+        &self.node
+    }
+
+    /// The loaded wallet.
+    pub fn wallet(&self) -> Option<Arc<Mutex<Wallet>>> {
+        self.wallet
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Make `w` the loaded wallet (after create or restore) and start syncing it.
+    pub fn install(&self, w: Wallet) {
+        self.resets.fetch_add(1, Ordering::SeqCst);
+        // A new wallet: its own count of wrong passwords, and no unlock yet.
+        self.passwords.reset();
+        self.note_lock();
+        *self.wallet.write().unwrap_or_else(PoisonError::into_inner) =
+            Some(Arc::new(Mutex::new(w)));
+        self.wake();
+    }
+
+    /// Forget the loaded wallet's synced blocks so the chain is scanned again, and start
+    /// syncing; with `gap`, first widen the address window to it ([WAL-5],
+    /// [`Wallet::rescan_with_gap`]). Returns the window kept. Until that sync ends,
+    /// [`Service::with_synced_wallet`] does not run.
+    pub fn rescan(&self, w: &Mutex<Wallet>, gap: Option<u32>) -> Result<u32, WalletError> {
+        let mut g = guard(w);
+        // Counted under the wallet lock, before the rollback: a reader holding the lock sees
+        // either neither or both.
+        self.resets.fetch_add(1, Ordering::SeqCst);
+        let result = match gap {
+            None => g.rescan().map(|()| g.gap_window()),
+            Some(n) => g.rescan_with_gap(n),
+        };
+        drop(g);
+        // Also after a refusal (which changed nothing): the next sync settles the view again.
+        self.wake();
+        result
+    }
+
+    /// Run `f` on the wallet as the last sync left it: never while a sync runs (this waits for
+    /// it to end), and not at all (`None`) when that sync failed, a rescan came since, or there
+    /// is no wallet. A sync that fails can leave a reorganisation rolled back and not yet
+    /// replaced, which is not the chain the node follows.
+    pub fn with_synced_wallet<T>(&self, f: impl FnOnce(&Wallet) -> T) -> Option<T> {
+        let gate = guard(&self.view);
+        let view = *gate;
+        let w = self.wallet()?;
+        let g = guard(&w);
+        (view.settled && self.resets.load(Ordering::SeqCst) == view.resets).then(|| f(&g))
+    }
+
+    /// The sync thread's last observations.
+    pub fn status(&self) -> SyncStatus {
+        guard(&self.status).clone()
+    }
+
+    /// Ask the sync thread to run now.
+    pub fn wake(&self) {
+        *guard(&self.wake.0) = true;
+        self.wake.1.notify_all();
+    }
+
+    /// The invoice webhooks, if they run.
+    pub fn webhooks(&self) -> Option<&Arc<Hub>> {
+        self.webhooks.get()
+    }
+
+    /// Attach the invoice webhooks (once; false if they already are).
+    pub fn attach_webhooks(&self, hub: Arc<Hub>) -> bool {
+        self.webhooks.set(hub).is_ok()
+    }
+
+    /// Stop the sync thread (and the webhook threads).
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        if let Some(h) = self.webhooks.get() {
+            h.stop();
+        }
+        self.wake();
+        // Wake the unlock timer so it sees `stopping` (under its lock, so the wake is not lost).
+        let _st = guard(&self.unlock.0);
+        self.unlock.1.notify_all();
+    }
+
+    /// Sync the loaded wallet with the node once.
+    pub fn sync_once(&self) -> Result<Option<SyncReport>, WalletError> {
+        let mut view = guard(&self.view);
+        let resets = self.resets.load(Ordering::SeqCst);
+        let Some(w) = self.wallet() else {
+            *view = ChainView::default();
+            return Ok(None);
+        };
+        // The node's tip before catching up, which may take minutes: until then the wallet is
+        // known to be behind. A failure here shows in the sync's own error just below.
+        if let Ok(tip) = ltr_wallet::ChainSource::tip_height(&self.node) {
+            guard(&self.status).node_height = Some(tip);
+        }
+        let result = ltr_wallet::sync(&w, &self.node);
+        *view = ChainView {
+            settled: result.is_ok(),
+            resets,
+        };
+        drop(view);
+        let mut st = guard(&self.status);
+        match &result {
+            Ok(r) => {
+                st.node_height = r.height.or(st.node_height);
+                st.last_synced = Some(ltr_wallet::wallet::now());
+                if let Some(e) = st.error.take() {
+                    tracing::info!(previous = %e, "wallet sync recovered");
+                }
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                if st.error.as_deref() != Some(msg.as_str()) {
+                    tracing::warn!(error = %msg, "wallet sync failed");
+                }
+                st.error = Some(msg);
+            }
+        }
+        result.map(Some)
+    }
+
+    /// The push thread: follow the node's event stream and wake the sync thread on every block,
+    /// disconnected block or mempool transaction, so the wallet follows the node at once instead of
+    /// at the next poll. On failure it reconnects every second (and wakes a sync, since events may
+    /// have been missed meanwhile); the poll interval remains as a fallback. Never joined: it may be
+    /// blocked reading the stream when the service stops.
+    pub fn run_event_loop(&self) {
+        let mut failing = false;
+        while !self.stopping.load(Ordering::SeqCst) {
+            let result = self.node().follow_events(|name| {
+                if failing {
+                    tracing::info!("following the node's events again");
+                    failing = false;
+                }
+                if !name.is_empty() {
+                    self.wake();
+                }
+                !self.stopping.load(Ordering::SeqCst)
+            });
+            if let Err(e) = result {
+                if !failing {
+                    tracing::warn!(error = %e, "node event stream lost; polling until it is back");
+                }
+                failing = true;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            self.wake();
+        }
+    }
+
+    /// The sync thread: sync, then sleep until woken or the poll interval passes.
+    pub fn run_sync_loop(&self) {
+        while !self.stopping.load(Ordering::SeqCst) {
+            if let Ok(Some(r)) = self.sync_once()
+                && (r.connected > 0 || r.disconnected > 0)
+            {
+                tracing::info!(
+                    connected = r.connected,
+                    disconnected = r.disconnected,
+                    found = r.found,
+                    height = ?r.height,
+                    "wallet synced"
+                );
+            }
+            // Webhooks look at the invoices on their own thread: this only wakes it.
+            if let Some(h) = self.webhooks.get() {
+                h.wake_scan();
+            }
+            let mut woken = guard(&self.wake.0);
+            if !*woken {
+                woken = self
+                    .wake
+                    .1
+                    .wait_timeout(woken, self.config.poll)
+                    .map_or_else(|e| e.into_inner().0, |(g, _)| g);
+            }
+            *woken = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use std::fs;
+
+    use ltr_rpc::client::Client;
+    use ltr_wallet::Mnemonic;
+    use ltr_wallet::file::KdfParams;
+    use serde_json::json;
+
+    use super::*;
+    use crate::methods;
+
+    const PW: &str = "test password";
+
+    /// A service over a new regtest wallet (locked), its node never reached.
+    fn service(dir: &Path) -> Arc<Service> {
+        let options = WalletOptions {
+            kdf: KdfParams::INSECURE_TEST,
+            lookahead: 25,
+            ..WalletOptions::default()
+        };
+        let node = NodeClient::new(Client::with_user(
+            "http://127.0.0.1:9/",
+            "u",
+            "p",
+            Duration::from_millis(100),
+        ));
+        let config = ServiceConfig {
+            network: Network::Regtest,
+            dir: dir.to_owned(),
+            options,
+            poll: Duration::from_secs(60),
+        };
+        let svc = Arc::new(Service::open(config, node).unwrap());
+        let mut w = Wallet::create(
+            dir,
+            Network::Regtest,
+            PW,
+            &Mnemonic::from_entropy(&[3; 32]),
+            "",
+            0,
+            options,
+        )
+        .unwrap();
+        w.lock();
+        svc.install(w);
+        svc
+    }
+
+    fn in_memory(svc: &Service) -> bool {
+        guard(&svc.wallet().unwrap()).secrets_in_memory()
+    }
+
+    #[test]
+    fn the_keys_leave_memory_at_the_unlock_deadline_without_any_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(&tmp.path().join("w"));
+        let timer = {
+            let s = Arc::clone(&svc);
+            std::thread::spawn(move || s.run_unlock_timer())
+        };
+        methods::call(&svc, "unlock", &json!([PW, 1])).unwrap();
+        let deadline = guard(&svc.wallet().unwrap()).unlock_deadline().unwrap();
+        assert_eq!(svc.unlock_origin(), Some(UnlockOrigin::Cli));
+        assert!(in_memory(&svc));
+        // Nothing asks the service anything; the seed is wiped at the deadline all the same.
+        while Instant::now() + Duration::from_millis(50) < deadline {
+            assert!(in_memory(&svc), "not before the deadline");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let wiped = deadline + Duration::from_millis(500);
+        while in_memory(&svc) {
+            assert!(
+                Instant::now() < wiped,
+                "the seed is still in memory after the deadline"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(svc.unlock_origin(), None);
+        // A new unlock with a longer timeout replaces the deadline the timer waits for.
+        methods::call(&svc, "unlock", &json!([PW, 1])).unwrap();
+        methods::call(&svc, "unlock", &json!([PW, 3])).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(in_memory(&svc), "the later deadline counts");
+        methods::call(&svc, "lock", &json!([])).unwrap();
+        assert!(!in_memory(&svc));
+        svc.stop();
+        timer.join().unwrap();
+    }
+
+    #[test]
+    fn a_browser_signs_only_with_an_unlock_made_in_that_browser_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(&tmp.path().join("w"));
+        let address = methods::call(&svc, "getnewaddress", &json!([])).unwrap();
+        let (me, other) = ("session-a", "session-b");
+        let sign =
+            |id: &str| methods::web_call(&svc, id, "signmessage", &json!([address, "hello"]));
+        let web_locked = |id: &str| {
+            methods::web_call(&svc, id, "getwalletinfo", &json!([])).unwrap()["locked"].clone()
+        };
+        // Locked: the method itself says so.
+        assert_eq!(sign(me).unwrap_err().code, methods::WALLET_UNLOCK_NEEDED);
+        // Unlocked from the command line: the browser sees a locked wallet and cannot sign.
+        methods::call(&svc, "unlock", &json!([PW, 600])).unwrap();
+        assert_eq!(
+            methods::call(&svc, "getwalletinfo", &json!([])).unwrap()["locked"],
+            json!(false)
+        );
+        assert_eq!(web_locked(me), json!(true));
+        let e = sign(me).unwrap_err();
+        assert_eq!(e.code, methods::WALLET_UNLOCK_NEEDED);
+        assert!(e.message.contains("command line"), "{}", e.message);
+        for (method, params) in [
+            ("signpslt", json!(["x"])),
+            ("migrate", json!({ "dry_run": false })),
+            ("rescan", json!({ "gap": 100 })),
+        ] {
+            let e = if method == "rescan" {
+                methods::web_rescan(&svc, me, &params)
+            } else {
+                methods::web_call(&svc, me, method, &params)
+            }
+            .unwrap_err();
+            assert!(
+                e.message.contains("command line"),
+                "{method}: {}",
+                e.message
+            );
+        }
+        // A dry run of a migration signs nothing: not refused for the unlock's origin.
+        let dry = methods::web_call(&svc, me, "migrate", &json!({ "dry_run": true }));
+        assert!(
+            dry.err()
+                .is_none_or(|e| !e.message.contains("command line"))
+        );
+        // Unlocked in this browser session (at most 300 s): it signs.
+        methods::web_unlock(&svc, me, &json!([PW]), crate::web::MAX_WEB_UNLOCK_SECS).unwrap();
+        assert_eq!(web_locked(me), json!(false));
+        sign(me).unwrap();
+        // Review finding M1: another browser session (a page on another port of this host can be
+        // handed the cookie) sees the wallet locked and cannot sign with that unlock.
+        assert_eq!(web_locked(other), json!(true));
+        let e = sign(other).unwrap_err();
+        assert_eq!(e.code, methods::WALLET_UNLOCK_NEEDED);
+        assert!(
+            e.message.contains("another browser session"),
+            "{}",
+            e.message
+        );
+        assert!(methods::web_rescan(&svc, other, &json!({ "gap": 100 })).is_err());
+        // Signing out locks a browser's unlock.
+        assert!(methods::lock_web_unlock(&svc));
+        assert_eq!(svc.unlock_origin(), None);
+        assert!(!methods::lock_web_unlock(&svc), "nothing left to lock");
+        // The command line unlocking again takes a browser's unlock away.
+        methods::web_unlock(&svc, me, &json!([PW]), 300).unwrap();
+        methods::call(&svc, "unlock", &json!([PW, 600])).unwrap();
+        assert_eq!(sign(me).unwrap_err().code, methods::WALLET_UNLOCK_NEEDED);
+        assert!(
+            !methods::lock_web_unlock(&svc),
+            "a command-line unlock stays"
+        );
+        // A wrong password from the browser leaves the command line's unlock as it was.
+        assert_eq!(
+            methods::web_unlock(&svc, me, &json!(["wrong password"]), 300)
+                .unwrap_err()
+                .code,
+            methods::WALLET_PASSPHRASE_INCORRECT
+        );
+        assert_eq!(svc.unlock_origin(), Some(UnlockOrigin::Cli));
+    }
+
+    #[test]
+    fn every_password_check_shares_one_count_of_wrong_passwords() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(&tmp.path().join("w"));
+        let wrong = "wrong password";
+        // One wrong password through each method, then a fourth anywhere is held back.
+        assert_eq!(
+            methods::call(&svc, "revealmnemonic", &json!([wrong]))
+                .unwrap_err()
+                .code,
+            -14
+        );
+        assert_eq!(
+            methods::call(&svc, "changepassword", &json!([wrong, "a new password"]))
+                .unwrap_err()
+                .code,
+            -14
+        );
+        assert_eq!(
+            methods::web_unlock(&svc, "s", &json!([wrong]), 300)
+                .unwrap_err()
+                .code,
+            -14
+        );
+        assert_eq!(svc.passwords().failures(), 3);
+        for (method, params) in [
+            ("unlock", json!([PW])),
+            ("encryptwalletdb", json!([PW])),
+            ("revealmnemonic", json!([PW])),
+        ] {
+            let e = methods::call(&svc, method, &params).unwrap_err();
+            assert_eq!(e.code, methods::WALLET_TOO_MANY_ATTEMPTS, "{method}");
+            assert_eq!(e.message, "too many attempts, try again in 1 s");
+        }
+        let e = methods::check_recovery_words(&svc, &json!([PW, ["a", "b", "c"]]), &[0, 1, 2])
+            .unwrap_err();
+        assert_eq!(e.code, methods::WALLET_TOO_MANY_ATTEMPTS);
+        // A new password below the floor is refused before the old one is tried, uncounted.
+        let e = methods::call(&svc, "changepassword", &json!([PW, "short"])).unwrap_err();
+        assert_eq!(e.message, "Use at least 10 characters.");
+        std::thread::sleep(Duration::from_millis(1100));
+        methods::call(&svc, "unlock", &json!([PW, 60])).unwrap();
+        assert_eq!(
+            svc.passwords().failures(),
+            0,
+            "a right password resets the count"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_wallet_directory_is_made_private_when_the_service_opens_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("w");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let svc = service(&dir);
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join("wallet.redb")), 0o600);
+        drop(svc);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o750)).unwrap();
+        fs::set_permissions(dir.join("wallet.redb"), fs::Permissions::from_mode(0o640)).unwrap();
+        let node = NodeClient::new(Client::with_user(
+            "http://127.0.0.1:9/",
+            "u",
+            "p",
+            Duration::from_millis(100),
+        ));
+        let config = ServiceConfig {
+            network: Network::Regtest,
+            dir: dir.clone(),
+            options: WalletOptions::default(),
+            poll: Duration::from_secs(60),
+        };
+        let reopened = Service::open(config, node).unwrap();
+        assert!(reopened.wallet().is_some());
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join("wallet.redb")), 0o600);
+    }
+}

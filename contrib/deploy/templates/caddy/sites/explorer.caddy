@@ -1,0 +1,26 @@
+
+# The explorer (role "explorer"): ltr-explorer serves its page and its API, with its own
+# Content-Security-Policy and cache headers, which pass unchanged. It counts its rate limit per visitor
+# from X-Forwarded-For, which Caddy sets to the visitor's address (--real-ip-header). /api/events is a
+# server-sent events stream: never compressed or buffered, so each event reaches the browser at once.
+# A request body is at most 16 KiB, read whole by Caddy before the explorer sees the request, so a slow
+# sender never holds one of the explorer's connections.
+${EXPLORER_HOST} {
+	import security_headers
+	request_body {
+		max_size 16KB
+	}
+	@compress not path /api/events
+	encode @compress zstd gzip
+	header /api/* ?Cache-Control "no-store"
+	handle /api/events {
+		reverse_proxy ${EXPLORER_UPSTREAM} {
+			flush_interval -1
+		}
+	}
+	handle {
+		reverse_proxy ${EXPLORER_UPSTREAM} {
+			request_buffers 16KB
+		}
+	}
+}

@@ -1,0 +1,336 @@
+/* The home page below the first screen: the wall goes on. First the rest of doors 1035 to 1038 (the same
+   doors plate as the first screen), then one box per section, cut like those doors and stacked flush as a
+   wall's doors are: the face is the brushed-steel tile; the number is engraved on the door frame at the top
+   left; the door edge and its two hinges run down the right side and the seam and rail under it (both
+   raster, from the doors plate); the contents sit on one inner plate (the raster 9-slice of the open box's
+   plate: recessed frame, four corner screws, the steel tile showing through its middle).
+   In the dark scheme the hero stays the photograph of a lit room and this wall is the same steel in low
+   light: every plate dimmed, the engraving reversed. Nowhere a flat field. */
+
+/* The home page ends on the wall: no empty band between the last box and the footer. */
+main.page-home {
+  padding-bottom: 0;
+}
+
+.home-wall-below {
+  --edge: clamp(1rem, 2.57vw, 2.5rem);
+  --hinge-w: 29px; /* hinge-strip.webp is 58 px wide, drawn at 2x */
+  --hinge-cap: 80px; /* its top and bottom 160 px, each holding a hinge */
+  --seam-h: 26px; /* seam.webp is 52 px tall */
+  --plate-edge-w: 3.4375rem; /* box-plate.webp's 110 px slices at 2x */
+  --steel-size: 29.44rem auto; /* the 2x steel tile at the first screen's scale */
+  position: relative;
+  isolation: isolate;
+  container-type: inline-size;
+  color: #1b1c1e;
+}
+/* The doors' face: the steel tile as a layer of its own. Every steel layer here takes the home page's one
+   dim in the dark scheme (--home-dim, home-wall.css), the same as the first screen's plates. */
+.home-wall-below::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: #949599 var(--below-steel) 0 0 / var(--steel-size);
+  filter: var(--home-dim, none);
+}
+
+/* The lower half of doors 1035 to 1038: the doors plate's first row from the depth the first screen
+   leaves off (row pitch 303 px of 2379; 150 px of it lie inside the first screen). */
+.hb-rest {
+  height: calc(168 / 2379 * 100cqw);
+  filter: var(--home-dim, none);
+}
+@media (width > 53.75rem) {
+  .hb-rest {
+    background: var(--below-doors-lower) 0 calc(-150 / 2379 * 100cqw) / 100% auto no-repeat;
+  }
+}
+
+/* A box: the door face, the number, the hinge strip at the right, the seam below. */
+.hb {
+  position: relative;
+  min-width: 0;
+  padding: clamp(4.25rem, 6.2vw, 5.75rem) calc(var(--hinge-w) + var(--edge)) calc(var(--seam-h) + var(--edge)) var(--edge);
+}
+.hb::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: var(--seam-h);
+  background: var(--below-seam) 0 0 / auto 100% repeat-x;
+  filter: var(--home-dim, none);
+}
+.hb::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: var(--seam-h);
+  width: var(--hinge-w);
+  box-sizing: border-box;
+  border-style: solid;
+  border-width: var(--hinge-cap) 0;
+  border-image: var(--below-hinge) 160 0 160 0 fill / var(--hinge-cap) 0 / 0 stretch round;
+  filter: var(--home-dim, none);
+}
+
+/* The number, engraved on the door frame as the first screen's doors carry theirs: no label, no heading. */
+.hb-number {
+  position: absolute;
+  left: var(--edge);
+  top: clamp(1rem, 1.75vw, 1.625rem);
+  font-size: clamp(1.875rem, 2.86vw, 2.75rem);
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums lining-nums;
+  color: #1b1c1e;
+  text-shadow: 0 1px 0 rgb(255 255 255 / 0.42);
+  user-select: none;
+}
+
+/* The inner plate. Its own tokens: ink engraved on lit steel, and in the dark scheme the reverse on the
+   dimmed steel, so the kit's table, links and drawing read on it in both. The plate's raster lies in
+   ::before, so dimming it never dims the words. */
+.hb-plate {
+  --plate-ink: #1b1c1e;
+  --plate-ink-2: #2b2d30;
+  --c-text: var(--plate-ink);
+  --c-text-2: var(--plate-ink-2);
+  --link: var(--plate-ink);
+  --c-focus: var(--plate-ink);
+  --c-seam: rgb(27 28 30 / 0.5);
+  --c-sheet: rgb(255 255 255 / 0.12);
+  --c-plate-hi: rgb(255 255 255 / 0.16);
+  --c-select: rgb(27 28 30 / 0.2);
+  --c-outline: #3e4146;
+  --engrave: 0 1px 0 rgb(255 255 255 / 0.42);
+  --recess: inset 0 1px 2px rgb(0 0 0 / 0.38);
+  --groove: 1px solid rgb(27 28 30 / 0.5);
+  --groove-lit: rgb(255 255 255 / 0.38);
+  position: relative;
+  isolation: isolate;
+  max-width: 92rem;
+  padding: calc(var(--plate-edge-w) + clamp(0.25rem, 1vw, 1rem)) calc(var(--plate-edge-w) + clamp(0.25rem, 1.4vw, 1.5rem));
+  font-size: 1.0625rem;
+  line-height: 1.55;
+  color: var(--plate-ink);
+}
+.hb-plate::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border: var(--plate-edge-w) solid transparent;
+  border-image: var(--below-box-plate) 110 / var(--plate-edge-w) / 0 stretch;
+  background: linear-gradient(rgb(255 255 255 / 0.1), rgb(255 255 255 / 0.1)), var(--below-steel) 0 0 / var(--steel-size);
+  filter: var(--home-dim, none);
+}
+@media (prefers-color-scheme: dark) {
+  .hb-plate {
+    --plate-ink: #e6e8ea;
+    --plate-ink-2: #c9cdd1;
+    --c-seam: rgb(0 0 0 / 0.6);
+    --c-sheet: rgb(0 0 0 / 0.2);
+    --c-plate-hi: rgb(255 255 255 / 0.06);
+    --c-select: rgb(230 232 234 / 0.25);
+    --c-outline: #a4a9ae;
+    --engrave: 0 -1px 0 rgb(0 0 0 / 0.6);
+    --recess: inset 0 1px 2px rgb(0 0 0 / 0.6);
+    --groove: 1px solid rgb(0 0 0 / 0.6);
+    --groove-lit: rgb(255 255 255 / 0.1);
+  }
+  .hb-number {
+    color: #e6e8ea;
+    text-shadow: 0 -1px 0 rgb(0 0 0 / 0.6);
+  }
+}
+.hb-plate ::selection {
+  background: var(--c-select);
+  color: var(--plate-ink);
+}
+.hb-plate a:focus-visible {
+  outline-color: var(--plate-ink);
+}
+
+.hb-title {
+  max-width: 24ch;
+  margin: 0 0 clamp(0.75rem, 1.6vw, 1.25rem);
+  font-size: clamp(2rem, 1.2rem + 2.4vw, 3.25rem);
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+
+.hb-lead {
+  max-width: 58ch;
+  margin: 0 0 clamp(1.5rem, 2.6vw, 2.25rem);
+  font-size: clamp(1.125rem, 1rem + 0.45vw, 1.375rem);
+  line-height: 1.45;
+}
+
+/* Grid children may shrink below their content's width. */
+.hb-locks > :first-child,
+.hb-lock,
+.hb-built-row {
+  min-width: 0;
+}
+
+/* Two locks: the drawing and the two locks as engraved columns, all on the one plate. */
+.hb-locks {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 2fr);
+  gap: 1.5rem clamp(1.5rem, 3vw, 3rem);
+  align-items: start;
+}
+.hb-locks .bytes {
+  max-width: none;
+}
+.hb-lock-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.hb-lock {
+  padding: 0 clamp(1rem, 2vw, 1.75rem);
+  border-left: var(--groove);
+  box-shadow: inset 1px 0 0 var(--groove-lit);
+}
+.hb-lock h3 {
+  margin: 0 0 0.5rem;
+  font-size: clamp(1.25rem, 1.1rem + 0.4vw, 1.5rem);
+  line-height: 1.2;
+}
+.hb-lock p {
+  max-width: 52ch;
+  margin: 0 0 0.75rem;
+}
+
+.hb-after {
+  max-width: 64ch;
+  margin: clamp(1.5rem, 2.6vw, 2.25rem) 0 0;
+  padding-top: 1rem;
+  border-top: var(--groove);
+  box-shadow: inset 0 1px 0 var(--groove-lit);
+}
+
+/* The rules: the kit's table engraved straight onto the plate, no sheet of its own. */
+.hb-plate .table-wrap {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  scrollbar-color: var(--c-outline) transparent;
+}
+.hb-plate .table {
+  font-size: 1rem;
+}
+.hb-plate .table thead th {
+  border-bottom: var(--groove);
+  color: var(--plate-ink-2);
+}
+.hb-plate .table :is(th, td):first-child { padding-inline-start: 0; }
+.hb-plate .table :is(th, td):last-child { padding-inline-end: 0; }
+.hb-plate .table tbody th { white-space: nowrap; }
+.hb-plate .table tbody tr:hover > * { background: transparent; }
+
+/* The software: a ruled list on the plate, one row each: the name and what it is. */
+.hb-built {
+  margin: 0;
+}
+.hb-built-row {
+  display: grid;
+  grid-template-columns: minmax(8rem, 13rem) minmax(0, 1fr);
+  gap: 0.25rem clamp(1rem, 2.4vw, 2.5rem);
+  align-items: baseline;
+  padding: 0.875rem 0;
+  border-top: var(--groove);
+  box-shadow: inset 0 1px 0 var(--groove-lit);
+}
+.hb-built-row:last-child {
+  border-bottom: var(--groove);
+}
+.hb-built dt {
+  font-size: 1.1875rem;
+  font-weight: 650;
+  line-height: 1.3;
+  text-shadow: var(--engrave);
+}
+.hb-built dd {
+  margin: 0;
+  max-width: 60ch;
+  text-wrap: pretty;
+}
+
+/* The close: one statement and the way to check it. Its plate stops short of the door's hinge side. */
+.hb-close .hb-plate {
+  max-width: 64rem;
+}
+.hb-close-text {
+  max-width: 50ch;
+  margin: 0 0 1.25rem;
+  font-size: clamp(1.25rem, 1.05rem + 0.75vw, 1.625rem);
+  line-height: 1.4;
+}
+.hb-close-link-p {
+  margin: 0;
+}
+.hb-close-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  font-size: 1.1875rem;
+  font-weight: 650;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.3em;
+}
+
+@media (max-width: 64rem) {
+  .hb-locks { grid-template-columns: minmax(0, 1fr); }
+  .hb-lock:first-child { border-left: 0; box-shadow: none; padding-left: 0; }
+  .hb-built-row { grid-template-columns: minmax(7rem, 11rem) minmax(0, 1fr); }
+}
+
+/* Phones: the same boxes at the phone's scale (a narrower hinge strip, seam and plate frame). */
+@media (max-width: 53.75rem) {
+  .home-wall-below {
+    --edge: 0.625rem;
+    --hinge-w: 22px;
+    --hinge-cap: 61px;
+    --seam-h: 20px;
+    --plate-edge-w: 2rem;
+  }
+  .hb-rest { display: none; }
+  /* Numbers at the size and place of the phone's doors 1027 to 1030 (10.8 % of a door's width, 6.4 % in,
+     8.4 % of its height down): one door to a row below 40rem, two from there. */
+  .hb-number { left: 6.4cqw; top: 5.98cqw; font-size: 10.8cqw; }
+  .hb { padding-top: calc(16.78cqw + 0.75rem); }
+  .hb-plate { padding: calc(var(--plate-edge-w) + 0.25rem) calc(var(--plate-edge-w) - 0.125rem); }
+}
+@media (min-width: 40rem) and (max-width: 53.75rem) {
+  .hb-number { left: 3.2cqw; top: 2.99cqw; font-size: 5.4cqw; }
+  .hb { padding-top: calc(8.39cqw + 1rem); }
+}
+@media (max-width: 40rem) {
+  .hb-lock-list { grid-template-columns: minmax(0, 1fr); }
+  .hb-lock {
+    padding: 1rem 0 0;
+    margin-top: 1rem;
+    border-left: 0;
+    border-top: var(--groove);
+    box-shadow: inset 0 1px 0 var(--groove-lit);
+  }
+  .hb-lock:first-child { padding-top: 1rem; border-top: var(--groove); box-shadow: inset 0 1px 0 var(--groove-lit); }
+  .hb-built-row { grid-template-columns: minmax(0, 1fr); }
+  /* The rules stack, one block per rule (the kit's reflow under 40 rem): no column hides behind a cue. */
+  .hb-plate .table:not(.table-keep) tr { padding: 0.75rem 0; }
+  .hb-plate .table:not(.table-keep) :is(th, td) { display: block; text-align: start; padding: 0.125rem 0; }
+  .hb-plate .table:not(.table-keep) td::before { display: block; }
+  /* The rule's name heads its block; its column label would only repeat "What". */
+  .hb-plate .table:not(.table-keep) tbody th { font-size: 1.125rem; white-space: normal; }
+  .hb-plate .table:not(.table-keep) tbody th::before { display: none; }
+}

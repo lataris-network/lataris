@@ -1,0 +1,113 @@
+import { Field, Icon, Panel } from "@ltr/ui-kit";
+import { useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, useState } from "react";
+import { useNavigate } from "react-router";
+import { wallet } from "../api";
+import { usePageTitle } from "../layout";
+import { checkNewPassword, errorText, NewPassword } from "./common";
+import { t } from "../i18n/t";
+
+export function RestorePage() {
+  usePageTitle(t("restore.restore_a_wallet"));
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const [words, setWords] = useState("");
+  const [passphrase, setPassphrase] = useState("");
+  const [pw, setPw] = useState("");
+  const [again, setAgain] = useState("");
+  const [tried, setTried] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const list = words.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const wordsError = list.length !== 24 ? t("restore.enter_all_24_words_length_so", { length: list.length }) : null;
+  const pwErrors = checkNewPassword(pw, again);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setTried(true);
+    if (wordsError || pwErrors.password || pwErrors.confirm) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await wallet.restore(pw, list.join(" "), passphrase);
+      // Leave this page before the wallet shows as loaded (which retires the route).
+      void navigate("/", { state: { restored: true } });
+      void client.invalidateQueries({ queryKey: ["info"] });
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="stack restore">
+      <div className="page-head">
+        <h1>{t("restore.restore_a_wallet")}</h1>
+      </div>
+      <div className="flow">
+      {/* Read before the form (first on a phone), beside it on a wide screen. */}
+      <div className="flow-aside">
+        <div className="notice notice-warn">
+          <p>
+            <strong>{t("restore.payment_requests_do_not_come_back")}</strong>{t("restore.the_words_restore_your_coins_and")}
+          </p>
+          <p>{t("restore.do_not_let_anyone_pay_an")}</p>
+        </div>
+      </div>
+      <Panel className="flow-plate">
+      <form className="form" onSubmit={submit} noValidate>
+        <Field
+          id="words"
+          label={t("restore.recovery_words")}
+          hint={t("restore.the_24_words_in_order_separated", { length: list.length })}
+          error={tried ? wordsError : null}
+        >
+          {(p) => (
+            <textarea
+              {...p}
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              value={words}
+              onChange={(e) => setWords(e.target.value)}
+            />
+          )}
+        </Field>
+        <details>
+          <summary>
+            <Icon name="disclosure" size={18} />
+            {t("restore.advanced_recovery_passphrase")}
+          </summary>
+          <Field
+            id="passphrase"
+            label={t("restore.recovery_passphrase_optional")}
+            hint={t("restore.only_if_you_set_one_when")}
+          >
+            {(p) => (
+              <input
+                {...p}
+                type="password"
+                autoComplete="off"
+                value={passphrase}
+                onChange={(e) => setPassphrase(e.target.value)}
+              />
+            )}
+          </Field>
+        </details>
+        <NewPassword value={pw} confirm={again} onChange={setPw} onConfirm={setAgain} errors={tried ? pwErrors : {}} />
+        {error && (
+          <p className="field-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="actions">
+          <button type="submit" className="key-tag" disabled={busy} aria-busy={busy || undefined}>
+            {busy ? t("restore.restoring") : t("restore.restore_the_wallet")}
+          </button>
+        </div>
+      </form>
+      </Panel>
+      </div>
+    </div>
+  );
+}

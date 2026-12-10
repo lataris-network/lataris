@@ -1,0 +1,10 @@
+# A small asmap for tests ([P2P-28]): loopback and documentation prefixes (RFC 5737, RFC 3849)
+# with documentation AS numbers (RFC 5398). 127.0.0.2 and 127.0.0.3 share an AS; so do the
+# two IPv4 documentation ranges, which are in different /16s.
+127.0.0.2/32 64496
+127.0.0.3/32 64496
+127.0.0.4/32 64497
+198.51.100.0/24 64498
+203.0.113.0/24 64498
+2001:db8::/32 64499
+sha256 014be881abce3cae356c5b8534775dfb02c0e94a6e2f96514ea9a3cacfbcdd14

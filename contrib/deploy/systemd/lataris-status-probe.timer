@@ -1,0 +1,11 @@
+# Runs lataris-status-probe.service once a minute (docs/STATUS.md, contrib/deploy/README.md).
+[Unit]
+Description=Lataris status probe, every minute
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

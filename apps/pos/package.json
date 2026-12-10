@@ -1,0 +1,37 @@
+{
+  "name": "@ltr/pos",
+  "private": true,
+  "license": "MIT",
+  "homepage": "https://lataris.com",
+  "repository": { "type": "git", "url": "git+https://github.com/lataris-network/lataris.git", "directory": "apps/pos" },
+  "version": "0.1.0",
+  "description": "Lataris point of sale: a counter app on @ltr/sdk, with a small local server that holds the wallet credentials and passes on only createinvoice and getinvoice",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p server/tsconfig.build.json && vite build",
+    "typecheck": "tsc --noEmit && tsc -p server/tsconfig.json",
+    "test": "vitest run",
+    "e2e": "playwright test",
+    "start": "node server/dist/main.js"
+  },
+  "dependencies": {
+    "@ltr/sdk": "workspace:*",
+    "@ltr/ui-kit": "workspace:*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "uqr": "0.1.3"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.65.2",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.1",
+    "vite-plugin-pwa": "2.0.0",
+    "vitest": "5.1.2"
+  }
+}

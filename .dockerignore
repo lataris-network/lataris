@@ -1,0 +1,11 @@
+# Only what devnet/docker/Dockerfile copies.
+*
+!target/release/latarisd
+!target/release/lataris-cli
+!target/release/ltr-miner
+!target/release/ltr-walletd
+!target/release/ltr-wallet-cli
+!target/release/ltr-explorer
+!apps/wallet-web/dist
+!apps/explorer-web/dist
+!devnet/docker/miner.sh

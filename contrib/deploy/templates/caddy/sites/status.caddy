@@ -1,0 +1,20 @@
+
+# The status file (role "status"): status.json, written by the status probe every minute, readable by
+# the website's pages (CORS for the website's origin only). Any other path leads to the status page.
+${STATUS_HOST} {
+	import security_headers
+	encode zstd gzip
+	header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+	handle /status.json {
+		header {
+			Access-Control-Allow-Origin "https://${WEBSITE_HOST}"
+			Vary "Origin"
+			Cache-Control "no-store"
+		}
+		root * ${STATUS_ROOT}
+		file_server
+	}
+	handle {
+		redir https://${WEBSITE_HOST}/status 302
+	}
+}

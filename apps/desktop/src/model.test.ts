@@ -1,0 +1,440 @@
+import { describe, expect, it } from "vitest";
+import { formatNumber } from "@ltr/ui-kit";
+import type { Defaults, LogLine } from "./api";
+import {
+  addSample,
+  advice,
+  appendLogs,
+  backupReminder,
+  checkSetup,
+  choiceFromForm,
+  durationRange,
+  estimateText,
+  hasErrors,
+  hostOk,
+  initialForm,
+  isLoopbackHost,
+  MAX_PEERS,
+  MIN_SPAN_MS,
+  minPruneMib,
+  NETWORKS,
+  networkName,
+  outputVerdict,
+  parsePeers,
+  peerOk,
+  percent,
+  plainHttpOverNetwork,
+  REMINDER_SNOOZE_SECS,
+  REMOTE_WARNING,
+  reviewProblems,
+  type Sample,
+  SAMPLE_WINDOW_MS,
+  type SetupForm,
+  syncEstimate,
+  syncState,
+  syncTarget,
+  updateForm,
+  watchOnlyWallet,
+} from "./model";
+import { t } from "./i18n/t";
+
+const d: Defaults = {
+  datadir: "/home/u/.lataris-desktop",
+  prune_mib: 3072,
+  min_prune_mib_devnet: 3072,
+  min_prune_mib_regtest: 1,
+  settings_file: "/home/u/.config/org.lataris.desktop/settings.json",
+};
+
+const form: SetupForm = { ...initialForm(null, d), datadir: "~/.lataris-desktop" };
+
+describe("first-run form", () => {
+  it("accepts the defaults", () => {
+    expect(hasErrors(checkSetup(form, d, true))).toBe(false);
+    expect(hasErrors(checkSetup({ ...form, datadir: "/data/ltr" }, d, null))).toBe(false);
+  });
+
+  it("refuses the main network, which is not available yet", () => {
+    expect(checkSetup({ ...form, network: "main" }, d, true).network).toBe("The main network is not available yet.");
+    expect(NETWORKS.find((n) => n.id === "main")?.enabled).toBe(false);
+  });
+
+  it("offers Testnet first and by default, and regtest only under Developer", () => {
+    // The public test network's identifier is devnet; people see it as Testnet.
+    expect(NETWORKS[0]).toMatchObject({ id: "devnet", name: "Testnet", enabled: true, developer: false });
+    expect(initialForm(null, d).network).toBe("devnet");
+    expect(NETWORKS.filter((n) => !n.developer).map((n) => n.id)).toEqual(["devnet", "main"]);
+    expect(NETWORKS.filter((n) => n.developer).map((n) => n.id)).toEqual(["regtest"]);
+    expect(networkName("devnet")).toBe("Testnet");
+    expect(networkName("regtest")).toBe("Regtest");
+    // A saved regtest setup keeps its network.
+    expect(initialForm({ network: "regtest", datadir: "/data/ltr", prune_mib: 0 }, d).network).toBe("regtest");
+    // No name a person sees says devnet.
+    for (const n of NETWORKS) expect(`${n.name} ${n.detail}`, n.id).not.toMatch(/devnet/i);
+  });
+
+  it("wants a full, plain path", () => {
+    for (const bad of ["", "  ", "data", "./x", "/a/../b", "/"]) {
+      expect(checkSetup({ ...form, datadir: bad }, d, true).datadir, bad).toBeTruthy();
+    }
+  });
+
+  it("checks the prune target per network", () => {
+    expect(minPruneMib("devnet", d)).toBe(3072);
+    expect(minPruneMib("regtest", d)).toBe(1);
+    expect(checkSetup({ ...form, pruned: true, pruneMib: "3071" }, d, true).prune).toBe(`At least ${formatNumber(3072)} MiB on Testnet.`);
+    expect(checkSetup({ ...form, pruned: true, pruneMib: "3072" }, d, true).prune).toBeUndefined();
+    expect(checkSetup({ ...form, network: "regtest", pruned: true, pruneMib: "5" }, d, true).prune).toBeUndefined();
+    expect(checkSetup({ ...form, pruned: true, pruneMib: "4.5" }, d, true).prune).toMatch(/whole number/);
+    expect(checkSetup({ ...form, pruned: true, pruneMib: "4000" }, d, false).prune).toMatch(/cannot prune/);
+    expect(checkSetup({ ...form, pruned: false }, d, false).prune).toBeUndefined();
+  });
+});
+
+describe("peers", () => {
+  it("takes IP addresses with or without a port", () => {
+    expect(parsePeers(" 127.0.0.1:47433, 10.0.0.2\n[::1]:47433 ")).toEqual(["127.0.0.1:47433", "10.0.0.2", "[::1]:47433"]);
+    for (const ok of ["127.0.0.1:47433", "10.0.0.2", "[::1]:47433", "::1", "fe80::1"]) expect(peerOk(ok), ok).toBe(true);
+    for (const bad of ["seed.example:47433", "127.0.0.1:", "127.0.0.1:0", "127.0.0.1:70000", "256.0.0.1", "--connect", "[::1]"])
+      expect(peerOk(bad), bad).toBe(false);
+  });
+
+  it("checks them in the form", () => {
+    expect(checkSetup({ ...form, peers: "127.0.0.1:47433" }, d, true).peers).toBeUndefined();
+    expect(checkSetup({ ...form, peers: "127.0.0.1:47433 seed.example" }, d, true).peers).toMatch(/seed\.example/);
+    expect(checkSetup({ ...form, peers: Array(MAX_PEERS + 1).fill("10.0.0.1").join(" ") }, d, true).peers).toMatch(/At most/);
+  });
+
+  it("says plainly that a testnet node finds other nodes by itself", () => {
+    expect(NETWORKS.find((n) => n.id === "devnet")?.detail).toMatch(/public test network.*finds other testnet nodes by itself/);
+    expect(NETWORKS.some((n) => /shared/i.test(n.detail))).toBe(false);
+  });
+});
+
+describe("sync state", () => {
+  const devnet = { network: "devnet" as const, peers: [] };
+  const chain = { chain: "devnet", blocks: 10, headers: 10, peers: 3, peer_height: 10, pruned: false };
+  it("says what the node is doing", () => {
+    expect(syncState(null, devnet).label).toMatch(/Waiting/);
+    expect(syncState(null, devnet, false).label).toMatch(/not running/);
+    expect(syncState({ ...chain, headers: 2500 }, devnet).label).toBe(`Syncing block 10 of ${formatNumber(2500)}`);
+    expect(syncState(chain, devnet)).toEqual({ label: "Up to date with its peers", tone: "ok" });
+    expect(syncState({ ...chain, peers: 0, peer_height: null }, { network: "regtest" }).tone).toBe("ok");
+  });
+
+  it("does not call a node up to date before it knows its peers' chain", () => {
+    // Just connected: no peer past its handshake yet, and the best header is still our own tip.
+    expect(syncState({ ...chain, peer_height: null }, devnet).tone).toBe("info");
+    // The peer is 10,000 blocks ahead, before any header has arrived.
+    expect(syncState({ ...chain, peer_height: 10_010 }, devnet)).toEqual({
+      label: `Syncing block 10 of ${formatNumber(10_010)}`,
+      tone: "info",
+    });
+    // A peer behind us does not make us behind.
+    expect(syncState({ ...chain, peer_height: 4 }, devnet).tone).toBe("ok");
+  });
+
+  it("explains a testnet node with no peers", () => {
+    const lonely = { ...chain, peers: 0, peer_height: null };
+    expect(syncState(lonely, devnet)).toEqual({
+      label: "No peers yet. Looking for other testnet nodes. You can also add a peer in Settings.",
+      tone: "warn",
+    });
+    expect(syncState(lonely, { network: "devnet", peers: ["127.0.0.1:47433"] }).label).toMatch(/peers you added/);
+  });
+});
+
+describe("logs", () => {
+  const line = (seq: number): LogLine => ({ seq, at_ms: 0, source: "node", text: `l${seq}` });
+  it("appends only new lines and keeps the newest", () => {
+    let lines = appendLogs([], [line(1), line(2)], 3);
+    lines = appendLogs(lines, [line(2), line(3), line(4)], 3);
+    expect(lines.map((l) => l.seq)).toEqual([2, 3, 4]);
+    expect(appendLogs(lines, [], 3)).toBe(lines);
+  });
+});
+
+describe("advice", () => {
+  it("names a way forward for every problem", () => {
+    for (const k of ["settings", "port_in_use", "program_missing", "start_failed", "exited"] as const) {
+      expect(advice(k).length).toBeGreaterThan(10);
+    }
+    expect(advice("port_in_use")).toMatch(/another/i);
+    // An installed app has no override to point at: the advice says to reinstall first.
+    expect(advice("program_missing")).toMatch(/^A program the app needs is missing\. Reinstall the app\. In a development build/);
+  });
+});
+
+describe("modes in the form", () => {
+  const remote: SetupForm = {
+    ...form,
+    mode: "remote",
+    remoteHost: "192.168.1.20",
+    remotePort: "47432",
+    remoteAuth: "password",
+    remoteUser: "alice",
+    remotePassword: "pw",
+    remoteUnderstood: true,
+  };
+
+  it("starts from the defaults, or from the saved settings without the password", () => {
+    expect(initialForm(null, d)).toMatchObject({ mode: "local", watchOnly: false, remotePassword: "", remoteUnderstood: false });
+    const f = initialForm(
+      {
+        network: "devnet",
+        datadir: "/d",
+        prune_mib: 0,
+        mode: "remote",
+        remote: { host: "10.0.0.2", rpc_port: 47432, rpc_user: "alice" },
+        watch_only: true,
+      },
+      d,
+    );
+    expect(f).toMatchObject({ mode: "remote", remoteHost: "10.0.0.2", remotePort: "47432", remoteAuth: "password", watchOnly: true });
+    expect(f.remotePassword).toBe("");
+  });
+
+  it("checks a remote node's address, port and credentials, and wants the warning read", () => {
+    expect(hasErrors(checkSetup(remote, d, true))).toBe(false);
+    for (const h of ["192.168.1.20", "node.example.org", "::1", "localhost"]) expect(hostOk(h), h).toBe(true);
+    for (const h of ["", "http://node", "node/x", "user@node", "node:47432", "-node", "a..b", "no de"]) expect(hostOk(h), h).toBe(false);
+    expect(checkSetup({ ...remote, remoteHost: "user@node" }, d, true).remoteHost).toBeTruthy();
+    expect(checkSetup({ ...remote, remotePort: "" }, d, true).remotePort).toBeTruthy();
+    expect(checkSetup({ ...remote, remotePort: "70000" }, d, true).remotePort).toBeTruthy();
+    expect(checkSetup({ ...remote, remoteUser: "a:b" }, d, true).remoteUser).toMatch(/:/);
+    expect(checkSetup({ ...remote, remotePassword: "" }, d, true).remotePassword).toBeTruthy();
+    expect(checkSetup({ ...remote, remotePassword: "a\nb" }, d, true).remotePassword).toMatch(/control/);
+    expect(checkSetup({ ...remote, remoteUnderstood: false }, d, true).remoteUnderstood).toBeTruthy();
+    expect(checkSetup({ ...remote, remoteAuth: "cookie", remoteCookie: "node.cookie" }, d, true).remoteCookie).toBeTruthy();
+    expect(checkSetup({ ...remote, remoteAuth: "cookie", remoteCookie: "~/node.cookie" }, d, true).remoteCookie).toBeUndefined();
+    // Peers and pruning are the app's own node's: not checked when it runs none.
+    expect(hasErrors(checkSetup({ ...remote, peers: "nonsense", pruned: true, pruneMib: "1" }, d, true))).toBe(false);
+  });
+
+  it("keeps a saved password only for the same node and user", () => {
+    const saved = { remote: { host: "192.168.1.20", rpc_port: 47432, rpc_user: "alice" }, passwordSaved: true };
+    const empty = { ...remote, remotePassword: "" };
+    expect(checkSetup(empty, d, true, saved).remotePassword).toBeUndefined();
+    expect(checkSetup({ ...empty, remoteHost: "192.168.1.21" }, d, true, saved).remotePassword).toBeTruthy();
+    expect(checkSetup({ ...empty, remotePort: "1" }, d, true, saved).remotePassword).toBeTruthy();
+    expect(checkSetup({ ...empty, remoteUser: "bob" }, d, true, saved).remotePassword).toBeTruthy();
+    expect(checkSetup(empty, d, true, { ...saved, passwordSaved: false }).remotePassword).toBeTruthy();
+  });
+
+  it("lets an offline signer be saved when watch-only was ticked in another mode, and sends it without watch-only", () => {
+    // The watch-only box is hidden for the offline signer: a box ticked under the saved settings
+    // must not block the save with an error the operator cannot clear from that screen.
+    const cold = { ...form, mode: "cold" as const, watchOnly: true };
+    expect(hasErrors(checkSetup(cold, d, true))).toBe(false);
+    expect(choiceFromForm(cold).watch_only).toBe(false);
+    expect(hasErrors(checkSetup({ ...form, watchOnly: true }, d, true))).toBe(false);
+  });
+
+  it("asks for the remote-node warning again for another node", () => {
+    const saved = { host: "127.0.0.1", rpc_port: 47432, rpc_user: "alice" };
+    const f = initialForm(
+      { network: "devnet", datadir: "/d", prune_mib: 0, mode: "remote", remote: saved, watch_only: false },
+      d,
+    );
+    expect(f.remoteUnderstood).toBe(true);
+    // Another host, or another port: unticked, so the form refuses to save until it is read again.
+    const moved = updateForm(f, { remoteHost: "203.0.113.5" }, saved);
+    expect(moved.remoteUnderstood).toBe(false);
+    expect(checkSetup({ ...moved, remotePassword: "pw" }, d, true).remoteUnderstood).toBeTruthy();
+    expect(updateForm(f, { remotePort: "1" }, saved).remoteUnderstood).toBe(false);
+    // Typing back to the same node keeps what was decided; other changes leave it alone.
+    expect(updateForm(f, { remoteHost: " 127.0.0.1" }, saved).remoteUnderstood).toBe(true);
+    expect(updateForm(f, { remoteUser: "bob", network: "regtest" }, saved).remoteUnderstood).toBe(true);
+    // Ticking it for the new node works; with no saved node, any address needs the tick.
+    expect(updateForm(moved, { remoteUnderstood: true }, saved).remoteUnderstood).toBe(true);
+    expect(updateForm({ ...remote }, { remoteHost: "10.0.0.9" }, undefined).remoteUnderstood).toBe(false);
+  });
+
+  it("calls only a watch-only wallet one that cannot spend", () => {
+    expect(watchOnlyWallet(null)).toBe("none");
+    expect(watchOnlyWallet({ loaded: false, kind: null })).toBe("none");
+    expect(watchOnlyWallet({ loaded: true, kind: "watchonly" })).toBe("watchonly");
+    expect(watchOnlyWallet({ loaded: true, kind: "hd" })).toBe("other");
+    expect(watchOnlyWallet({ loaded: true, kind: "multisig" })).toBe("other");
+    expect(watchOnlyWallet({ loaded: true, kind: null })).toBe("other");
+  });
+
+  it("sends only what each mode uses", () => {
+    expect(choiceFromForm({ ...form, peers: "127.0.0.1:47433", pruned: true, pruneMib: "4000" })).toEqual({
+      network: "devnet",
+      datadir: "~/.lataris-desktop",
+      mode: "local",
+      watch_only: false,
+      prune_mib: 4000,
+      peers: ["127.0.0.1:47433"],
+    });
+    const cold = choiceFromForm({ ...form, mode: "cold", watchOnly: true, peers: "10.0.0.1", pruned: true });
+    expect(cold).toEqual({ network: "devnet", datadir: "~/.lataris-desktop", mode: "cold", watch_only: false, prune_mib: 0, peers: [] });
+    expect(choiceFromForm({ ...remote, remoteHost: " 10.0.0.2 " }).remote).toEqual({
+      host: "10.0.0.2",
+      rpc_port: 47432,
+      rpc_user: "alice",
+      rpc_password: "pw",
+    });
+    // A cookie file sends no user or password.
+    expect(choiceFromForm({ ...remote, remoteAuth: "cookie", remoteCookie: "/n/.cookie" }).remote).toEqual({
+      host: "192.168.1.20",
+      rpc_port: 47432,
+      cookie_file: "/n/.cookie",
+    });
+  });
+
+  it("says what a remote node learns, that it could lie, and what the wallet checks", () => {
+    const w = REMOTE_WARNING.join(" ");
+    expect(w).toMatch(/addresses/);
+    expect(w).toMatch(/balance/);
+    expect(w).toMatch(/lie about the chain/);
+    expect(w).toMatch(/checks that the node is on the network/);
+    expect(w).toMatch(/does not check proof of work/);
+    expect(w).toMatch(/plain HTTP/);
+  });
+
+  it("warns of plain HTTP to a node on another computer, and not to one on this computer", () => {
+    for (const h of ["192.168.1.20", "10.0.0.2", " 203.0.113.5 ", "node.example.org", "fe80::1", "2001:db8::1"])
+      expect(plainHttpOverNetwork(h), h).toBe(true);
+    // This computer, an SSH tunnel's local end among them (`RemoteNode::is_loopback` in config.rs).
+    for (const h of ["127.0.0.1", " 127.0.0.1 ", "127.8.9.10", "localhost", "LOCALHOST", "::1", "0:0:0:0:0:0:0:1", "::0:1"]) {
+      expect(plainHttpOverNetwork(h), h).toBe(false);
+      expect(isLoopbackHost(h), h).toBe(true);
+    }
+    // No valid address typed yet: no node to warn about.
+    for (const h of ["", "  ", "user@node", "node:47432"]) expect(plainHttpOverNetwork(h), h).toBe(false);
+    for (const h of ["::", "1::", "::2", "128.0.0.1", "127.0.0.256", "localhost.example.org"])
+      expect(isLoopbackHost(h), h).toBe(false);
+    const text = t("app.the_wallet_reaches_that_node_over");
+    for (const w of [/plain HTTP/, /password or cookie/, /addresses/, /pretend to be the node/, /SSH tunnel/, /on this computer/])
+      expect(text).toMatch(w);
+  });
+});
+
+describe("sync time estimate", () => {
+  const at = (sec: number, height: number): Sample => ({ atMs: sec * 1000, height });
+  const fill = (pts: [number, number][]) => pts.reduce<Sample[]>((acc, [t, h]) => addSample(acc, at(t, h)), []);
+
+  it("keeps a window of samples and starts again when the height goes back", () => {
+    let s = fill([
+      [0, 10],
+      [10, 20],
+    ]);
+    expect(s).toHaveLength(2);
+    s = addSample(s, at(10, 20));
+    expect(s).toHaveLength(2);
+    s = addSample(s, at(20 + SAMPLE_WINDOW_MS / 1000, 30));
+    expect(s.map((x) => x.height)).toEqual([30]);
+    expect(addSample(fill([[0, 50]]), at(5, 10))).toEqual([at(5, 10)]);
+  });
+
+  it("is a range from the recent rates, and none before there is a rate", () => {
+    // 100 blocks a minute throughout, 1,000 to go: 10 minutes; the range is 8 to 13.
+    const steady = fill(Array.from({ length: 7 }, (_, i) => [i * 10, 1000 + i * 100 / 6] as [number, number]));
+    const e = syncEstimate(steady, 2100);
+    expect(e).not.toBeNull();
+    if (!e) return;
+    expect(Math.round(e.perMinute)).toBe(100);
+    expect(e.remaining).toBe(1000);
+    expect(e.lowSecs).toBeCloseTo(480, 0);
+    expect(e.highSecs).toBeCloseTo(800, 0);
+    expect(durationRange(e.lowSecs, e.highSecs)).toBe("8 to 13 minutes");
+    expect(estimateText(e)).toMatch(/^About 8 to 13 minutes left at the recent rate of 100 blocks a minute\. The rate changes/);
+
+    expect(syncEstimate(steady, 1100)).toBeNull(); // nothing left to sync
+    expect(syncEstimate(fill([[0, 1], [MIN_SPAN_MS / 1000 - 1, 50]]), 500)).toBeNull(); // too short a span
+    expect(syncEstimate(fill([[0, 1], [60, 1]]), 500)).toBeNull(); // no progress
+  });
+
+  it("widens the range when the rate changes, and has no upper end after a stall", () => {
+    // Fast, then stopped: the newer half made no progress.
+    const stalled = fill([
+      [0, 0],
+      [30, 600],
+      [60, 600],
+    ]);
+    const e = syncEstimate(stalled, 1200);
+    expect(e?.highSecs).toBeNull();
+    expect(durationRange(e?.lowSecs ?? 0, null)).toMatch(/^at least /);
+    const uneven = syncEstimate(
+      fill([
+        [0, 0],
+        [30, 300],
+        [60, 900],
+      ]),
+      10_000,
+    );
+    if (!uneven?.highSecs) throw new Error("expected a range");
+    expect(uneven.highSecs / uneven.lowSecs).toBeGreaterThan(2);
+  });
+
+  it("words the time, and never shows 100 % early", () => {
+    expect(durationRange(30, 50)).toBe("about 1 minute");
+    expect(durationRange(50 * 60, 3 * 3600)).toBe("50 minutes to 3 hours");
+    expect(durationRange(3 * 86_400, 5 * 86_400)).toBe("3 to 5 days");
+    expect(percent(0.9999)).toBe("99.9 %");
+    expect(percent(1)).toBe("100.0 %");
+  });
+
+  it("follows the node with the app's own node, and the wallet with a remote one", () => {
+    const chain = { chain: "devnet", blocks: 10, headers: 50, peers: 1, peer_height: 80, pruned: false };
+    expect(syncTarget("local", chain, null)).toEqual({ height: 10, target: 80 });
+    expect(syncTarget("remote", null, { synced_height: 5, node_height: 9 })).toEqual({ height: 5, target: 9 });
+    expect(syncTarget("remote", null, { synced_height: null, node_height: 9 })).toBeNull();
+    expect(syncTarget("cold", chain, null)).toBeNull();
+  });
+});
+
+describe("backup reminder", () => {
+  const now = 1_800_000_000;
+  const due = { has_words: true, last_verified: now - 120 * 86_400, days_since: 120, check_due: true, reminder_days: 90 };
+
+  it("shows when ltr-walletd says a check is due", () => {
+    expect(backupReminder(due, null, now)).toMatch(/last checked 120 days ago/);
+    expect(backupReminder({ ...due, last_verified: null, days_since: null }, null, now)).toMatch(/never been checked/);
+    expect(backupReminder({ ...due, check_due: false, days_since: 10 }, null, now)).toBeNull();
+    // A watch-only wallet has no words to check.
+    expect(backupReminder({ ...due, has_words: false, check_due: false }, null, now)).toBeNull();
+    // An older ltr-walletd without getwallethealth, or no wallet yet: no reminder.
+    expect(backupReminder(null, null, now)).toBeNull();
+  });
+
+  it("stays away for a week after it is put off", () => {
+    expect(backupReminder(due, now - 3600, now)).toBeNull();
+    expect(backupReminder(due, now - REMINDER_SNOOZE_SECS + 1, now)).toBeNull();
+    expect(backupReminder(due, now - REMINDER_SNOOZE_SECS, now)).not.toBeNull();
+    // A dismissal "in the future" (the clock was moved) does not hide it.
+    expect(backupReminder(due, now + 3600, now)).not.toBeNull();
+  });
+});
+
+describe("offline signer review", () => {
+  const review = {
+    network_matches: true,
+    txid: "t",
+    inputs: [],
+    complete: false,
+    warnings: [],
+    outputs: [
+      { address: "a", role: "payment" as const, mine: null },
+      { address: "b", role: "change" as const, mine: "change" as const },
+    ],
+  };
+
+  it("labels each output by the signer's own keys", () => {
+    expect(outputVerdict({ address: "a", role: "payment", mine: null }).label).toMatch(/Pays out/);
+    expect(outputVerdict({ address: "b", role: "change", mine: "change" }).tone).toBe("ok");
+    expect(outputVerdict({ address: "c", role: "payment", mine: "receive" }).label).toMatch(/this wallet/);
+    const fake = outputVerdict({ address: "d", role: "change", mine: null });
+    expect(fake).toEqual({ label: "Marked as change, but does not pay this wallet", tone: "danger" });
+    expect(outputVerdict({ address: "e", role: "payment" }).label).toMatch(/Cannot check/);
+  });
+
+  it("lists why not to sign", () => {
+    expect(reviewProblems(review)).toEqual([]);
+    expect(reviewProblems({ ...review, network_matches: false })).toEqual(["This PSLT is for another network."]);
+    expect(reviewProblems({ ...review, warnings: ["fee too high"] })).toEqual(["fee too high"]);
+    expect(reviewProblems({ ...review, outputs: [{ address: "a", role: "payment" }] })[0]).toMatch(/no wallet/);
+  });
+});

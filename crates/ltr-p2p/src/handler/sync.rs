@@ -1,0 +1,633 @@
+//! Headers-first sync ([P2P-4]), block download ([P2P-5]) and block announcement ([P2P-6]).
+
+use std::collections::HashSet;
+use std::time::Instant;
+
+use ltr_chain::{BlockEntry, ChainError};
+use ltr_consensus::ConsensusError;
+use ltr_primitives::{Block, BlockHash, BlockHeader};
+
+use super::Handler;
+use crate::io::PeerId;
+use crate::peer::MAX_BLOCKS_IN_FLIGHT;
+use crate::presync::{Next, Presync};
+use crate::wire::{
+    Inv, InvKind, MAX_HEADERS, Message, NETWORK_LIMITED_MARGIN, NETWORK_LIMITED_MIN_BLOCKS,
+    SERVICE_NETWORK, SERVICE_NETWORK_LIMITED,
+};
+
+/// Most headers in a tip announcement ([P2P-6]).
+pub(crate) const MAX_ANNOUNCE_HEADERS: usize = 8;
+
+/// The block's transactions don't match its header: altered in transit, not invalid ([P2P-10]).
+const fn is_mutated(e: &ConsensusError) -> bool {
+    matches!(
+        e,
+        ConsensusError::BadMerkleRoot
+            | ConsensusError::BadWitnessRoot
+            | ConsensusError::NoTransactions
+    )
+}
+
+impl Handler {
+    /// Ask `id` for headers after our best header's parent ([P2P-4]). Starting one back means a
+    /// peer on the same best header still answers with it, so we learn the peer has that chain
+    /// and can fetch its blocks from it ([P2P-5]): a node restarted with headers ahead of its
+    /// blocks would otherwise never download them from peers that are on its best header.
+    pub(super) fn start_headers_sync(&mut self, id: PeerId) {
+        // [P2P-19]: a pre-sync asks for its own headers.
+        if self.peers.get(&id).is_some_and(|p| p.presync.is_some()) {
+            return;
+        }
+        let locator = {
+            let st = self.node.state();
+            let best = st.chain.best_header();
+            let from = if best.height == 0 {
+                best.hash
+            } else {
+                best.header.prev_hash
+            };
+            st.chain.locator(&from)
+        };
+        if let Some(p) = self.peers.get_mut(&id) {
+            p.send(&Message::GetHeaders {
+                locator,
+                stop: BlockHash::ZERO,
+            });
+        }
+    }
+
+    pub(super) fn on_getheaders(&mut self, id: PeerId, locator: &[BlockHash], stop: BlockHash) {
+        let headers = {
+            let st = self.node.state();
+            let fork = st.chain.find_fork(locator);
+            let stop = (stop != BlockHash::ZERO).then_some(stop);
+            st.chain.active_headers(fork, stop.as_ref(), MAX_HEADERS)
+        };
+        if let Some(p) = self.peers.get_mut(&id) {
+            if let Some(last) = headers.last() {
+                p.sent_tip = Some(last.hash());
+            }
+            p.send(&Message::Headers(headers));
+        }
+    }
+
+    /// Remember that `id` has `hash` if it is more work than what we knew it had.
+    pub(super) fn note_peer_has(&mut self, id: PeerId, hash: BlockHash) {
+        let st = self.node.state();
+        let Some(new) = st.chain.entry(&hash).map(|e| e.chainwork) else {
+            return;
+        };
+        let Some(p) = self.peers.get_mut(&id) else {
+            return;
+        };
+        let current = p
+            .best_known
+            .and_then(|h| st.chain.entry(&h))
+            .map(|e| e.chainwork);
+        if current.is_none_or(|c| new > c) {
+            p.best_known = Some(hash);
+        }
+    }
+
+    pub(super) fn on_headers(&mut self, id: PeerId, headers: &[BlockHeader]) {
+        if self.peers.get(&id).is_some_and(|p| p.presync.is_some()) {
+            self.continue_presync(id, headers);
+            return;
+        }
+        let Some(first) = headers.first() else {
+            return; // nothing more: the peer has no headers after our locator
+        };
+        let parent_known = self.node.state().chain.entry(&first.prev_hash).is_some();
+        if parent_known {
+            match self.start_presync(id, headers) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(e) => {
+                    self.on_chain_error(id, &e, false);
+                    return;
+                }
+            }
+        }
+        if !parent_known {
+            // [P2P-4]: ask for the headers in between; [P2P-10]: penalise a peer that keeps
+            // sending headers that never connect.
+            let n = self.peers.get_mut(&id).map_or(0, |p| {
+                p.unconnecting_headers += 1;
+                p.unconnecting_headers
+            });
+            if n.is_multiple_of(10) {
+                self.misbehave(id, 20, "10 headers messages that do not connect");
+            }
+            self.start_headers_sync(id);
+            return;
+        }
+        match self.node.submit_headers(headers) {
+            Ok(outcome) => {
+                if let Some(p) = self.peers.get_mut(&id) {
+                    p.unconnecting_headers = 0;
+                }
+                if let Some(last) = outcome.last {
+                    self.note_peer_has(id, last);
+                    if headers.len() == MAX_HEADERS {
+                        let locator = self.node.state().chain.locator(&last);
+                        if let Some(p) = self.peers.get_mut(&id) {
+                            p.send(&Message::GetHeaders {
+                                locator,
+                                stop: BlockHash::ZERO,
+                            });
+                        }
+                    }
+                }
+                self.schedule_downloads();
+            }
+            Err(e) => self.on_chain_error(id, &e, false),
+        }
+    }
+
+    /// [P2P-19]: if `headers` (connecting to a stored header) form a chain with less work than
+    /// the threshold, start a pre-sync for the peer instead of storing them; true if it did, or if
+    /// the peer is already in one. Headers already stored are skipped. Each new header is checked
+    /// as it would be stored (proof of work, the expected `bits`, the time rules) before its work
+    /// counts, so a forged header cannot claim the work that skips the pre-sync. `Err`: a header
+    /// failed those checks, and nothing was stored.
+    pub(super) fn start_presync(
+        &mut self,
+        id: PeerId,
+        headers: &[BlockHeader],
+    ) -> Result<bool, ChainError> {
+        let now = ltr_node::now();
+        let (walker, threshold, new) = {
+            let st = self.node.state();
+            let known = headers
+                .iter()
+                .take_while(|h| st.chain.entry(&h.hash()).is_some())
+                .count();
+            let new = headers.get(known..).unwrap_or_default();
+            let Some(first) = new.first() else {
+                return Ok(false); // headers we have: nothing new to fear
+            };
+            let Some(walker) = st.chain.header_walker(&first.prev_hash) else {
+                return Ok(false); // not connected: the caller asks for what is between
+            };
+            let threshold = st.chain.presync_threshold();
+            let mut check = walker.clone();
+            for h in new {
+                check.step(h, now)?;
+                if check.work() >= threshold {
+                    return Ok(false);
+                }
+            }
+            (walker, threshold, new)
+        };
+        let Some(p) = self.peers.get_mut(&id) else {
+            return Ok(false);
+        };
+        if p.presync.is_some() {
+            return Ok(true); // one pre-sync at a time; this chain is not stored meanwhile
+        }
+        tracing::debug!(peer = id, fork = %walker.hash(), "header pre-sync: a low-work chain");
+        p.presync = Some(Box::new(Presync::new(walker, threshold)));
+        self.continue_presync(id, new);
+        Ok(true)
+    }
+
+    /// [P2P-19]: the next `headers` message of a pre-sync.
+    fn continue_presync(&mut self, id: PeerId, headers: &[BlockHeader]) {
+        let now = ltr_node::now();
+        let secret = self.presync_secret;
+        let Some(ps) = self.peers.get_mut(&id).and_then(|p| p.presync.as_mut()) else {
+            return;
+        };
+        if headers.first().is_some_and(|h| h.prev_hash != ps.last()) {
+            return; // not the continuation (an announcement, say): ignored meanwhile
+        }
+        let full = headers.len() == MAX_HEADERS;
+        let fork = ps.fork;
+        let next = ps.feed(headers, full, &secret, now);
+        let last = ps.last();
+        let end = !matches!(next, Next::Ask(_) | Next::Redownload)
+            && !matches!(next, Next::Store { done: false, .. });
+        if end && let Some(p) = self.peers.get_mut(&id) {
+            p.presync = None;
+        }
+        match next {
+            Next::Ask(head) => self.presync_getheaders(id, Some(head), fork),
+            Next::Redownload => {
+                tracing::debug!(peer = id, "header pre-sync: enough work; downloading again");
+                self.presync_getheaders(id, None, fork);
+            }
+            Next::Store {
+                headers,
+                done,
+                more,
+            } => {
+                if done {
+                    tracing::debug!(peer = id, "header pre-sync: verified; storing");
+                }
+                let mut stored = None;
+                for chunk in headers.chunks(MAX_HEADERS) {
+                    match self.node.submit_headers(chunk) {
+                        Ok(outcome) => stored = outcome.last.or(stored),
+                        Err(e) => {
+                            if let Some(p) = self.peers.get_mut(&id) {
+                                p.presync = None;
+                            }
+                            self.on_chain_error(id, &e, false);
+                            return;
+                        }
+                    }
+                }
+                if let Some(s) = stored {
+                    self.note_peer_has(id, s);
+                }
+                if more {
+                    match (done, stored) {
+                        (true, Some(s)) => self.presync_getheaders(id, None, s),
+                        (false, _) => self.presync_getheaders(id, Some(last), fork),
+                        (true, None) => {}
+                    }
+                }
+                self.schedule_downloads();
+            }
+            Next::Abandon(why) => tracing::debug!(peer = id, "header pre-sync ended: {why}"),
+            Next::TooLong => {
+                if let Some(p) = self.peers.get_mut(&id) {
+                    p.drop_with("more pre-sync headers than the time rules allow");
+                }
+            }
+            Next::Mismatch => {
+                self.misbehave(id, 100, "header pre-sync: the peer served another chain");
+            }
+            Next::Invalid(e) => self.on_chain_error(id, &e, false),
+        }
+    }
+
+    /// `getheaders` for a pre-sync: a locator for the stored header `from`, led by `head` (a
+    /// header checked but not stored) if there is one.
+    fn presync_getheaders(&mut self, id: PeerId, head: Option<BlockHash>, from: BlockHash) {
+        let mut locator: Vec<BlockHash> = head.into_iter().collect();
+        locator.extend(self.node.state().chain.locator(&from));
+        if let Some(p) = self.peers.get_mut(&id) {
+            p.send(&Message::GetHeaders {
+                locator,
+                stop: BlockHash::ZERO,
+            });
+        }
+    }
+
+    pub(super) fn on_block(&mut self, id: PeerId, block: &Block) {
+        let hash = block.hash();
+        // [P2P-5]: a block nobody asked this peer for is stored only if it ends a chain with more
+        // work than the tip (and at least the minimum chain work).
+        let requested = self
+            .peers
+            .get(&id)
+            .is_some_and(|p| p.blocks_in_flight.contains_key(&hash));
+        if !requested {
+            let (have, wanted) = {
+                let st = self.node.state();
+                (
+                    st.chain.entry(&hash).is_some_and(BlockEntry::has_data),
+                    st.chain.unrequested_block_wanted(&block.header),
+                )
+            };
+            match (have, wanted) {
+                (true, _) => return,
+                (false, Some(true)) => {}
+                (false, None) => {
+                    // Its parent is unknown: learn the headers in between; nothing is stored.
+                    self.start_headers_sync(id);
+                    return;
+                }
+                (false, Some(false)) => {
+                    self.misbehave(
+                        id,
+                        10,
+                        "an unrequested block without more work than the tip",
+                    );
+                    return;
+                }
+            }
+        }
+        let result = self.node.submit_block(block);
+        if matches!(&result, Err(ChainError::Invalid(c)) if is_mutated(c)) {
+            // Transactions that do not match the header say nothing about the real block: only
+            // this peer's own request for it ends, and a request from another peer, or a compact
+            // block another peer is completing, stays ([P2P-5], [P2P-10]).
+            if self
+                .partial_blocks
+                .get(&hash)
+                .is_some_and(|(p, _)| *p == id)
+            {
+                self.forget_partial(&hash);
+            }
+            if let Some(p) = self.peers.get_mut(&id)
+                && p.blocks_in_flight.remove(&hash).is_some()
+            {
+                self.blocks_in_flight.remove(&hash);
+            }
+        } else {
+            self.forget_partial(&hash);
+            if let Some(p) = self.peers.get_mut(&id) {
+                p.blocks_in_flight.remove(&hash);
+            }
+            if let Some(other) = self.blocks_in_flight.remove(&hash)
+                && let Some(o) = self.peers.get_mut(&other)
+            {
+                o.blocks_in_flight.remove(&hash);
+            }
+        }
+        match result {
+            Ok(outcome) => {
+                if outcome == ltr_chain::BlockOutcome::NewTip
+                    && let Some(p) = self.peers.get_mut(&id)
+                {
+                    p.last_block = Some(Instant::now()); // [P2P-18] step 4
+                }
+                self.note_peer_has(id, hash);
+            }
+            Err(e) => self.on_chain_error(id, &e, true),
+        }
+        self.schedule_downloads();
+    }
+
+    /// Score a peer for a header or block that failed ([P2P-10]).
+    pub(super) fn on_chain_error(&mut self, id: PeerId, e: &ChainError, block: bool) {
+        let what = if block { "block" } else { "headers" };
+        match e {
+            ChainError::Invalid(c) if block && is_mutated(c) => {
+                if let Some(p) = self.peers.get_mut(&id) {
+                    p.drop_with(format!("mutated block: {c}"));
+                }
+            }
+            ChainError::Invalid(c) if !c.is_permanent() => {
+                tracing::debug!(peer = id, error = %c, "{what} not acceptable yet");
+            }
+            ChainError::KnownInvalid(h) | ChainError::InvalidAncestor(h)
+                if self.node.state().chain.invalidated_by_operator(h) =>
+            {
+                tracing::debug!(peer = id, block = %h, "{what} on a chain invalidated by the operator: ignored");
+            }
+            ChainError::Invalid(_)
+            | ChainError::KnownInvalid(_)
+            | ChainError::InvalidAncestor(_)
+            | ChainError::NotAChain(_) => self.misbehave(id, 100, &format!("invalid {what}: {e}")),
+            ChainError::Orphan { .. } => self.start_headers_sync(id),
+            // [CHAIN-5]: a chain this node cannot follow; the node stops on it.
+            ChainError::UnknownBlock(_)
+            | ChainError::Storage(_)
+            | ChainError::Corrupt(_)
+            | ChainError::Pruned(_) => {
+                tracing::error!(peer = id, error = %e, "cannot process {what}");
+            }
+        }
+    }
+
+    /// Request missing blocks of the best chains peers have, in height order, at most
+    /// [`MAX_BLOCKS_IN_FLIGHT`] per peer ([P2P-5]).
+    pub(super) fn schedule_downloads(&mut self) {
+        if self.node.is_stopping() {
+            return; // e.g. after a storage failure: asking again would only fail again
+        }
+        let mut plan: Vec<(PeerId, Vec<(BlockHash, bool)>)> = Vec::new();
+        {
+            let st = self.node.state();
+            let tip_work = st.chain.tip().chainwork;
+            let tip_hash = st.chain.tip().hash;
+            let mut taken: HashSet<BlockHash> = self.blocks_in_flight.keys().copied().collect();
+            let background = st.chain.background_blocks_wanted(1024);
+            for p in self.peers.values() {
+                if !p.handshake_done || p.disconnect.is_some() {
+                    continue;
+                }
+                let free = MAX_BLOCKS_IN_FLIGHT.saturating_sub(p.blocks_in_flight.len());
+                let Some(target) = p.best_known else {
+                    continue;
+                };
+                let Some(e) = st.chain.entry(&target) else {
+                    continue;
+                };
+                if free == 0 || e.is_failed() {
+                    continue;
+                }
+                let (services, start) = p
+                    .version
+                    .as_ref()
+                    .map_or((0, 0), |v| (v.services, v.start_height));
+                if e.chainwork <= tip_work {
+                    // [CHAIN-6]: nothing new above our tip from this peer, but while a UTXO
+                    // snapshot is validated in the background, the blocks below its base still
+                    // come from peers that serve old blocks (SERVICE_NETWORK) and are at least
+                    // that high; otherwise background validation would stop once the snapshot
+                    // chainstate has caught up with its peers.
+                    if services & SERVICE_NETWORK == 0 {
+                        continue;
+                    }
+                    let picks: Vec<(BlockHash, bool)> = background
+                        .iter()
+                        .filter(|h| !taken.contains(*h))
+                        .filter(|h| st.chain.entry(h).is_some_and(|b| b.height <= e.height))
+                        .take(free)
+                        .map(|h| (*h, false))
+                        .collect();
+                    taken.extend(picks.iter().map(|(h, _)| *h));
+                    if !picks.is_empty() {
+                        plan.push((p.id, picks));
+                    }
+                    continue;
+                }
+                // [P2P-25]: a peer that serves only recent blocks is not asked for blocks more
+                // than NETWORK_LIMITED_MIN_BLOCKS - NETWORK_LIMITED_MARGIN below its tip (the
+                // higher of the best block it announced and the height its `version` gave).
+                let limited =
+                    services & SERVICE_NETWORK == 0 && services & SERVICE_NETWORK_LIMITED != 0;
+                let lowest = if limited {
+                    e.height.max(start).saturating_sub(
+                        NETWORK_LIMITED_MIN_BLOCKS.saturating_sub(NETWORK_LIMITED_MARGIN),
+                    )
+                } else {
+                    0
+                };
+                // [P2P-17]: only the newest block the peer announced, when it extends our tip,
+                // is asked for in compact form: we likely have its transactions in the mempool.
+                // While catching up, blocks come whole.
+                let picks: Vec<(BlockHash, bool)> = st
+                    .chain
+                    .missing_blocks(&target, 1024)
+                    .into_iter()
+                    .filter(|h| !taken.contains(h) && !p.stalled.contains(h))
+                    .filter(|h| st.chain.entry(h).is_some_and(|b| b.height >= lowest))
+                    .take(free)
+                    .map(|h| {
+                        let on_tip = st
+                            .chain
+                            .entry(&h)
+                            .is_some_and(|e| e.header.prev_hash == tip_hash);
+                        (h, on_tip && h == target && p.cmpct.is_some())
+                    })
+                    .collect();
+                taken.extend(picks.iter().map(|(h, _)| *h));
+                if !picks.is_empty() {
+                    plan.push((p.id, picks));
+                }
+            }
+        }
+        let now = Instant::now();
+        for (id, hashes) in plan {
+            let Some(p) = self.peers.get_mut(&id) else {
+                continue;
+            };
+            let inv: Vec<Inv> = hashes
+                .iter()
+                .map(|(h, compact)| Inv {
+                    kind: if *compact {
+                        InvKind::CompactBlock
+                    } else {
+                        InvKind::Block
+                    },
+                    hash: h.0,
+                })
+                .collect();
+            for (h, _) in hashes {
+                p.blocks_in_flight.insert(h, now);
+                self.blocks_in_flight.insert(h, id);
+            }
+            tracing::debug!(peer = id, count = inv.len(), "requesting blocks");
+            p.send(&Message::GetData(inv));
+        }
+    }
+
+    /// A block request the peer could not serve: let another peer have it.
+    pub(super) fn block_not_found(&mut self, id: PeerId, hash: BlockHash) {
+        if self
+            .partial_blocks
+            .get(&hash)
+            .is_some_and(|(p, _)| *p == id)
+        {
+            self.forget_partial(&hash);
+        }
+        if let Some(p) = self.peers.get_mut(&id)
+            && p.blocks_in_flight.remove(&hash).is_some()
+        {
+            self.blocks_in_flight.remove(&hash);
+            // Don't ask this peer again for this chain until it announces more.
+            p.best_known = None;
+        }
+    }
+
+    /// [P2P-5], [P2P-17]: the block extending the tip, in flight from one peer (in full or as a
+    /// compact block waiting for `blocktxn`) for longer than `tip_stall` while another peer has
+    /// it, is asked from that other peer; the first keeps its connection. A peer cannot hold up
+    /// the next block for the whole block timeout by announcing it and never delivering.
+    pub(super) fn check_tip_stalls(&mut self, now: Instant) {
+        let limit = self.config.timing.tip_stall;
+        let stalled: Vec<(BlockHash, PeerId)> = {
+            let st = self.node.state();
+            let tip = st.chain.tip().hash;
+            self.blocks_in_flight
+                .iter()
+                .filter(|(h, owner)| {
+                    st.chain.entry(h).is_some_and(|e| e.header.prev_hash == tip)
+                        && self
+                            .peers
+                            .get(*owner)
+                            .and_then(|p| p.blocks_in_flight.get(*h))
+                            .is_some_and(|since| now.duration_since(*since) > limit)
+                        && self.peers.values().any(|q| {
+                            q.id != **owner
+                                && q.handshake_done
+                                && q.disconnect.is_none()
+                                && !q.stalled.contains(*h)
+                                && q.best_known.is_some_and(|k| st.chain.is_ancestor(h, &k))
+                        })
+                })
+                .map(|(h, owner)| (*h, *owner))
+                .collect()
+        };
+        if stalled.is_empty() {
+            return;
+        }
+        for (hash, owner) in stalled {
+            tracing::debug!(peer = owner, block = %hash, "the next block stalled: asking another peer");
+            if self
+                .partial_blocks
+                .get(&hash)
+                .is_some_and(|(p, _)| *p == owner)
+            {
+                self.forget_partial(&hash);
+            }
+            self.blocks_in_flight.remove(&hash);
+            if let Some(p) = self.peers.get_mut(&owner) {
+                p.blocks_in_flight.remove(&hash);
+                p.stalled.insert(hash);
+            }
+        }
+        self.schedule_downloads();
+    }
+
+    /// The active tip moved: announce it ([P2P-6]) and forget rejections ([P2P-7]).
+    pub(super) fn on_tip_changed(&mut self) {
+        self.recent_rejects.clear();
+        for p in self.peers.values_mut() {
+            p.stalled.clear();
+        }
+        let mut out: Vec<(PeerId, Vec<BlockHeader>, BlockHash)> = Vec::new();
+        let mut push: Vec<PeerId> = Vec::new();
+        {
+            let st = self.node.state();
+            let tip = st.chain.tip().hash;
+            let has = |known: Option<BlockHash>, h: &BlockHash| {
+                known.is_some_and(|k| st.chain.is_ancestor(h, &k))
+            };
+            for p in self.peers.values() {
+                if !p.handshake_done || p.disconnect.is_some() {
+                    continue;
+                }
+                let mut headers = Vec::new();
+                let mut cursor = st.chain.entry(&tip);
+                while let Some(e) = cursor {
+                    if headers.len() >= MAX_ANNOUNCE_HEADERS
+                        || has(p.best_known, &e.hash)
+                        || has(p.sent_tip, &e.hash)
+                    {
+                        break;
+                    }
+                    headers.push(e.header);
+                    if e.height == 0 {
+                        break;
+                    }
+                    cursor = st.chain.entry(&e.header.prev_hash);
+                }
+                if headers.len() == 1 && p.cmpct == Some(true) {
+                    // [P2P-17]: one new block to a peer that asked for high bandwidth goes as a
+                    // compact block, without a `headers` announcement first.
+                    push.push(p.id);
+                } else if !headers.is_empty() {
+                    headers.reverse();
+                    out.push((p.id, headers, tip));
+                }
+            }
+        }
+        for (id, headers, tip) in out {
+            if let Some(p) = self.peers.get_mut(&id) {
+                p.sent_tip = Some(tip);
+                p.send(&Message::Headers(headers));
+            }
+        }
+        if !push.is_empty() {
+            let tip = self.node.state().chain.tip().hash;
+            let block = self.node.state().chain.read_block(&tip).ok().flatten();
+            if let Some(block) = block {
+                let cb = self.compact(&block);
+                for id in push {
+                    if let Some(p) = self.peers.get_mut(&id) {
+                        p.sent_tip = Some(tip);
+                        p.send(&Message::CmpctBlock(Box::new(cb.clone())));
+                    }
+                }
+            }
+        }
+        self.schedule_downloads();
+    }
+}

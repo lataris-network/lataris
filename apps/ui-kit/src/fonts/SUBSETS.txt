@@ -1,0 +1,36 @@
+Fonts in this folder, all under the SIL Open Font License 1.1 (texts beside them). Neither family declares a
+Reserved Font Name, so the subsets keep their names.
+- Archivo-var.woff2: a subset of Archivo (Copyright 2020 The Archivo Project Authors,
+  https://github.com/Omnibus-Type/Archivo), from google/fonts ofl/archivo/Archivo[wdth,wght].ttf, version
+  2.001. OFL-Archivo.txt. Variable: weight 400-800, width 100-125 % (125 % is Archivo Expanded, for the
+  wordmark and box numbers).
+- MartianMono-var.woff2: a subset of Martian Mono (Copyright 2021 The Martian Mono Project Authors,
+  https://github.com/evilmartians/mono), from google/fonts ofl/martianmono/MartianMono[wdth,wght].ttf,
+  version 1.000. OFL-MartianMono.txt. Width fixed at 87.5 (SemiCondensed, so hashes fit table columns);
+  variable weight 400-600.
+- *-ext.woff2: the same faces cut to Latin Extended (U+0100-024F, U+0259, combining marks U+0300-036F,
+  U+1E00-1EFF), plus Greek (U+0370-03FF) for Archivo and Cyrillic (U+0400-045F, U+0490-0491, U+04B0-04B1)
+  for Martian Mono; loaded by unicode-range only when a page uses those characters. Archivo has no
+  Cyrillic, Martian Mono no Greek.
+
+How they were cut (fontTools 4.69 in a throwaway venv; fontTools is not a project dependency):
+1. varLib.instancer limits the axes: Archivo wght 400:800, wdth 100:125; Martian Mono wght 400:600,
+   wdth pinned at 87.5.
+2. subset.Subsetter with every layout feature kept (kern, tnum, lnum, pnum, zero, case, frac, sups, mark
+   and the rest), every name record, hinting KEPT, DSIG dropped, flavour woff2. Hinting matters: without
+   it Chrome on Linux autohints the subset and rounds advances unevenly ("net work", "Conf irmed").
+3. Base files: Basic Latin and Latin-1 (U+0000-00FF), U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA,
+   U+02DC, a few combining marks, General Punctuation (U+2000-206F, with the thin and narrow no-break
+   spaces and the word joiner), super- and subscripts (U+2070-209F, for the work exponent), currency
+   (U+20A0-20CF), U+2116, U+2122, arrows (U+2190-21FF), math signs (U+2212 minus, U+2215, U+2219, U+221E,
+   U+2248, U+2260, U+2264-2265), U+25CF, U+FEFF, U+FFFD.
+
+Sizes: Archivo-var 68 836 B, Archivo-var-ext 62 192 B, MartianMono-var 17 468 B, MartianMono-var-ext
+15 288 B.
+
+The metric-matched fallbacks in styles.css (size-adjust, ascent/descent overrides) were measured with
+fontTools against Liberation Sans and Liberation Mono: Archivo at weight 400 on English text, Martian Mono
+at 87.5 on hashes and addresses.
+
+brand/fonts/Archivo[wdth,wght].ttf is the full upstream file, the source of the wordmark's outlines
+(brand/tools/make_marks.py).

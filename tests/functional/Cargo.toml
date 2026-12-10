@@ -1,0 +1,22 @@
+[package]
+name = "ltr-functional-tests"
+description = "Functional test harness: spawns real lataris processes and talks to them over RPC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]
+ltr-p2p.workspace = true
+ltr-primitives.workspace = true
+ltr-rpc.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "time", "io-util"] }
+serde_json.workspace = true
+tempfile.workspace = true
+ureq.workspace = true
+
+[lints]
+workspace = true
