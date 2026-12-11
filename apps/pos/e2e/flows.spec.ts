@@ -52,7 +52,7 @@ test("a sale paid exactly: seen, in a block, receipt", async () => {
   await page.getByRole("button", { name: "Delete last digit" }).click();
   await page.getByRole("button", { name: "Clear" }).click();
   // The keyboard works too.
-  await page.keyboard.type("1,5");
+  await page.keyboard.type("1.5");
   await expect(page.getByTestId("amount")).toHaveText("1.5");
   await page.getByLabel("Note for the customer (optional)").fill("Table 4");
   await page.getByRole("button", { name: "Charge 1.5 LTR" }).click();

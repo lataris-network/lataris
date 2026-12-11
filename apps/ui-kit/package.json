@@ -10,6 +10,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./styles.css": "./src/styles.css",
+    "./i18n.css": "./src/i18n/i18n.css",
     "./pwa-config": "./src/pwa-config.ts"
   },
   "scripts": {

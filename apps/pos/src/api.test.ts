@@ -1,6 +1,9 @@
 import { AuthError, HttpError, RpcCode, RpcError, TransportError } from "@ltr/sdk";
 import { describe, expect, it } from "vitest";
-import { invoiceLost, openInvoice, rememberOpenInvoice, unreachable } from "./api";
+import { describeError, invoiceLost, openInvoice, rememberOpenInvoice, unreachable } from "./api";
+import { textsFor } from "./i18n/text";
+
+const en = textsFor("en");
 
 describe("the till's connection", () => {
   it("knows when an invoice can no longer be followed", () => {
@@ -38,10 +41,21 @@ describe("the till's connection", () => {
 
   it("says why the server cannot be reached in plain words, without the SDK's prefix", () => {
     const down = new HttpError(502, "session: HTTP 502: the wallet service could not be reached", '{"error":"the wallet service could not be reached"}');
-    expect(unreachable(down)).toBe("The wallet service could not be reached.");
-    expect(unreachable(new HttpError(500, "session: HTTP 500", "<html>"))).toBe("The point-of-sale server answered with an error (HTTP 500).");
-    expect(unreachable(new TransportError("/api/session", "cannot reach /api/session", { timedOut: false }))).toBe("The point-of-sale server did not answer.");
-    expect(unreachable(new TransportError("/api/session", "no answer", { timedOut: true }))).toBe("The point-of-sale server did not answer in time.");
-    for (const e of [down, new Error("session: the answer has no CSRF token or network")]) expect(unreachable(e)).not.toMatch(/session:|HTTP 502/);
+    expect(unreachable(down, en)).toBe("The wallet service could not be reached.");
+    expect(unreachable(new HttpError(500, "session: HTTP 500", "<html>"), en)).toBe("The point-of-sale server answered with an error (HTTP 500).");
+    expect(unreachable(new TransportError("/api/session", "cannot reach /api/session", { timedOut: false }), en)).toBe("The point-of-sale server did not answer.");
+    expect(unreachable(new TransportError("/api/session", "no answer", { timedOut: true }), en)).toBe("The point-of-sale server did not answer in time.");
+    for (const e of [down, new Error("session: the answer has no CSRF token or network")]) expect(unreachable(e, en)).not.toMatch(/session:|HTTP 502/);
+  });
+
+  it("says the server's reasons in the language of the page", () => {
+    const wait = new HttpError(429, "session: HTTP 429", '{"error":"too many wrong access tokens from this address: try again in 30 seconds"}');
+    expect(unreachable(wait, en)).toMatch(/^Too many wrong access tokens from this address\. Try again in 30 sec/);
+    expect(unreachable(wait, textsFor("de"))).toMatch(/Versuchen Sie es in 30 Sek/);
+    const down = new HttpError(502, "x", '{"error":"the wallet service could not be reached"}');
+    expect(unreachable(down, textsFor("ar"))).toBe("تعذّر الوصول إلى خدمة المحفظة.");
+    const odd = new HttpError(502, "x", '{"error":"something nobody planned for"}');
+    expect(unreachable(odd, textsFor("ja"))).toContain("something nobody planned for");
+    expect(describeError(new Error("amount below the dust limit"), en)).toBe("Something went wrong. Technical detail: amount below the dust limit");
   });
 });

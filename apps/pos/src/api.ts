@@ -3,6 +3,8 @@
 // `WalletSession` speaks its protocol; `WalletClient` checks every answer, the payment link included.
 
 import { AuthError, HttpError, type Invoice, RpcCode, RpcError, TransportError, WalletClient, WalletSession } from "@ltr/sdk";
+import { formatUnitL } from "@ltr/ui-kit";
+import type { Texts } from "./i18n/text";
 import { hasTokenParam, tokenFromInput, tokenFromLink } from "./token";
 
 export interface Till {
@@ -35,15 +37,31 @@ export async function signIn(text: string): Promise<Till> {
   return { session, client: new WalletClient(session, session.network) };
 }
 
+/** The server's own reasons (English, from apps/pos/server) that have a sentence in the catalogue. */
+const SERVER_REASONS: readonly [RegExp, string][] = [
+  [/^the wallet service could not be reached$/i, "error.wallet_unreachable"],
+  [/^this server cannot read the wallet service.s credentials/i, "error.wallet_credentials"],
+  [/^the wallet service refused this server.s credentials$/i, "error.wallet_refused"],
+  [/^the wallet service gave an answer this server cannot check$/i, "error.wallet_answer"],
+  [/^too many new invoices this minute/i, "error.too_many_invoices"],
+  [/^internal error$/i, "error.internal"],
+];
+
+/** `try again in 30 seconds` / `in 2 minutes` (the server's own wait) as the language writes it. */
+function waitIn(said: string, x: Texts): string | null {
+  const m = /^too many wrong access tokens from this address: try again in (\d+) (seconds|minutes)$/i.exec(said);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return x.t("error.too_many_tokens", { wait: formatUnitL(x.locale, n, m[2]?.toLowerCase() === "minutes" ? "minute" : "second") });
+}
+
 /**
- * Why the till cannot reach its server, as one plain sentence for the cashier: the server's own reason
- * when it gave one ("The wallet service could not be reached."), never the SDK's "session: HTTP 502:"
- * prefix.
+ * Why the till cannot reach its server, as one plain sentence for the cashier in their language: the
+ * server's own reason when it gave one and the catalogue knows it, never the SDK's "session: HTTP 502:"
+ * prefix. A reason the catalogue does not know is shown after a sentence of its own, as technical detail.
  */
-export function unreachable(e: unknown): string {
-  if (e instanceof TransportError) {
-    return e.timedOut ? "The point-of-sale server did not answer in time." : "The point-of-sale server did not answer.";
-  }
+export function unreachable(e: unknown, x: Texts): string {
+  if (e instanceof TransportError) return e.timedOut ? x.t("error.timeout") : x.t("error.no_answer");
   if (e instanceof HttpError) {
     let said = "";
     try {
@@ -52,15 +70,23 @@ export function unreachable(e: unknown): string {
     } catch {
       // Not JSON: no reason of its own to show.
     }
-    return said ? sentence(said) : `The point-of-sale server answered with an error (HTTP ${e.status}).`;
+    return said ? reason(said, x) : x.t("error.http", { status: e.status });
   }
-  return "The point-of-sale server sent an answer that could not be read.";
+  return x.t("error.unreadable");
 }
 
-/** `"the wallet service could not be reached"` → `"The wallet service could not be reached."` */
-function sentence(text: string): string {
-  const t = text.charAt(0).toUpperCase() + text.slice(1);
-  return /[.!?…]$/.test(t) ? t : `${t}.`;
+function reason(said: string, x: Texts): string {
+  const wait = waitIn(said, x);
+  if (wait !== null) return wait;
+  const known = SERVER_REASONS.find(([re]) => re.test(said));
+  return known ? x.t(known[1]) : x.t("error.generic", { detail: said });
+}
+
+/** Any failure as a sentence in the cashier's language (the service's English reason stays as technical detail). */
+export function describeError(e: unknown, x: Texts): string {
+  if (e instanceof TransportError || e instanceof HttpError) return unreachable(e, x);
+  const detail = e instanceof Error ? e.message : String(e);
+  return reason(detail, x);
 }
 
 /** True when the server no longer knows this browser's session (it restarted, or it expired). */

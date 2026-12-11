@@ -25,7 +25,7 @@ describe("amount keypad", () => {
     expect(chargeable("1.5")).toEqual({ ok: true, units: 150_000_000n });
     expect(chargeable("5.")).toEqual({ ok: true, units: 500_000_000n });
     expect(chargeable("0.00005")).toEqual({ ok: true, units: 5_000n });
-    expect(chargeable("0.00004999")).toEqual({ ok: false, why: "At least 0.00005 LTR" });
+    expect(chargeable("0.00004999")).toEqual({ ok: false, why: { limit: "min", units: 5_000n } });
     expect(chargeable("")).toEqual({ ok: false, why: null });
     expect(chargeable("0.000")).toEqual({ ok: false, why: null });
     const max = chargeable("21000000.00000001");
@@ -36,7 +36,13 @@ describe("amount keypad", () => {
 
   it("maps keyboard keys", () => {
     expect(keyFor({ key: "7" })).toBe("7");
-    expect(keyFor({ key: "," })).toBe(".");
+    // The decimal mark is the language's own: "," is not a key in English, "." is not one in German.
+    expect(keyFor({ key: "," })).toBeNull();
+    expect(keyFor({ key: "." })).toBe(".");
+    expect(keyFor({ key: "," }, ",")).toBe(".");
+    expect(keyFor({ key: "." }, ",")).toBeNull();
+    expect(keyFor({ key: ",", code: "NumpadDecimal" })).toBe(".");
+    expect(keyFor({ key: ".", code: "NumpadDecimal" }, ",")).toBe(".");
     expect(keyFor({ key: "Backspace" })).toBe("back");
     expect(keyFor({ key: "Escape" })).toBe("clear");
     expect(keyFor({ key: "a" })).toBeNull();

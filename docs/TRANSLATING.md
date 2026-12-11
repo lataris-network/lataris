@@ -1,0 +1,143 @@
+# Translating Lataris
+
+Lataris speaks thirteen languages: English (the source), Spanish (Latin American), Brazilian Portuguese, French, German, Simplified Chinese, Japanese, Italian, Turkish, Korean, Russian, Arabic (right to left) and Albanian. English strings freeze before translation; a string changed afterwards is translated in the same merge, so all thirteen always ship together.
+
+## The groundwork (`@ltr/ui-kit`, `apps/ui-kit/src/i18n`)
+
+Import from `@ltr/ui-kit` (or `@ltr/ui-kit/i18n`'s source files).
+
+| Piece | What it does |
+|---|---|
+| `LOCALES`, `LOCALE_INFO` | The thirteen codes with endonym, `dir`, decimal mark and script font. |
+| `detectLocale({stored, languages, country})` | Stored choice, then a browser language that is not English (even second in the list), then the region hint, then English. |
+| `suggestedLocale({current, stored, languages, country})` | The language to *offer*: only with no stored choice, only when the signals point elsewhere, never for RS, ME, MK (a network's country never chooses a language there). |
+| `fetchRegionHint()` | Asks `/api/region` (`{"country":"KW"}`), only when `needsRegionHint(languages)` (the browser named nothing but English). Any failure is no hint. |
+| `LanguageOfferBar` | One line in the offered language (its `lang`, `dir`, script font), its own name as a button, and x. Either answer remembers the choice, so the offer never returns. Links are never rewritten. For the website and the web wallet; the apps follow the browser and have a menu. |
+| `LanguageMenu`, `LocaleProvider`, `useLocale` | A native select by endonym; keeps `<html lang dir>` in step and remembers the choice. |
+| `formatCoinsL`, `formatAmountL`, `formatNumberL`, `formatCountL`, `formatDateL`, `formatRelativeL`, `formatUnitL` | `Intl`-based. Amounts keep the design's gap between groups of three digits in every language and take only the decimal mark from the language; digits are always Latin. |
+| `parseAmount(text, locale)` | The safe parser (below). |
+| `Ltr` | `<bdi dir="ltr">` for addresses, hashes, links and amounts inside Arabic text. The kit's CSS also isolates `.num` and `code`. |
+| `createTranslator(catalogues, locale)` | `t(key, vars)`: `{placeholders}` as in the wallet's `t.ts`, plus plurals `key.one` / `key.few` / `key.other` chosen with `Intl.PluralRules` from `vars.count`. A key without variants works as before, so the wallet and desktop catalogues can migrate unchanged. |
+| `checkCatalogues(catalogues)` | The completeness test (below). |
+| `GLOSSARY` | The terms below, in every language. |
+
+### Amounts: the safe parser
+
+`1,5` is never read as 15, and `1.500` is never guessed. `parseAmount` returns `{ok, units, canonical}` or an error code (`empty`, `invalid`, `ambiguous`, `too_many_decimals`, `too_large`), each with a sentence in all thirteen languages (`amountErrorText`):
+
+- the language's own decimal mark is the decimal point; the other mark with one or two digits after it (`1,5` in English, `1.5` in German) is refused as ambiguous;
+- one mark before exactly three digits after a one-to-three digit non-zero whole part (`1.500`, `12,345`) can be read two ways in any language, so it is refused;
+- spaces, no-break and thin spaces and the apostrophe between digits group; a repeated mark groups and must be in threes; two kinds of mark are read by position (`1.234,56`);
+- digits of any script (Arabic-Indic, Persian, full-width) are read; no sign, exponent, letters, or more than eight decimals.
+
+The till's keypad accepts the language's decimal mark only as a key (English: `.`; German: `,`; the numpad decimal key always), and a pasted amount goes through `parseAmount`. CSV and the services keep `.` as the decimal point and ISO dates.
+
+## Rules
+
+1. **Brand names stay exactly as written, in every language and script:** Lataris and LTR are never translated, transliterated, declined or given an ending. Rephrase the sentence instead (Turkish "Lataris cuzdani", never a suffix on the name; Chinese and Japanese keep Latin letters). `checkCatalogues` fails a text that loses the name or adds an ending or apostrophe suffix.
+2. **Recovery words stay in the English word list.** The words themselves are never translated or transliterated; only the screens around them are.
+3. **Forms, questionnaires, legal and clinical documents are translated literally**: same questions, same order, same meaning, no paraphrase. Wallet and till screens follow the same discipline: a sentence about money says the same thing as the English one.
+4. **Use the glossary.** The same word for the same thing, in the way each language's mainstream wallets say it. No other cryptocurrency is named in the glossary.
+5. **Never "final".** A confirmation makes a payment harder to reverse; no language may call it final or irreversible.
+6. **Right to left (Arabic):** `<html dir="rtl">` comes from the locale; layout uses logical properties; an amount, address, hash or link is wrapped in `<Ltr>` (or is `.num` / `code`, which the kit isolates); the key tag mirrors.
+7. **Numbers:** Latin digits everywhere in amounts; the language's decimal mark; groups of three separated by a no-break gap, never a comma or dot; dates in UTC.
+8. **Plurals** use the categories of the language (`Intl.PluralRules`): Japanese, Chinese and Korean need only `other`; Russian `one`, `few`, `many`, `other`; Arabic all six; Spanish, French, Italian and Portuguese need no `many` (millions only).
+9. **Technical identifiers** (`regtest`, HTTP codes, `{detail}` from a service) stay as written; the sentence around them is translated.
+10. **Services' English errors map to catalogue codes** (apps/pos/src/api.ts shows how): a known reason has a sentence; an unknown one is shown after a translated sentence as technical detail.
+11. The iOS install hint uses the words iOS itself uses (Share, Add to Home Screen) and writes iPhone and iPad as they are.
+
+## Workflow
+
+1. **Sonnet (medium effort) translates.** Add English keys to the app catalogue (`en.ts`), translate into the twelve other files against the glossary and these rules. Keep every key and every `{placeholder}`.
+2. **Haiku checks the mechanics:** run the completeness test (`checkCatalogues`: every key in every language, the same placeholders, no empty text, brand names untouched, no English left behind, plural categories present). It fails the build.
+3. **Codex checks the safety-critical strings** (recovery words, password, send/confirm amounts, fees, warnings, the sentences that tell a cashier what has and has not been paid): for each language, the strings and translations go to `codex exec --skip-git-repo-check` with a request for a back-translation and any change of meaning. FIX lines are applied, and the result is recorded below. Native-speaker review is still recommended before a language is announced.
+4. Everything for one change merges together, in all thirteen languages.
+
+## Glossary
+
+Source of truth: `apps/ui-kit/src/i18n/glossary.ts`. Spanish is Latin American, Portuguese Brazilian.
+
+| Term | en | es | pt-BR | fr | de | zh-CN | ja | it | tr | ko | ru | ar | sq |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| wallet | wallet | billetera | carteira | portefeuille | Wallet | 钱包 | ウォレット | portafoglio | cüzdan | 지갑 | кошелёк | المحفظة | portofoli |
+| recovery_words | recovery words | palabras de recuperación | palavras de recuperação | mots de récupération | Wiederherstellungswörter | 恢复助记词 | リカバリーワード | parole di recupero | kurtarma kelimeleri | 복구 단어 | слова восстановления | كلمات الاستعادة | fjalët e rikuperimit |
+| password | password | contraseña | senha | mot de passe | Passwort | 密码 | パスワード | password | parola | 비밀번호 | пароль | كلمة المرور | fjalëkalim |
+| send | send | enviar | enviar | envoyer | senden | 发送 | 送金 | invia | gönder | 보내기 | отправить | إرسال | dërgo |
+| receive | receive | recibir | receber | recevoir | empfangen | 接收 | 受け取り | ricevi | al | 받기 | получить | استلام | merr |
+| amount | amount | monto | valor | montant | Betrag | 金额 | 金額 | importo | tutar | 금액 | сумма | المبلغ | shuma |
+| fee | fee | comisión | taxa | frais | Gebühr | 手续费 | 手数料 | commissione | ücret | 수수료 | комиссия | الرسوم | tarifë |
+| confirmation | confirmation | confirmación | confirmação | confirmation | Bestätigung | 确认 | 承認 | conferma | onay | 확인 | подтверждение | تأكيد | konfirmim |
+| pending | pending | pendiente | pendente | en attente | ausstehend | 待处理 | 保留中 | in sospeso | beklemede | 대기 중 | в ожидании | قيد الانتظار | në pritje |
+| address | address | dirección | endereço | adresse | Adresse | 地址 | アドレス | indirizzo | adres | 주소 | адрес | العنوان | adresë |
+| address_book | address book | libreta de direcciones | agenda de endereços | carnet d’adresses | Adressbuch | 地址簿 | アドレス帳 | rubrica | adres defteri | 주소록 | адресная книга | دفتر العناوين | libri i adresave |
+| balance | balance | saldo | saldo | solde | Guthaben | 余额 | 残高 | saldo | bakiye | 잔액 | баланс | الرصيد | bilanci |
+| testnet | testnet | red de prueba | rede de teste | réseau de test | Testnetz | 测试网 | テストネット | rete di test | test ağı | 테스트넷 | тестовая сеть | الشبكة التجريبية | rrjeti provë |
+| faucet | faucet | faucet | faucet | faucet | Faucet | 水龙头 | フォーセット | faucet | faucet | 파우셋 | кран тестовых монет | صنبور العملات التجريبية | faucet |
+| test_coins | test coins | monedas de prueba | moedas de teste | pièces de test | Testmünzen | 测试币 | テストコイン | monete di prova | test coinleri | 테스트 코인 | тестовые монеты | عملات تجريبية | monedha provë |
+| mining | mining | minería | mineração | minage | Mining | 挖矿 | マイニング | mining | madencilik | 채굴 | майнинг | التعدين | minimi |
+| node | node | nodo | nó | nœud | Node | 节点 | ノード | nodo | düğüm | 노드 | узел | العقدة | nyje |
+| peer | peer | par | par | pair | Peer | 对等节点 | ピア | peer | eş | 피어 | пир | نظير | peer |
+| block | block | bloque | bloco | bloc | Block | 区块 | ブロック | blocco | blok | 블록 | блок | الكتلة | bllok |
+| transaction | transaction | transacción | transação | transaction | Transaktion | 交易 | トランザクション | transazione | işlem | 거래 | транзакция | معاملة | transaksion |
+| swap | swap | intercambio | troca | échange | Tausch | 兑换 | スワップ | scambio | takas | 스왑 | обмен | مبادلة | këmbim |
+| quote | quote | cotización | cotação | cotation | Kursangebot | 报价 | 見積もり | quotazione | teklif | 견적 | котировка | عرض السعر | kuotë |
+| rate | rate | tipo de cambio | taxa de câmbio | taux de change | Wechselkurs | 汇率 | レート | tasso di cambio | kur | 환율 | курс | سعر الصرف | kursi |
+| refund | refund | reembolso | reembolso | remboursement | Rückerstattung | 退款 | 払い戻し | rimborso | iade | 환불 | возврат | استرداد المبلغ | rimbursim |
+| unlock | unlock | desbloquear | desbloquear | déverrouiller | entsperren | 解锁 | ロック解除 | sblocca | kilidi aç | 잠금 해제 | разблокировать | فتح القفل | zhkyç |
+| lock | lock | bloquear | bloquear | verrouiller | sperren | 锁定 | ロック | blocca | kilitle | 잠그기 | заблокировать | قفل | kyç |
+| backup | backup | copia de seguridad | backup | sauvegarde | Backup | 备份 | バックアップ | backup | yedek | 백업 | резервная копия | نسخة احتياطية | kopje rezervë |
+| restore | restore | restaurar | restaurar | restaurer | wiederherstellen | 恢复 | 復元 | ripristina | geri yükle | 복원 | восстановить | استعادة | rikthe |
+| invoice | invoice | factura | fatura | facture | Rechnung | 发票 | 請求書 | fattura | fatura | 청구서 | счёт | فاتورة | faturë |
+| point_of_sale | point of sale | punto de venta | ponto de venda | point de vente | Kasse | 销售点 | POS | punto vendita | satış noktası | POS | касса | نقطة البيع | pika e shitjes |
+| payment_request | payment request | solicitud de pago | solicitação de pagamento | demande de paiement | Zahlungsanforderung | 付款请求 | 支払いリクエスト | richiesta di pagamento | ödeme talebi | 결제 요청 | запрос на оплату | طلب دفع | kërkesë pagese |
+| qr_code | QR code | código QR | código QR | code QR | QR-Code | 二维码 | QRコード | codice QR | QR kodu | QR 코드 | QR-код | رمز QR | kod QR |
+| copy | copy | copiar | copiar | copier | kopieren | 复制 | コピー | copia | kopyala | 복사 | копировать | نسخ | kopjo |
+| paste | paste | pegar | colar | coller | einfügen | 粘贴 | 貼り付け | incolla | yapıştır | 붙여넣기 | вставить | لصق | ngjit |
+| scan | scan | escanear | escanear | scanner | scannen | 扫描 | スキャン | scansiona | tara | 스캔 | сканировать | مسح | skano |
+| cancel | cancel | cancelar | cancelar | annuler | abbrechen | 取消 | キャンセル | annulla | iptal | 취소 | отмена | إلغاء | anulo |
+| confirm | confirm | confirmar | confirmar | confirmer | bestätigen | 确认 | 確認 | conferma | onayla | 확인 | подтвердить | تأكيد | konfirmo |
+| continue | continue | continuar | continuar | continuer | weiter | 继续 | 続ける | continua | devam | 계속 | продолжить | متابعة | vazhdo |
+| back | back | atrás | voltar | retour | zurück | 返回 | 戻る | indietro | geri | 뒤로 | назад | رجوع | prapa |
+| settings | settings | configuración | configurações | paramètres | Einstellungen | 设置 | 設定 | impostazioni | ayarlar | 설정 | настройки | الإعدادات | cilësimet |
+| language | language | idioma | idioma | langue | Sprache | 语言 | 言語 | lingua | dil | 언어 | язык | اللغة | gjuha |
+| history | history | historial | histórico | historique | Verlauf | 历史记录 | 履歴 | cronologia | geçmiş | 내역 | история | السجل | historiku |
+| status | status | estado | status | statut | Status | 状态 | ステータス | stato | durum | 상태 | статус | الحالة | statusi |
+| expired | expired | vencido | expirado | expiré | abgelaufen | 已过期 | 期限切れ | scaduto | süresi doldu | 만료됨 | истёк | منتهي الصلاحية | skaduar |
+| paid | paid | pagado | pago | payé | bezahlt | 已支付 | 支払い済み | pagato | ödendi | 결제 완료 | оплачено | مدفوع | paguar |
+| unpaid | unpaid | sin pagar | não pago | impayé | unbezahlt | 未支付 | 未払い | non pagato | ödenmedi | 미결제 | не оплачено | غير مدفوع | pa paguar |
+| underpaid | underpaid | pago insuficiente | pagamento a menos | paiement insuffisant | zu wenig bezahlt | 少付 | 支払い不足 | pagamento insufficiente | eksik ödendi | 부족 결제 | оплачено не полностью | مدفوع بأقل من المطلوب | paguar më pak |
+| overpaid | overpaid | pago de más | pagamento a mais | paiement excédentaire | zu viel bezahlt | 多付 | 支払い超過 | pagamento in eccesso | fazla ödendi | 초과 결제 | оплачено с избытком | مدفوع بأكثر من المطلوب | paguar më shumë |
+| receipt | receipt | recibo | recibo | reçu | Beleg | 收据 | レシート | ricevuta | makbuz | 영수증 | чек | إيصال | dëftesë |
+| note | note | nota | nota | note | Notiz | 备注 | メモ | nota | not | 메모 | примечание | ملاحظة | shënim |
+| total | total | total | total | total | Gesamt | 总计 | 合計 | totale | toplam | 합계 | итого | الإجمالي | totali |
+| network | network | red | rede | réseau | Netzwerk | 网络 | ネットワーク | rete | ağ | 네트워크 | сеть | الشبكة | rrjeti |
+| syncing | syncing | sincronizando | sincronizando | synchronisation en cours | wird synchronisiert | 同步中 | 同期中 | sincronizzazione in corso | senkronize ediliyor | 동기화 중 | синхронизация | جارٍ المزامنة | po sinkronizohet |
+| offline | offline | sin conexión | offline | hors ligne | offline | 离线 | オフライン | offline | çevrimdışı | 오프라인 | офлайн | غير متصل | jashtë linje |
+| connection | connection | conexión | conexão | connexion | Verbindung | 连接 | 接続 | connessione | bağlantı | 연결 | соединение | الاتصال | lidhja |
+| sign_in | sign in | iniciar sesión | entrar | se connecter | anmelden | 登录 | ログイン | accedi | giriş yap | 로그인 | войти | تسجيل الدخول | hyr |
+| access_token | access token | token de acceso | token de acesso | jeton d’accès | Zugriffstoken | 访问令牌 | アクセストークン | token di accesso | erişim belirteci | 액세스 토큰 | токен доступа | رمز الوصول | token qasjeje |
+| warning | warning | advertencia | aviso | avertissement | Warnung | 警告 | 警告 | avviso | uyarı | 경고 | предупреждение | تحذير | paralajmërim |
+| error | error | error | erro | erreur | Fehler | 错误 | エラー | errore | hata | 오류 | ошибка | خطأ | gabim |
+| try_again | try again | intentar de nuevo | tentar novamente | réessayer | erneut versuchen | 重试 | 再試行 | riprova | tekrar dene | 다시 시도 | повторить | إعادة المحاولة | provo përsëri |
+| change | change | cambio | troco | monnaie rendue | Wechselgeld | 找零 | おつり | resto | para üstü | 잔돈 | сдача | الباقي | kusuri |
+| coin | coin | moneda | moeda | pièce | Münze | 币 | コイン | moneta | coin | 코인 | монета | عملة | monedhë |
+| block_explorer | block explorer | explorador de bloques | explorador de blocos | explorateur de blocs | Block-Explorer | 区块浏览器 | ブロックエクスプローラー | block explorer | blok gezgini | 블록 탐색기 | обозреватель блоков | مستكشف الكتل | eksploruesi i blloqeve |
+| transaction_id | transaction ID | ID de transacción | ID da transação | ID de transaction | Transaktions-ID | 交易 ID | トランザクションID | ID transazione | işlem kimliği | 거래 ID | ID транзакции | معرّف المعاملة | ID e transaksionit |
+| security | security | seguridad | segurança | sécurité | Sicherheit | 安全 | セキュリティ | sicurezza | güvenlik | 보안 | безопасность | الأمان | siguria |
+| unconfirmed | unconfirmed | sin confirmar | não confirmado | non confirmé | unbestätigt | 未确认 | 未承認 | non confermato | onaylanmamış | 미확인 | не подтверждено | غير مؤكد | i pakonfirmuar |
+
+## Check record
+
+Checked 2026-12-11 with the Codex CLI (`codex exec --skip-git-repo-check`, the owner's subscription), independent of the translator. Each language was sent the safety-critical strings of the point of sale and the kit (status words, every cashier sentence about amounts paid, short, over or unconfirmed, the confirmation meter and its caveat, the sentences that say a code is hidden, charge and "ask for the rest", the "cannot spend" footer, the amount parser's refusals) plus 24 glossary terms (recovery words, password, fee, send, confirmation, refund, unlock, lock, backup, restore, warning ...), asking for a back-translation and any change of meaning. Pass 1 checked every item; strings it flagged were rewritten and only those were sent again (pass 2).
+
+| Language | Items checked | Flagged in pass 1 | Rewritten | Pass 2 |
+|---|---|---|---|---|
+| es | 89 | 7 | 6 | only qr.hidden_lost (see below) |\n| pt-BR | 89 | 4 | 4 | 0 flagged |\n| fr | 89 | 4 | 4 | 0 flagged |\n| de | 89 | 3 | 3 | 0 flagged |\n| zh-CN | 88 | 5 | 5 | 0 flagged |\n| ja | 88 | 2 | 2 | only qr.hidden_lost (see below) |\n| it | 89 | 3 | 3 | only qr.hidden_lost (see below) |\n| tr | 89 | 3 | 3 | 0 flagged |\n| ko | 88 | 11 | 4 | 0 flagged |\n| ru | 89 | 10 | 10 | only meter.togo (see below) |\n| ar | 89 | 4 | 3 | only qr.hidden_lost (see below) |\n| sq | 89 | 6 | 6 | only qr.hidden_lost (see below) |\n
+Notes:
+
+- **Declined flags** (meaning already right): Korean "seen" as 감지 (the English source says "seen", not "confirmed"); Spanish keypad "separador decimal" (the mark differs by locale); Russian and Arabic `confirmations.other` (only reached by fractions, never by a count); Korean glossary "change" kept as 잔돈; Korean overpaid "청구된".
+- **`qr.hidden_lost`**: the English source says "payments to it", which does not say whether "it" is the till, the code or the request. All twelve translations say "payments to this payment request", which is what is meant; pass 2 asked for the literal "to the code" in some languages. Kept, and the English source should say "payments to this payment request" the next time it is edited.
+- **Russian `meter.togo`** reads "{confirmations}, {about}" after "осталось:" ("remaining:"), so "more" is carried by that word.
+- Items this pass could not settle, for the native-speaker review the plan recommends: Albanian "clipboard" (kept as the English loan word), Japanese and Korean "POS" as the app's word for point of sale, Albanian "kuotim" and "gjendja e portofolit", Korean "잔돈".
+- Product name "Point of Sale" is translated as a descriptor next to the untouched name Lataris (for example "Lataris Kasse", "Lataris 销售点"). If the owner treats "Point of Sale" as a product name, `shell.app` and `shell.title` are the only strings to change.
+

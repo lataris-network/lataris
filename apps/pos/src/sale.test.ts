@@ -1,6 +1,9 @@
 import type { Invoice } from "@ltr/sdk";
 import { describe, expect, it } from "vitest";
+import { textsFor } from "./i18n/text";
 import { countdown, inBlocks, viewLost, viewSale } from "./sale";
+
+const en = textsFor("en");
 
 const base: Invoice = {
   id: 3,
@@ -18,7 +21,7 @@ const base: Invoice = {
   unconfirmed: 0n,
   txids: [],
 };
-const sale = (over: Partial<Invoice>, network: "main" | "regtest" = "main") => viewSale({ ...base, ...over }, network);
+const sale = (over: Partial<Invoice>, network: "main" | "regtest" = "main") => viewSale({ ...base, ...over }, network, en);
 
 describe("what the till shows", () => {
   it("shows the code only while waiting", () => {
@@ -40,7 +43,7 @@ describe("what the till shows", () => {
     expect(v.status).toBe("Paid · 1 confirmation");
     expect(v.receipt).toBe(true);
     expect(v.meter?.stage).toBe("small");
-    expect(v.advice).toBe("Safe for small payments. Everyday amounts after 9 confirmations more, about 9 minutes.");
+    expect(v.advice).toBe("Safe for small payments. Everyday amounts after 9 confirmations more, about 9 min.");
     for (const n of [1, 10, 60, 500]) {
       expect(sale({ status: "paid", confirmations: n, received: 200_000_000n }).advice.toLowerCase()).not.toMatch(/\bfinal\b/);
     }
@@ -81,7 +84,7 @@ describe("what the till shows", () => {
   });
 
   it("stops and sends the cashier to the wallet when it can no longer follow the invoice", () => {
-    const v = viewLost({ id: 7 });
+    const v = viewLost({ id: 7 }, en);
     expect([v.showQr, v.pollMs, v.chargeAgain, v.receipt, v.rest]).toEqual([false, null, false, false, null]);
     expect(v.status).toBe("No longer followed");
     expect(v.advice).toMatch(/may have paid/);

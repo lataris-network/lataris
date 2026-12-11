@@ -2,23 +2,15 @@
 // whether a receipt can be printed. A payment is only called paid once it is in a block, and then
 // with its confirmations and the confirmation meter (ADR 0011); nothing is ever "final".
 
-import {
-  confirmationMeter,
-  DUST_LIMIT,
-  type Invoice,
-  invoiceStatusText,
-  isSettled,
-  type Meter,
-  type Network,
-  type StatusTone,
-} from "@ltr/sdk";
-// Amounts in the cashier's sentences are grouped by the kit (`1 234.5`), never by hand.
-import { formatCoins } from "@ltr/ui-kit";
+import { confirmationMeter, DUST_LIMIT, type Invoice, isSettled, type Meter, type Network, type StatusTone } from "@ltr/sdk";
+import { meterSummary, type Texts } from "./i18n/text";
 
 export interface SaleView {
   tone: StatusTone;
   /** The status, e.g. "Paid · 1 confirmation". */
   status: string;
+  /** The status split for the result line: the state ("Paid") and what qualifies it ("1 confirmation"). */
+  parts: { head: string; rest: string };
   /** One or two sentences for the cashier. */
   advice: string;
   /** The meter, once payments in blocks make up the amount. */
@@ -44,8 +36,6 @@ export interface SaleView {
   chargeAgain: boolean;
 }
 
-const HIDDEN = "The code is hidden so nobody pays twice.";
-
 /**
  * What has been paid to the invoice in blocks. The wallet's `received` also counts payments only
  * seen in the mempool (`unconfirmed`), which can still be replaced or double-spent: never count
@@ -55,12 +45,37 @@ export function inBlocks(invoice: Pick<Invoice, "received" | "unconfirmed">): bi
   return invoice.received - invoice.unconfirmed;
 }
 
-/** The till's view of `invoice` on `network`. */
-export function viewSale(invoice: Invoice, network: Network): SaleView {
-  const { tone, text } = invoiceStatusText(invoice);
+/** The status in words, from the catalogue: the state, and what qualifies it (its confirmations). */
+function statusOf(x: Texts, invoice: Pick<Invoice, "status" | "confirmations" | "late">): { tone: StatusTone; head: string; rest: string } {
+  const { t } = x;
+  const late = invoice.late;
+  const confirmations = x.confirmations(invoice.confirmations);
+  switch (invoice.status) {
+    case "unpaid":
+      return { tone: "info", head: t("status.waiting"), rest: "" };
+    case "pending":
+      return { tone: "warn", head: late ? t("status.seen_late") : t("status.seen"), rest: "" };
+    case "paid":
+      return { tone: late ? "warn" : "ok", head: late ? t("status.paid_late") : t("status.paid"), rest: confirmations };
+    case "underpaid":
+      return { tone: "warn", head: late ? t("status.underpaid_late") : t("status.underpaid"), rest: confirmations };
+    case "overpaid":
+      return { tone: late ? "warn" : "ok", head: late ? t("status.overpaid_late") : t("status.overpaid"), rest: confirmations };
+    case "expired":
+      return { tone: "muted", head: t("status.expired"), rest: "" };
+  }
+}
+
+const joinStatus = (head: string, rest: string) => (rest === "" ? head : `${head} · ${rest}`);
+
+/** The till's view of `invoice` on `network`, in the language of `x`. */
+export function viewSale(invoice: Invoice, network: Network, x: Texts): SaleView {
+  const { t } = x;
+  const { tone, head, rest: qualifier } = statusOf(x, invoice);
   const base = {
     tone,
-    status: text,
+    status: joinStatus(head, qualifier),
+    parts: { head, rest: qualifier },
     meter: null,
     showQr: false,
     qrNote: "",
@@ -71,29 +86,27 @@ export function viewSale(invoice: Invoice, network: Network): SaleView {
   };
   switch (invoice.status) {
     case "unpaid":
-      return { ...base, showQr: true, advice: "Ask the customer to scan the code with a Lataris wallet." };
+      return { ...base, showQr: true, advice: t("advice.unpaid") };
     case "pending":
       return {
         ...base,
         // The status already says "Payment seen, not in a block yet": the note and the advice do not
         // say it again: each thing is said once.
-        qrNote: "The code is hidden so nobody pays twice.",
+        qrNote: t("qr.hidden_seen"),
         advice:
           invoice.received >= invoice.amount
-            ? "It is not paid yet and could still be replaced. Wait for the first confirmation."
-            : `${formatCoins(invoice.received)} of ${formatCoins(invoice.amount)} LTR seen so far, not all in a block yet.`,
+            ? t("advice.seen_full")
+            : t("advice.seen_part", { received: x.coins(invoice.received), amount: x.coins(invoice.amount) }),
       };
     case "underpaid": {
       const missing = invoice.amount - invoice.received;
+      const vars = { missing: x.coins(missing), received: x.coins(invoice.received), amount: x.coins(invoice.amount) };
       return {
         ...base,
         rest: missing >= DUST_LIMIT ? missing : null,
         pollMs: 5_000,
-        qrNote: `Less than the amount has arrived. ${HIDDEN}`,
-        advice:
-          missing >= DUST_LIMIT
-            ? `${formatCoins(missing)} LTR short. Received ${formatCoins(invoice.received)} of ${formatCoins(invoice.amount)} LTR. Ask for the rest with a new payment request, or settle it another way.`
-            : `${formatCoins(missing)} LTR short. Received ${formatCoins(invoice.received)} of ${formatCoins(invoice.amount)} LTR. That is less than a payment request can ask for, so settle it another way.`,
+        qrNote: t("qr.hidden_underpaid"),
+        advice: missing >= DUST_LIMIT ? t("advice.underpaid_rest", vars) : t("advice.underpaid_dust", vars),
       };
     }
     case "paid":
@@ -102,29 +115,25 @@ export function viewSale(invoice: Invoice, network: Network): SaleView {
       // Only payments in blocks: the wallet decides paid or overpaid by them alone, and a payment
       // in the mempool may still be replaced, so it is never handed back as change.
       const extra = inBlocks(invoice) - invoice.amount;
-      const over = invoice.status === "overpaid" && extra > 0n
-        ? ` The customer paid ${formatCoins(extra)} LTR more than asked. Settle the difference outside this app.`
-        : "";
-      const seen = invoice.unconfirmed > 0n
-        ? ` A further ${formatCoins(invoice.unconfirmed)} LTR has been seen, not in a block yet. Do not count it until it is.`
-        : "";
+      const over = invoice.status === "overpaid" && extra > 0n ? t("advice.overpaid", { extra: x.coins(extra) }) : null;
+      const seen = invoice.unconfirmed > 0n ? t("advice.unconfirmed_extra", { unconfirmed: x.coins(invoice.unconfirmed) }) : null;
       return {
         ...base,
         meter,
-        qrNote: `Payment received. ${HIDDEN}`,
+        qrNote: t("qr.hidden_paid"),
         receipt: isSettled(invoice),
         pollMs: meter.stage === "large" ? null : 5_000,
-        advice: `${meter.summary}${over}${seen}`,
+        advice: x.sentences(meterSummary(x, meter, invoice.confirmations, network), over, seen),
       };
     }
     case "expired":
       // Still polled, more slowly: a payment sent just before the expiry can arrive just after it.
       return {
         ...base,
-        qrNote: "The code is hidden so nobody pays an expired request.",
+        qrNote: t("qr.hidden_expired"),
         pollMs: 5_000,
         chargeAgain: invoice.received === 0n,
-        advice: "Nothing was paid. This screen keeps checking and will show a late payment.",
+        advice: t("advice.expired"),
       };
   }
 }
@@ -135,14 +144,16 @@ export function viewSale(invoice: Invoice, network: Network): SaleView {
  * was last shown may be stale, and the customer may have paid since, so: no code, no polling, no
  * "Charge again", and the cashier is sent to the wallet.
  */
-export function viewLost(invoice: Pick<Invoice, "id">): SaleView {
+export function viewLost(invoice: Pick<Invoice, "id">, x: Texts): SaleView {
+  const head = x.t("status.lost");
   return {
     tone: "warn",
-    status: "No longer followed",
-    advice: lostAdvice(invoice.id),
+    status: head,
+    parts: { head, rest: "" },
+    advice: lostAdvice(invoice.id, x),
     meter: null,
     showQr: false,
-    qrNote: "The code is hidden. This point of sale can no longer see payments to it.",
+    qrNote: x.t("qr.hidden_lost"),
     receipt: false,
     rest: null,
     pollMs: null,
@@ -151,11 +162,8 @@ export function viewLost(invoice: Pick<Invoice, "id">): SaleView {
 }
 
 /** What to tell the cashier about invoice `id` when the till can no longer follow it. */
-export function lostAdvice(id: number): string {
-  return (
-    `This point of sale can no longer follow payment request #${id}. Its server may have restarted. ` +
-    `The customer may have paid. Check payment request #${id} in the wallet before charging again.`
-  );
+export function lostAdvice(id: number, x: Texts): string {
+  return x.t("advice.lost", { id });
 }
 
 /** `"14:05"` for 845 seconds; `"0:00"` once past. */

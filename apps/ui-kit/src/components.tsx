@@ -21,12 +21,13 @@ import {
   formatWhen,
   hashGroups,
   NBSP,
-  networkLabel,
   superscript,
   TICKER,
   workExponent,
 } from "./format";
 import { ICON_STROKE, ICONS, type IconName } from "./icons";
+import { useDecimalMark, useKitText, networkLabelL } from "./i18n/kit-text";
+import type { Locale } from "./i18n/locales";
 import { LOCKUP, MARK } from "./marks";
 
 /** Text for screen readers only. */
@@ -149,6 +150,7 @@ export function useAnnounce(): (message: string) => void {
 export function CopyButton({ text, label }: { text: string; label: string }) {
   const [copied, setCopied] = useState(false);
   const announce = useAnnounce();
+  const say = useKitText();
   useEffect(() => {
     if (!copied) return;
     const t = window.setTimeout(() => setCopied(false), 2000);
@@ -158,9 +160,9 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
-      announce("Copied to the clipboard");
+      announce(say("copy.announce"));
     } catch {
-      announce("Could not copy: select the text instead");
+      announce(say("copy.failed"));
     }
   };
   return (
@@ -168,7 +170,7 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
       <Icon name={copied ? "check" : "copy"} size={16} />
       {copied && (
         <span className="copy-done" aria-hidden="true">
-          Copied
+          {say("copy.done")}
         </span>
       )}
     </button>
@@ -195,6 +197,7 @@ export function Hash({
   group?: number;
 }) {
   const elide = !full && value.length > keep * 2 + 3;
+  const copyLabel = useKitText()("copy.label");
   return (
     <span className={full ? "hash hash-full" : "hash"}>
       {full ? (
@@ -214,7 +217,7 @@ export function Hash({
       ) : (
         <code title={value}>{value}</code>
       )}
-      {copy && <CopyButton text={value} label="Copy to clipboard" />}
+      {copy && <CopyButton text={value} label={copyLabel} />}
     </span>
   );
 }
@@ -236,6 +239,7 @@ function Groups({ groups, className, whole }: { groups: string[]; className?: st
 }
 
 function NumberParts({ parts, minorFrom }: { parts: AmountParts; minorFrom?: number }) {
+  const mark = useDecimalMark();
   // The sign (U+2212 or +) sits inside the number, one figure wide (styles.css .num-sign).
   // `minorFrom`: the decimal place (0-based) from which the figure sets its digits smaller.
   const major = minorFrom === undefined ? parts.fraction : [];
@@ -251,7 +255,7 @@ function NumberParts({ parts, minorFrom }: { parts: AmountParts; minorFrom?: num
     <span className="num">
       {parts.sign && <span className="num-sign">{parts.sign}</span>}
       <Groups groups={parts.whole} whole />
-      {parts.fraction.length > 0 && <span className="pt">.</span>}
+      {parts.fraction.length > 0 && <span className="pt">{mark}</span>}
       <Groups groups={major} />
       {minor.length > 0 && (
         <span className="num-minor">
@@ -582,9 +586,9 @@ export function isTestNetwork(network: string | null | undefined): network is st
 /** The network tag: on a test network, a small engraved plate in the header with the network's name as
  * people know it ({@link networkLabel}: "Testnet" for the identifier devnet, "Regtest"); nothing on main. Never
  * red, no sentence. */
-export function NetworkMark({ network }: { network: string | null | undefined }) {
+export function NetworkMark({ network, locale = "en" }: { network: string | null | undefined; locale?: Locale }) {
   if (!isTestNetwork(network)) return null;
-  return <span className="net-mark">{networkLabel(network)}</span>;
+  return <span className="net-mark">{networkLabelL(locale, network)}</span>;
 }
 
 /** The empty box: a small door with its keyhole, drawn in the icons' 2 px stroke. Decorative. */
@@ -903,10 +907,10 @@ export function Field({
 
 /** Loading placeholder: nothing for 300 ms, then "Loading …" in the secondary ink, and after 1 s a short
  * bar that runs until the content arrives. */
-export function Loading({ what }: { what: string }) {
+export function Loading({ what, text }: { what: string; text?: string }) {
   return (
     <p className="loading" role="status" aria-live="polite">
-      Loading {what}…
+      {text ?? `Loading ${what}…`}
     </p>
   );
 }

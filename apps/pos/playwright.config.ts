@@ -22,6 +22,8 @@ export default defineConfig({
       dependencies: ["desktop"],
       use: { ...devices["Desktop Chrome"], colorScheme: "dark" },
     },
+    // English, Arabic and Japanese at 390 px, and the language menu.
+    { name: "languages", testMatch: /languages\.spec\.ts/, dependencies: ["desktop"], use: { ...devices["Desktop Chrome"] } },
     // The installable app (manifest, service worker, offline, installability): once, after the flows.
     { name: "pwa", testMatch: /pwa\.spec\.ts/, dependencies: ["desktop"], use: { ...devices["Desktop Chrome"] } },
   ],

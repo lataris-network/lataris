@@ -750,3 +750,14 @@
     max-width: none;
   }
 }
+
+/* Right to left (Arabic): the payment link and addresses stay left to right inside the sentence; the
+   language menu is held to a width a phone can spare. */
+.pos-link code {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+.topbar-inner .lang-menu select {
+  max-inline-size: 9.5rem;
+  text-overflow: ellipsis;
+}

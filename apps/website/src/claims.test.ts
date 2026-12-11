@@ -144,7 +144,8 @@ function tableLines(text: string, header: string): string[] {
 function workspaceMembers(root: string): string[] {
   const list = (key: string): string[] => {
     const m = root.match(new RegExp(`^${key}\\s*=\\s*\\[([^\\]]*)\\]`, "m"));
-    return m ? [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]) : [];
+    const body = m?.[1];
+    return body === undefined ? [] : [...body.matchAll(/"([^"]+)"/g)].flatMap((x) => (x[1] === undefined ? [] : [x[1]]));
   };
   const excluded = new Set(list("exclude"));
   const dirs = list("members").flatMap((entry) => {

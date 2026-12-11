@@ -1,0 +1,105 @@
+/* Language groundwork: the language offer, the language menu, and what right-to-left needs from the kit.
+   Everything here uses the kit's tokens (the steel plate, the seam, the key-tag red is left to the page's one
+   primary action), and logical properties, so it reads the same left to right and right to left. */
+
+/* A number, a hash, an address or a link never reorders inside an Arabic sentence. */
+.num,
+.hash code,
+code,
+.ltr-isolate {
+  unicode-bidi: isolate;
+}
+.num,
+.hash code,
+.hash-full,
+.ltr-isolate {
+  direction: ltr;
+}
+
+/* A native select draws its arrow on the physical right and pads that side; flip both in right-to-left. */
+[dir="rtl"] select,
+select:dir(rtl) {
+  background-position: left 0.625rem center;
+  padding: 0 var(--s-3) 0 2.5rem;
+}
+
+.lang-menu {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+.lang-menu-label {
+  font-size: var(--t-label);
+  line-height: var(--lh-label);
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+  color: var(--c-text-2, var(--steel-700));
+}
+
+/* The language offer: one line on a plate above the page, in the offered language and its script. */
+.lang-offer {
+  background: var(--c-plate-hi);
+  border-block-end: 1px solid var(--c-seam);
+  box-shadow: var(--plate-edge);
+  color: var(--c-text);
+}
+.lang-offer-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-4);
+  max-inline-size: var(--content-max);
+  margin-inline: auto;
+  padding: var(--s-2) var(--margin);
+}
+.lang-offer-text {
+  flex: 1 1 14rem;
+  margin: 0;
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+.lang-offer button {
+  min-block-size: 2.75rem;
+}
+.lang-offer-close {
+  min-inline-size: 2.75rem;
+  padding-inline: 0;
+}
+@media print {
+  .lang-offer {
+    display: none;
+  }
+}
+
+/* Right to left: the mirrored parts of the kit's physical drawings. The key tag's cut and hole move to
+   the right end, so the red tag still points the way the words are read. */
+[dir="rtl"] button:not([class]),
+[dir="rtl"] .button:not([class*="button-"]),
+[dir="rtl"] .button-primary,
+[dir="rtl"] .key-tag {
+  padding: 0 2.25rem 0 1.25rem;
+}
+[dir="rtl"] button:not([class])::before,
+[dir="rtl"] .button:not([class*="button-"])::before,
+[dir="rtl"] .button-primary::before,
+[dir="rtl"] .key-tag::before {
+  clip-path: polygon(0 0, calc(100% - 0.75rem) 0, 100% 0.75rem, 100% calc(100% - 0.75rem), calc(100% - 0.75rem) 100%, 0 100%);
+  -webkit-mask: radial-gradient(circle at calc(100% - 1.0625rem) 50%, transparent 0.25rem, #000 calc(0.25rem + 0.5px));
+  mask: radial-gradient(circle at calc(100% - 1.0625rem) 50%, transparent 0.25rem, #000 calc(0.25rem + 0.5px));
+}
+[dir="rtl"] .skip-link {
+  left: auto;
+  right: var(--s-3);
+}
+[dir="rtl"] .live-dot {
+  margin-right: 0;
+  margin-left: 0.375rem;
+}
+[dir="rtl"] .search {
+  margin-left: 0;
+  margin-right: auto;
+}
+[dir="rtl"] .step .node-glyph {
+  left: auto;
+  right: 0;
+}

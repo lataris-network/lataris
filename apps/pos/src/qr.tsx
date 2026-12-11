@@ -23,12 +23,12 @@ export function qrModules(text: string): { size: number; path: string } | null {
 
 /** A QR code as inline SVG (dark modules on white in either colour scheme, as scanners need),
  * with `label` as its accessible name. Text too long for a QR code gets a note instead. */
-export function QrCode({ text, label, size = 224 }: { text: string; label: string; size?: number }) {
+export function QrCode({ text, label, tooLong, size = 224 }: { text: string; label: string; tooLong: string; size?: number }) {
   const qr = qrModules(text);
   if (!qr) {
     return (
       <p className="notice qr-none">
-        This payment link is too long for a QR code. Copy the link instead.
+        {tooLong}
       </p>
     );
   }
