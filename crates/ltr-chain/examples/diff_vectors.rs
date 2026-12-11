@@ -81,6 +81,9 @@ enum Owner {
     Key(u8),
     /// A reserved lock version: anyone can spend it with an empty witness ([LOCK-5]).
     Anyone,
+    /// A policy-tree root (version 5, [PT-TREE]) the walk holds no leaf of: nobody it knows can
+    /// spend it, and a spend with an empty witness is refused ([PT-LEAF]).
+    Tree,
 }
 
 #[derive(Clone, Debug)]
@@ -118,6 +121,9 @@ struct Walk {
     coins: Vec<Coin>,
     /// Coins that were spent on the active chain (for stale-spend mutations).
     spent: Vec<Coin>,
+    /// Policy-tree outputs of the active chain (version 5, 32-byte program): never spent by a valid
+    /// step, and the target of a mutation that tries.
+    trees: Vec<Coin>,
     /// The tip `coins` was computed for.
     coins_at: BlockHash,
     outcomes: BTreeMap<String, u32>,
@@ -136,6 +142,7 @@ impl Walk {
             steps: Vec::new(),
             coins: Vec::new(),
             spent: Vec::new(),
+            trees: Vec::new(),
             coins_at: p.genesis_hash,
             outcomes: BTreeMap::new(),
         }
@@ -155,6 +162,7 @@ impl Walk {
     fn rescan(&mut self) {
         self.coins.clear();
         self.spent.clear();
+        self.trees.clear();
         for h in 1..=self.cs.height() {
             let hash = self.cs.block_hash(h).unwrap();
             let b = self.block(&hash);
@@ -176,14 +184,26 @@ impl Walk {
             self.coins = kept;
             let txid = tx.txid();
             for (vout, out) in tx.outputs.iter().enumerate() {
-                let owner = if out.lock.version >= 3 {
+                let owner = if out.lock.version == ltr_primitives::lock::VERSION_POLICY_TREE
+                    && out.lock.program.len() == 32
+                {
+                    Some(Owner::Tree)
+                } else if out.lock.version >= 3 {
                     Some(Owner::Anyone)
                 } else {
                     (1..=KEYS)
                         .find(|&k| key(k).lock() == out.lock)
                         .map(Owner::Key)
                 };
-                if let Some(owner) = owner {
+                if let Some(Owner::Tree) = owner {
+                    self.trees.push(Coin {
+                        op: OutPoint::new(txid, vout as u32),
+                        out: out.clone(),
+                        owner: Owner::Tree,
+                        height,
+                        coinbase: tx.is_coinbase(),
+                    });
+                } else if let Some(owner) = owner {
                     self.coins.push(Coin {
                         op: OutPoint::new(txid, vout as u32),
                         out: out.clone(),
@@ -227,7 +247,7 @@ impl Walk {
                             .unwrap();
                     Witness(vec![k.pk.as_bytes().to_vec(), sig.as_bytes().to_vec()])
                 }
-                Owner::Anyone => Witness::default(),
+                Owner::Anyone | Owner::Tree => Witness::default(),
             });
         }
         for (input, w) in tx.inputs.iter_mut().zip(witnesses) {
@@ -238,11 +258,16 @@ impl Walk {
     /// An output the walk may receive: mostly test keys, sometimes a reserved lock version.
     fn random_lock(&mut self) -> OutputLock {
         match self.rng.below(10) {
-            // Versions 6..=255: regtest gives 3, 4 and 5 meanings from genesis ([LOCK-6], [LOCK-7],
-            // [PT-TREE]).
+            // Versions 6..=255 stay reserved: regtest gives 3, 4 and 5 meanings from genesis
+            // ([LOCK-6], [LOCK-7], [PT-TREE]).
             0 => OutputLock {
                 version: 6 + self.rng.below(250) as u8,
                 program: vec![self.rng.below(256) as u8; self.rng.below(40) as usize],
+            },
+            // A policy-tree root nobody the walk knows can spend: a 32-byte program of version 5.
+            1 => OutputLock {
+                version: ltr_primitives::lock::VERSION_POLICY_TREE,
+                program: (0..32).map(|_| self.rng.below(256) as u8).collect(),
             },
             _ => key(1 + self.rng.below(u64::from(KEYS)) as u8).lock(),
         }
@@ -464,7 +489,7 @@ impl Walk {
         let (mut pays, fees) = self.payments(height);
         let mut b = self.build_on(&tip, &pays, fees);
         let mut now = NOW;
-        let kind = self.rng.below(26);
+        let kind = self.rng.below(27);
         let what: String;
         // Edits that change transactions recompute the roots and mine again unless they say not to.
         let mut refinalize = true;
@@ -685,7 +710,35 @@ impl Walk {
                 b.txs[1] = tx;
                 what = "a payment with no outputs".into();
             }
-            _ => unreachable!("kind < 26"),
+            26 => {
+                // [PT-LEAF]: a policy-tree output is spent only with a leaf; the walk has none,
+                // and an empty witness is no leaf.
+                if self.trees.is_empty() {
+                    what = "no policy-tree output; valid block".into();
+                } else {
+                    let c = self.rng.pick(&self.trees.clone());
+                    let fee = self.rng.below(2_000).min(c.out.value.units());
+                    let mut tx = Transaction {
+                        version: 2,
+                        inputs: vec![TxIn {
+                            prevout: c.op,
+                            sequence: SEQUENCE_FINAL,
+                            witness: Witness::default(),
+                        }],
+                        outputs: vec![key(1).out(c.out.value.units() - fee)],
+                        lock_time: 0,
+                    };
+                    self.sign(&mut tx, std::slice::from_ref(&c));
+                    // The only payment of the block: the coinbase claims exactly its fee, so the one
+                    // thing wrong with the block is the witness.
+                    let claimed = b.txs[0].outputs[0].value.units() - fees + fee;
+                    b.txs[0].outputs[0].value = Amount::from_units(claimed);
+                    b.txs.truncate(1);
+                    b.txs.push(tx);
+                    what = "a payment spends a policy-tree output with an empty witness".into();
+                }
+            }
+            _ => unreachable!("kind < 27"),
         }
         if refinalize {
             finalize(&mut b);

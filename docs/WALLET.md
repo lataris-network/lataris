@@ -283,11 +283,16 @@ Results give every amount twice: `"amount": "1.50000000"` and `"amount_units": 1
 | `freezecoins` / `unfreezecoins` | `coins`: `["<txid>:<vout>", …]` | `frozen`: every frozen coin; only an unspent coin of the wallet can be frozen (see "Coin control") |
 | `getbalances` | | `confirmed` (spendable), `unconfirmed`, `immature` (coinbase < 100 confirmations), `total`: ordinary coins only; when the wallet holds savings coins, also `savings` with the same four fields (see "Savings") |
 | `listunspent` | | coins with `txid`, `vout`, `outpoint` (`<txid>:<vout>`), `address`, `label` (the coin's own, else its address's), `amount`, `height`, `confirmations`, `coinbase`, `spendable`, `frozen`, `path`, `kind` (`p2pqh`, `p2pqms`, `p2slh` or `hybrid`); a savings coin has no `address`, its savings `path` and its `lock` (hex) |
-| `listtransactions` | `count` (100), `skip` (0) | newest first: `txid`, `status` (confirmed/pending/dropped), `confirmations`, `received`, `sent`, `fee`, and `pre_restore_address: true` for a transaction paying a receive address from before the restore (see "After a restore"). Not the work on top: that takes the node's headers for every block listed |
-| `gettransaction` | `txid` | as above plus `hex`, `decoded` and `work`: what `gettransactionwork` gives, or `null` when the node did not answer |
+| `listtransactions` | `count` (100), `skip` (0), then the search parameters `query`, `direction`, `since`, `until`, `min_amount`, `max_amount` (see "Searching the history") | newest first: `txid`, `status` (confirmed/pending/dropped), `confirmations`, `received`, `sent`, `fee`, `label` (the transaction's own label, if it has one), and `pre_restore_address: true` for a transaction paying a receive address from before the restore (see "After a restore"). Not the work on top: that takes the node's headers for every block listed |
+| `gettransaction` | `txid` | as above (with `label`) plus `hex`, `decoded` and `work`: what `gettransactionwork` gives, or `null` when the node did not answer |
 | `gettransactionwork` | `txid` | the chain work on top of the payment (see "Work on top of a payment"): `status`, `available` (false with a `reason` when the block the wallet recorded is not in the node's active chain), `height`, `block`, `blocks_on_top` (its confirmations), `work_on_top` (64 hex digits, as the node writes `chainwork`), `work_on_top_hashes` (decimal), `seconds_of_work` (that work at the network's recent rate; `null` without a rate), `rate` (`blocks`, `work`, `seconds`, `hashes_per_second`; `null` on a chain of fewer than three blocks), `tip` (`height`, `hash`), `source: "node"`, `estimate: true`, `note`. Not in a block: 0 blocks, zero work, 0 seconds. A node that cannot answer, or whose chain keeps moving over three reads, is an error (-1) |
 | `send` | `address`, `amount`, `fee_rate`? (units/vB), then the spending options | `txid`, `fee`, `vsize`, `fee_rate` |
 | `sendmany` | `outputs` `{address: amount}`, `fee_rate`?, then the spending options | as `send` |
+| `sendall` | `address`, `fee_rate`?, then the spending options | as `send`, plus `amount`: every spendable coin to `address`, the fee taken from the amount (see "Send everything"). Command line only |
+| `createsendallpslt` | as `sendall` | `pslt`, `fee_rate`, `fee`, `amount`: the same payment, unsigned. A browser session may call it |
+| `cancelpayment` | `txid`, `fee_rate`?, `allow_high_fee`?, `max_fee_rate`?, `max_fee`? | as `bumpfee`: replaces a pending payment of this wallet with a payment of the same coins to the wallet itself (see "Cancelling a payment"). Command line only |
+| `createcancelpslt` | as `cancelpayment` | as `createbumppslt`: the cancellation unsigned. A browser session may call it |
+| `listrecipients` | | the addresses this wallet has paid, newest first, at most 500; never its own addresses, nor those of a dropped payment (see "Warnings about the address") |
 | `createpslt` | `outputs`, `fee_rate`?, then the spending options | `pslt` (base64), `fee` |
 | `bumpfee` | `txid`, `fee_rate`?, `allow_high_fee`?, `max_fee_rate`?, `max_fee`? | `txid` (the replacement), `replaces`, `fee`, `vsize`, `fee_rate`: replaces a pending payment of this wallet with the same payment at a higher fee rate ([POL-6]), under the fee cap; the wallet must be unlocked |
 | `cpfp` | `txid`, `fee_rate`?, `allow_high_fee`?, `max_fee_rate`?, `max_fee`? | `txid` (the child), `parent`, `fee`, `vsize`, `fee_rate`: speeds up a pending payment this wallet received, with a payment of its output to the wallet that pays for both ([POL-8]), under the fee cap; refused when the parent spends unconfirmed coins itself |
@@ -333,6 +338,58 @@ own parameters: `inputs` (coins to spend, `["<txid>:<vout>", …]`), `add_inputs
 spending it costs), `allow_high_fee` (lift the fee cap), `max_fee_rate` and `max_fee` (raise or lower the
 cap for this payment; not together with `allow_high_fee`), `include_savings` (default false: let coin
 selection add savings coins, where they are active; see "Savings").
+
+### Send everything
+`sendall` (and `createsendallpslt`, which only builds the PSLT) pays **every spendable coin** to one address,
+**the fee taken from the amount**: the address gets the coins' total less the fee at `fee_rate` for the exact signed
+size, and there is no change, so nothing is left behind. The spending options apply: with `inputs` and
+`add_inputs: false` only the named coins are swept; frozen coins are never taken; savings coins only with
+`include_savings` (or when named). It is refused (-8) when the coins do not cover the fee and the dust limit of
+the address, or when there is nothing to spend; the fee cap (-50) and the dust warning (-51) hold as for `send`.
+`amount` in the answer is what the address gets. The web wallet's "Send everything" calls `createsendallpslt`,
+shows the decoded PSLT (the exact amount, the fee), and signs that PSLT.
+
+### Cancelling a payment
+`cancelpayment` (and `createcancelpslt`) replaces a **pending** payment this wallet funded in full with a payment
+of **the same coins to the wallet itself**, at a higher fee rate (default: the node's estimate, at least a quarter
+above the payment's own, [POL-6]). It is `bumpfee` with every payment dropped: the same inputs and lock time, one
+output (to a change address of the wallet), the extra fee taken from it, and more confirmed coins only if it is
+too small. It never turns into a fee-only transaction: if the coins cannot pay that fee and leave an output
+worth keeping, it is refused (-8). The old payment becomes `dropped` once the node takes the replacement.
+
+A cancellation is not a promise. A node that already mined the first payment keeps it, and so does every node
+once it is in a block: the web wallet says so before it is signed, shows the replacement in full (one output,
+back to the wallet, and its fee), and signs it only if it pays nobody else.
+
+### Searching the history
+`listtransactions` takes, after `count` and `skip`, search parameters (by name or by position 2 to 7); every one
+given must hold:
+
+| Parameter | Meaning |
+|---|---|
+| `query` | text, in any case, found in the transaction id (any part of it), its label, an address it pays, or the label of such an address; blank means no search |
+| `direction` | `in` (the balance grew) or `out` (it shrank, the fee included) |
+| `since`, `until` | the time the wallet first saw the transaction, Unix seconds, both ends included |
+| `min_amount`, `max_amount` | the change to the balance, either way, as decimal coins (the fee counts for a payment sent) |
+
+A search that matches nothing is an empty list, never an error; `since` after `until` matches nothing. Paging
+(`count`, `skip`) applies to the matches. The web wallet's History keeps the search in its page address and asks for
+one row more than a page to know whether there is a next page. A transaction's **label** is set with `setlabel`
+(`ref` a txid, empty clears), exported with `exportlabels`, and shown by History and the transaction page.
+
+### Warnings about the address
+The web wallet's Send checks the addresses of the PSLT it is about to sign, not what was typed. Against the
+address book and `listrecipients` it warns when an address is a **look-alike** (a different address with the same
+first four and last four characters after the network prefix as one the person knows: the first character after
+the prefix is the address version) and then asks for a tick that every character was compared before it offers
+to send; and when it is a **first-time** address (never paid, not in the address book, not the wallet's own).
+After signing, the PSLT that came back is decoded again and broadcast only if it is the payment that was checked
+(same transaction id, outputs and fee).
+
+### Recovery passphrase on creation
+`createwallet` always took `passphrase`; the web wallet's Create offers it under "Advanced", collapsed, typed twice,
+with the warning that the 24 words alone then open a different, empty wallet and that a lost passphrase cannot be
+recovered. The three-word check afterwards covers the words only.
 
 ### Work on top of a payment
 What an attacker would have to redo to take a payment back is the chain work on top of it, not the number
@@ -956,6 +1013,21 @@ transaction details, address book, settings (change password, check the written 
 export and import, look further for payments after a restore with its progress, sign out), "Choose coins" and the fee and dust warnings on Send, the recovery card (its
 restore test runs on the command line), and "Move a payment" (animated QR codes).
 
+Everyday features of the pages (see "Send everything", "Cancelling a payment", "Searching the history" and
+"Warnings about the address"): Send can pay **several recipients** in one payment (each address once: a second row
+for the same address is refused, with its row named; at most 20), **send everything** to one address (the amount
+field is replaced by what the wallet will compute, and the review shows it), **scan a QR code** of an address or a
+payment link with the camera (the same reader as "Move a payment"; frames are read in the page and go nowhere), and
+shows the **exact outputs of the PSLT to be signed** (the review is the decode of that PSLT, and the signed PSLT is
+decoded again and compared before it is broadcast). A pending payment's page offers **Cancel this payment**
+next to "Speed it up". History has a **search** (text, direction, dates, amounts) and the transaction page edits the
+transaction's **label**. Create has the collapsed **Advanced: recovery passphrase**. Settings has **Appearance**
+(follow the device, light or dark: kept in this browser, `ltr.theme` in `localStorage`, shown as a `scheme-light` or
+`scheme-dark` class on the page) and **Open payment links with this wallet**, which registers the browser's
+`web+lataris:` handler (`navigator.registerProtocolHandler`, to `/send?uri=%s`): a `web+lataris:` link is read like a
+`lataris:` link in every way, and Send still shows it for checking. On the **test network** only (`devnet`), Overview
+and Receive offer **Get test coins**, a link to `https://faucet.lataris.com/?address=<receive address>` in a new tab.
+
 The browser never holds the wallet open for long or sees the words again (review finding R-11). It can unlock
 for at most five minutes, so a left-open tab cannot spend for hours without the password. After the wallet is
 created the words stay on the server: the settings page asks for three of them, at positions the server
@@ -975,7 +1047,7 @@ How the browser side is protected:
 | A stolen session | sessions live in memory: a restart ends them, and so do 8 idle hours or 12 hours after sign-in, whichever comes first (at most 32 at once). `Sign out` ends every browser session, not only its own; a new password (`changepassword`) ends every one but the session that set it (from the command line, every one) |
 | A page trying many passwords | `/api/rpc` takes one call per request (a JSON-RPC batch is refused whole, -32600) and at most 1 MiB, as `/api/session` does; wrong passwords share the wallet's count with the command line (see "Password attempts") |
 | The command line's unlock used from a browser | a browser session signs and spends (`signpslt`, `signmessage`, a `migrate` run, a `rescan` with `gap`) only with an unlock it made itself, with the password typed there. While the wallet is unlocked from the command line or by another browser session, `getwalletinfo` tells it the wallet is locked, so the page asks for the password; its unlock then replaces the other one (at most 5 minutes). A later unlock from the command line takes the browser's away again, and signing out locks a browser's unlock |
-| Methods a page should not have | `/api/rpc` allows only the methods the pages use: not `stop`, `exportwatchkeys`, `createwatchonly`, `importwatchkeys`, `createmultisig`, `exportmultisigkeys`, `importmultisigkeys`, `combinepslt`, `sendmany`, `revealmnemonic`, `testrestore` or `websignin`. It does allow `signmessage` (needs the wallet unlocked; the page unlocks for that signature only), `verifymessage`, `getwallethealth` (webhook counts only), `exporttransactions`, `listwalletevents`, `getsavingsinfo`, `getsavingslock` and `migrate` (a run needs the wallet unlocked; the page unlocks for that run only), and `rescan` (Settings, "Look further for payments": it moves no coin; only with `gap` and with the wallet unlocked, so a session without the password cannot make the wallet forget its synced blocks; a plain rescan is the command line's; the page unlocks the wallet for the scan and locks it again when the scan is done. An unlocked session can still rescan again and again, or keep a window of up to 5,000, as it could also spend) |
+| Methods a page should not have | `/api/rpc` allows only the methods the pages use: not `stop`, `exportwatchkeys`, `createwatchonly`, `importwatchkeys`, `createmultisig`, `exportmultisigkeys`, `importmultisigkeys`, `combinepslt`, `sendmany`, `sendall`, `cancelpayment`, `revealmnemonic`, `testrestore` or `websignin` (the last two that sign and send in one call, `sendall` and `cancelpayment`, because the page must show the exact PSLT before anything is signed; it builds them with `createsendallpslt` and `createcancelpslt`, which only build). It does allow `listrecipients` (read only),  `signmessage` (needs the wallet unlocked; the page unlocks for that signature only), `verifymessage`, `getwallethealth` (webhook counts only), `exporttransactions`, `listwalletevents`, `getsavingsinfo`, `getsavingslock` and `migrate` (a run needs the wallet unlocked; the page unlocks for that run only), and `rescan` (Settings, "Look further for payments": it moves no coin; only with `gap` and with the wallet unlocked, so a session without the password cannot make the wallet forget its synced blocks; a plain rescan is the command line's; the page unlocks the wallet for the scan and locks it again when the scan is done. An unlocked session can still rescan again and again, or keep a window of up to 5,000, as it could also spend) |
 | A session left open, or taken over | unlocks from a browser last at most 5 minutes, and sending asks for the password when locked; the recovery words are never sent to a browser after creation, nor asked for in one but three at a time (the restore test is the command line's) |
 
 The service still binds to loopback only. If it is bound elsewhere on purpose (a container network),

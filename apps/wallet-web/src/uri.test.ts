@@ -33,6 +33,24 @@ describe("payment links (SPEC [WAL-8])", () => {
     expect(parseUri("othercoin:abc", "regtest")).toBeNull();
   });
 
+  it("reads the link a browser hands over for the scheme it registered, web+lataris", () => {
+    const plain = `lataris:${RLT}?amount=1.5&label=Rent%202`;
+    const web = `web+${plain}`;
+    expect(isUri(web)).toBe(true);
+    expect(ok(web)).toEqual(ok(plain));
+    expect(ok(`  WEB+LATARIS:${RLT.toUpperCase()}  `)).toEqual({ address: RLT });
+    // Every rule of a payment link holds for it.
+    expect(refused(`web+lataris:${LT}?amount=1`)).toMatch(/payment on main, and this wallet is on regtest/);
+    expect(refused(`web+lataris:${RLT}?req-x=1`)).toMatch(/requires .req-x/);
+    expect(refused(`web+lataris:${RLT}?amount=1e3`)).toMatch(/amount/);
+    expect(refused("web+lataris:")).toMatch(/does not hold an address/);
+    // Another web+ scheme is not ours.
+    expect(parseUri(`web+other:${RLT}`, "regtest")).toBeNull();
+    // The page address a browser builds from "/send?uri=%s": the link, percent-encoded as a whole.
+    expect(uriFromSearch(`?uri=${encodeURIComponent(web)}`)).toBe(web);
+    expect(uriFromSearch(`?uri=${web}`)).toBe(web);
+  });
+
   it("refuses a link for another network", () => {
     expect(refused(`lataris:${LT}?amount=1`)).toMatch(/payment on main, and this wallet is on regtest/);
     expect(refused(`lataris:${RLT}`, "main")).toMatch(/on regtest, and this wallet is on main/);

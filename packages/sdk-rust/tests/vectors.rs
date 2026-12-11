@@ -50,7 +50,7 @@ fn active_of(v: &Value) -> ActiveVersions {
                 .map(|x| u8::try_from(x.as_u64().expect("int")).expect("u8"))
                 .collect()
         });
-    active_versions(&list).expect("3 and/or 4")
+    active_versions(&list).expect("3, 4 and/or 5")
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -113,6 +113,41 @@ fn invalid_addresses_fail_with_the_expected_reason() {
     let invalid = w["address_vectors"]["invalid"].as_array().expect("list");
     assert!(invalid.len() >= 9);
     for v in invalid {
+        let text = s(&v["address"]);
+        let e = parse_address_with(text, None, active_of(v)).expect_err(text);
+        assert_eq!(e.reason.as_str(), s(&v["reason"]), "{text}: {}", v["why"]);
+    }
+}
+
+#[test]
+fn policy_tree_addresses_are_opt_in() {
+    // covers: [ADDR-1], [PT-TREE]
+    let w = wal8();
+    let tree = &w["policy_tree_vectors"];
+    let valid = tree["valid"].as_array().expect("list");
+    assert!(valid.len() >= 3);
+    for v in valid {
+        let text = s(&v["address"]);
+        let net = network(&v["network"]);
+        let a = parse_address_with(text, Some(net), active_of(v))
+            .unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(
+            (a.kind().name(), hex(a.program())),
+            ("p2pt", s(&v["program"]).to_owned())
+        );
+        assert_eq!(
+            encode_address(net, kind("p2pt"), a.program()).expect("encodes"),
+            text
+        );
+        // Not without the caller's word: an unsupported version, as the node's parser says.
+        for active in [&[][..], &[3, 4][..]] {
+            let on = active_versions(active).expect("savings");
+            let e = parse_address_with(text, Some(net), on).expect_err(text);
+            assert_eq!(e.reason.as_str(), "version", "{text}");
+        }
+        assert!(!is_valid_address(text, net));
+    }
+    for v in tree["invalid"].as_array().expect("list") {
         let text = s(&v["address"]);
         let e = parse_address_with(text, None, active_of(v)).expect_err(text);
         assert_eq!(e.reason.as_str(), s(&v["reason"]), "{text}: {}", v["why"]);

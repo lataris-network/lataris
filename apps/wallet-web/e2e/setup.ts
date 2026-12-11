@@ -20,7 +20,7 @@ export default async function setup() {
   if (!existsSync(path.join(dist, "index.html"))) throw new Error("build the web wallet first: pnpm --filter @ltr/wallet-web build");
 
   const dir = mkdtempSync(path.join(tmpdir(), "ltr-wallet-e2e-"));
-  const [rpcPort, p2pPort, a, b, c] = await Promise.all([freePort(), freePort(), freePort(), freePort(), freePort()]);
+  const [rpcPort, p2pPort, a, b, c, d] = await Promise.all([freePort(), freePort(), freePort(), freePort(), freePort(), freePort()]);
   const nodeUrl = `http://127.0.0.1:${rpcPort}/`;
   const service = (name: string, port: number): WalletService => ({
     url: `http://127.0.0.1:${port}/`,
@@ -35,20 +35,21 @@ export default async function setup() {
     alice: service("alice", a),
     bob: { ...service("bob", b), address: "" },
     carol: service("carol", c),
+    dave: service("dave", d),
   };
   const save = () => writeFileSync(STATE_FILE, JSON.stringify(s, null, 2));
 
   start(s, "latarisd", ["--network", "regtest", "--datadir", dir, "--rpcport", String(rpcPort), "--p2pport", String(p2pPort), "--nolisten"], path.join(dir, "node.log"));
   save();
   await waitFor("latarisd", 30_000, async () => ((await rpc<number>(s.node, "getblockcount")) >= 0 ? true : undefined));
-  for (const [name, w, web] of [["alice", s.alice, true], ["bob", s.bob, false], ["carol", s.carol, true]] as const) {
+  for (const [name, w, web] of [["alice", s.alice, true], ["bob", s.bob, false], ["carol", s.carol, true], ["dave", s.dave, true]] as const) {
     const port = new URL(w.url).port;
     const args = ["--network", "regtest", "--datadir", dir, "--walletdir", w.dir, "--rpcport", port, "--node-url", nodeUrl, "--poll-ms", "200"];
     if (web) args.push("--web-dir", dist);
     start(s, "ltr-walletd", args, path.join(dir, `${name}.log`));
   }
   save();
-  for (const w of [s.alice, s.bob, s.carol]) {
+  for (const w of [s.alice, s.bob, s.carol, s.dave]) {
     await waitFor(`ltr-walletd at ${w.url}`, 30_000, async () => (await rpc(w, "getwalletinfo")) ?? undefined);
   }
   await rpc(s.bob, "createwallet", { password: "bob wallet password" });

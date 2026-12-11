@@ -3,11 +3,25 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { type AddressCheck, checkFor, reusableCheck } from "../addresscheck";
-import { parseCoins } from "../amount";
-import { ApiError, Code, type Created, type Decoded, type FeeEstimates, type SpendChoices, wallet } from "../api";
+import { parseCoins, unitsToCoins } from "../amount";
+import {
+  ApiError,
+  Code,
+  type Created,
+  createPayments,
+  createSendAll,
+  type Decoded,
+  type FeeEstimates,
+  pastRecipients,
+  type SpendChoices,
+  wallet,
+} from "../api";
 import { isUneconomic, spendCost } from "../dust";
 import { usePageTitle } from "../layout";
-import { reviewPayment } from "../review";
+import { type AddressWarning, warningsFor } from "../lookalike";
+import { addressKey, duplicateError, duplicateOf, MAX_RECIPIENTS, outputsOf, type Recipient, totalUnits } from "../recipients";
+import { reviewPayment, samePayment } from "../review";
+import { cameraAvailable, QrScanner } from "../scan";
 import { useSession } from "../session";
 import { spendableUnits } from "../spendable";
 import { displayLabel } from "../text";
@@ -20,11 +34,18 @@ import { t as tr } from "../i18n/t";
 type Speed = "fast" | "normal" | "slow" | "custom";
 
 interface Draft {
+  /** The first recipient (the one a payment link or the address book fills). */
   address: string;
   amount: string;
   feeRate: number;
   label?: string;
   choices?: SpendChoices;
+  /** Everything the wallet can spend goes to `address`, the fee taken from it. */
+  sendAll?: boolean;
+  /** The recipients after the first, as typed. */
+  more?: Recipient[];
+  /** The names the address book gives the addresses of this payment, as shown. */
+  names?: Record<string, string>;
 }
 
 interface Review {
@@ -33,12 +54,18 @@ interface Review {
   decoded: Decoded;
 }
 
+/** A recipient row with the address the wallet wrote for it. */
+interface PaymentOutputRow {
+  row: Recipient;
+  address: string;
+}
+
 export function SendPage() {
   usePageTitle(tr("send.send"));
   const [params] = useSearchParams();
   const { search } = useLocation();
   const [review, setReview] = useState<Review | null>(null);
-  const [sent, setSent] = useState<{ txid: string; draft: Draft } | null>(null);
+  const [sent, setSent] = useState<{ txid: string; draft: Draft; decoded: Decoded } | null>(null);
   // `?uri=` is read from the raw query (a link's own `&` and `%` escapes intact), before `?to=`,
   // which a link's own parameters could otherwise supply.
   const [draft, setDraft] = useState<Draft>({
@@ -63,6 +90,7 @@ export function SendPage() {
         <SentStep
           txid={sent.txid}
           draft={sent.draft}
+          decoded={sent.decoded}
           onAgain={() => {
             setSent(null);
             setDraft({ address: "", amount: "", feeRate: draft.feeRate });
@@ -77,7 +105,7 @@ export function SendPage() {
             focusHeading();
           }}
           onSent={(txid) => {
-            setSent({ txid, draft: review.draft });
+            setSent({ txid, draft: review.draft, decoded: review.decoded });
             setReview(null);
             focusHeading();
           }}
@@ -120,6 +148,20 @@ function FormStep({ initial, onReview }: { initial: Draft; onReview: (r: Review)
   const first = parseUri(initial.address, network);
   const [address, setAddress] = useState(first?.ok ? first.request.address : initial.address);
   const [amount, setAmount] = useState(first?.ok ? (first.request.amount ?? initial.amount) : initial.amount);
+  // Everything to one address (the fee comes out of it), or more recipients after the first.
+  const [sendAll, setSendAll] = useState(initial.sendAll === true);
+  const [more, setMore] = useState<Recipient[]>(initial.more ?? []);
+  const nextId = useRef((initial.more ?? []).reduce((n, r) => Math.max(n, r.id), 0) + 1);
+  const [rowErrors, setRowErrors] = useState<Record<number, string>>({});
+  const [scanning, setScanning] = useState(false);
+  // Where focus goes after the recipients change: a new row's address, or the button that adds one.
+  const [focusId, setFocusId] = useState<string | null>(null);
+  useEffect(() => {
+    if (focusId !== null) {
+      document.getElementById(focusId)?.focus();
+      setFocusId(null);
+    }
+  }, [focusId]);
   const [request, setRequest] = useState<PaymentRequest | null>(first?.ok ? first.request : null);
   const [uriError, setUriError] = useState<string | null>(first && !first.ok ? first.error : null);
   const [speed, setSpeed] = useState<Speed>("normal");
@@ -185,13 +227,33 @@ function FormStep({ initial, onReview }: { initial: Draft; onReview: (r: Review)
   const chosen = coins.inputs.length > 0;
   const spendable = spendableUnits(info?.balances.confirmed_units ?? 0, coinList.data, coins.inputs, coins.addOthers);
   const available = spendable ?? info?.balances.confirmed_units ?? 0;
-  const amountError = !parsed.ok
-    ? parsed.error
-    : spendable !== null && parsed.units > BigInt(spendable)
-      ? chosen && !coins.addOthers
-        ? tr("send.that_is_more_than_the_chosen")
-        : tr("send.that_is_more_than_your_available")
-      : null;
+  // The payment's total across every recipient is what the coins must cover.
+  const allRows: Recipient[] = [{ id: 0, address, amount }, ...more];
+  const total = totalUnits(allRows);
+  const duplicates = duplicateOf(allRows);
+  const tooMuch = !sendAll && total !== null && spendable !== null && total > BigInt(spendable);
+  const amountError = sendAll
+    ? null
+    : !parsed.ok
+      ? parsed.error
+      : tooMuch
+        ? chosen && !coins.addOthers
+          ? tr("send.that_is_more_than_the_chosen")
+          : more.length > 0
+            ? tr("send.the_recipients_together_are_more_than")
+            : tr("send.that_is_more_than_your_available")
+        : null;
+  const rowAmountError = (r: Recipient): string | null => {
+    const p = parseCoins(r.amount);
+    return p.ok ? null : p.error;
+  };
+  const rowAddressError = (r: Recipient, i: number): string | null => {
+    if (!r.address.trim()) return tr("send.enter_the_address_to_pay");
+    const dup = duplicates[i + 1];
+    if (dup !== null && dup !== undefined) return duplicateError(dup);
+    return rowErrors[r.id] ?? null;
+  };
+  const rowsWrong = more.some((r, i) => rowAmountError(r) !== null || rowAddressError(r, i) !== null);
   const addressError = uriError
     ? uriError
     : !address.trim()
@@ -221,16 +283,25 @@ function FormStep({ initial, onReview }: { initial: Draft; onReview: (r: Review)
   const estimate = fees.data?.spend_cost;
   const spendRate = estimate ? Math.max(estimate.fee_rate, feeRate ?? 0) : 0;
   const spendCostUnits = estimate ? spendCost(estimate.input_weight, spendRate) : 0;
-  const dust = (parsed.ok && estimate !== undefined && isUneconomic(parsed.units, spendCostUnits)) || dustRefused !== null;
+  const dust =
+    (estimate !== undefined &&
+      !sendAll &&
+      allRows.some((r) => {
+        const p = parseCoins(r.amount);
+        return p.ok && isUneconomic(p.units, spendCostUnits);
+      })) ||
+    dustRefused !== null;
   const dustError = dust && !sendDust ? tr("send.tick_send_it_anyway_to_send") : null;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setTried(true);
-    if (addressError || amountError || feeError || dustError || !parsed.ok || feeRate === null) return;
+    if (addressError || amountError || feeError || dustError || rowsWrong || feeRate === null) return;
+    if (!sendAll && !parsed.ok) return;
     setBusy(true);
     setError(null);
     setFeeCapError(null);
+    setRowErrors({});
     try {
       // The payment goes to the address in the field now: a check made for an earlier text (typed fast,
       // then submitted before the next check) is not used; the wallet is asked again.
@@ -240,14 +311,60 @@ function FormStep({ initial, onReview }: { initial: Draft; onReview: (r: Review)
         setChecked({ for: a, result: v });
         return;
       }
+      // The other recipients' addresses, each checked by the wallet as the first is.
+      const names: Record<string, string> = {};
+      const firstName = displayLabel(v.label);
+      if (firstName) names[v.address] = firstName;
+      const extras: PaymentOutputRow[] = [];
+      const wrong: Record<number, string> = {};
+      for (const r of more) {
+        const x = await wallet.validate(r.address.trim());
+        if (!x.valid) {
+          wrong[r.id] = tr("send.not_a_valid_address_for_this", { error: withNetworkNames(x.error) });
+          continue;
+        }
+        const name = displayLabel(x.label);
+        if (name) names[x.address] = name;
+        extras.push({ row: r, address: x.address });
+      }
+      if (Object.keys(wrong).length > 0) {
+        setRowErrors(wrong);
+        return;
+      }
+      // The wallet writes an address one way: a second row spelled another way (upper case) is the same.
+      const seen = new Set<string>([addressKey(v.address)]);
+      for (const x of extras) {
+        if (seen.has(addressKey(x.address))) {
+          setRowErrors({ [x.row.id]: tr("send.this_address_is_already_in_the_payment") });
+          return;
+        }
+        seen.add(addressKey(x.address));
+      }
       const choices: SpendChoices = {
         ...(coins.inputs.length > 0 ? { inputs: coins.inputs, add_inputs: coins.addOthers } : {}),
         ...(dust && sendDust ? { allow_uneconomic: true } : {}),
         ...(highFee && capShown ? { allow_high_fee: true } : {}),
       };
       // The address book's label, as shown (displayLabel): on the review and once sent.
-      const draft: Draft = { address: v.address, amount: parsed.text, feeRate, label: displayLabel(v.label) ?? undefined, choices };
-      const created = await wallet.createPayment(draft.address, draft.amount, feeRate, choices);
+      const draft: Draft = {
+        address: v.address,
+        amount: parsed.ok ? parsed.text : "",
+        feeRate,
+        label: firstName ?? undefined,
+        choices,
+        sendAll,
+        more,
+        names,
+      };
+      const created = sendAll
+        ? await createSendAll(draft.address, feeRate, choices)
+        : more.length === 0
+          ? await wallet.createPayment(draft.address, draft.amount, feeRate, choices)
+          : await createPayments(
+              outputsOf([{ id: 0, address: v.address, amount }, ...extras.map((x) => ({ ...x.row, address: x.address }))]),
+              feeRate,
+              choices,
+            );
       const decoded = await wallet.decode(created.pslt);
       onReview({ draft, created, decoded });
     } catch (err) {
@@ -290,6 +407,22 @@ function FormStep({ initial, onReview }: { initial: Draft; onReview: (r: Review)
           />
         )}
       </Field>
+      {cameraAvailable() && (
+        <div className="actions scan-actions">
+          <button type="button" className="button-secondary" aria-pressed={scanning} onClick={() => setScanning(!scanning)}>
+            {scanning ? tr("send.stop_the_camera") : tr("send.scan_a_qr_code")}
+          </button>
+        </div>
+      )}
+      {scanning && (
+        <QrScanner
+          label={tr("send.camera_view_for_reading_an_address")}
+          onText={(text) => {
+            onAddress(text.trim());
+            setScanning(false);
+          }}
+        />
+      )}
       {request && (displayLabel(request.label) || displayLabel(request.message) || request.amount) && (
         <div className="notice" role="status">
           <p>
@@ -321,9 +454,13 @@ function FormStep({ initial, onReview }: { initial: Draft; onReview: (r: Review)
         id="amount"
         label={tr("send.amount_ltr_2")}
         hint={
-          <>
-            {chosen && !coins.addOthers ? tr("send.the_chosen_coins_hold") : tr("send.available")}: <Amount units={available} />
-          </>
+          sendAll ? (
+            tr("send.everything_available_less_the_network_fee")
+          ) : (
+            <>
+              {chosen && !coins.addOthers ? tr("send.the_chosen_coins_hold") : tr("send.available")}: <Amount units={available} />
+            </>
+          )
         }
         error={tried ? amountError : null}
       >
@@ -333,7 +470,8 @@ function FormStep({ initial, onReview }: { initial: Draft; onReview: (r: Review)
             type="text"
             inputMode="decimal"
             autoComplete="off"
-            value={amount}
+            disabled={sendAll}
+            value={sendAll ? "" : amount}
             onChange={(e) => {
               setAmount(e.target.value);
               setDustRefused(null);
@@ -342,6 +480,93 @@ function FormStep({ initial, onReview }: { initial: Draft; onReview: (r: Review)
           />
         )}
       </Field>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={sendAll}
+          disabled={more.length > 0}
+          onChange={(e) => {
+            setSendAll(e.target.checked);
+            setDustRefused(null);
+            setSendDust(false);
+            clearHighFee();
+          }}
+        />{" "}
+        <span>{tr("send.send_everything")}</span>
+      </label>
+      {sendAll && <p className="hint">{tr("send.the_fee_is_taken_from_the_amount")}</p>}
+      {more.map((r, i) => (
+        <fieldset className="recipient" key={r.id}>
+          <legend>{tr("send.recipient_n", { n: i + 2 })}</legend>
+          <Field id={`to-${r.id}`} label={tr("send.address_of_recipient_n", { n: i + 2 })} error={tried || rowErrors[r.id] ? rowAddressError(r, i) : null}>
+            {(p) => (
+              <input
+                {...p}
+                type="text"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={r.address}
+                onChange={(e) => {
+                  setMore(more.map((x) => (x.id === r.id ? { ...x, address: e.target.value } : x)));
+                  setRowErrors({});
+                }}
+              />
+            )}
+          </Field>
+          <Field id={`amount-${r.id}`} label={tr("send.amount_of_recipient_n", { n: i + 2 })} error={tried ? rowAmountError(r) : null}>
+            {(p) => (
+              <input
+                {...p}
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                value={r.amount}
+                onChange={(e) => {
+                  setMore(more.map((x) => (x.id === r.id ? { ...x, amount: e.target.value } : x)));
+                  setDustRefused(null);
+                  clearHighFee();
+                }}
+              />
+            )}
+          </Field>
+          <div className="actions">
+            <button
+              type="button"
+              className="button-quiet"
+              onClick={() => {
+                setMore(more.filter((x) => x.id !== r.id));
+                setRowErrors({});
+                clearHighFee();
+                setFocusId("add-recipient");
+              }}
+            >
+              {tr("send.remove_recipient_n", { n: i + 2 })}
+            </button>
+          </div>
+        </fieldset>
+      ))}
+      <div className="actions">
+        <button
+          type="button"
+          id="add-recipient"
+          className="button-secondary"
+          disabled={sendAll || more.length + 1 >= MAX_RECIPIENTS}
+          onClick={() => {
+            const id = nextId.current++;
+            setMore([...more, { id, address: "", amount: "" }]);
+            clearHighFee();
+            setFocusId(`to-${id}`);
+          }}
+        >
+          {tr("send.add_another_recipient")}
+        </button>
+      </div>
+      {more.length > 0 && total !== null && (
+        <p className="hint" role="status">
+          {tr("send.n_recipients_x_ltr_in_all", { n: more.length + 1, amount: unitsToCoins(total) })}
+        </p>
+      )}
       <fieldset aria-describedby="fee-hint">
         <legend>{tr("send.network_fee")}</legend>
         <p className="hint" id="fee-hint">
@@ -488,11 +713,27 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
   const { draft, created, decoded } = review;
   // The outputs as this wallet judges them (review.ts): change only where the wallet says so, never the
   // PSLT's own roles; and signing only for a payment it would sign as it is.
-  const { payments: payment, change, changeUnits, totalUnits, warnings, signable } = reviewPayment(decoded);
+  const { payments: payment, change, changeUnits, totalUnits: leaves, warnings, signable } = reviewPayment(decoded);
   const locked = info?.locked ?? true;
+  // Who is paid, judged from the outputs of the PSLT that will be signed (never from what was typed): an
+  // address that looks like one already known, and one never paid. Known: the address book, and every
+  // address this wallet has paid. The wallet's own addresses are neither.
+  const book = useQuery({ queryKey: ["book"], queryFn: wallet.addressBook });
+  const past = useQuery({ queryKey: ["recipients"], queryFn: pastRecipients });
+  const judged = !book.isPending && !past.isPending;
+  const contacts = (book.data ?? []).filter((c) => !c.mine);
+  const known = [...contacts.map((c) => c.address), ...(past.data ?? [])];
+  const outgoing = payment.filter((o) => o.mine === null || o.mine === undefined).flatMap((o) => (o.address ? [o.address] : []));
+  const flagged: AddressWarning[] = judged ? warningsFor(outgoing, known) : [];
+  const lookalikes = flagged.filter((w) => w.lookalikeOf !== null);
+  const newcomers = flagged.filter((w) => w.lookalikeOf === null);
+  const nameOf = (address: string): string | undefined =>
+    draft.names?.[address] ?? displayLabel(contacts.find((c) => c.address === address)?.label) ?? undefined;
+  const [compared, setCompared] = useState(false);
+  const mayGo = signable && judged && (lookalikes.length === 0 || compared);
 
   const send = async (password?: string) => {
-    if (!signable) return;
+    if (!mayGo) return;
     setBusy(true);
     setError(null);
     let relock = false;
@@ -507,6 +748,8 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
         draft.choices?.allow_uneconomic === true || draft.choices?.allow_high_fee === true,
       );
       if (!signed.complete) throw new Error(tr("send.the_wallet_could_not_sign_every"));
+      // What came back signed is read again, and goes out only if it is the payment that was checked.
+      if (!samePayment(decoded, await wallet.decode(signed.pslt))) throw new Error(tr("send.the_signed_payment_is_not_the_one"));
       const r = await wallet.broadcast(signed.pslt);
       announce(tr("send.payment_sent"));
       onSent(r.txid);
@@ -531,8 +774,8 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
           : payment.length > 1
             ? tr("send.to_n", { n: i + 1 })
             : tr("send.to")}
-        {draft.label && o.address === draft.address && " "}
-        {draft.label && o.address === draft.address && <strong className="payee-name">{draft.label}</strong>}
+        {o.address && nameOf(o.address) && " "}
+        {o.address && nameOf(o.address) && <strong className="payee-name">{nameOf(o.address)}</strong>}
       </>
     ),
     units: o.amount_units,
@@ -557,11 +800,29 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
             </ul>
           </div>
         )}
+        {lookalikes.map((w) => (
+          <div className="notice notice-warn" role="alert" key={w.address}>
+            <p>
+              <strong>{tr("send.this_address_looks_like_one_you_know")}</strong> {tr("send.but_it_is_not_the_same_address")}
+            </p>
+            <p className="look-pair">
+              <span>{tr("send.you_are_paying")}</span> <Hash value={w.address} full group={4} />
+            </p>
+            <p className="look-pair">
+              <span>{nameOf(w.lookalikeOf ?? "") ?? tr("send.the_address_you_know")}</span> <Hash value={w.lookalikeOf ?? ""} full group={4} />
+            </p>
+          </div>
+        ))}
+        {newcomers.length > 0 && (
+          <p className="notice" role="status">
+            {newcomers.length === 1 ? tr("send.you_have_not_paid_this_address_before") : tr("send.you_have_not_paid_these_addresses_before")}
+          </p>
+        )}
         <Card title={tr("send.payment")}>
           <PaymentLedger
             lines={lines}
             fee={{ label: tr("send.network_fee"), units: decoded.fee_units, rate: formatFeeRate(created.fee_rate * 1000) }}
-            total={{ label: tr("send.total"), units: totalUnits }}
+            total={{ label: tr("send.total"), units: leaves }}
             figure={{ tone: "plate", sumLabel: tr("send.you_pay") }}
           />
           <Ledger
@@ -589,11 +850,17 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
             {error}
           </p>
         )}
+        {lookalikes.length > 0 && (
+          <label className="check">
+            <input type="checkbox" checked={compared} onChange={(e) => setCompared(e.target.checked)} />
+            <span>{tr("send.i_have_compared_every_character")}</span>
+          </label>
+        )}
         {locked ? (
           <Card title={tr("send.confirm_with_your_password")}>
             <UnlockFields
               busy={busy}
-              disabled={!signable}
+              disabled={!mayGo}
               error={null}
               duration={false}
               submitText={tr("send.send_payment")}
@@ -607,7 +874,7 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
               type="button"
               className="key-tag"
               onClick={() => void send()}
-              disabled={busy || !signable}
+              disabled={busy || !mayGo}
               aria-busy={busy || undefined}
             >
               {busy ? tr("send.sending") : tr("send.send_payment")}
@@ -627,19 +894,24 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
   );
 }
 
-function SentStep({ txid, draft, onAgain }: { txid: string; draft: Draft; onAgain: () => void }) {
+function SentStep({ txid, draft, decoded, onAgain }: { txid: string; draft: Draft; decoded: Decoded; onAgain: () => void }) {
   const client = useQueryClient();
   const [label, setLabel] = useState("");
   const [saved, setSaved] = useState(false);
+  // What was paid is read from the payment that was signed (its decode), not from what was typed: the
+  // outputs that left the wallet, their sum, and each address in full.
+  const { payments, paymentUnits } = reviewPayment(decoded);
+  const single = payments.length === 1 ? payments[0] : undefined;
+  const savable = single?.address ?? null;
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    if (!label.trim()) return;
-    await wallet.setLabel(draft.address, label.trim());
+    if (!label.trim() || !savable) return;
+    await wallet.setLabel(savable, label.trim());
     await client.invalidateQueries({ queryKey: ["book"] });
     setSaved(true);
   };
-  // The amount as it was typed and sent, drawn on the name plate.
-  const amount = parseCoins(draft.amount);
+  const shown = unitsToCoins(BigInt(paymentUnits));
+  const named = (address: string | null) => (address ? (draft.names?.[address] ?? (address === draft.address ? draft.label : undefined)) : undefined);
   return (
     <div className="flow sent">
       {/* The payment, locked into place: a closed plate that offers no way back (it has none). */}
@@ -649,23 +921,25 @@ function SentStep({ txid, draft, onAgain }: { txid: string; draft: Draft; onAgai
             <Icon name="lock" size={24} />
           </span>
           <p className="sent-words" role="status">
-            {draft.amount}{tr("send.ltr_is_on_its_way_it")}
+            {shown}{tr("send.ltr_is_on_its_way_it")}
           </p>
         </div>
-        {amount.ok && <NamePlate label={tr("overview.sent")} units={amount.units} />}
+        <NamePlate label={tr("overview.sent")} units={paymentUnits} />
         <Ledger
           rows={[
-            {
-              key: "to",
-              label: draft.label ? (
+            ...payments.map((o, i) => ({
+              key: `to-${i}`,
+              label: named(o.address) ? (
                 <>
-                  {tr("send.to")} <strong className="payee-name">{draft.label}</strong>
+                  {payments.length > 1 ? tr("send.to_n", { n: i + 1 }) : tr("send.to")} <strong className="payee-name">{named(o.address)}</strong>
                 </>
+              ) : payments.length > 1 ? (
+                tr("send.to_n", { n: i + 1 })
               ) : (
                 tr("send.to")
               ),
-              value: <Hash value={draft.address} full group={4} />,
-            },
+              value: o.address ? <Hash value={o.address} full group={4} /> : tr("send.an_unknown_lock"),
+            })),
             {
               key: "tx",
               label: tr("overview.transaction"),
@@ -679,7 +953,7 @@ function SentStep({ txid, draft, onAgain }: { txid: string; draft: Draft; onAgai
         />
       </Panel>
       <div className="flow-aside stack-s">
-        {!draft.label && !saved && (
+        {savable && !named(savable) && !saved && (
           <form className="form" onSubmit={(e) => void save(e)} noValidate>
             <Field id="save-label" label={tr("send.save_the_address_to_your_address")}>
               {(p) => <input {...p} type="text" value={label} onChange={(e) => setLabel(e.target.value)} />}

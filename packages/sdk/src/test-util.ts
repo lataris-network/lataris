@@ -57,6 +57,10 @@ export interface Wal8 {
     valid: { address: string; network: string; kind: string; program: string; active_versions?: number[] }[];
     invalid: { address: string; reason: string; why: string; active_versions?: number[] }[];
   };
+  policy_tree_vectors: {
+    valid: { address: string; network: string; kind: string; program: string; active_versions: number[] }[];
+    invalid: { address: string; reason: string; why: string; active_versions?: number[] }[];
+  };
   uris: {
     valid: {
       uri: string;

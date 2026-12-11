@@ -41,3 +41,23 @@ export function reviewPayment(d: Decoded): PaymentReview {
     signable: d.network_matches && warnings.length === 0,
   };
 }
+
+const outputKey = (o: DecodedOutput) => `${o.address ?? ""}|${o.lock ?? ""}|${o.amount_units}`;
+
+/**
+ * Whether two decodes show the same payment: the transaction id (which covers every input, output and
+ * the lock time, never the signatures), the outputs one by one, and the fee. Send decodes the PSLT it
+ * is about to sign, and again the PSLT that came back signed: only a payment that still reads as it was
+ * reviewed is broadcast.
+ */
+export function samePayment(reviewed: Decoded, signed: Decoded): boolean {
+  return (
+    reviewed.txid === signed.txid &&
+    reviewed.fee_units === signed.fee_units &&
+    reviewed.outputs.length === signed.outputs.length &&
+    reviewed.outputs.every((o, i) => {
+      const other = signed.outputs[i];
+      return other !== undefined && outputKey(o) === outputKey(other);
+    })
+  );
+}

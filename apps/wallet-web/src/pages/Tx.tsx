@@ -1,15 +1,58 @@
-import { Amount, Digits, formatNumber, formatTime, Hash, Ledger, NamePlate, NBSP, Sheet, Table } from "@ltr/ui-kit";
-import { useQuery } from "@tanstack/react-query";
+import { Amount, Digits, Field, formatNumber, formatTime, Hash, Ledger, NamePlate, NBSP, Sheet, Table, useAnnounce } from "@ltr/ui-kit";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, useState } from "react";
 import { useParams } from "react-router";
 import { wallet } from "../api";
 import { ConfirmationMeter } from "../ConfirmationMeter";
 import { workSeconds } from "../confirm";
 import { usePageTitle } from "../layout";
-import { Block, QueryView } from "./common";
+import { Block, errorText, QueryView } from "./common";
 import { netUnits, StatusBadge, txKind } from "./Overview";
-import { SpeedUp, speedUpKind } from "./SpeedUp";
+import { CancelPayment, SpeedUp, speedUpKind } from "./SpeedUp";
 import { displayLabel } from "../text";
 import { t as tr } from "../i18n/t";
+
+/** The label this wallet keeps for a transaction ("Rent", "Refund from Dana"): kept in the wallet, never sent
+ * anywhere, exported with the other labels. Saving an empty label removes it. */
+function TxLabel({ txid, current }: { txid: string; current: string | undefined }) {
+  const client = useQueryClient();
+  const announce = useAnnounce();
+  const [text, setText] = useState(current ?? "");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await wallet.setLabelOf(txid, text.trim());
+      await client.invalidateQueries({ queryKey: ["tx", txid] });
+      void client.invalidateQueries({ queryKey: ["history"] });
+      announce(text.trim() ? tr("tx.label_saved") : tr("tx.label_removed"));
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section aria-labelledby="tx-label-heading">
+      <h2 className="context-label" id="tx-label-heading">
+        {tr("tx.label")}
+      </h2>
+      <form className="tx-label-form" onSubmit={(e) => void save(e)} noValidate>
+        <Field id="tx-label" label={tr("tx.what_is_this_payment_for")} hint={tr("tx.only_you_see_it_it_stays_in_this_wallet")} error={error}>
+          {(p) => <input {...p} type="text" autoComplete="off" value={text} onChange={(e) => setText(e.target.value)} />}
+        </Field>
+        <div className="actions">
+          <button type="submit" className="button-secondary" disabled={busy || text.trim() === (current ?? "")}>
+            {text.trim() === "" && current ? tr("tx.remove_the_label") : tr("tx.save_the_label")}
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}
 
 export function TxPage() {
   const { txid = "" } = useParams();
@@ -77,6 +120,7 @@ export function TxPage() {
                 />
               </section>
             </div>
+            <TxLabel key={`${t.txid}-${t.label ?? ""}`} txid={t.txid} current={t.label} />
             <section className="txid" aria-labelledby="txid-label">
               <h2 className="context-label" id="txid-label">
                 {tr("tx.transaction_id")}
@@ -86,6 +130,7 @@ export function TxPage() {
               </Sheet>
             </section>
             {speedUpKind(t) && <SpeedUp key={t.txid} tx={t} kind={speedUpKind(t) ?? "replace"} />}
+            {speedUpKind(t) === "replace" && <CancelPayment key={`cancel-${t.txid}`} tx={t} />}
             <Block id="tx-outputs" title={tr("tx.outputs")}>
               <Table
                 moreLabel={tr("common.more_columns")}

@@ -261,21 +261,29 @@ pub fn encode_address(
         version: kind.version(),
         program: program.to_vec(),
     };
-    Address::from_lock_active(&lock, network, ActiveVersions::SAVINGS)
-        .as_ref()
-        .map(ToString::to_string)
-        .ok_or_else(|| {
-            AddressError::new(Reason::Version, format!("no addresses for {}", kind.name()))
-        })
+    Address::from_lock_active(
+        &lock,
+        network,
+        ActiveVersions::SAVINGS.with_policy_tree(true),
+    )
+    .as_ref()
+    .map(ToString::to_string)
+    .ok_or_else(|| AddressError::new(Reason::Version, format!("no addresses for {}", kind.name())))
 }
 
-/// The savings versions a caller says are active, from a list such as `[3, 4]` (1 and 2 are always
-/// active and may be listed). Any other version is refused with reason `version`.
+/// The versions a caller says are active, from a list such as `[3, 4]` or `[3, 4, 5]`: the savings
+/// versions (ADR 0020) and the policy tree, version 5 (ADR 0019, opt-in: without it an address of
+/// version 5 is an unsupported version). 1 and 2 are always active and may be listed. Any other
+/// version is refused with reason `version`.
 pub fn active_versions(versions: &[u8]) -> Result<ActiveVersions, AddressError> {
-    ActiveVersions::from_versions(versions).map_err(|e| from_primitives(&e))
+    let policy_tree = versions.contains(&5);
+    let rest: Vec<u8> = versions.iter().copied().filter(|v| *v != 5).collect();
+    ActiveVersions::from_versions(&rest)
+        .map(|a| a.with_policy_tree(policy_tree))
+        .map_err(|e| from_primitives(&e))
 }
 
-/// The output version of an address: 1 (P2PQH), 2 (P2PQMS), 3 (P2SLH) or 4 (hybrid).
+/// The output version of an address: 1 (P2PQH), 2 (P2PQMS), 3 (P2SLH), 4 (hybrid) or 5 (policy tree).
 pub fn version_of(address: &Address) -> u8 {
     address.kind().version()
 }
@@ -316,9 +324,27 @@ mod tests {
             assert_eq!((parsed.kind(), version_of(&parsed)), (kind, version));
             assert_eq!(parsed.to_string(), text);
         }
-        for bad in [[0_u8], [5], [16]] {
-            let e = active_versions(&bad).expect_err("not a savings version");
+        for bad in [[0_u8], [6], [16]] {
+            let e = active_versions(&bad).expect_err("not an opt-in version");
             assert_eq!(e.reason, Reason::Version);
+        }
+    }
+
+    #[test]
+    fn a_policy_tree_address_needs_the_callers_word() {
+        // covers: [ADDR-1], [PT-TREE]
+        for network in Network::ALL {
+            let text = encode_address(network, AddressKind::PolicyTree, &[7; 32]).expect("encodes");
+            for active in [&[][..], &[3, 4][..]] {
+                let on = active_versions(active).expect("savings");
+                let refused =
+                    parse_address_with(&text, Some(network), on).expect_err("unsupported");
+                assert_eq!(refused.reason, Reason::Version, "{text}");
+            }
+            let on = active_versions(&[3, 4, 5]).expect("3, 4 and 5");
+            let parsed = parse_address_with(&text, Some(network), on).expect("active");
+            assert_eq!(parsed.kind(), AddressKind::PolicyTree);
+            assert_eq!((version_of(&parsed), parsed.to_string()), (5, text));
         }
     }
 

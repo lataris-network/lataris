@@ -17,7 +17,11 @@ addresses, the address book, are held back unless `include_contacts`), the recov
 `decodepsltframes`, SPEC [WAL-10]). With `--webhook-url` it also posts signed invoice events (HMAC-SHA256
 over `timestamp.body`, at-least-once with retries from an outbox on disk) to a receiver; `getwebhookinfo`
 and `getwebhooksecret` serve the command line only (`ltr-wallet-cli invoice webhooks|webhook-secret`), and
-no method sets the URL. `docs/WALLET.md` has the parameters and results (webhooks: "Payment requests",
+no method sets the URL. Everyday payments: `sendall` and `createsendallpslt` (every spendable coin to one address,
+the fee taken from the amount), `cancelpayment` and `createcancelpslt` (a pending payment replaced by one to the
+wallet itself), `listrecipients` (the addresses already paid), and search parameters on `listtransactions`
+(`query`, `direction`, `since`, `until`, `min_amount`, `max_amount`); a transaction's `label` is in
+`listtransactions` and `gettransaction`. `docs/WALLET.md` has the parameters and results (webhooks: "Payment requests",
 "Webhooks").
 
 The node serves one HTTP endpoint on loopback (default RPC ports: main 47332, testnet (devnet) 47432,
@@ -115,6 +119,12 @@ same network.
 
 Amounts appear as an exact decimal string (`"value": "50.00000000"`) and an integer number of
 base units (`"value_units": 5000000000`). Fee rates are in units per virtual byte.
+
+An output's lock is shown as `{"version", "type", "program", "address"?}`. `type` is `data`, `p2pqh`, `p2pqms`,
+`p2slh` or `p2hyb` (versions 3 and 4, named only on a network that activates them: regtest today), `p2pt` (a
+policy tree, version 5, [PT-TREE]: named only on a network that has activated it, regtest from genesis; the
+public test network when its activation height is set), `reserved` (anyone can spend it, [LOCK-5]) or
+`malformed`. The explorer names the same classes.
 
 | Method | Params | Result |
 |---|---|---|

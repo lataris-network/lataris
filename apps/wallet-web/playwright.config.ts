@@ -22,6 +22,9 @@ export default defineConfig({
       dependencies: ["desktop"],
       use: { ...devices["Desktop Chrome"], colorScheme: "dark" },
     },
+    // The everyday features (send everything, several recipients, cancel, search, theme, …), on a wallet
+    // service of their own, after the flows.
+    { name: "everyday", testMatch: /everyday\.spec\.ts/, dependencies: ["desktop"], use: { ...devices["Desktop Chrome"] } },
     // The installable app (manifest, service worker, offline, installability): once, after the flows.
     { name: "pwa", testMatch: /pwa\.spec\.ts/, dependencies: ["desktop"], use: { ...devices["Desktop Chrome"] } },
   ],

@@ -8,6 +8,10 @@ Savings addresses (ADR 0020): versions 3 (P2SLH, ``lt1r…``) and 4 (hybrid, ``l
 when the caller says they are active on the address's network (``active_versions``). This SDK knows no
 chain state: read the activation from a node, or pass them only on a network that activates them at
 genesis (regtest today). By default they are refused with reason ``inactive``.
+
+Version 5 (a policy tree, ``p2pt``, ADR 0019, [PT-TREE]) is opt-in in the same way: it has an address only
+where the caller names 5 in ``active_versions``; otherwise it is an unsupported version (reason
+``version``), as in the Rust decoder (``crates/ltr-primitives``).
 """
 
 from __future__ import annotations
@@ -26,21 +30,24 @@ _BECH32M_CONST = 0x2BC830A3
 _MAX_LENGTH = 90
 
 #: Output versions that have addresses: one ML-DSA-65 key, an M-of-N policy (SPEC §4), and, only where
-#: savings outputs are active, one SLH-DSA key or a hybrid ML-DSA-65 and SLH-DSA pair (ADR 0020).
-VERSIONS = {"p2pqh": 1, "p2pqms": 2, "p2slh": 3, "p2hyb": 4}
+#: savings outputs are active, one SLH-DSA key or a hybrid ML-DSA-65 and SLH-DSA pair (ADR 0020), and,
+#: only where policy trees are active, the root of a policy tree (ADR 0019).
+VERSIONS = {"p2pqh": 1, "p2pqms": 2, "p2slh": 3, "p2hyb": 4, "p2pt": 5}
 _KIND_OF_VERSION = {v: k for k, v in VERSIONS.items()}
 #: Versions with an address only where savings outputs are active.
 SAVINGS_VERSIONS = frozenset({3, 4})
+#: The policy tree: an address only where the caller says policy trees are active.
+POLICY_TREE_VERSION = 5
 
 
-def _active_savings(active_versions: Iterable[int]) -> FrozenSet[int]:
-    """The savings versions named, refusing a list that names any version but 1 to 4."""
+def _active_versions(active_versions: Iterable[int]) -> FrozenSet[int]:
+    """The opt-in versions (3, 4 and 5) named, refusing a list that names any version but 1 to 5."""
     out = set()
     for v in active_versions:
         if v in (1, 2):
             continue
-        if v not in SAVINGS_VERSIONS:
-            raise AddressError("version", f"active_versions may name only versions 3 and 4, not {v!r}")
+        if v not in SAVINGS_VERSIONS and v != POLICY_TREE_VERSION:
+            raise AddressError("version", f"active_versions may name only versions 3, 4 and 5, not {v!r}")
         out.add(v)
     return frozenset(out)
 
@@ -52,7 +59,7 @@ class ParsedAddress:
     #: The address in its canonical (lowercase) form.
     address: str
     network: str
-    #: ``"p2pqh"``, ``"p2pqms"``, ``"p2slh"`` or ``"p2hyb"``.
+    #: ``"p2pqh"``, ``"p2pqms"``, ``"p2slh"``, ``"p2hyb"`` or ``"p2pt"``.
     kind: str
     #: The 32-byte program.
     program: bytes
@@ -118,9 +125,10 @@ def parse_address(text: str, network: Optional[str] = None, *, active_versions: 
 
     Upper-case addresses (as QR codes carry them) are accepted; mixed case is not. The text is taken as
     it is: surrounding spaces make it invalid. Savings addresses (versions 3 and 4) only when
-    ``active_versions`` names them; otherwise reason ``inactive``. Raises ``AddressError``.
+    ``active_versions`` names them; otherwise reason ``inactive``. A policy-tree address (version 5) likewise,
+    otherwise reason ``version``. Raises ``AddressError``.
     """
-    active = _active_savings(active_versions)
+    active = _active_versions(active_versions)
     if not isinstance(text, str) or not text:
         raise AddressError("encoding", "no address given")
     if len(text) > _MAX_LENGTH:
@@ -150,6 +158,8 @@ def parse_address(text: str, network: Optional[str] = None, *, active_versions: 
     kind = _KIND_OF_VERSION.get(version) if version is not None else None
     if kind is None:
         raise AddressError("version", f"unsupported address version {'(none)' if version is None else version}")
+    if version == POLICY_TREE_VERSION and version not in active:
+        raise AddressError("version", f"unsupported address version {version}")
     if version in SAVINGS_VERSIONS and version not in active:
         raise AddressError(
             "inactive",
@@ -179,14 +189,15 @@ def is_valid_address(text: str, network: str, *, active_versions: Iterable[int] 
 
 
 def encode_address(network: str, kind: str, program: bytes) -> str:
-    """The address of a 32-byte program (``kind``: ``"p2pqh"``, ``"p2pqms"``, ``"p2slh"`` or ``"p2hyb"``).
+    """The address of a 32-byte program (``kind``: ``"p2pqh"``, ``"p2pqms"``, ``"p2slh"``, ``"p2hyb"`` or ``"p2pt"``).
 
-    Hand out a savings kind's address only where savings outputs are active (ADR 0020).
+    Hand out a savings kind's address only where savings outputs are active (ADR 0020), and a policy
+    tree's only where policy trees are (ADR 0019).
     """
     if network not in HRP:
         raise AddressError("prefix", f"unknown network {network!r}")
     if kind not in VERSIONS:
-        raise AddressError("version", f"no addresses for {kind!r}: p2pqh, p2pqms, p2slh or p2hyb")
+        raise AddressError("version", f"no addresses for {kind!r}: p2pqh, p2pqms, p2slh, p2hyb or p2pt")
     if len(program) != 32:
         raise AddressError("length", f"the program must be 32 bytes, got {len(program)}")
     hrp = HRP[network]

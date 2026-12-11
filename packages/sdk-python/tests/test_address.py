@@ -43,8 +43,29 @@ class SharedVectors(unittest.TestCase):
                 other = 4 if v["kind"] == "p2slh" else 3
                 self.assertFalse(is_valid_address(v["address"], v["network"], active_versions=[other]))
                 self.assertTrue(is_valid_address(v["address"], v["network"], active_versions=[1, 2, 3, 4]))
-        with self.assertRaises(AddressError):
-            parse_address(WAL8["addresses"]["A"], active_versions=[5])
+        for bad in (0, 6, 255):
+            with self.assertRaises(AddressError):
+                parse_address(WAL8["addresses"]["A"], active_versions=[bad])
+
+    def test_a_policy_tree_address_only_when_the_caller_says_it_is_active(self) -> None:
+        """ADR 0019: version 5 is opt-in; without it, it is an unsupported version."""
+        tree = WAL8["policy_tree_vectors"]
+        self.assertGreaterEqual(len(tree["valid"]), 3)
+        for v in tree["valid"]:
+            with self.subTest(address=v["address"]):
+                a = parse_address(v["address"], v["network"], active_versions=v["active_versions"])
+                self.assertEqual((a.kind, a.network, a.program.hex()), ("p2pt", v["network"], v["program"]))
+                self.assertEqual(encode_address(v["network"], "p2pt", bytes.fromhex(v["program"])), v["address"])
+                for active in ((), [], [3, 4]):
+                    with self.assertRaises(AddressError) as cm:
+                        parse_address(v["address"], v["network"], active_versions=active)
+                    self.assertEqual(cm.exception.reason, "version")
+                self.assertTrue(is_valid_address(v["address"], v["network"], active_versions=[1, 2, 3, 4, 5]))
+        for v in tree["invalid"]:
+            with self.subTest(address=v["address"], why=v["why"]):
+                with self.assertRaises(AddressError) as cm:
+                    parse_address(v["address"], active_versions=v.get("active_versions", []))
+                self.assertEqual(cm.exception.reason, v["reason"])
 
     def test_another_networks_address_names_both(self) -> None:
         main = WAL8["addresses"]["MAIN"]

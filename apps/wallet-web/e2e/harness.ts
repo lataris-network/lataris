@@ -27,6 +27,8 @@ export interface State {
   alice: WalletService;
   bob: WalletService & { address: string };
   carol: WalletService;
+  /** A wallet service of its own for e2e/everyday.spec.ts: its wallet is made there, in the browser. */
+  dave: WalletService;
 }
 
 export const PASSWORD = "alice wallet password";

@@ -29,6 +29,7 @@ use crate::host::{Host, UnlockOrigin};
 use crate::node::DEFAULT_CONF_TARGET;
 
 mod control;
+mod everyday;
 mod savings;
 mod tools;
 mod work;
@@ -62,14 +63,17 @@ const MAX_UNLOCK_SECS: u64 = 100_000_000;
 /// Every method, for `help`.
 pub const METHODS: &[&str] = &[
     "bumpfee",
+    "cancelpayment",
     "changepassword",
     "combinepslt",
     "cpfp",
     "createbumppslt",
+    "createcancelpslt",
     "createcpfppslt",
     "createinvoice",
     "createmultisig",
     "createpslt",
+    "createsendallpslt",
     "createwallet",
     "createwatchonly",
     "decodepslt",
@@ -105,6 +109,7 @@ pub const METHODS: &[&str] = &[
     "listinvoices",
     "listlabels",
     "listreceiveaddresses",
+    "listrecipients",
     "listtransactions",
     "listunspent",
     "listwalletevents",
@@ -113,6 +118,7 @@ pub const METHODS: &[&str] = &[
     "rescan",
     "revealmnemonic",
     "send",
+    "sendall",
     "sendmany",
     "setlabel",
     "signmessage",
@@ -532,7 +538,8 @@ pub fn call(svc: &dyn Host, method: &str, params: &Value) -> R {
         "validateaddress" => Ok(validate_address(svc, p.str(0, "address")?)),
         "estimatefees" => Ok(estimate_fees(svc)),
         "listunspent" => list_unspent(svc),
-        "listtransactions" => list_transactions(svc, &p),
+        "listtransactions" => everyday::list_transactions(svc, &p),
+        "listrecipients" => everyday::list_recipients(svc),
         "gettransaction" => get_transaction(svc, &p),
         "gettransactionwork" => work::get_transaction_work(svc, &txid_param(&p, 0)?),
         "send" => {
@@ -546,10 +553,14 @@ pub fn call(svc: &dyn Host, method: &str, params: &Value) -> R {
             let spend = control::Spend::parse(&p, 2)?;
             send(svc, &outs, p.opt_u64(1, "fee_rate")?, &spend)
         }
-        "bumpfee" => bump_fee(svc, &p),
+        "bumpfee" => bump_fee(svc, &p, false),
+        "cancelpayment" => bump_fee(svc, &p, true),
+        "sendall" => everyday::send_all(svc, &p, true),
+        "createsendallpslt" => everyday::send_all(svc, &p, false),
         "cpfp" => cpfp(svc, &p, true),
         "createcpfppslt" => cpfp(svc, &p, false),
-        "createbumppslt" => create_bump_pslt(svc, &p),
+        "createbumppslt" => create_bump_pslt(svc, &p, false),
+        "createcancelpslt" => create_bump_pslt(svc, &p, true),
         "createpslt" => {
             let outs = outputs(svc, p.get(0, "outputs"))?;
             let rate = fee_rate(svc, p.opt_u64(1, "fee_rate")?);
@@ -1069,38 +1080,6 @@ fn list_unspent(svc: &dyn Host) -> R {
     Ok(Value::Array(out))
 }
 
-fn list_transactions(svc: &dyn Host, p: &Params<'_>) -> R {
-    let count = usize::try_from(p.opt_u64(0, "count")?.unwrap_or(100)).unwrap_or(usize::MAX);
-    let skip = usize::try_from(p.opt_u64(1, "skip")?.unwrap_or(0)).unwrap_or(usize::MAX);
-    let w = required(svc)?;
-    let g = lock(&w);
-    let tip = g.synced_height();
-    let out: Vec<Value> = g
-        .history()
-        .iter()
-        .skip(skip)
-        .take(count)
-        .map(|s| {
-            let mut v = status_json(s.status, tip);
-            set(&mut v, "txid", json!(s.txid.to_string()));
-            set(&mut v, "time", json!(s.time));
-            set(&mut v, "coinbase", json!(s.coinbase));
-            put_amount(&mut v, "received", s.received);
-            put_amount(&mut v, "sent", s.sent);
-            if let Some(fee) = s.fee {
-                put_amount(&mut v, "fee", fee);
-            }
-            if g.transaction(&s.txid)
-                .is_some_and(|r| g.pays_pre_restore_address(&r.tx))
-            {
-                set(&mut v, "pre_restore_address", json!(true));
-            }
-            v
-        })
-        .collect();
-    Ok(Value::Array(out))
-}
-
 fn get_transaction(svc: &dyn Host, p: &Params<'_>) -> R {
     let txid = txid_param(p, 0)?;
     let w = required(svc)?;
@@ -1134,6 +1113,7 @@ fn get_transaction(svc: &dyn Host, p: &Params<'_>) -> R {
     if g.pays_pre_restore_address(&rec.tx) {
         set(&mut v, "pre_restore_address", json!(true));
     }
+    everyday::put_label(&g, &txid, &mut v);
     set(&mut v, "work", work);
     Ok(v)
 }
@@ -1242,22 +1222,29 @@ fn bump_rate(
 
 /// `createbumppslt`: an unsigned replacement for a pending payment, at a higher fee rate, under
 /// the fee cap (`allow_high_fee`, `max_fee_rate`, `max_fee` after `fee_rate`).
-fn create_bump_pslt(svc: &dyn Host, p: &Params<'_>) -> R {
+fn create_bump_pslt(svc: &dyn Host, p: &Params<'_>, cancel: bool) -> R {
     let txid = txid_param(p, 0)?;
     let limits = control::fee_limits(p, 2)?;
     let w = required(svc)?;
     let rate = bump_rate(svc, &w, &txid, p.opt_u64(1, "fee_rate")?)?;
-    let f = lock(&w)
-        .create_bump_pslt_with(&txid, rate, limits)
-        .map_err(|e| wallet_err(&e))?;
+    let f = {
+        let mut g = lock(&w);
+        if cancel {
+            g.create_cancel_pslt_with(&txid, rate, limits)
+        } else {
+            g.create_bump_pslt_with(&txid, rate, limits)
+        }
+    }
+    .map_err(|e| wallet_err(&e))?;
     let mut v = json!({ "pslt": f.to_base64(), "fee_rate": rate, "replaces": txid.to_string() });
     put_amount(&mut v, "fee", f.fee().unwrap_or(Amount::ZERO));
     Ok(v)
 }
 
 /// `bumpfee`: replace a pending payment with one paying a higher fee rate, signed and sent, under
-/// the fee cap as `createbumppslt`.
-fn bump_fee(svc: &dyn Host, p: &Params<'_>) -> R {
+/// the fee cap as `createbumppslt`. `cancelpayment` (`cancel`) is the same for a replacement that
+/// pays only this wallet (`createcancelpslt` unsigned).
+fn bump_fee(svc: &dyn Host, p: &Params<'_>, cancel: bool) -> R {
     let txid = txid_param(p, 0)?;
     let limits = control::fee_limits(p, 2)?;
     let w = required(svc)?;
@@ -1278,9 +1265,12 @@ fn bump_fee(svc: &dyn Host, p: &Params<'_>) -> R {
         if g.is_locked() {
             return Err(wallet_err(&WalletError::Locked));
         }
-        let mut f = g
-            .create_bump_pslt_with(&txid, rate, limits)
-            .map_err(|e| wallet_err(&e))?;
+        let mut f = if cancel {
+            g.create_cancel_pslt_with(&txid, rate, limits)
+        } else {
+            g.create_bump_pslt_with(&txid, rate, limits)
+        }
+        .map_err(|e| wallet_err(&e))?;
         let fee = f.fee().unwrap_or(Amount::ZERO);
         // A lifted cap is an explicit override for this payment, as for `send`.
         g.sign_pslt_with(&mut f, limits.is_none())

@@ -36,6 +36,20 @@
       { "address": "", "reason": "encoding", "why": "empty" }
     ]
   },
+  "policy_tree_vectors": {
+    "about": "Version 5 (policy tree, ADR 0019, [PT-TREE]) addresses, opt-in: a decoder accepts one only when the caller names version 5 in the active versions; otherwise (and for any other active list) it refuses it with reason version, the same as an unknown version. Encoding needs no activation. Kept apart from address_vectors, whose entries with active_versions are the savings addresses of ADR 0020.",
+    "valid": [
+      { "address": "lt19qqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0skefmc8", "network": "main", "kind": "p2pt", "program": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "active_versions": [5] },
+      { "address": "tlt19qqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0shqmufg", "network": "devnet", "kind": "p2pt", "program": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "active_versions": [3, 4, 5] },
+      { "address": "rlt19qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurs2sm2xp", "network": "regtest", "kind": "p2pt", "program": "0707070707070707070707070707070707070707070707070707070707070707", "active_versions": [5] }
+    ],
+    "invalid": [
+      { "address": "rlt19qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurs2sm2xp", "reason": "version", "why": "version 5, the caller did not say policy trees are active" },
+      { "address": "rlt19qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurs2sm2xp", "reason": "version", "why": "version 5 where only the savings versions are active", "active_versions": [3, 4] },
+      { "address": "rlt19qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqfz3jk3", "reason": "length", "why": "version 5, active, with a 20-byte program", "active_versions": [5] },
+      { "address": "rlt19qqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0s85w68a", "reason": "variant", "why": "version 5 with a plain Bech32 checksum", "active_versions": [5] }
+    ]
+  },
   "uris": {
     "valid": [
       {

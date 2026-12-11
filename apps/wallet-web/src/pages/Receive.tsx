@@ -8,6 +8,7 @@ import { usePageTitle } from "../layout";
 import { displayLabel } from "../text";
 import { byteLength, checkText, formatUri, MAX_URI_LEN, uriTooLong } from "../uri";
 import { AddressBlock, Block, errorText, QueryView } from "./common";
+import { GetTestCoins } from "./GetTestCoins";
 import { t } from "../i18n/t";
 
 export function ReceivePage() {
@@ -47,6 +48,9 @@ export function ReceivePage() {
         <h1>{t("receive.receive")}</h1>
       </div>
       <div className="stack">
+        <div className="actions">
+          <GetTestCoins />
+        </div>
         <QueryView query={current} what={t("receive.address")}>
           {(address) => {
             // A label and a message within 256 characters each can still make a link longer than

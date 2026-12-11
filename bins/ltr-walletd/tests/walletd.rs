@@ -4100,3 +4100,118 @@ fn the_command_line_refuses_a_short_new_password_and_knows_testnet() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("expected main, testnet or regtest"), "{err}");
 }
+
+/// Everyday features through the service: send everything, cancel a pending payment, search the
+/// history, the people paid before.
+#[test]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
+fn everyday_send_everything_cancel_search_and_recipients() {
+    let tmp = tempfile::tempdir().unwrap();
+    let node = TestNode::start(&tmp.path().join("node"));
+    let a = Walletd::start(&node, &tmp.path().join("a"));
+    a.ok("createwallet", &json!({ "password": PW }));
+    let a_addr = a
+        .ok("getnewaddress", &json!([]))
+        .as_str()
+        .unwrap()
+        .to_owned();
+    node.mine(101, &a_addr);
+    a.wait_synced(101);
+    let b = Walletd::start(&node, &tmp.path().join("b"));
+    b.ok("createwallet", &json!({ "password": PW }));
+    let b_addr = b
+        .ok("getnewaddress", &json!([]))
+        .as_str()
+        .unwrap()
+        .to_owned();
+    b.wait_synced(101);
+    a.ok("unlock", &json!([PW, 600]));
+
+    // Pay B, then cancel that payment: it goes back to A, B never gets it.
+    let sent = a.ok("send", &json!([b_addr, "3", 2]));
+    let txid = sent["txid"].as_str().unwrap().to_owned();
+    assert_eq!(a.ok("listrecipients", &json!([])), json!([b_addr]));
+    let built = a.ok("createcancelpslt", &json!([txid, 6]));
+    let decoded = a.ok("decodepslt", &json!([built["pslt"]]));
+    assert_eq!(decoded["outputs"].as_array().unwrap().len(), 1, "{decoded}");
+    assert_eq!(decoded["outputs"][0]["mine"], json!("change"), "{decoded}");
+    assert!(matches!(
+        a.call("cancelpayment", &json!([txid, 1])),
+        Err(ClientError::Rpc { code: -8 | -4, .. })
+    ));
+    let cancelled = a.ok("cancelpayment", &json!([txid, 6]));
+    assert_eq!(cancelled["replaces"], json!(txid));
+    a.wait_for("the old payment to drop", |_| {
+        a.ok("gettransaction", &json!([txid]))["status"] == json!("dropped")
+    });
+    assert_eq!(a.ok("listrecipients", &json!([])), json!([]));
+    node.mine(1, &a_addr);
+    a.wait_synced(102);
+    assert_eq!(units(&b.balances(), "total"), 0);
+
+    // Label a transaction; search by label, direction and amount.
+    let new_txid = cancelled["txid"].as_str().unwrap();
+    a.ok(
+        "setlabel",
+        &json!({ "ref": new_txid, "label": "Changed my mind" }),
+    );
+    let found = a.ok("listtransactions", &json!({ "query": "changed MY" }));
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(found[0]["txid"], json!(new_txid));
+    assert_eq!(found[0]["label"], json!("Changed my mind"));
+    assert_eq!(
+        a.ok("gettransaction", &json!([new_txid]))["label"],
+        json!("Changed my mind")
+    );
+    let out = a.ok("listtransactions", &json!({ "direction": "out" }));
+    assert_eq!(
+        out.as_array().unwrap().len(),
+        2,
+        "the dropped one and its replacement: {out}"
+    );
+    let big = a.ok(
+        "listtransactions",
+        &json!({ "direction": "out", "min_amount": "1" }),
+    );
+    // Only the dropped payment moved 3 coins: its replacement cost the fee, nothing more.
+    assert_eq!(big.as_array().unwrap().len(), 1, "{big}");
+    assert_eq!(big[0]["txid"], json!(txid));
+    assert_eq!(big[0]["status"], json!("dropped"));
+    assert!(
+        a.call("listtransactions", &json!({ "direction": "up" }))
+            .is_err()
+    );
+    assert!(
+        a.call("listtransactions", &json!({ "min_amount": "x" }))
+            .is_err()
+    );
+
+    // Send everything: B gets the lot less the fee, A is left with nothing spendable.
+    let built = a.ok("createsendallpslt", &json!([b_addr, 3]));
+    let total = units(&a.balances(), "confirmed");
+    assert_eq!(
+        units(&built, "amount") + units(&built, "fee"),
+        total,
+        "{built}"
+    );
+    let all = a.ok("sendall", &json!([b_addr, 3]));
+    assert_eq!(units(&all, "amount") + units(&all, "fee"), total, "{all}");
+    b.wait_for("everything", |i| {
+        units(&i["balances"], "unconfirmed") == units(&all, "amount")
+    });
+    assert_eq!(a.ok("listrecipients", &json!([])), json!([b_addr]));
+    assert!(
+        a.call("sendall", &json!([b_addr, 3])).is_err(),
+        "nothing is left"
+    );
+    // The browser may build, never send in one call.
+    for m in ["createsendallpslt", "createcancelpslt", "listrecipients"] {
+        assert!(ltr_walletd::web::WEB_METHODS.contains(&m), "{m}");
+    }
+    for m in ["sendall", "cancelpayment", "sendmany"] {
+        assert!(!ltr_walletd::web::WEB_METHODS.contains(&m), "{m}");
+    }
+    for mut x in [a, b] {
+        x.stop();
+    }
+}

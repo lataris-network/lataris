@@ -43,6 +43,16 @@ pub fn lock_json(lock: &OutputLock, network: Network) -> Value {
         {
             "p2hyb"
         }
+        // [PT-TREE]: version 0x05 is a policy tree only on a network that activates it (regtest
+        // from genesis, the public testnet later); elsewhere it stays reserved ([LOCK-5]).
+        LockKind::Reserved
+            if lock.version == ltr_primitives::lock::VERSION_POLICY_TREE
+                && ltr_consensus::params(network)
+                    .policy_tree_activation
+                    .is_some() =>
+        {
+            "p2pt"
+        }
         LockKind::Reserved => "reserved",
         LockKind::Malformed => "malformed",
     };
@@ -124,6 +134,24 @@ mod tests {
             assert_eq!(kind(&lock(3), n), "reserved");
             assert_eq!(kind(&lock(4), n), "reserved");
         }
-        assert_eq!(kind(&lock(5), Network::Regtest), "reserved");
+    }
+
+    #[test]
+    fn version_5_is_a_policy_tree_only_where_it_is_active() {
+        // covers: [PT-TREE]
+        let lock = |version| OutputLock {
+            version,
+            program: vec![7; 32],
+        };
+        let kind = |l: &OutputLock, n| lock_json(l, n)["type"].clone();
+        let active = |n| ltr_consensus::params(n).policy_tree_activation.is_some();
+        assert!(active(Network::Regtest));
+        for n in [Network::Main, Network::Devnet, Network::Regtest] {
+            let want = if active(n) { "p2pt" } else { "reserved" };
+            assert_eq!(kind(&lock(5), n), want, "{n:?}");
+        }
+        assert_eq!(kind(&lock(6), Network::Regtest), "reserved");
+        // The program is shown whatever the kind is called.
+        assert_eq!(lock_json(&lock(5), Network::Regtest)["version"], 5);
     }
 }

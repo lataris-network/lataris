@@ -2,7 +2,7 @@ import { Field, Icon, Panel, useAnnounce } from "@ltr/ui-kit";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useMemo, useRef, useState } from "react";
 import { Link, Navigate } from "react-router";
-import { wallet } from "../api";
+import { createWalletWith, wallet } from "../api";
 import { usePageTitle } from "../layout";
 import { useLoaded } from "../wallet";
 import { checkNewPassword, errorText, NewPassword, Steps } from "./common";
@@ -25,6 +25,8 @@ export function CreatePage() {
   const [started, setStarted] = useState(false);
   const [step, setStep] = useState<Step>("password");
   const [words, setWords] = useState<string[]>([]);
+  // A recovery passphrase was set: the words alone will not restore this wallet.
+  const [withPassphrase, setWithPassphrase] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const go = (s: Step) => {
     setStep(s);
@@ -57,13 +59,14 @@ export function CreatePage() {
       {step === "password" && (
         <PasswordStep
           onStart={() => setStarted(true)}
-          onCreated={(m) => {
+          onCreated={(m, passphrase) => {
             setWords(m.split(" "));
+            setWithPassphrase(passphrase);
             go("words");
           }}
         />
       )}
-      {step === "words" && <WordsStep words={words} onNext={() => go("verify")} />}
+      {step === "words" && <WordsStep words={words} passphrase={withPassphrase} onNext={() => go("verify")} />}
       {step === "verify" && (
         <VerifyStep
           words={words}
@@ -98,24 +101,28 @@ export function CreatePage() {
   );
 }
 
-function PasswordStep({ onStart, onCreated }: { onStart: () => void; onCreated: (mnemonic: string) => void }) {
+function PasswordStep({ onStart, onCreated }: { onStart: () => void; onCreated: (mnemonic: string, passphrase: boolean) => void }) {
   const client = useQueryClient();
   const [pw, setPw] = useState("");
   const [again, setAgain] = useState("");
+  // Advanced: a recovery passphrase, typed twice. Empty (the default) is no passphrase.
+  const [phrase, setPhrase] = useState("");
+  const [phraseAgain, setPhraseAgain] = useState("");
   const [tried, setTried] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const errors = checkNewPassword(pw, again);
+  const phraseError = phrase !== phraseAgain ? t("create.the_two_passphrases_are_different") : null;
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setTried(true);
-    if (errors.password || errors.confirm) return;
+    if (errors.password || errors.confirm || phraseError) return;
     setBusy(true);
     setError(null);
     onStart();
     try {
-      const r = await wallet.create(pw);
-      onCreated(r.mnemonic);
+      const r = phrase ? await createWalletWith(pw, phrase) : await wallet.create(pw);
+      onCreated(r.mnemonic, phrase !== "");
       void client.invalidateQueries({ queryKey: ["info"] });
     } catch (err) {
       setError(errorText(err));
@@ -132,6 +139,41 @@ function PasswordStep({ onStart, onCreated }: { onStart: () => void; onCreated: 
         onConfirm={setAgain}
         errors={tried ? errors : {}}
       />
+      <details className="advanced">
+        <summary>
+          <Icon name="disclosure" size={18} />
+          {t("create.advanced_recovery_passphrase")}
+        </summary>
+        <div className="stack-s">
+          <p className="notice notice-warn">
+            <span>
+              <strong>{t("create.most_people_should_leave_this_empty")}</strong> {t("create.a_passphrase_is_added_to_your_24_words")}
+            </span>
+          </p>
+          <Field id="passphrase" label={t("create.recovery_passphrase_optional")}>
+            {(p) => (
+              <input
+                {...p}
+                type="password"
+                autoComplete="off"
+                value={phrase}
+                onChange={(e) => setPhrase(e.target.value)}
+              />
+            )}
+          </Field>
+          <Field id="passphrase-again" label={t("create.type_the_passphrase_again")} error={tried ? phraseError : null}>
+            {(p) => (
+              <input
+                {...p}
+                type="password"
+                autoComplete="off"
+                value={phraseAgain}
+                onChange={(e) => setPhraseAgain(e.target.value)}
+              />
+            )}
+          </Field>
+        </div>
+      </details>
       {error && (
         <p className="field-error" role="alert">
           {error}
@@ -146,7 +188,7 @@ function PasswordStep({ onStart, onCreated }: { onStart: () => void; onCreated: 
   );
 }
 
-function WordsStep({ words, onNext }: { words: string[]; onNext: () => void }) {
+function WordsStep({ words, passphrase, onNext }: { words: string[]; passphrase: boolean; onNext: () => void }) {
   const [written, setWritten] = useState(false);
   return (
     <>
@@ -155,6 +197,13 @@ function WordsStep({ words, onNext }: { words: string[]; onNext: () => void }) {
           {t("create.these_24_words_are_your_wallet")}<strong>{t("create.only_now")}</strong>.
         </p>
       </div>
+      {passphrase && (
+        <div className="notice notice-warn">
+          <p>
+            <strong>{t("create.you_set_a_passphrase")}</strong> {t("create.it_is_not_one_of_these_words")}
+          </p>
+        </div>
+      )}
       {/* Each word in its own numbered recessed slot (the kit's .words). */}
       <ol className="words" aria-label={t("create.recovery_words_in_order")}>
         {words.map((w, i) => (
@@ -163,7 +212,7 @@ function WordsStep({ words, onNext }: { words: string[]; onNext: () => void }) {
       </ol>
       <label className="check">
         <input type="checkbox" checked={written} onChange={(e) => setWritten(e.target.checked)} />
-        <span>{t("create.i_have_written_down_all_24")}</span>
+        <span>{passphrase ? t("create.i_have_written_down_all_24_and_the_passphrase") : t("create.i_have_written_down_all_24")}</span>
       </label>
       <div className="actions">
         <button type="button" className="key-tag" disabled={!written} onClick={onNext}>

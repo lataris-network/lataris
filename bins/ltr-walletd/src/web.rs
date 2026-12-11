@@ -65,14 +65,19 @@ pub const CHALLENGE_WORDS: usize = 3;
 /// here for Settings, "Look further for payments" ([WAL-5]): it changes no coin or key a
 /// session could not already use, and a browser may call it only with `gap` and with the wallet
 /// unlocked ([`crate::methods::web_rescan`]; a plain rescan stays with the command line).
-/// `getrecoverychallenge` and `checkrecoverywords` exist only here.
+/// `createsendallpslt` and `createcancelpslt` only build a PSLT, as `createpslt` does; the
+/// browser signs it with `signpslt` (an unlock of its own) and sends it with `finalizepslt`, so
+/// `sendall`, `cancelpayment` and `sendmany`, which sign in the same call, stay with the command
+/// line. `getrecoverychallenge` and `checkrecoverywords` exist only here.
 pub const WEB_METHODS: &[&str] = &[
     "changepassword",
     "checkrecoverywords",
     "createbumppslt",
+    "createcancelpslt",
     "createcpfppslt",
     "createinvoice",
     "createpslt",
+    "createsendallpslt",
     "createwallet",
     "decodepslt",
     "decodepsltframes",
@@ -98,6 +103,7 @@ pub const WEB_METHODS: &[&str] = &[
     "listaddressbook",
     "listinvoices",
     "listreceiveaddresses",
+    "listrecipients",
     "listtransactions",
     "listunspent",
     "listwalletevents",

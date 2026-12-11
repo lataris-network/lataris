@@ -1,9 +1,10 @@
-import { Field, Hash, Ledger, useAnnounce } from "@ltr/ui-kit";
+import { Field, Hash, Ledger, ThemeSwitch, useAnnounce } from "@ltr/ui-kit";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ChangeEvent, type FormEvent, useEffect, useId, useState } from "react";
 import { Link } from "react-router";
 import { type ContactLabel, type LabelImport, wallet } from "../api";
 import { usePageTitle } from "../layout";
+import { registerPaymentLinks, type Registration } from "../protocol";
 import { MIN_GAP, parseGap, scanProgress, suggestedGap } from "../rescan";
 import { useSession } from "../session";
 import { displayLabel } from "../text";
@@ -381,6 +382,30 @@ function LabelFiles() {
   );
 }
 
+/** Ask the browser to open `web+lataris:` links with this wallet (protocol.ts). */
+function PaymentLinks() {
+  const [result, setResult] = useState<Registration | null>(null);
+  return (
+    <div className="stack-s">
+      <p>{t("settings.a_link_that_starts_with_web_lataris")}</p>
+      <div className="actions">
+        <button type="button" className="button-secondary" onClick={() => setResult(registerPaymentLinks())}>
+          {t("settings.open_payment_links_with_this_wallet")}
+        </button>
+      </div>
+      <p className="hint" role="status">
+        {result === "asked"
+          ? t("settings.your_browser_may_ask_you_to_allow_it")
+          : result === "unsupported"
+            ? t("settings.this_browser_cannot_open_links_with_a_page")
+            : result === "refused"
+              ? t("settings.your_browser_refused")
+              : ""}
+      </p>
+    </div>
+  );
+}
+
 export function SettingsPage() {
   usePageTitle(t("settings.settings"));
   const { signOut } = useSession();
@@ -401,6 +426,16 @@ export function SettingsPage() {
           </Section>
           <Section title={t("settings.change_password")}>
             <ChangePassword />
+          </Section>
+          <Section title={t("settings.appearance")}>
+            <ThemeSwitch
+              legend={t("settings.colour_scheme")}
+              hint={t("settings.the_default_follows_your_device")}
+              names={{ system: t("settings.follow_my_device"), light: t("settings.light"), dark: t("settings.dark") }}
+            />
+          </Section>
+          <Section title={t("settings.payment_links")}>
+            <PaymentLinks />
           </Section>
           <Section title={t("settings.this_browser")}>
             <p>{t("settings.signing_out_ends_this_browser_s")}</p>

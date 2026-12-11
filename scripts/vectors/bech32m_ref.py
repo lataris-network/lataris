@@ -76,7 +76,7 @@ def decode(addr, active_versions=()):
     if pm != BECH32M:
         return "checksum"
     payload = data[:-6]
-    if not payload or payload[0] not in (1, 2, 3, 4):
+    if not payload or payload[0] not in (1, 2, 3, 4, 5) or (payload[0] == 5 and 5 not in active_versions):
         return "version"
     version = payload[0]
     if version in (3, 4) and version not in active_versions:
@@ -98,7 +98,7 @@ def check(path):
     with open(path, encoding="utf-8") as f:
         doc = json.load(f)
     hrps = {"main": "lt", "devnet": "tlt", "regtest": "rlt"}
-    kinds = {1: "p2pqh", 2: "p2pqms", 3: "p2slh", 4: "p2hyb"}
+    kinds = {1: "p2pqh", 2: "p2pqms", 3: "p2slh", 4: "p2hyb", 5: "p2pt"}
     problems, n = [], 0
     for v in doc["address_vectors"]["valid"]:
         n += 1
@@ -111,6 +111,22 @@ def check(path):
         elif got[1] in (3, 4) and decode(v["address"]) != "inactive":
             problems.append(f"valid {v['address']}: accepted without active_versions")
     for v in doc["address_vectors"]["invalid"]:
+        n += 1
+        got = decode(v["address"], v.get("active_versions", []))
+        if got != v["reason"]:
+            problems.append(f"invalid {v['address']} ({v['why']}): {got}, file says {v['reason']}")
+    # Version 5 (ADR 0019): opt-in, so a decoder without it says `version`, as for an unknown version.
+    for v in doc["policy_tree_vectors"]["valid"]:
+        n += 1
+        got = decode(v["address"], v["active_versions"])
+        want = (hrps[v["network"]], v["kind"], v["program"])
+        if isinstance(got, str) or (got[0], kinds[got[1]], got[2].hex()) != want:
+            problems.append(f"valid {v['address']}: {got}")
+        elif encode(got[0], got[1], list(got[2]), BECH32M) != v["address"]:
+            problems.append(f"valid {v['address']}: does not encode back")
+        elif decode(v["address"]) != "version":
+            problems.append(f"valid {v['address']}: accepted without active_versions")
+    for v in doc["policy_tree_vectors"]["invalid"]:
         n += 1
         got = decode(v["address"], v.get("active_versions", []))
         if got != v["reason"]:

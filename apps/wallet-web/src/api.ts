@@ -88,6 +88,8 @@ export type HistoryTx = {
   fee_units?: number;
   /** It pays an address from before the restore: an ordinary receipt, never an invoice's (SPEC [WAL-8]). */
   pre_restore_address?: boolean;
+  /** The label this wallet keeps for the transaction, if any. */
+  label?: string;
 } & Amounts<"received" | "sent">;
 
 /**
@@ -601,3 +603,64 @@ export const wallet = {
     rpc<MigrationPlan>("migrate", { ...r, dry_run: false }),
   cancelMigration: () => rpc<{ cancelled: boolean }>("migrate", { cancel: true }),
 };
+
+// ---------------------------------------------------------------------------------------------------
+// Everyday features (docs/WALLET.md, "Everyday features"). Each is a plain call of the wallet API.
+// ---------------------------------------------------------------------------------------------------
+
+/** One payment output: an address and the coins it gets, as the wallet writes them (`"1.5"`). */
+export interface PaymentOutput {
+  address: string;
+  amount: string;
+}
+
+/** A PSLT that sends everything: `amount` is what the address gets, the fee already taken out of it. */
+export type SendAllCreated = { pslt: string; fee_rate: number } & Amounts<"fee" | "amount">;
+
+/** A payment to one or more addresses, unsigned. An address appears once. */
+export function createPayments(
+  outputs: PaymentOutput[],
+  feeRate: number,
+  choices: SpendChoices = {},
+): Promise<Created> {
+  const object: Record<string, string> = {};
+  for (const o of outputs) object[o.address] = o.amount;
+  return rpc<Created>("createpslt", { outputs: object, fee_rate: feeRate, ...choices });
+}
+
+/** Everything the wallet can spend (or the coins chosen) to one address, the fee taken from the amount. */
+export function createSendAll(address: string, feeRate: number, choices: SpendChoices = {}): Promise<SendAllCreated> {
+  return rpc<SendAllCreated>("createsendallpslt", { address, fee_rate: feeRate, ...choices });
+}
+
+/** A replacement for a pending payment that pays only this wallet, at a higher fee rate (default: the
+ * node's estimate, at least a quarter above the current rate): the same coins come back to it. */
+export function createCancel(txid: string, allowHighFee = false): Promise<Created & { replaces: string }> {
+  return rpc<Created & { replaces: string }>("createcancelpslt", { txid, ...(allowHighFee ? { allow_high_fee: true } : {}) });
+}
+
+/** What History can search for: all that are given must hold. Dates are Unix seconds, amounts decimal LTR. */
+export interface HistoryFilter {
+  /** Text in the transaction id, its label, an address it pays or that address's label. */
+  query?: string;
+  direction?: "in" | "out";
+  since?: number;
+  until?: number;
+  min_amount?: string;
+  max_amount?: string;
+}
+
+/** A page of the history that meets `filter`, newest first. */
+export function searchHistory(count: number, skip: number, filter: HistoryFilter = {}): Promise<HistoryTx[]> {
+  return rpc<HistoryTx[]>("listtransactions", { count, skip, ...filter });
+}
+
+/** The addresses this wallet has paid, newest first. */
+export function pastRecipients(): Promise<string[]> {
+  return rpc<string[]>("listrecipients");
+}
+
+/** Make a wallet with an optional recovery passphrase: the words alone then open a different, empty wallet. */
+export function createWalletWith(password: string, passphrase: string) {
+  return rpc<{ mnemonic: string; birth_height: number }>("createwallet", { password, ...(passphrase ? { passphrase } : {}) });
+}

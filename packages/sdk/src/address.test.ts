@@ -56,7 +56,38 @@ describe("addresses (SPEC [ADDR-1])", () => {
       expect(isValidAddress(v.address, v.network as Network, { activeVersions: [1, 2, 3, 4] })).toBe(true);
     }
     // A list naming a version without an address form is a programming error, refused.
-    expect(() => parseAddress(WAL8.addresses.A, undefined, { activeVersions: [5] })).toThrow(AddressError);
+    for (const bad of [0, 6, 255]) {
+      expect(() => parseAddress(WAL8.addresses.A, undefined, { activeVersions: [bad] })).toThrow(AddressError);
+    }
+  });
+
+  it("accepts a policy-tree address (version 5) only when the caller says it is active (ADR 0019)", () => {
+    const tree = WAL8.policy_tree_vectors;
+    expect(tree.valid.length).toBeGreaterThanOrEqual(3);
+    for (const v of tree.valid) {
+      const a = parseAddress(v.address, v.network as Network, { activeVersions: v.active_versions });
+      expect([a.kind, a.network, hex(a.program)]).toEqual(["p2pt", v.network, v.program]);
+      expect(encodeAddress(v.network as Network, "p2pt", fromHex(v.program))).toBe(v.address);
+      // Without the caller's word, and with only the savings versions, it is an unsupported version.
+      for (const opts of [undefined, { activeVersions: [] }, { activeVersions: [3, 4] }]) {
+        try {
+          parseAddress(v.address, v.network as Network, opts);
+          expect.unreachable(v.address);
+        } catch (e) {
+          expect((e as AddressError).reason).toBe("version");
+        }
+      }
+      expect(isValidAddress(v.address, v.network as Network, { activeVersions: [1, 2, 3, 4, 5] })).toBe(true);
+    }
+    for (const v of tree.invalid) {
+      let reason: string | undefined;
+      try {
+        parseAddress(v.address, undefined, { activeVersions: v.active_versions ?? [] });
+      } catch (e) {
+        reason = (e as AddressError).reason;
+      }
+      expect(reason, `${v.address} (${v.why})`).toBe(v.reason);
+    }
   });
 
   it("refuses an address for another network, saying which", () => {

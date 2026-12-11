@@ -1,6 +1,7 @@
 import "@ltr/ui-kit/styles.css";
 import "./app.css";
-import { Announcer, startPwa } from "@ltr/ui-kit";
+import "./everyday.css";
+import { Announcer, applyStoredTheme, startPwa } from "@ltr/ui-kit";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -17,6 +18,9 @@ const client = new QueryClient({
     },
   },
 });
+
+// A light or dark scheme chosen by hand (Settings, "Appearance"), before the first paint of the app.
+applyStoredTheme();
 
 // The installable app (desktop): the shell's service worker (built by vite-plugin-pwa; none in
 // development), the "Reload" plate for a new version and the install offer (the kit's pwa.tsx). Inside the

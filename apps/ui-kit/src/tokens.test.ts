@@ -495,3 +495,12 @@ describe("nothing of the retired identity", () => {
     expect(css).not.toMatch(/\.(button-gold|surface-navy|lattice|groove|stats?)\b/);
   });
 });
+
+describe("a scheme chosen by hand (theme.ts)", () => {
+  it("the system's dark scheme steps aside for a page marked light", () => {
+    expect(css).toMatch(/@media \(prefers-color-scheme: dark\) \{\s*:root:not\(\.scheme-light\) \{/);
+  });
+  it("the light scope declares every semantic token the system's dark scheme overrides", () => {
+    for (const k of Object.keys(DARK_MEDIA)) expect(LIGHT[k], k).toBeDefined();
+  });
+});

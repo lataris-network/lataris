@@ -43,10 +43,21 @@ Versions 3 (P2SLH, `lt1r…`) and 4 (hybrid, `lt1y…`) have addresses, but `par
 `isValidAddress` accept them only when the caller says they are active on the address's network:
 `parseAddress(text, network, { activeVersions: [3, 4] })` (`AddressOptions`; the Python SDK's
 `active_versions=(3, 4)`). By default no savings version is active, and such an address is refused with
-reason `inactive`; a version the options cannot name (anything but 3 and 4, besides 1 and 2) is refused
+reason `inactive`; a version the options cannot name (anything but 3, 4 and 5, besides 1 and 2) is refused
 with `version`. `encodeAddress` writes every kind. The SDK never decides by itself that savings outputs
 are active: that is a fact of the network the caller must know. The address vectors in
 `vectors/wal8.json` carry an optional `active_versions` list per vector.
+
+## Policy-tree addresses (ADR 0019)
+
+Version 5 (a policy tree, kind `p2pt`, `lt19…`) is opt-in in the same way, in all three SDKs, as in the Rust
+decoder (`crates/ltr-primitives`): `parseAddress(text, network, { activeVersions: [5] })` (Python
+`active_versions=(5,)`, Rust `active_versions(&[5])` with `parse_address_with`). Without 5 in the list, the
+address is an unsupported version (reason `version`, as before), also when only the savings versions are listed;
+the lists may name 1 to 5, and any other number is refused with `version`. `encodeAddress` (`encode_address`)
+writes `p2pt` addresses. A node says whether it is active (the output type `p2pt` in its answers, `docs/RPC.md`);
+the SDK never decides. The vectors are in `policy_tree_vectors` of `vectors/wal8.json`, checked by
+`scripts/vectors/bech32m_ref.py --check` as well.
 
 ## Payment links and shared vectors ([WAL-8])
 

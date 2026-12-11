@@ -1,0 +1,99 @@
+/* Everyday features of the wallet: the history search, a transaction's label, several recipients, the
+   address warnings, the scanner on Send. Built from the kit's tokens only. */
+
+/* History search: six fields in a grid that is one column on a phone. */
+.history-search {
+  max-width: none;
+}
+/* A date field is a recessed slot like the kit's other inputs (the kit styles text-like types only). */
+input[type="date"] {
+  font: inherit;
+  color: var(--c-text);
+  background: var(--field-bg);
+  border: 1px solid var(--field-rule);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+  padding: 0 var(--s-3);
+  min-height: 2.75rem;
+  color-scheme: inherit;
+  transition: border-color var(--t-state);
+}
+input[type="date"]:focus {
+  border-color: var(--field-rule-focus);
+}
+.search-grid {
+  display: grid;
+  align-items: start;
+  gap: var(--s-3);
+  grid-template-columns: 1fr;
+}
+@media (min-width: 48rem) {
+  .search-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .search-grid > .field:first-child {
+    grid-column: span 2;
+  }
+}
+@media (min-width: 64rem) {
+  .search-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .search-grid > .field:first-child {
+    grid-column: span 3;
+  }
+}
+
+/* The label under a transaction's kind in History. */
+.tx-label {
+  color: var(--c-text-2);
+  font-size: var(--t-small);
+  overflow-wrap: anywhere;
+}
+
+/* A transaction's label on its own page: the text, and the form that changes it. */
+.tx-label-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--s-2);
+}
+.tx-label-form .field {
+  flex: 1 1 14rem;
+}
+
+/* One more recipient of a payment: a box of its own under the first. */
+fieldset.recipient {
+  display: grid;
+  gap: var(--s-3);
+  padding: var(--s-3);
+  border: var(--rule);
+  margin: 0;
+}
+fieldset.recipient > legend {
+  padding-inline: var(--s-1);
+  font-weight: 600;
+}
+
+/* The camera on Send, and the button that opens it. */
+.scan-actions {
+  margin-block-start: calc(-1 * var(--s-1));
+}
+
+/* A look-alike: the address being paid above the one it resembles, each in full. */
+.look-pair {
+  display: grid;
+  gap: var(--s-1);
+}
+.look-pair > span {
+  font-weight: 600;
+}
+.look-pair .hash-full code {
+  overflow-wrap: anywhere;
+}
+
+/* Appearance: the three choices sit in a row where there is room. */
+.theme-choices {
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+}
+.actions:empty { display: none; }

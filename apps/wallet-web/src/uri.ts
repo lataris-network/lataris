@@ -9,6 +9,10 @@ import { parseCoins, unitsToCoins } from "./amount";
 import { t as tr } from "./i18n/t";
 
 export const SCHEME = "lataris";
+/** The scheme a browser hands to the wallet it registered for payment links (Settings, "Open payment
+ * links with this wallet"): a browser allows only `web+` names for a web page. The link after it is a
+ * `lataris:` link in every way. */
+export const WEB_SCHEME = `web+${SCHEME}`;
 /** The longest link the parsers read, in UTF-8 bytes (as the service measures it). */
 export const MAX_URI_LEN = 4096;
 export const MAX_TEXT_CHARS = 256;
@@ -55,9 +59,17 @@ export function uriFromSearch(search: string): string | null {
   }
 }
 
+/** The length of the scheme and its colon at the start of a payment link (`lataris:` or `web+lataris:`),
+ * or 0 when `text` is not one. */
+function schemeLength(text: string): number {
+  const head = text.trim().toLowerCase();
+  for (const scheme of [WEB_SCHEME, SCHEME]) if (head.startsWith(`${scheme}:`)) return scheme.length + 1;
+  return 0;
+}
+
 /** True when `text` is meant as a payment link (it may still be invalid). */
 export function isUri(text: string): boolean {
-  return text.trim().slice(0, SCHEME.length + 1).toLowerCase() === `${SCHEME}:`;
+  return schemeLength(text) > 0;
 }
 
 /** Percent-encode all but RFC 3986 unreserved characters, as the service does. */
@@ -133,7 +145,7 @@ export function parseUri(text: string, network: string): ParsedUri | null {
   if (!isUri(t)) return null;
   const fail = (error: string): ParsedUri => ({ ok: false, error: tr("uri.this_payment_link_cannot_be_used", { error }) });
   if (uriTooLong(t)) return fail(tr("uri.it_is_too_long"));
-  const rest = t.slice(SCHEME.length + 1);
+  const rest = t.slice(schemeLength(t));
   const q = rest.indexOf("?");
   let address = q < 0 ? rest : rest.slice(0, q);
   if (!/^[0-9A-Za-z]+$/.test(address)) return fail(tr("uri.it_does_not_hold_an_address"));

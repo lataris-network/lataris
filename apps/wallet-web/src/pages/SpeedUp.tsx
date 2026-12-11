@@ -2,8 +2,8 @@ import { Card, Figure, formatFeeRate, useAnnounce } from "@ltr/ui-kit";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useNavigate } from "react-router";
-import { ApiError, Code, type Created, type Decoded, type WalletTx, wallet } from "../api";
-import { type DecodedOutput, reviewPayment } from "../review";
+import { ApiError, Code, type Created, createCancel, type Decoded, type WalletTx, wallet } from "../api";
+import { type DecodedOutput, reviewPayment, samePayment } from "../review";
 import { useLoaded } from "../wallet";
 import { errorText, type PaymentLine, PaymentLedger, UnlockFields } from "./common";
 import { t } from "../i18n/t";
@@ -188,6 +188,179 @@ export function SpeedUp({ tx, kind }: { tx: WalletTx; kind: "replace" | "child" 
           )}
         </>
       )}
+      </div>
+    </Card>
+  );
+}
+
+/**
+ * Cancel a waiting payment this wallet sent: it is replaced by a payment of the same coins to the wallet
+ * itself, at a higher fee ([POL-6]), so the recipient is never paid. Nothing is promised: if the first
+ * payment reaches a block before the replacement does, it stands. The new payment is shown in full before
+ * it is signed, and it is signed only if it pays nobody but this wallet.
+ */
+export function CancelPayment({ tx }: { tx: WalletTx }) {
+  const info = useLoaded();
+  const client = useQueryClient();
+  const announce = useAnnounce();
+  const navigate = useNavigate();
+  const [offer, setOffer] = useState<{ created: Created; decoded: Decoded; highFee: boolean } | null>(null);
+  const [asked, setAsked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [feeCapError, setFeeCapError] = useState<string | null>(null);
+  const [highFee, setHighFee] = useState(false);
+  const locked = info?.locked ?? true;
+
+  const prepare = async () => {
+    setBusy(true);
+    setError(null);
+    const allow = highFee && feeCapError !== null;
+    try {
+      const created = await createCancel(tx.txid, allow);
+      setOffer({ created, decoded: await wallet.decode(created.pslt), highFee: allow });
+    } catch (e) {
+      if (e instanceof ApiError && e.code === Code.FEE_CAP) {
+        setFeeCapError(e.message);
+        setHighFee(false);
+      } else setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Everything must come back: an output that leaves the wallet is never what a cancellation is.
+  const review = offer ? reviewPayment(offer.decoded) : null;
+  const paysOthers = review !== null && review.payments.length > 0;
+  const signable = review !== null && review.signable && !paysOthers;
+  const back: PaymentLine[] = review
+    ? review.change.map((o, i) => ({
+        key: `back-${i}`,
+        label: t("speedup.back_to_your_wallet"),
+        units: o.amount_units,
+        address: o.address,
+        noAddress: t("speedup.an_unknown_lock"),
+      }))
+    : [];
+
+  const cancel = async (password?: string) => {
+    if (!offer || !signable) return;
+    setBusy(true);
+    setError(null);
+    let relock = false;
+    try {
+      if (password !== undefined) {
+        await wallet.unlock(password, 60);
+        relock = true;
+      }
+      const signed = await wallet.sign(offer.created.pslt, offer.highFee);
+      if (!signed.complete) throw new Error(t("speedup.the_wallet_could_not_sign_every"));
+      if (!samePayment(offer.decoded, await wallet.decode(signed.pslt))) throw new Error(t("speedup.the_signed_payment_is_not_the_one"));
+      const r = await wallet.broadcast(signed.pslt);
+      announce(t("speedup.the_payment_was_cancelled"));
+      void navigate(`/tx/${r.txid}`);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      if (relock) await wallet.lock().catch(() => undefined);
+      void client.invalidateQueries();
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card title={t("speedup.cancel_this_payment")}>
+      <div className="speedup stack-s">
+        <p>{t("speedup.this_replaces_the_payment_with_one")}</p>
+        {!asked && (
+          <div className="actions">
+            <button type="button" className="button-secondary" onClick={() => setAsked(true)}>
+              {t("speedup.cancel_this_payment")}
+            </button>
+          </div>
+        )}
+        {asked && (
+          <>
+            <div className="notice notice-warn" role="note">
+              <p>
+                <strong>{t("speedup.it_may_not_work")}</strong> {t("speedup.if_the_first_payment_is_added_to")}
+              </p>
+            </div>
+            {error && (
+              <p className="field-error" role="alert">
+                {error}
+              </p>
+            )}
+            {!offer && feeCapError && (
+              <div className="notice notice-warn" role="alert">
+                <p>
+                  {feeCapError}
+                  {t("speedup.the_cap_guards_against_a_mistyped")}
+                </p>
+                <label className="check">
+                  <input type="checkbox" checked={highFee} onChange={(e) => setHighFee(e.target.checked)} />
+                  {t("speedup.allow_a_high_fee_for_this")}
+                </label>
+              </div>
+            )}
+            {!offer || !review ? (
+              <div className="actions">
+                <button type="button" className="key-tag" onClick={() => void prepare()} disabled={busy} aria-busy={busy || undefined}>
+                  {busy ? t("speedup.working_out_the_fee") : t("speedup.show_me_the_cancellation")}
+                </button>
+                <button type="button" className="button-quiet" onClick={() => setAsked(false)} disabled={busy}>
+                  {t("speedup.keep_the_payment")}
+                </button>
+              </div>
+            ) : (
+              <>
+                {(review.warnings.length > 0 || paysOthers) && (
+                  <div className="notice notice-warn" role="alert">
+                    <p>{t("speedup.do_not_sign_this")}</p>
+                    <ul>
+                      {paysOthers && <li>{t("speedup.this_replacement_would_pay_someone_else")}</li>}
+                      {review.warnings.map((w) => (
+                        <li key={w}>{w}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                <Figure label={t("speedup.cost_of_cancelling")} units={offer.decoded.fee_units - (tx.fee_units ?? 0)} />
+                <PaymentLedger
+                  label={t("speedup.the_cancellation_to_sign")}
+                  lines={[]}
+                  rest={back}
+                  fee={{
+                    label: t("speedup.new_network_fee"),
+                    units: offer.decoded.fee_units,
+                    rate: formatFeeRate(offer.created.fee_rate * 1000),
+                  }}
+                />
+                {locked ? (
+                  <UnlockFields
+                    busy={busy}
+                    disabled={!signable}
+                    error={null}
+                    duration={false}
+                    submitText={t("speedup.cancel_the_payment")}
+                    onSubmit={(pw) => void cancel(pw)}
+                  />
+                ) : (
+                  <div className="actions">
+                    <button type="button" className="key-tag" onClick={() => void cancel()} disabled={busy || !signable}>
+                      {busy ? t("speedup.sending") : t("speedup.cancel_the_payment")}
+                    </button>
+                  </div>
+                )}
+                <div className="actions">
+                  <button type="button" className="button-quiet" onClick={() => setOffer(null)} disabled={busy}>
+                    {t("speedup.keep_the_payment")}
+                  </button>
+                </div>
+              </>
+            )}
+          </>
+        )}
       </div>
     </Card>
   );

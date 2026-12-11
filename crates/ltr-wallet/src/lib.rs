@@ -43,6 +43,7 @@ pub use pslt::{
 pub use savings::{SavingsKey, SavingsKind, SavingsPath};
 pub use store::{TxRecord, TxStatus};
 pub use sync::{ChainSource, SyncReport, sync};
+pub use wallet::everyday::{Direction, HistoryFilter, MAX_PAST_RECIPIENTS};
 pub use wallet::{
     BACKUP_REMINDER_SECS, RECENT_EVENT_SECS, RESCANNING, RESTORE_SCANNING, RescueDrill,
     STUCK_PAYMENT_SECS, StuckPayment, WalletEvent, WalletEventKind,

@@ -104,11 +104,12 @@ by Rust alone is [SER-6] (canonical re-encoding), covered by round-trip tests.
 
 ## Differential walk
 `crates/ltr-chain/examples/diff_vectors.rs` walks a seeded random chain on regtest. Each step is a valid block on
-the tip with payments between four keys; the same block with one of 26 mutations (a coinbase claiming one unit
+the tip with payments between four keys (some outputs are reserved lock versions, and some are policy-tree
+roots, version 5, that the walk holds no leaf of); the same block with one of 27 mutations (a coinbase claiming one unit
 too much, a wrong height or witness, a time at the median or in the future, wrong bits, a bad merkle or witness
 root, an overspend, a double spend, a missing, immature or spent input, an empty, wrong-key or flipped
 signature, a duplicate or reordered transaction, lock times, odd lock versions and programs, a flipped, cut or
-extended byte); or a block of a side branch from 1 to 4 blocks back, which overtakes the active chain when it
+extended byte, a policy-tree output spent with an empty witness, [PT-LEAF]); or a block of a side branch from 1 to 4 blocks back, which overtakes the active chain when it
 is longer and may carry a bad block found only when the branch is connected.
 
 The Rust chainstate's verdict is recorded for every step, and `rules_check.py` must reach the same verdict (the

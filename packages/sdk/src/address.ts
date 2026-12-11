@@ -6,6 +6,10 @@
 // only when the caller says they are active on the address's network (`activeVersions`). This
 // SDK knows no chain state: read the activation from a node, or pass them only on a network
 // that activates them at genesis (regtest today). By default they are refused.
+//
+// Version 5 (a policy tree, `p2pt`, ADR 0019, [PT-TREE]) is opt-in in the same way: it has an
+// address only where the caller says it is active (`activeVersions` naming 5); otherwise it is an
+// unsupported version (reason `version`), as in the Rust decoder (crates/ltr-primitives).
 
 import { AddressError } from "./errors.js";
 import { HRP, type Network, NETWORKS } from "./network.js";
@@ -13,16 +17,18 @@ import { HRP, type Network, NETWORKS } from "./network.js";
 /**
  * What an address pays to: one ML-DSA-65 key (version 1), an M-of-N policy (version 2), and,
  * only where savings outputs are active, one SLH-DSA key (version 3) or a hybrid ML-DSA-65 and
- * SLH-DSA pair (version 4).
+ * SLH-DSA pair (version 4), and, only where policy trees are active, the root of a policy tree
+ * (version 5, `p2pt`).
  */
-export type AddressKind = "p2pqh" | "p2pqms" | "p2slh" | "p2hyb";
+export type AddressKind = "p2pqh" | "p2pqms" | "p2slh" | "p2hyb" | "p2pt";
 
 /** Options of `parseAddress` and `isValidAddress`. */
 export interface AddressOptions {
   /**
-   * The savings versions (3 and/or 4) the caller says are active on the address's network.
-   * Versions 1 and 2 are always accepted and may be listed; any other value is refused.
-   * Default: none, so savings addresses are refused (reason `inactive`).
+   * The versions the caller says are active on the address's network: the savings versions (3
+   * and/or 4) and the policy tree (5). Versions 1 and 2 are always accepted and may be listed;
+   * any other value is refused. Default: none, so savings addresses are refused (reason
+   * `inactive`) and version 5 is an unsupported version (reason `version`).
    */
   activeVersions?: readonly number[];
 }
@@ -43,19 +49,21 @@ const BECH32_CONST = 1;
 const BECH32M_CONST = 0x2bc830a3;
 /** The longest segwit-style string BIP173 allows. */
 const MAX_LENGTH = 90;
-const VERSION: Readonly<Record<AddressKind, number>> = { p2pqh: 1, p2pqms: 2, p2slh: 3, p2hyb: 4 };
+const VERSION: Readonly<Record<AddressKind, number>> = { p2pqh: 1, p2pqms: 2, p2slh: 3, p2hyb: 4, p2pt: 5 };
 /** Versions with an address only where savings outputs are active (ADR 0020). */
 const SAVINGS_VERSIONS: readonly number[] = [3, 4];
+/** The policy tree: an address only where the caller says policy trees are active (ADR 0019). */
+const POLICY_TREE_VERSION = 5;
 
-/** The savings versions `options` names, refusing a list that names any other. */
-function activeSavings(options: AddressOptions | undefined): ReadonlySet<number> {
+/** The opt-in versions (3, 4 and 5) `options` names, refusing a list that names any other. */
+function activeVersionsOf(options: AddressOptions | undefined): ReadonlySet<number> {
   const list = options?.activeVersions ?? [];
   for (const v of list) {
-    if (v !== 1 && v !== 2 && !SAVINGS_VERSIONS.includes(v)) {
-      throw new AddressError("version", `activeVersions may name only versions 3 and 4, not ${String(v)}`);
+    if (v !== 1 && v !== 2 && !SAVINGS_VERSIONS.includes(v) && v !== POLICY_TREE_VERSION) {
+      throw new AddressError("version", `activeVersions may name only versions 3, 4 and 5, not ${String(v)}`);
     }
   }
-  return new Set(list.filter((v) => SAVINGS_VERSIONS.includes(v)));
+  return new Set(list.filter((v) => v >= 3));
 }
 
 function polymod(values: readonly number[]): number {
@@ -125,7 +133,7 @@ function networkOfHrp(hrp: string): Network | undefined {
  * and 4) only with `options.activeVersions` naming them; otherwise reason `inactive`.
  */
 export function parseAddress(text: string, network?: Network, options?: AddressOptions): ParsedAddress {
-  const active = activeSavings(options);
+  const active = activeVersionsOf(options);
   if (typeof text !== "string" || text.length === 0) throw new AddressError("encoding", "no address given");
   if (text.length > MAX_LENGTH) throw new AddressError("encoding", "too long to be an address");
   for (const c of text) {
@@ -160,6 +168,9 @@ export function parseAddress(text: string, network?: Network, options?: AddressO
   if (kind === undefined) {
     throw new AddressError("version", `unsupported address version ${String(version ?? "(none)")}`);
   }
+  if (VERSION[kind] === POLICY_TREE_VERSION && !active.has(POLICY_TREE_VERSION)) {
+    throw new AddressError("version", `unsupported address version ${POLICY_TREE_VERSION}`);
+  }
   if (SAVINGS_VERSIONS.includes(VERSION[kind]) && !active.has(VERSION[kind])) {
     throw new AddressError(
       "inactive",
@@ -191,7 +202,8 @@ export function isValidAddress(text: string, network: Network, options?: Address
 
 /**
  * The address of a 32-byte program. For a savings kind (`p2slh`, `p2hyb`) hand the result out
- * only where savings outputs are active (ADR 0020).
+ * only where savings outputs are active (ADR 0020), and a policy tree (`p2pt`) only where policy
+ * trees are (ADR 0019).
  */
 export function encodeAddress(network: Network, kind: AddressKind, program: Uint8Array): string {
   if (program.length !== 32) throw new AddressError("length", `the program must be 32 bytes, got ${program.length}`);

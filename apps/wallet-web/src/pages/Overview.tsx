@@ -19,8 +19,10 @@ import { Link, useLocation } from "react-router";
 import { type HistoryTx, type WalletHealth, wallet } from "../api";
 import { backupText, findingText, healthHeadline, recentReorgs, reorgText } from "../health";
 import { usePageTitle } from "../layout";
+import { displayLabel } from "../text";
 import { useLoaded } from "../wallet";
 import { Block, QueryView } from "./common";
+import { GetTestCoins } from "./GetTestCoins";
 import { t as tr } from "../i18n/t";
 
 /** The kit's status glyph for a tone: done, failed, or (anything else) pending. */
@@ -87,6 +89,7 @@ export function HistoryTable({ rows, caption, captionShown = false }: { rows: Hi
             cell: (t) => (
               <span className="tx-kind">
                 <Link to={`/tx/${t.txid}`}>{txKind(t)}</Link>
+                {displayLabel(t.label) && <span className="tx-label">{displayLabel(t.label)}</span>}
                 <span className="narrow-only">
                   <Time unix={t.time} />
                 </span>
@@ -235,6 +238,7 @@ export function OverviewPage() {
                 <Icon name="receive" size={18} />
                 {tr("overview.receive")}
               </Link>
+              <GetTestCoins />
             </div>
           </div>
           <section className="balances" aria-labelledby="balances">

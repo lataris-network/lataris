@@ -216,8 +216,10 @@
    3. Semantic tokens, dark ("blackened steel"): the system setting, and .scheme-dark for a dark section in
    a light page. tokens.test.ts checks the two lists are the same.
    ===================================================================================================== */
+/* `:root:not(.scheme-light)`: a light scheme chosen by hand (theme.ts puts .scheme-light on <html>) stays
+   light under a dark system setting. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not(.scheme-light) {
     --c-ground: var(--black-900);
     --c-plate: var(--black-850);
     --c-plate-hover: var(--black-800);

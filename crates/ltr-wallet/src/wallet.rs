@@ -43,6 +43,7 @@ use home::Home;
 
 mod addrsync;
 mod events;
+pub mod everyday;
 mod export;
 mod home;
 mod migrate;
@@ -3256,7 +3257,7 @@ impl Wallet {
             )));
         }
         check_rate_cap(fee_rate, limits)?;
-        let pslt = self.build_bump(txid, fee_rate)?;
+        let pslt = self.build_bump(txid, fee_rate, false)?;
         // A replacement pays at least the old fee plus its own size ([POL-6] (b)), and change
         // below the dust limit goes to the fee: the built fee is checked too.
         check_built_cap(
@@ -3267,7 +3268,11 @@ impl Wallet {
         Ok(pslt)
     }
 
-    fn build_bump(&mut self, txid: &Txid, fee_rate: u64) -> Result<Pslt> {
+    /// The replacement of `txid` at `fee_rate`. With `cancel`, none of its payments is kept: every
+    /// coin it spends comes back to one of this wallet's change addresses (a payment to yourself,
+    /// [`Wallet::create_cancel_pslt_with`]), and the replacement must keep that output: it never
+    /// turns into a fee-only transaction.
+    fn build_bump(&mut self, txid: &Txid, fee_rate: u64, cancel: bool) -> Result<Pslt> {
         let old = match self.txs.get(txid) {
             Some(r) if r.status == TxStatus::Pending && !r.tx.is_coinbase() => r.tx.clone(),
             Some(_) => {
@@ -3307,12 +3312,15 @@ impl Wallet {
             .iter()
             .find(|o| is_change(o))
             .map(|o| o.lock.clone());
-        let payments: Vec<TxOut> = old
-            .outputs
-            .iter()
-            .filter(|o| !is_change(o))
-            .cloned()
-            .collect();
+        let payments: Vec<TxOut> = if cancel {
+            Vec::new()
+        } else {
+            old.outputs
+                .iter()
+                .filter(|o| !is_change(o))
+                .cloned()
+                .collect()
+        };
         let paid = sum(&mut payments.iter())?;
         let (savings_kind, min_change) = self.bump_change_rules(&inputs, change_lock.as_ref());
         // Savings coins are never added on their own ([`SpendOptions::include_savings`]).
@@ -3348,10 +3356,12 @@ impl Wallet {
                 };
                 return bump_candidate(&old, &inputs, &payments, Some((available - need, lock)));
             }
-            let without = bump_candidate(&old, &inputs, &payments, None)?;
-            if available >= bump_fee(without.signed_weight(), fee_rate, old_fee) {
-                // What would have been change is too small to keep: it goes to the fee.
-                return Ok(without);
+            if !cancel {
+                let without = bump_candidate(&old, &inputs, &payments, None)?;
+                if available >= bump_fee(without.signed_weight(), fee_rate, old_fee) {
+                    // What would have been change is too small to keep: it goes to the fee.
+                    return Ok(without);
+                }
             }
             let Some(u) = extra.next() else {
                 return Err(WalletError::InsufficientFunds {
