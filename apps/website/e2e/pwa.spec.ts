@@ -91,6 +91,15 @@ test("offline, a page read before opens as itself; any other gets the offline pa
   await expect(kept.getByRole("link", { name: why.label })).toHaveAttribute("href", "/why");
   const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
   expect(results.violations.map((v) => v.id)).toEqual([]);
+  // The browser's "online" is only a hint: with the site still out of reach (it also flickers while the
+  // network changes) the offline page stays, so it cannot cancel the page the reader opens from its list.
+  const stayed = await page.evaluate(async () => {
+    (window as unknown as { __stays: boolean }).__stays = true;
+    window.dispatchEvent(new Event("online"));
+    await new Promise((done) => setTimeout(done, 1500));
+    return (window as unknown as { __stays?: boolean }).__stays === true;
+  });
+  expect(stayed).toBe(true);
   // From the offline page, a kept page opens.
   await kept.getByRole("link", { name: why.label }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(why.h1);

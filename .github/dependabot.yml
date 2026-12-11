@@ -13,6 +13,10 @@ updates:
     groups:
       cargo-minor-and-patch:
         update-types: ["minor", "patch"]
+    ignore:
+      # windows-sys 0.62 and later would sit next to the 0.61 copy that rustix, mio, tokio and the Tauri/webview2 stack still pin: more duplicate versions, no gain.
+      - dependency-name: "windows-sys"
+        versions: [">=0.62"]
 
   - package-ecosystem: npm
     directory: "/"

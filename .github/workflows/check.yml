@@ -268,6 +268,10 @@ jobs:
             target
           key: macos-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: macos-cargo-
+      # The P2P tests bind peers to source addresses 127.0.0.2 to 127.0.0.21. Linux answers for all of
+      # 127.0.0.0/8; macOS has only 127.0.0.1 on lo0 until the others are aliased.
+      - name: loopback addresses the P2P tests bind
+        run: for i in $(seq 2 21); do sudo ifconfig lo0 alias "127.0.0.$i" up; done
       # Cargo directly: a runner runs one job at a time (scripts/heavy.sh would also run it directly here,
       # as macOS has no flock).
       - name: build

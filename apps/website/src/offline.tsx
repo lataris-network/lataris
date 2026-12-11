@@ -38,13 +38,31 @@ async function keptPages(): Promise<Route[]> {
   return ROUTES.filter((r) => kept.has(r.path));
 }
 
+/** Whether the site answers now: any reply counts, a failed or timed-out request does not. A plain fetch is
+ * not a navigation, so the worker leaves it to the network. */
+async function siteAnswers(): Promise<boolean> {
+  try {
+    await fetch(window.location.href, { method: "HEAD", cache: "no-store", signal: AbortSignal.timeout(5000) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function OfflinePage() {
   const asked = ROUTES.find((r) => r.path === routePath(window.location.pathname));
   const [kept, setKept] = useState<Route[]>([]);
   useEffect(() => {
     keptPages().then(setKept, () => setKept([]));
-    // The page comes back by itself with the connection.
-    const back = () => window.location.reload();
+    // The page comes back by itself with the connection. The browser's "online" is only a hint (it also
+    // flickers when the network changes, and a reload then would cancel the page the reader just opened
+    // from the list), so the page reloads only once the site itself answers.
+    const back = () => {
+      if (!navigator.onLine) return;
+      void siteAnswers().then((answers) => {
+        if (answers && navigator.onLine) window.location.reload();
+      });
+    };
     window.addEventListener("online", back);
     return () => window.removeEventListener("online", back);
   }, []);

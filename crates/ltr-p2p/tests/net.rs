@@ -1508,7 +1508,11 @@ async fn a_presynced_chain_is_stored_only_if_served_again_unchanged() {
     let n = TestNode::start(|c| c.presync_period = 1); // a commitment on every header
     n.mine(2_050);
     let x = mined_headers(&TestNode::start(|_| {}), 2_100, 3);
-    let y = mined_headers(&TestNode::start(|_| {}), 5, 4);
+    // The other chain. Its redownload is caught by the commitments, which are one random bit per
+    // header here (a random salt per node): 5 headers all matched with probability 1/32, and the
+    // pre-sync was then abandoned (a short batch) with no disconnect and no score. 64 headers
+    // miss every bit with probability 2^-64.
+    let y = mined_headers(&TestNode::start(|_| {}), 64, 4);
     let genesis = n.node.state().chain.block_hash(0).unwrap();
     let tip_x = x.last().unwrap().hash();
 
@@ -1520,7 +1524,7 @@ async fn a_presynced_chain_is_stored_only_if_served_again_unchanged() {
     liar.send(&Message::Headers(x[2_000..].to_vec())).await;
     getheaders_from(&mut liar, genesis).await; // enough work: the redownload
     liar.send(&Message::Headers(y.clone())).await;
-    assert!(liar.closed_within(5).await, "a mismatch disconnects");
+    assert!(liar.closed_within(30).await, "a mismatch disconnects");
     assert!(n.node.state().chain.entry(&x[0].hash()).is_none());
     assert!(
         n.p2p

@@ -358,7 +358,15 @@ impl RawPeer {
             .unwrap_or_else(|e| panic!("runtime: {e}"));
         let stream = rt.block_on(async {
             let s = tokio::net::TcpSocket::new_v4().ok()?;
-            s.bind(SocketAddr::from((from, 0))).ok()?;
+            // Not "refused": the address is not on this machine. Linux answers for all of
+            // 127.0.0.0/8; macOS only for 127.0.0.1 until `sudo ifconfig lo0 alias <ip> up`.
+            s.bind(SocketAddr::from((from, 0))).unwrap_or_else(|e| {
+                panic!(
+                    "cannot bind {}: {e} (on macOS: sudo ifconfig lo0 alias {} up)",
+                    std::net::Ipv4Addr::from(from),
+                    std::net::Ipv4Addr::from(from)
+                )
+            });
             s.connect(to).await.ok()
         })?;
         Some(Self {
