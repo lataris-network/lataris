@@ -214,6 +214,14 @@ describe("freshness inputs", () => {
 
 const ELF = Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.from("fake program\n")]);
 const sha = (b) => createHash("sha256").update(b).digest("hex");
+// PARENT NAME OUT: PARENT/NAME as a zip (as scripts/release-env.sh's release_zip writes one).
+const ZIP_DIR = `import os, sys, zipfile
+parent, name, out = sys.argv[1:4]
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    for top, dirs, files in os.walk(os.path.join(parent, name)):
+        for f in files:
+            p = os.path.join(top, f)
+            z.write(p, os.path.relpath(p, parent))`;
 const triple = () =>
   execFileSync("rustc", ["-vV"], { encoding: "utf8" })
     .split("\n")
@@ -391,6 +399,43 @@ describe("stage.mjs", () => {
     const bad = stage("--target", "wasm32-unknown-unknown", "--bin-dir", bin, "--web-dir", web);
     expect(bad.status).toBe(1);
     expect(bad.stderr).toMatch(/not a Linux, macOS or Windows target/);
+  });
+
+  it("stages the Windows release zip with --target, after checking it against SHA256SUMS", () => {
+    const root = scratch();
+    const triple = "x86_64-pc-windows-gnu";
+    const name = `lataris-0.1.0-${triple}`;
+    const top = path.join(root, "build", name);
+    fs.mkdirSync(path.join(top, "bin"), { recursive: true });
+    fs.mkdirSync(path.join(top, "web/wallet/assets"), { recursive: true });
+    const PE = Buffer.concat([Buffer.from("MZ"), Buffer.from("fake windows program\n")]);
+    for (const p of [...PROGRAMS, "lataris-cli"]) fs.writeFileSync(path.join(top, "bin", `${p}.exe`), PE);
+    fs.writeFileSync(path.join(top, "web/wallet/index.html"), "<!doctype html>");
+    fs.writeFileSync(path.join(top, "web/wallet/assets/app.js"), "1");
+    const dist = path.join(root, "dist");
+    fs.mkdirSync(dist);
+    const zip = path.join(dist, `${name}.zip`);
+    execFileSync("python3", ["-I", "-c", ZIP_DIR, path.join(root, "build"), name, zip]);
+    fs.writeFileSync(path.join(dist, "SHA256SUMS"), `${sha(fs.readFileSync(zip))}  ${name}.zip\n`);
+    const out = path.join(root, "out");
+    const ok = stage("--target", triple, "--from-release", zip, "--out", out);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(out, "resources/bin/ltr-walletd.exe"))).toEqual(PE);
+    // The desktop app runs three of the zip's programs; lataris-cli stays in the zip.
+    expect(fs.existsSync(path.join(out, "resources/bin/lataris-cli.exe"))).toBe(false);
+    expect(fs.readFileSync(path.join(out, "resources/wallet-web/assets/app.js"), "utf8")).toBe("1");
+    const info = fs.readFileSync(path.join(out, "resources/BUILD-INFO.txt"), "utf8");
+    expect(info).toContain(`source: release zip ${name}.zip`);
+    expect(info).toMatch(/^target: x86_64-pc-windows-gnu$/m);
+
+    // A zip is a Windows release only; a tarball is not one.
+    const linux = stage("--from-release", zip, "--out", out);
+    expect(linux.status).toBe(1);
+    expect(linux.stderr).toMatch(/not a release for this machine/);
+    fs.writeFileSync(path.join(dist, "SHA256SUMS"), `${"0".repeat(64)}  ${name}.zip\n`);
+    const bad = stage("--target", triple, "--from-release", zip, "--out", out);
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toMatch(/does not match/);
   });
 
   it("refuses a release built for another machine", () => {

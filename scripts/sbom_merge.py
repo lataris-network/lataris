@@ -1,6 +1,6 @@
 """Merge the release's software bill of materials (CycloneDX 1.5): the Rust crates and the JS apps.
 
-  python3 -I scripts/sbom_merge.py SRC COMMIT EPOCH VERSION > lataris-VERSION.cdx.json
+  python3 -I scripts/sbom_merge.py SRC COMMIT EPOCH VERSION [--windows NSIS PLUGIN PLUGIN_SHA256] > lataris-VERSION.cdx.json
 
 Rust: every component of every package's BOM from `cargo cyclonedx` appears once, keyed by its purl (or
 bom-ref): the workspace's (the `*.cdx.json` files under SRC/crates and SRC/bins) and the desktop app's, which
@@ -17,6 +17,12 @@ lockfile's `integrity`, scope `optional` when it is reached only through optiona
 property `lataris:apps` listing the apps that ship it. The `dependencies` section gives each app's direct
 dependencies and each package's own. This is what the lockfile says may be bundled; a bundler drops what
 the code never imports (type packages, for example), so the list errs on the side of more.
+
+Windows: the release builds Windows programs and the desktop app's Windows installer as well, so cargo
+cyclonedx also runs for x86_64-pc-windows-gnu (`--target-in-filename`: `<crate>_<triple>.cdx.json` beside the
+host's), and each package is listed once. With `--windows NSIS PLUGIN PLUGIN_SHA256` the two things the
+installer carries that are not crates are components too: NSIS's stub and plugins (Debian's nsis-common at
+version NSIS) and tauri's NSIS plugin nsis_tauri_utils (version PLUGIN, the SHA-256 of its x86-unicode DLL).
 
 The timestamp is the commit time, the serial number is derived from the commit, and the source directory's
 path, which cargo cyclonedx writes into each workspace crate's bom-ref, is written as /lataris, so the file is
@@ -233,21 +239,46 @@ def load_cargo_bom(path, src):
     return json.loads(path.read_text().replace("file://" + root, "file:///lataris"))
 
 
-def merge(src, rev, epoch, version):
+def windows_components(windows):
+    """The Windows installer's parts that are not crates: NSIS's stub and plugins, and tauri's NSIS plugin.
+    `windows` holds their versions ("nsis", "nsis_tauri_utils") and the plugin DLL's SHA-256."""
+    nsis = windows["nsis"]
+    plugin = windows["nsis_tauri_utils"]
+    deb_version = nsis.replace("+", "%2B")
+    return [
+        {"type": "application", "name": "nsis-common", "version": nsis,
+         "bom-ref": f"pkg:deb/debian/nsis-common@{deb_version}?arch=all&distro=debian-12",
+         "purl": f"pkg:deb/debian/nsis-common@{deb_version}?arch=all&distro=debian-12",
+         "description": "NSIS: the installer stub and plugins in the desktop app's Windows installer",
+         "licenses": [{"license": {"id": "Zlib"}}]},
+        {"type": "library", "name": "nsis_tauri_utils", "version": plugin,
+         "bom-ref": f"pkg:github/tauri-apps/nsis-tauri-utils@nsis_tauri_utils-v{plugin}",
+         "purl": f"pkg:github/tauri-apps/nsis-tauri-utils@nsis_tauri_utils-v{plugin}",
+         "description": "Tauri's NSIS plugin in the desktop app's Windows installer (x86-unicode)",
+         "hashes": [{"alg": "SHA-256", "content": windows["nsis_tauri_utils_sha256"]}],
+         "licenses": [{"expression": "MIT OR Apache-2.0"}]},
+    ]
+
+
+def merge(src, rev, epoch, version, windows=None):
     files = sorted(p for top in ("crates", "bins") for p in (src / top).glob("*/*.cdx.json"))
     if not files:
         sys.exit("sbom_merge: no *.cdx.json under crates/ or bins/ (did cargo cyclonedx run?)")
     files += sorted((src / DESKTOP_CRATE).glob("*.cdx.json"))
-    components, packages = {}, []
+    components, packages = {}, {}
     for f in files:
         bom = load_cargo_bom(f, src)
         main_component = bom.get("metadata", {}).get("component", {})
-        packages.append({k: main_component[k] for k in ("name", "version", "purl") if k in main_component})
+        package = {k: main_component[k] for k in ("name", "version", "purl") if k in main_component}
+        # One BOM per target: a package is listed once.
+        packages.setdefault(json.dumps(package, sort_keys=True), package)
         for c in bom.get("components", []):
             components.setdefault(c.get("purl") or c.get("bom-ref") or c["name"], c)
     apps, js, graph = js_components(src)
     for c in js:
         components.setdefault(c["bom-ref"], c)
+    for c in windows_components(windows) if windows else []:
+        components.setdefault(c["purl"], c)
     serial = uuid.UUID(bytes=hashlib.sha256(f"lataris-sbom {rev}".encode()).digest()[:16], version=5)
     when = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
@@ -263,7 +294,7 @@ def merge(src, rev, epoch, version):
                 "name": "lataris",
                 "version": version,
                 "description": f"Lataris {version}, commit {rev}",
-                "components": sorted(packages, key=lambda p: p.get("name", ""))
+                "components": sorted(packages.values(), key=lambda p: p.get("name", ""))
                 + sorted(apps, key=lambda a: a["bom-ref"]),
             },
         },
@@ -273,8 +304,14 @@ def merge(src, rev, epoch, version):
 
 
 def main():
-    src, rev, epoch, version = pathlib.Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), sys.argv[4]
-    json.dump(merge(src, rev, epoch, version), sys.stdout, indent=2, sort_keys=True)
+    args = sys.argv[1:]
+    windows = None
+    if len(args) == 8 and args[4] == "--windows":
+        windows = {"nsis": args[5], "nsis_tauri_utils": args[6], "nsis_tauri_utils_sha256": args[7]}
+    elif len(args) != 4:
+        sys.exit("usage: sbom_merge.py SRC COMMIT EPOCH VERSION [--windows NSIS PLUGIN PLUGIN_SHA256]")
+    src, rev, epoch, version = pathlib.Path(args[0]), args[1], int(args[2]), args[3]
+    json.dump(merge(src, rev, epoch, version, windows), sys.stdout, indent=2, sort_keys=True)
     sys.stdout.write("\n")
 
 

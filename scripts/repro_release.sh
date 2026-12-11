@@ -2,7 +2,8 @@
 # The whole release, built twice in the pinned image and compared byte for byte (docs/TESTING.md, "The
 # whole release in the pinned image"). scripts/repro_containers.sh --pinned compares the six binaries only;
 # this compares every file `scripts/release.sh --in-image` writes: the program tarball, the website, the
-# point of sale, the .deb, the AppImage, the SBOM and SHA256SUMS.
+# point of sale, the Windows program zip, the .deb, the AppImage, the Windows installer, the SBOM,
+# latest.json and SHA256SUMS.
 #
 #   scripts/repro_release.sh [COMMIT]          (default HEAD; uncommitted changes are not built)
 #   REPRO_DIR=target/repro-release             the two builds' work and dist directories, and report.txt
@@ -13,7 +14,8 @@
 # then /build/second/w, so every source and build path differs) and in host name. They share
 # RELEASE_CACHE, which holds downloaded crates and npm packages only (checked against Cargo.lock and
 # pnpm-lock.yaml), never build output. For each file that differs the report lists, where it can, which
-# members differ (inside a tar.gz, a .deb's data archive or an AppImage's squashfs image).
+# members differ (inside a tar.gz or a zip, a .deb's data archive, an AppImage's squashfs image, or the
+# Windows installer, which 7-Zip unpacks when it is installed on this machine).
 #
 # Exit status: 0 if every file is identical, 1 if any differs, 2 if a build fails. Each build takes the
 # machine-wide lock step by step (scripts/heavy.sh): do not run this under heavy.sh.
@@ -62,7 +64,8 @@ while IFS= read -r name; do
     echo "DIFFERENT $(sha256sum <"$a" | cut -d' ' -f1) $(sha256sum <"$b" | cut -d' ' -f1)  $name" | tee -a "$report"
     status=1
     python3 -I - "$a" "$b" >>"$report" 2>&1 <<'EOF' || true
-# Which members of two archives differ: tar.gz, .deb (its data archive), AppImage (its squashfs image).
+# Which members of two archives differ: tar.gz, zip, .deb (its data archive), AppImage (its squashfs image),
+# the Windows installer (unpacked by 7-Zip).
 import hashlib, io, os, shutil, struct, subprocess, sys, tarfile, tempfile
 
 def tar_members(data):
@@ -73,9 +76,32 @@ def tar_members(data):
             out[m.name] = (m.mode, m.uid, m.gid, m.mtime, m.linkname, hashlib.sha256(body).hexdigest())
     return out
 
+def tree_members(root):
+    out = {}
+    for top, dirs, files in os.walk(root):
+        for f in files:
+            p = os.path.join(top, f)
+            out[os.path.relpath(p, root)] = hashlib.sha256(open(p, "rb").read()).hexdigest()
+    return out
+
 def members(path):
     if path.endswith(".tar.gz"):
         return tar_members(open(path, "rb").read())
+    if path.endswith(".zip"):
+        import zipfile
+        with zipfile.ZipFile(path) as z:
+            return {i.filename: (i.date_time, i.external_attr, i.compress_type, hashlib.sha256(z.read(i)).hexdigest())
+                    for i in z.infolist()}
+    if path.endswith("-setup.exe"):
+        # The NSIS installer, unpacked by 7-Zip: the files it installs, its plugins and its script.
+        if not shutil.which("7z"):
+            return None
+        d = tempfile.mkdtemp()
+        try:
+            subprocess.run(["7z", "x", "-y", "-bd", "-o" + d, path], check=True, capture_output=True)
+            return tree_members(d)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
     if path.endswith(".deb"):
         return tar_members(subprocess.run(["dpkg-deb", "--fsys-tarfile", path], check=True, capture_output=True).stdout)
     if path.endswith(".AppImage"):

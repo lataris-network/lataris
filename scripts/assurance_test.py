@@ -142,6 +142,42 @@ class SbomJs(unittest.TestCase):
             self.assertIn("pkg:cargo/tauri@2.13.0", {c.get("purl") for c in bom["components"]})
             self.assertIn("lataris-desktop", {c.get("name") for c in bom["metadata"]["component"]["components"]})
 
+    def test_windows_target_boms_and_installer_tools(self):
+        # The release builds Windows programs and the Windows installer too: cargo cyclonedx runs once for the
+        # host and once for x86_64-pc-windows-gnu (--target-in-filename), so Windows-only crates are listed,
+        # each package once; the installer's NSIS stub and tauri's NSIS plugin are components of their own.
+        with tempfile.TemporaryDirectory() as t:
+            src = pathlib.Path(t)
+            shutil.copy(ROOT / "pnpm-lock.yaml", src / "pnpm-lock.yaml")
+            for path in set(sbom.SHIPPED_APPS) | {"apps/ui-kit", "packages/sdk"}:
+                (src / path).mkdir(parents=True)
+                shutil.copy(ROOT / path / "package.json", src / path / "package.json")
+            (src / "crates" / "x").mkdir(parents=True)
+            main = {"name": "x", "version": "0.1.0", "purl": "pkg:cargo/x@0.1.0"}
+            (src / "crates" / "x" / "x.cdx.json").write_text(json.dumps({
+                "metadata": {"component": main},
+                "components": [{"type": "library", "name": "libc", "version": "0.2.180",
+                                "purl": "pkg:cargo/libc@0.2.180"}]}))
+            (src / "crates" / "x" / "x_x86_64-pc-windows-gnu.cdx.json").write_text(json.dumps({
+                "metadata": {"component": main},
+                "components": [{"type": "library", "name": "windows-sys", "version": "0.61.2",
+                                "purl": "pkg:cargo/windows-sys@0.61.2"}]}))
+            windows = {"nsis": "3.08-3+deb12u1", "nsis_tauri_utils": "0.6.1",
+                       "nsis_tauri_utils_sha256": "fc918620b9b0cf5166bf2d341e961c60a10b27161f668225e6bff41e5371a8b9"}
+            bom = sbom.merge(src, "ab" * 20, 1796428800, "0.1.0", windows)
+            purls = {c.get("purl") for c in bom["components"]}
+            self.assertIn("pkg:cargo/libc@0.2.180", purls)
+            self.assertIn("pkg:cargo/windows-sys@0.61.2", purls)
+            self.assertIn("pkg:deb/debian/nsis-common@3.08-3%2Bdeb12u1?arch=all&distro=debian-12", purls)
+            self.assertIn("pkg:github/tauri-apps/nsis-tauri-utils@nsis_tauri_utils-v0.6.1", purls)
+            plugin = next(c for c in bom["components"] if c.get("name") == "nsis_tauri_utils")
+            self.assertEqual(plugin["hashes"], [{"alg": "SHA-256", "content": windows["nsis_tauri_utils_sha256"]}])
+            names = [c.get("name") for c in bom["metadata"]["component"]["components"]]
+            self.assertEqual(names.count("x"), 1)
+            # Without the Windows tools (a build on this machine) the merge is as before.
+            plain = sbom.merge(src, "ab" * 20, 1796428800, "0.1.0")
+            self.assertNotIn("nsis_tauri_utils", {c.get("name") for c in plain["components"]})
+
     def test_yaml_subset(self):
         doc = sbom.parse_yaml_block([
             "importers:", "", "  apps/a:", "    dependencies:", "      '@s/p':", "        specifier: 1.0.0",

@@ -132,6 +132,106 @@ rm -r "$tmp/r9/more"
 expect 0 "OK: .*2 distinct keys" "the same release without the extra files passes" -- \
   --verify "$tmp/r9" --signers "$tmp/signers"
 
+# ---- macOS's own sums file and latest.json's signatures -----------------------------------------------------
+# The macOS installers are built on GitHub's macOS runners and come with SHA256SUMS.macos, signed on its own
+# (SHA256SUMS.macos.<name>.sig, namespace lataris-release). latest.json is signed for the desktop app's update
+# notice (latest.json.<name>.sig, namespace lataris-update); the keys' lines allow both namespaces.
+sign_file() {   # sign_file DIR FILE KEY NAME NAMESPACE
+  ssh-keygen -Y sign -q -f "$tmp/$3" -n "$5" "$1/$2"
+  mv "$1/$2.sig" "$1/$2.$4.sig"
+}
+both_ns() { echo "$1 namespaces=\"lataris-release,lataris-update\" $(cut -d' ' -f1,2 "$tmp/$2.pub")"; }
+{ both_ns alice alice; both_ns bob bob; } >"$tmp/signers-both"
+mac_release() {   # mac_release DIR: a release with latest.json, and the macOS files with their own sums
+  release "$1"
+  printf '{\n  "date": "2026-11-23",\n  "version": "0.1.0"\n}\n' >"$1/latest.json"
+  (cd "$1" && sha256sum lataris-0.1.0-x86_64-unknown-linux-gnu.tar.gz lataris-0.1.0.cdx.json latest.json >SHA256SUMS)
+  printf 'pretend dmg\n' >"$1/Lataris_0.1.0_aarch64.dmg"
+  printf 'pretend app\n' >"$1/Lataris-aarch64.app.zip"
+  (cd "$1" && sha256sum Lataris_0.1.0_aarch64.dmg Lataris-aarch64.app.zip >SHA256SUMS.macos)
+  for k in alice bob; do
+    sign_file "$1" SHA256SUMS "$k" "$k" lataris-release
+    sign_file "$1" SHA256SUMS.macos "$k" "$k" lataris-release
+  done
+}
+mac_release "$tmp/m1"
+expect 0 "OK: .*SHA256SUMS.macos.*2 distinct keys" "SHA256SUMS and SHA256SUMS.macos, each signed by two keys, pass" -- \
+  --verify "$tmp/m1" --signers "$tmp/signers-both"
+grep -q "NOT a valid" "$tmp/out" && bad "a SHA256SUMS.macos signature was tried against SHA256SUMS" ||
+  ok "SHA256SUMS.macos.<name>.sig is checked against SHA256SUMS.macos only"
+mac_release "$tmp/m2"
+rm "$tmp/m2/SHA256SUMS.macos.bob.sig"
+expect 1 "SHA256SUMS.macos: valid signatures from 1 distinct key" "SHA256SUMS.macos signed by one key fails" -- \
+  --verify "$tmp/m2" --signers "$tmp/signers-both"
+mac_release "$tmp/m3"
+rm "$tmp/m3/Lataris-aarch64.app.zip"
+expect 1 "do not match SHA256SUMS.macos" "a macOS file missing fails" -- --verify "$tmp/m3" --signers "$tmp/signers-both"
+mac_release "$tmp/m4"
+printf 'pretend\n' >"$tmp/m4/Lataris_0.1.0_x64.dmg"
+expect 1 "does not name" "a macOS file neither sums file names fails" -- --verify "$tmp/m4" --signers "$tmp/signers-both"
+mac_release "$tmp/m5"
+sign_file "$tmp/m5" latest.json alice alice lataris-update
+sign_file "$tmp/m5" latest.json bob bob lataris-update
+expect 0 "latest.json: signed by 2 distinct keys" "latest.json signed by two keys for the update notice passes" -- \
+  --verify "$tmp/m5" --signers "$tmp/signers-both"
+mac_release "$tmp/m6"
+sign_file "$tmp/m6" latest.json alice alice lataris-update
+sign_file "$tmp/m6" latest.json bob bob lataris-release
+expect 1 "latest.json.bob.sig: NOT a valid signature" "a latest.json signature in the release namespace does not count" -- \
+  --verify "$tmp/m6" --signers "$tmp/signers-both"
+expect 2 "may not be called macos" "a signer named macos is refused (its files would read as SHA256SUMS.macos's)" -- \
+  --sign "$tmp/alice" --signer macos
+
+# ---- scripts/publish_release.sh: a draft GitHub Release, dry run unless --create ---------------------------
+# A fake gh records its arguments; `release view` answers "not found" unless GH_FAKE_EXISTS is set.
+mkdir -p "$tmp/fakebin"
+cat >"$tmp/fakebin/gh" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$GH_FAKE_LOG"
+case "$1 $2" in
+  "release view") [ -n "${GH_FAKE_EXISTS:-}" ] && exit 0; echo "release not found" >&2; exit 1 ;;
+  "auth status") exit 0 ;;
+esac
+exit 0
+EOF
+chmod 0755 "$tmp/fakebin/gh"
+publish() {   # publish WANT PATTERN DESCRIPTION -- ARGS…: run publish_release.sh with the fake gh
+  local want="$1" pattern="$2" what="$3" st=0
+  shift 4
+  : >"$tmp/gh.log"
+  PATH="$tmp/fakebin:$PATH" GH_FAKE_LOG="$tmp/gh.log" "$ROOT/scripts/publish_release.sh" "$@" >"$tmp/out" 2>&1 || st=$?
+  if [ "$st" = "$want" ] && grep -qE "$pattern" "$tmp/out"; then ok "$what"; else bad "$what: exit $st (wanted $want), output:"; sed 's/^/     /' "$tmp/out" >&2; fi
+}
+mac_release "$tmp/p1"
+printf '# Lataris 0.1.0\n' >"$tmp/notes.md"
+publish 0 "dry run" "publish_release.sh: a dry run by default" -- --dist "$tmp/p1" --notes "$tmp/notes.md" 0.1.0
+[ ! -s "$tmp/gh.log" ] && ok "a dry run never calls gh" || bad "a dry run called gh: $(cat "$tmp/gh.log")"
+grep -q "Lataris_0.1.0_aarch64.dmg" "$tmp/out" && grep -q "SHA256SUMS.macos.alice.sig" "$tmp/out" &&
+  ok "the dry run lists every file, the macOS files and the signatures included" || bad "the dry run's file list: $(cat "$tmp/out")"
+publish 0 "draft" "publish_release.sh --create makes a draft" -- --create --dist "$tmp/p1" --notes "$tmp/notes.md" 0.1.0
+create="$(grep '^release create' "$tmp/gh.log" || true)"
+case "$create" in
+  "release create v0.1.0 --repo lataris-network/lataris --draft --verify-tag --title Lataris 0.1.0 --notes-file $tmp/notes.md "*)
+    ok "gh release create: tag v0.1.0, lataris-network/lataris, draft, the tag must exist, the notes file" ;;
+  *) bad "gh release create arguments: $create" ;;
+esac
+for f in SHA256SUMS SHA256SUMS.alice.sig SHA256SUMS.macos SHA256SUMS.macos.bob.sig latest.json Lataris-aarch64.app.zip; do
+  grep -q "$tmp/p1/$f" <<<"$create" || bad "gh release create does not upload $f"
+done
+grep -q '^release view v0.1.0 --repo lataris-network/lataris' "$tmp/gh.log" &&
+  ok "--create first checks that no release of the tag exists" || bad "no release view before create: $(cat "$tmp/gh.log")"
+GH_FAKE_EXISTS=1 publish 1 "already" "--create stops when the tag has a release already" -- --create --dist "$tmp/p1" --notes "$tmp/notes.md" 0.1.0
+grep -q '^release create' "$tmp/gh.log" && bad "gh release create ran although the release exists" || ok "nothing is created over an existing release"
+mac_release "$tmp/p2"
+printf 'tampered\n' >>"$tmp/p2/lataris-0.1.0.cdx.json"
+publish 1 "do not match SHA256SUMS" "files that do not match SHA256SUMS stop it" -- --create --dist "$tmp/p2" --notes "$tmp/notes.md" 0.1.0
+[ ! -s "$tmp/gh.log" ] && ok "a mismatched release never reaches gh" || bad "gh called for a mismatched release"
+mac_release "$tmp/p3"
+printf 'x\n' >"$tmp/p3/install.sh"
+publish 1 "does not name" "a file no sums file names stops it" -- --dist "$tmp/p3" --notes "$tmp/notes.md" 0.1.0
+publish 1 "no release notes" "missing release notes stop it" -- --dist "$tmp/p1" 9.9.9
+publish 1 "not a release of 0.2.0" "a directory of another version stops it" -- --dist "$tmp/p1" --notes "$tmp/notes.md" 0.2.0
+
 # ---- what a release holds and how it is packed (scripts/release-env.sh, release.sh; nothing is built) -----
 # shellcheck source=scripts/release-env.sh
 . "$ROOT/scripts/release-env.sh"
@@ -224,13 +324,19 @@ fi
 # The file list release.sh holds a build to.
 mkdir -p "$tmp/conf/apps/desktop/src-tauri"
 printf '{"productName": "Lataris", "version": "0.2.0"}\n' >"$tmp/conf/apps/desktop/src-tauri/tauri.conf.json"
-got="$(release_artifacts "$tmp/conf" 0.1.0 x86_64-unknown-linux-gnu 1 | tr '\n' ' ')"
-[ "$got" = "Lataris_0.2.0_amd64.AppImage Lataris_0.2.0_amd64.deb lataris-0.1.0-x86_64-unknown-linux-gnu.tar.gz lataris-0.1.0.cdx.json lataris-pos-0.1.0.tar.gz " ] &&
-  ok "the release's file list, with the installers (named by the desktop app's version)" ||
+got="$(release_artifacts "$tmp/conf" 0.1.0 x86_64-unknown-linux-gnu 1 1 | tr '\n' ' ')"
+[ "$got" = "Lataris_0.2.0_amd64.AppImage Lataris_0.2.0_amd64.deb Lataris_0.2.0_x64-setup.exe lataris-0.1.0-x86_64-pc-windows-gnu.zip lataris-0.1.0-x86_64-unknown-linux-gnu.tar.gz lataris-0.1.0.cdx.json lataris-pos-0.1.0.tar.gz latest.json " ] &&
+  ok "the release's file list: Linux and Windows, with the installers (named by the desktop app's version)" ||
   bad "release_artifacts: $got"
-got="$(release_artifacts "$tmp/conf" 0.1.0 x86_64-unknown-linux-gnu 0 | tr '\n' ' ')"
-[ "$got" = "lataris-0.1.0-x86_64-unknown-linux-gnu.tar.gz lataris-0.1.0.cdx.json lataris-pos-0.1.0.tar.gz " ] &&
-  ok "without the installers" || bad "release_artifacts without desktop: $got"
+got="$(release_artifacts "$tmp/conf" 0.1.0 x86_64-unknown-linux-gnu 1 0 | tr '\n' ' ')"
+[ "$got" = "Lataris_0.2.0_amd64.AppImage Lataris_0.2.0_amd64.deb lataris-0.1.0-x86_64-unknown-linux-gnu.tar.gz lataris-0.1.0.cdx.json lataris-pos-0.1.0.tar.gz latest.json " ] &&
+  ok "Linux only, with its installers" || bad "release_artifacts without Windows: $got"
+got="$(release_artifacts "$tmp/conf" 0.1.0 x86_64-unknown-linux-gnu 0 1 | tr '\n' ' ')"
+[ "$got" = "lataris-0.1.0-x86_64-pc-windows-gnu.zip lataris-0.1.0-x86_64-unknown-linux-gnu.tar.gz lataris-0.1.0.cdx.json lataris-pos-0.1.0.tar.gz latest.json " ] &&
+  ok "without the installers: the Windows zip stays" || bad "release_artifacts without desktop: $got"
+got="$(release_artifacts "$tmp/conf" 0.1.0 x86_64-unknown-linux-gnu 0 0 | tr '\n' ' ')"
+[ "$got" = "lataris-0.1.0-x86_64-unknown-linux-gnu.tar.gz lataris-0.1.0.cdx.json lataris-pos-0.1.0.tar.gz latest.json " ] &&
+  ok "a build on this machine: Linux programs, point of sale, SBOM, latest.json" || bad "release_artifacts local: $got"
 # The server tarball's web/ is what contrib/deploy/provision.sh installs from.
 names="$(printf '%s\n' "${RELEASE_WEB[@]%%:*}" | tr '\n' ' ')"
 [ "$names" = "wallet explorer faucet website " ] && ok "web/ holds wallet, explorer, faucet and website" ||
@@ -263,6 +369,121 @@ else
   bad "release_tar listing:"$'\n'"$listing"
 fi
 
+# latest.json: the version and the commit's date, nothing else, unless contrib/release-signers-next names the
+# next keys (rotation), each as its name and key.
+mkdir -p "$tmp/lj/contrib"
+got="$(release_latest_json "$tmp/lj" 1795392000 0.2.0)"
+[ "$got" = "$(printf '{\n  "date": "2026-11-23",\n  "version": "0.2.0"\n}')" ] &&
+  ok "latest.json holds the version and the date only" || bad "release_latest_json: $got"
+{ echo "# the next keys"; echo "carol namespaces=\"lataris-release,lataris-update\" $(cut -d' ' -f1,2 "$tmp/carol.pub")"; } \
+  >"$tmp/lj/contrib/release-signers-next"
+got="$(release_latest_json "$tmp/lj" 1795392000 0.2.0)"
+want="$(python3 -I -c 'import json, sys
+print(json.dumps({"date": "2026-11-23", "signers_next": [{"key": sys.argv[1], "name": "carol"}], "version": "0.2.0"}, indent=2, sort_keys=True))' \
+  "$(cut -d' ' -f1,2 "$tmp/carol.pub")")"
+[ "$got" = "$want" ] && ok "latest.json names the next signers from contrib/release-signers-next" || bad "release_latest_json with next: $got"
+printf 'bad/name ssh-ed25519 AAAA\n' >"$tmp/lj/contrib/release-signers-next"
+st=0
+release_latest_json "$tmp/lj" 1795392000 0.2.0 >/dev/null 2>"$tmp/err" || st=$?
+[ "$st" != 0 ] && grep -q "bad/name" "$tmp/err" && ok "a next signer's name with other characters is refused" || bad "bad next signer: exit $st"
+grep -q 'latest.json' <<<"$(release_artifacts "$tmp/conf" 0.1.0 x86_64-unknown-linux-gnu 0 0)" &&
+  ok "latest.json is a release file (in SHA256SUMS)" || bad "latest.json is not in the release's file list"
+
+# ---- the Windows release (release-env.sh; nothing is built) ----------------------------------------------
+# The program zip ships the node and the wallet, never the miner.
+[ "${RELEASE_WINDOWS_TRIPLE:-}" = x86_64-pc-windows-gnu ] && ok "the Windows target is x86_64-pc-windows-gnu" ||
+  bad "RELEASE_WINDOWS_TRIPLE is '${RELEASE_WINDOWS_TRIPLE:-}'"
+[ "$(printf '%s ' "${RELEASE_WINDOWS_BINS[@]:-}")" = "latarisd lataris-cli ltr-walletd ltr-wallet-cli " ] &&
+  ok "the Windows zip holds latarisd, lataris-cli, ltr-walletd and ltr-wallet-cli" ||
+  bad "RELEASE_WINDOWS_BINS: ${RELEASE_WINDOWS_BINS[*]:-}"
+# shellcheck disable=SC2076 # a literal match
+[[ " ${RELEASE_WINDOWS_BINS[*]:-} " =~ " ltr-miner " ]] && bad "the miner is in the Windows zip" || ok "the miner is not in the Windows zip"
+# shellcheck disable=SC2016 # the line of release-env.sh, as written
+grep -qF -- '-C link-arg=-Wl,--no-insert-timestamp' "$ROOT/scripts/release-env.sh" &&
+  ok "Windows programs are linked without a time stamp (--no-insert-timestamp)" || bad "no --no-insert-timestamp in release-env.sh"
+
+# The installer's settings: NSIS only (no MSI), per user, English, the repo's template, the WebView2
+# bootstrapper downloaded when WebView2 is missing; the template stores no file dates and installs to
+# %LOCALAPPDATA%\Programs.
+wconf="$(python3 -I -c 'import json, sys
+c = json.load(open(sys.argv[1]))["bundle"]
+w = c["windows"]; n = w["nsis"]
+print(c["targets"], n["installMode"], n["template"], n["languages"], w["webviewInstallMode"]["type"], "wix" in w)' \
+  "$ROOT/apps/desktop/src-tauri/tauri.windows.conf.json")"
+[ "$wconf" = "['nsis'] currentUser windows/installer.nsi ['English'] downloadBootstrapper False" ] &&
+  ok "tauri.windows.conf.json: NSIS only, per user, the repo's template, English, the WebView2 bootstrapper" ||
+  bad "tauri.windows.conf.json: $wconf"
+nsi="$ROOT/apps/desktop/src-tauri/windows/installer.nsi"
+grep -qx 'SetDateSave off' "$nsi" && grep -qF 'StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${PRODUCTNAME}"' "$nsi" &&
+  grep -qF '!include "{{tauri_dir}}/windows/RestartManager.nsh"' "$nsi" && ! grep -q 'Win\\RestartManager.nsh"' "$nsi" &&
+  ! grep -qF '{{#each resources_dirs}}' "$nsi" &&
+  ok "installer.nsi: no file dates, %LOCALAPPDATA%\\Programs, the Restart Manager macros from this repository, folders in sorted order" ||
+  bad "installer.nsi lacks one of its four changes"
+
+# release_zip: the same files give the same bytes, whatever their dates, modes and the umask.
+for side in 1 2; do
+  t="$tmp/zip$side/lataris-w"
+  mkdir -p "$t/bin" "$t/web/a"
+  printf 'program\n' >"$t/bin/p.exe" && printf 'page\n' >"$t/web/a/index.html"
+  if [ "$side" = 1 ]; then
+    chmod 0700 "$t/bin/p.exe" && chmod 0600 "$t/web/a/index.html" && touch -d @1000000000 "$t/bin/p.exe"
+  else
+    chmod 0775 "$t/bin/p.exe" && chmod 0664 "$t/web/a/index.html" && chmod 0777 "$t/web"
+  fi
+  (umask 0077 && release_zip "$tmp/zip$side" lataris-w "$tmp/w$side.zip" 1795392000)
+done
+if [ -s "$tmp/w1.zip" ] && cmp -s "$tmp/w1.zip" "$tmp/w2.zip"; then
+  ok "release_zip: identical bytes from differently dated and permitted copies"
+else
+  bad "release_zip: the two archives differ or are missing"
+fi
+zlisting="$(python3 -I - "$tmp/w1.zip" <<'EOF' 2>&1
+import sys, zipfile
+for i in zipfile.ZipFile(sys.argv[1]).infolist():
+    print(i.filename, "%04d-%02d-%02d %02d:%02d:%02d" % i.date_time, oct(i.external_attr >> 16), i.compress_type, i.create_system, len(i.extra))
+EOF
+)"
+want_listing="lataris-w/ 2026-11-23 00:00:00 0o40755 0 3 0
+lataris-w/bin/ 2026-11-23 00:00:00 0o40755 0 3 0
+lataris-w/bin/p.exe 2026-11-23 00:00:00 0o100755 8 3 0
+lataris-w/web/ 2026-11-23 00:00:00 0o40755 0 3 0
+lataris-w/web/a/ 2026-11-23 00:00:00 0o40755 0 3 0
+lataris-w/web/a/index.html 2026-11-23 00:00:00 0o100644 8 3 0"
+[ "$zlisting" = "$want_listing" ] && ok "release_zip: names sorted, every date the epoch, modes 0755/0644, deflate, no extra fields" ||
+  bad "release_zip listing:"$'\n'"$zlisting"
+
+# release_pe_check: only system DLLs (and WebView2Loader.dll where allowed) and no link time stamp.
+mkpe() {   # mkpe FILE TIMESTAMP: the headers of a PE file, as far as the check reads them
+  python3 -I -c 'import struct, sys
+head = bytearray(0x40); head[0:2] = b"MZ"; struct.pack_into("<I", head, 0x3c, 0x40)
+open(sys.argv[1], "wb").write(bytes(head) + b"PE\0\0" + struct.pack("<HHI", 0x8664, 3, int(sys.argv[2])) + bytes(64))' "$1" "$2"
+}
+cat >"$tmp/fake-objdump" <<'EOF'
+#!/bin/sh
+# Prints the import tables written beside the file (FILE.imports), as `objdump -p` would.
+[ "$1" = -p ] || exit 2
+echo "$2:     file format pei-x86-64"
+echo "The Import Tables (interpreted .idata section contents)"
+while read -r dll; do printf '\tDLL Name: %s\n' "$dll"; done <"$2.imports"
+EOF
+chmod 0755 "$tmp/fake-objdump"
+mkpe "$tmp/good.exe" 0 && printf 'KERNEL32.dll\nntdll.dll\nbcryptprimitives.dll\napi-ms-win-core-synch-l1-2-0.dll\nWS2_32.dll\n' >"$tmp/good.exe.imports"
+mkpe "$tmp/app.exe" 0 && printf 'KERNEL32.dll\nWebView2Loader.dll\nUSER32.dll\n' >"$tmp/app.exe.imports"
+mkpe "$tmp/gcc.exe" 0 && printf 'KERNEL32.dll\nlibgcc_s_seh-1.dll\nlibwinpthread-1.dll\n' >"$tmp/gcc.exe.imports"
+mkpe "$tmp/stamped.exe" 1795392000 && printf 'KERNEL32.dll\n' >"$tmp/stamped.exe.imports"
+pe() {   # pe WANT_STATUS PATTERN DESCRIPTION -- ARGS…
+  local want="$1" pattern="$2" what="$3" st=0
+  shift 4
+  release_pe_check "$tmp/fake-objdump" "$@" >"$tmp/out" 2>&1 || st=$?
+  if [ "$st" = "$want" ] && grep -qE "$pattern" "$tmp/out"; then ok "$what"; else bad "$what: exit $st, $(cat "$tmp/out")"; fi
+}
+pe 0 "good.exe: KERNEL32.dll" "release_pe_check: system DLLs and API sets pass" -- "" "$tmp/good.exe"
+pe 1 "libgcc_s_seh-1.dll.*libwinpthread-1.dll|libwinpthread-1.dll.*libgcc_s_seh-1.dll" "release_pe_check: MinGW runtime DLLs fail, named" -- "" "$tmp/gcc.exe"
+pe 1 "app.exe: imports WebView2Loader.dll" "release_pe_check: WebView2Loader.dll fails where it is not allowed" -- "" "$tmp/app.exe"
+pe 0 "app.exe" "release_pe_check: WebView2Loader.dll passes for the app" -- WebView2Loader.dll "$tmp/app.exe"
+pe 1 "stamped.exe: link time stamp" "release_pe_check: a link time stamp fails" -- "" "$tmp/stamped.exe"
+pe 1 "gcc.exe" "release_pe_check: one bad file among good ones fails" -- "" "$tmp/good.exe" "$tmp/gcc.exe"
+
 # release.sh refuses bad arguments before it builds anything.
 expect 2 "unknown option --frobnicate" "an unknown option is refused" -- --frobnicate
 expect 2 "sign needs --signer" "--sign without --signer is refused" -- --sign "$tmp/alice"
@@ -289,6 +510,36 @@ fi
 unpinned="$(grep -oE 'apt-get install -y --no-install-recommends [^;]*' <<<"$joined" | tr ' ' '\n' |
   grep -vE '^(apt-get|install|-y|--no-install-recommends|)$' | grep -v '=' || true)"
 [ -z "$unpinned" ] && ok "every Debian package the image installs is named at a version" || bad "packages without a version: $unpinned"
+
+# The Windows release: the image carries the windows-gnu target, MinGW and NSIS, and tauri's NSIS plugin
+# ahead of time, with the exact hashes the Tauri CLI's bundler checks before it would download one
+# (tauri-bundler 2.11.0, src/bundle/windows/nsis/mod.rs, NSIS_PLUGINS; the bundler of @tauri-apps/cli 2.13.0).
+# A new CLI may pin another plugin: then these values, and the Dockerfile's, follow its NSIS_PLUGINS.
+cli_version="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["devDependencies"]["@tauri-apps/cli"])' \
+  "$ROOT/apps/desktop/package.json")"
+if [ "$cli_version" = 2.13.0 ]; then
+  ok "the Tauri CLI is 2.13.0 (tauri-bundler 2.11.0, nsis_tauri_utils 0.6.1)"
+else
+  bad "the Tauri CLI is $cli_version: check its bundler's NSIS_PLUGINS and update the image's LATARIS_NSIS_TAURI_UTILS_* and this test"
+fi
+for pair in \
+  LATARIS_NSIS_TAURI_UTILS_VERSION=0.6.1 \
+  LATARIS_NSIS_TAURI_UTILS_SHA256=83aede92017ac290a7f2bd606b01950cab2c0e88093d5f2dc9d2ae83bd94db96 \
+  LATARIS_NSIS_TAURI_UTILS_X86_UNICODE_SHA256=fc918620b9b0cf5166bf2d341e961c60a10b27161f668225e6bff41e5371a8b9 \
+  LATARIS_NSIS_TAURI_UTILS_X86_ANSI_SHA256=f4987cf181a1b52dcdce0fc0ce5e1674bee9b6d10bda9bfd69e136b36d517014 \
+  LATARIS_NSIS_TAURI_UTILS_AMD64_UNICODE_SHA256=5dc24f5ceb783d7e90bfbe62548cfbb059b1cb9ad7618cbdbfa28fa5d3b992d6; do
+  grep -qE "^ *(ENV +)?${pair}( |\\\\|$)" "$dockerfile" && ok "the image pins $pair" || bad "the Dockerfile does not pin $pair"
+done
+# shellcheck disable=SC2016 # the Dockerfile's lines, as written
+grep -q 'nsis_tauri_utils-v${LATARIS_NSIS_TAURI_UTILS_VERSION}/nsis_tauri_utils.zip' "$dockerfile" &&
+  grep -q 'NSIS-plugins/nsis_tauri_utils-${LATARIS_NSIS_TAURI_UTILS_VERSION}' "$dockerfile" &&
+  ok "the plugin is placed where the bundler looks (<cache>/tauri/NSIS-plugins/nsis_tauri_utils-VERSION)" ||
+  bad "the Dockerfile does not place nsis_tauri_utils in <cache>/tauri/NSIS-plugins/nsis_tauri_utils-VERSION"
+grep -qE 'rustup target add x86_64-pc-windows-gnu' "$dockerfile" && ok "the image adds the x86_64-pc-windows-gnu target" ||
+  bad "the Dockerfile does not add the x86_64-pc-windows-gnu target"
+for p in gcc-mingw-w64-x86-64-win32 binutils-mingw-w64-x86-64 mingw-w64-x86-64-dev nsis p7zip-full; do
+  grep -qE "^ +$p=[^ ]+ ?\\\\?;?$" "$dockerfile" && ok "the image installs $p at a version" || bad "the Dockerfile does not install $p"
+done
 
 # bundle-linux.sh stops at once outside the image (no SOURCE_DATE_EPOCH, no tools) rather than build.
 printf 'x' >"$tmp/lataris-0.1.0-x86_64-unknown-linux-gnu.tar.gz"

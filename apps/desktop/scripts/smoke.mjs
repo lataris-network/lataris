@@ -1,0 +1,268 @@
+#!/usr/bin/env node
+// Smoke test of the packaged desktop app on Windows and macOS (.github/workflows/check.yml, jobs
+// windows-smoke and macos-smoke; scripts/desktop_smoke.sh does the same for the Linux installers):
+//
+//   node apps/desktop/scripts/smoke.mjs --installer Lataris_<v>_x64-setup.exe [--out DIR]   (Windows)
+//   node apps/desktop/scripts/smoke.mjs --app path/to/Lataris.app [--out DIR]               (macOS)
+//
+// 1. Windows: the installer runs silently (/S), per user: the app in %LOCALAPPDATA%\Programs\Lataris
+//    with WebView2Loader.dll beside it, the programs in bin\, an uninstall entry under HKCU only.
+// 2. A regtest settings.json in the app's config folder (so the first-run screen is skipped), then the app
+//    starts: on Windows the installed lataris-desktop.exe, with WebView2's remote debugging port open
+//    (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS); on macOS the .app through `open`, as a user opens it.
+// 3. latarisd and ltr-walletd run from the app's own bin folder; the node answers on 127.0.0.1:47572 and
+//    the wallet service serves the web wallet on 127.0.0.1:47574 (regtest's ports for the app).
+// 4. One payment with the bundled ltr-wallet-cli: create a wallet, mine 101 blocks to it over the node's
+//    RPC (its cookie), unlock, send 12.5 LTR, mine one more block, see it confirmed.
+// 5. Windows: Playwright connects over the debugging port (connectOverCDP): the wallet window shows the
+//    Overview of the new wallet on regtest with a balance; screenshots go to DIR.
+// 6. The app is closed as a user closes it (Windows: a close message to its windows; macOS: Quit), and the
+//    app, latarisd and ltr-walletd are gone within two minutes.
+// 7. Windows: the uninstaller runs silently and leaves neither the files nor the uninstall entry.
+//
+// Exit status 0 when every step passed. Playwright comes from the workspace (apps/wallet-web's
+// @playwright/test, `pnpm install --frozen-lockfile` first); no browser is downloaded.
+
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.resolve(here, "../../..");
+const IDENTIFIER = "org.lataris.desktop";
+const NODE_PORT = 47572;
+const WALLET_PORT = 47574;
+const CDP_PORT = 9222;
+const PASSWORD = "smoke-test-password-1";
+
+const args = process.argv.slice(2);
+const opt = (name) => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+const installer = opt("--installer");
+const appBundle = opt("--app");
+const out = path.resolve(opt("--out") ?? path.join(os.tmpdir(), "lataris-smoke"));
+if (Boolean(installer) === Boolean(appBundle)) {
+  console.error("usage: smoke.mjs --installer <setup.exe> | --app <Lataris.app> [--out DIR]");
+  process.exit(2);
+}
+const windows = Boolean(installer);
+if (windows !== (process.platform === "win32") || (!windows && process.platform !== "darwin")) {
+  console.error("smoke.mjs: --installer runs on Windows, --app on macOS");
+  process.exit(2);
+}
+
+let failures = 0;
+const pass = (m) => console.log(`PASS ${m}`);
+const fail = (m) => {
+  console.log(`FAIL ${m}`);
+  failures += 1;
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(what, ms, probe) {
+  const end = Date.now() + ms;
+  let last;
+  while (Date.now() < end) {
+    try {
+      const v = await probe();
+      if (v !== undefined && v !== false) return v;
+    } catch (e) {
+      last = e;
+    }
+    await sleep(500);
+  }
+  throw new Error(`timed out after ${ms / 1000}s waiting for ${what}${last ? `: ${last.message ?? last}` : ""}`);
+}
+
+fs.rmSync(out, { recursive: true, force: true });
+fs.mkdirSync(out, { recursive: true });
+const datadir = path.join(out, "data");
+const instdir = windows ? path.join(process.env.LOCALAPPDATA, "Programs", "Lataris") : null;
+const binDir = windows ? path.join(instdir, "bin") : path.join(appBundle, "Contents", "Resources", "bin");
+const exe = (n) => (windows ? `${n}.exe` : n);
+const uninstallKey = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Lataris";
+
+/** The running processes as [pid, image name or command]. */
+function processes() {
+  if (windows) {
+    const csv = execFileSync("tasklist", ["/FO", "CSV", "/NH"], { encoding: "utf8" });
+    return csv
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((l) => l.split('","').map((f) => f.replace(/^"|"$/g, "")))
+      .map((f) => [Number(f[1]), f[0]]);
+  }
+  return execFileSync("ps", ["-axo", "pid=,comm="], { encoding: "utf8" })
+    .split("\n")
+    .map((l) => l.trim().match(/^(\d+)\s+(.*)$/))
+    .filter(Boolean)
+    .map((m) => [Number(m[1]), path.basename(m[2])]);
+}
+const running = (name) => processes().filter(([, n]) => n.toLowerCase() === exe(name).toLowerCase());
+
+async function rpc(port, cookie, method, params = []) {
+  const auth = Buffer.from(fs.readFileSync(cookie, "utf8").trim()).toString("base64");
+  const r = await fetch(`http://127.0.0.1:${port}/`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Basic ${auth}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  const body = await r.json();
+  if (body.error) throw new Error(`${method}: ${body.error.message}`);
+  return body.result;
+}
+const nodeCookie = path.join(datadir, "regtest", ".cookie");
+const walletDir = path.join(datadir, "regtest", "wallet");
+
+/** ltr-wallet-cli of the installed app, against the app's wallet service; `input` goes to its stdin. */
+function cli(cliArgs, input) {
+  const r = spawnSync(path.join(binDir, exe("ltr-wallet-cli")), cliArgs, {
+    input: input ?? "",
+    encoding: "utf8",
+    env: { ...process.env, LTR_NETWORK: "regtest", LTR_WALLETDIR: walletDir, LTR_WALLET_RPCPORT: String(WALLET_PORT) },
+  });
+  if (r.status !== 0) throw new Error(`ltr-wallet-cli ${cliArgs.join(" ")}: exit ${r.status}: ${r.stderr || r.stdout}`);
+  return r.stdout.trim();
+}
+const json = (text) => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text.replace(/^"|"$/g, "");
+  }
+};
+const addressOf = (v) => (typeof v === "string" ? v : (v.address ?? v.addr));
+
+let app = null;
+try {
+  // ---- 1. install (Windows) -----------------------------------------------------------------------------
+  if (windows) {
+    const r = spawnSync(path.resolve(installer), ["/S"], { stdio: "inherit" });
+    if (r.status !== 0) throw new Error(`the installer exited with ${r.status}`);
+    const want = ["lataris-desktop.exe", "WebView2Loader.dll", "uninstall.exe", "BUILD-INFO.txt", "wallet-web/index.html",
+      "bin/latarisd.exe", "bin/ltr-walletd.exe", "bin/ltr-wallet-cli.exe"];
+    const missing = want.filter((f) => !fs.existsSync(path.join(instdir, f)));
+    if (missing.length === 0) pass(`installed per user in ${instdir}: ${want.join(", ")}`);
+    else fail(`not installed in ${instdir}: ${missing.join(", ")}`);
+    const hkcu = spawnSync("reg", ["query", uninstallKey, "/v", "DisplayVersion"], { encoding: "utf8" });
+    const hklm = spawnSync("reg", ["query", uninstallKey.replace(/^HKCU/, "HKLM")], { encoding: "utf8" });
+    if (hkcu.status === 0 && hklm.status !== 0) pass("the uninstall entry is the user's (HKCU), not the machine's");
+    else fail(`uninstall entry: HKCU ${hkcu.status === 0 ? "present" : "missing"}, HKLM ${hklm.status === 0 ? "present" : "absent"}`);
+  }
+
+  // ---- 2. settings and start ----------------------------------------------------------------------------
+  const configDir = windows
+    ? path.join(process.env.APPDATA, IDENTIFIER)
+    : path.join(os.homedir(), "Library", "Application Support", IDENTIFIER);
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.writeFileSync(path.join(configDir, "settings.json"), `${JSON.stringify({ network: "regtest", datadir, mode: "local" })}\n`, { mode: 0o600 });
+  const log = fs.openSync(path.join(out, "app.log"), "w");
+  if (windows) {
+    app = spawn(path.join(instdir, "lataris-desktop.exe"), [], {
+      stdio: ["ignore", log, log],
+      env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}` },
+    });
+  } else {
+    const logFile = path.join(out, "app.log");
+    execFileSync("open", ["-n", "--stdout", logFile, "--stderr", logFile, appBundle]);
+  }
+  const appPid = await waitFor("the app's process", 60_000, () => running("lataris-desktop")[0]?.[0]);
+  pass(`the app runs (pid ${appPid})`);
+
+  // ---- 3. the node and the wallet service ---------------------------------------------------------------
+  await waitFor("latarisd and ltr-walletd", 180_000, () => running("latarisd").length > 0 && running("ltr-walletd").length > 0);
+  if (windows) {
+    const paths = execFileSync("powershell", ["-NoProfile", "-Command", "(Get-Process latarisd,ltr-walletd).Path"], { encoding: "utf8" })
+      .split(/\r?\n/)
+      .filter(Boolean);
+    if (paths.length === 2 && paths.every((p) => p.toLowerCase().startsWith(binDir.toLowerCase())))
+      pass(`latarisd and ltr-walletd run from the app's bin folder (${paths.join(", ")})`);
+    else fail(`latarisd and ltr-walletd paths: ${paths.join(", ")}`);
+  } else {
+    pass("latarisd and ltr-walletd run");
+  }
+  const height = await waitFor("the node's RPC", 180_000, () => fs.existsSync(nodeCookie) && rpc(NODE_PORT, nodeCookie, "getblockcount"));
+  pass(`the node answers on 127.0.0.1:${NODE_PORT} (height ${height === true ? 0 : height})`);
+  await waitFor("the web wallet", 180_000, async () => /<html/i.test(await (await fetch(`http://127.0.0.1:${WALLET_PORT}/`)).text()));
+  pass(`the wallet service serves the web wallet on 127.0.0.1:${WALLET_PORT}`);
+
+  // ---- 4. one payment with ltr-wallet-cli ---------------------------------------------------------------
+  const created = json(cli(["call", "--rpcwait", "60", "createwallet", "-"], PASSWORD));
+  if (typeof created !== "object" || !created.mnemonic) throw new Error(`createwallet: ${JSON.stringify(created)}`);
+  const funded = addressOf(json(cli(["call", "getnewaddress"])));
+  await rpc(NODE_PORT, nodeCookie, "generatetoaddress", [101, funded]);
+  const balance = await waitFor("a spendable balance", 120_000, () => {
+    const b = json(cli(["call", "getbalances"]));
+    return b.confirmed_units > 0 ? b.confirmed_units : undefined;
+  });
+  pass(`wallet created, 101 blocks mined to ${funded}: ${balance} units spendable`);
+  cli(["call", "unlock", "-", "600"], PASSWORD);
+  const to = addressOf(json(cli(["call", "getnewaddress"])));
+  const sent = json(cli(["send", to, "12.5"]));
+  const txid = typeof sent === "string" ? sent : sent.txid;
+  if (!/^[0-9a-f]{64}$/.test(txid ?? "")) throw new Error(`send: ${JSON.stringify(sent)}`);
+  await rpc(NODE_PORT, nodeCookie, "generatetoaddress", [1, funded]);
+  const confs = await waitFor(`${txid} confirmed`, 120_000, () => {
+    const t = json(cli(["call", "gettransaction", txid]));
+    return t.confirmations >= 1 ? t.confirmations : undefined;
+  });
+  pass(`one payment: ltr-wallet-cli send 12.5 LTR, ${txid}, ${confs} confirmation(s)`);
+
+  // ---- 5. the UI over WebView2's debugging port (Windows) ---------------------------------------------
+  if (windows) {
+    const { chromium } = createRequire(path.join(repo, "apps/wallet-web/package.json"))("@playwright/test");
+    await waitFor("WebView2's debugging port", 60_000, async () => (await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`)).ok);
+    const browser = await chromium.connectOverCDP(`http://127.0.0.1:${CDP_PORT}`);
+    const pages = () => browser.contexts().flatMap((c) => c.pages());
+    const wallet = await waitFor("the wallet window's page", 60_000, () => pages().find((p) => p.url().startsWith(`http://127.0.0.1:${WALLET_PORT}`)));
+    const titles = await Promise.all(pages().map(async (p) => `${await p.title()} <${p.url()}>`));
+    pass(`over CDP: ${titles.join("; ")}`);
+    await wallet.reload();
+    await wallet.getByRole("heading", { name: "Overview" }).waitFor({ timeout: 60_000 });
+    const banner = await wallet.getByRole("banner").innerText();
+    if (/Regtest/.test(banner)) pass("the wallet window shows the Overview, on Regtest");
+    else fail(`the wallet window's banner does not say Regtest: ${banner}`);
+    const total = await wallet.locator(".ledger-row", { has: wallet.locator("dt", { hasText: /^Total$/ }) }).locator("dd").innerText();
+    if (/LTR/.test(total) && !/^0(\.0+)?\s*LTR$/.test(total.trim())) pass(`the Overview shows the balance: ${total.trim()}`);
+    else fail(`the Overview's total: ${total}`);
+    await wallet.screenshot({ path: path.join(out, "wallet-overview.png") });
+    for (const [i, p] of pages().entries()) await p.screenshot({ path: path.join(out, `window-${i}.png`) }).catch(() => {});
+    await browser.close().catch(() => {});
+  }
+
+  // ---- 6. close the app as a user does ------------------------------------------------------------------
+  if (windows) spawnSync("taskkill", ["/PID", String(appPid), "/T"], { stdio: "inherit" });
+  else spawnSync("osascript", ["-e", 'tell application "Lataris" to quit'], { stdio: "inherit" });
+  const gone = () => ["lataris-desktop", "latarisd", "ltr-walletd"].every((n) => running(n).length === 0);
+  try {
+    await waitFor("the app, latarisd and ltr-walletd to exit", 120_000, gone);
+    pass("after closing, no app, latarisd or ltr-walletd process remains");
+  } catch (e) {
+    fail(e.message);
+  }
+} catch (e) {
+  fail(e.message);
+} finally {
+  // Whatever happened: nothing left running, and (Windows) the app uninstalled.
+  for (const n of ["lataris-desktop", "latarisd", "ltr-walletd"]) {
+    for (const [pid] of running(n)) {
+      if (windows) spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"]);
+      else spawnSync("kill", ["-KILL", String(pid)]);
+    }
+  }
+  if (windows && fs.existsSync(path.join(instdir, "uninstall.exe"))) {
+    // _?= runs the uninstaller in place and waits for it (it cannot delete itself then).
+    const r = spawnSync(path.join(instdir, "uninstall.exe"), ["/S", `_?=${instdir}`], { stdio: "inherit" });
+    const left = ["lataris-desktop.exe", "WebView2Loader.dll", "bin", "wallet-web"].filter((f) => fs.existsSync(path.join(instdir, f)));
+    const key = spawnSync("reg", ["query", uninstallKey], { encoding: "utf8" });
+    if (r.status === 0 && left.length === 0 && key.status !== 0) pass("the uninstaller removed the app and its uninstall entry");
+    else fail(`uninstall: exit ${r.status}, left behind: ${left.join(", ") || "no files"}, entry ${key.status === 0 ? "still there" : "gone"}`);
+    fs.rmSync(instdir, { recursive: true, force: true });
+  }
+  console.log(`smoke.mjs: ${failures === 0 ? "all passed" : `${failures} FAILED`}; logs and screenshots in ${out}`);
+  process.exitCode = failures === 0 ? 0 : 1;
+}

@@ -16,7 +16,8 @@
 // 1. A release tarball from scripts/release.sh (--from-release dist/lataris-VERSION-TARGET.tar.gz):
 //    the programs and the web wallet of one commit, built reproducibly. The programs are staged
 //    unchanged, so they are byte for byte the tarball's. With a SHA256SUMS beside the tarball, the
-//    tarball's hash must be in it.
+//    tarball's hash must be in it. For Windows (--target x86_64-pc-windows-gnu) the release archive is
+//    the zip lataris-VERSION-x86_64-pc-windows-gnu.zip (bundle-windows.sh), unpacked with python3.
 // 2. The working tree (default): <repo>/target/release and apps/wallet-web/dist. Build first (each
 //    through scripts/heavy.sh, which runs one heavy job at a time):
 //      cargo build --release --locked -p latarisd -p ltr-walletd
@@ -156,11 +157,15 @@ function git(args) {
   return execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" });
 }
 
-/** Take the programs and the web wallet out of a release tarball (scripts/release.sh). */
+/**
+ * Take the programs and the web wallet out of a release archive (scripts/release.sh): the tarball of a
+ * Linux or macOS target, or the zip of the Windows one (lataris-VERSION-x86_64-pc-windows-gnu.zip).
+ */
 function fromRelease(tarball, triple) {
   if (!fs.statSync(tarball, { throwIfNoEntry: false })?.isFile()) fail(`${tarball} not found: scripts/release.sh writes dist/lataris-VERSION-TARGET.tar.gz`);
   const name = path.basename(tarball);
-  if (!name.endsWith(`-${triple}.tar.gz`)) fail(`${name} is not a release for this machine (${triple})`);
+  const ext = targetSystem(triple) === "windows" ? ".zip" : ".tar.gz";
+  if (!name.endsWith(`-${triple}${ext}`)) fail(`${name} is not a release for this machine (${triple})`);
   const hash = sha256(tarball);
   const sums = path.join(path.dirname(tarball), "SHA256SUMS");
   let listed = "no SHA256SUMS beside it: not checked";
@@ -176,14 +181,20 @@ function fromRelease(tarball, triple) {
     console.warn(`stage: warning: ${sums} not found; the tarball's hash is recorded but not checked`);
   }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ltr-stage-"));
-  execFileSync("tar", ["-xzf", tarball, "-C", tmp, "--no-same-owner"], { stdio: "inherit" });
-  const top = path.join(tmp, name.replace(/\.tar\.gz$/, ""));
+  if (ext === ".zip") {
+    // Python's zipfile, which refuses names that would leave the directory; GNU tar reads no zip.
+    execFileSync("python3", ["-I", "-c", "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])", tarball, tmp], { stdio: "inherit" });
+  } else {
+    execFileSync("tar", ["-xzf", tarball, "-C", tmp, "--no-same-owner"], { stdio: "inherit" });
+  }
+  const top = path.join(tmp, name.slice(0, -ext.length));
   if (!fs.statSync(top, { throwIfNoEntry: false })?.isDirectory()) fail(`${name} has no ${path.basename(top)}/ directory`);
+  const kind = ext === ".zip" ? "zip" : "tarball";
   return {
     tmp,
     binDir: path.join(top, "bin"),
     webDir: path.join(top, "web", "wallet"),
-    info: [`source: release tarball ${name}`, `tarball sha256: ${hash} (${listed})`],
+    info: [`source: release ${kind} ${name}`, `${kind} sha256: ${hash} (${listed})`],
   };
 }
 

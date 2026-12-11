@@ -1,33 +1,35 @@
-# The desktop app's macOS and Windows installers: unsigned by default, signed (and, on macOS,
-# notarised) when the project's signing certificates are in the repository's secrets. The installers
-# it makes have not been tested on macOS or Windows machines yet (docs/KNOWN_ISSUES.md). The Linux
-# installers are made by scripts/release.sh and apps/desktop/scripts/ (docs/RELEASE.md).
+# The desktop app's macOS installers (app and dmg, arm64 and x86_64) and their own SHA256SUMS.macos:
+# unsigned by default, signed and notarised when the project's Apple certificates are in the "release"
+# Environment's secrets. Linux and Windows are built reproducibly by scripts/release.sh in the pinned image
+# (docs/RELEASE.md); macOS apps are built here, on GitHub's macOS runners, and are not reproducible.
 # Actions are pinned by commit SHA, the same ones (and the same Node and pnpm) as check.yml.
 #
-# It runs for a pushed v* tag only, and both jobs run in the GitHub Environment "release", which holds
-# every signing secret below. The repository's owner sets that Environment up as docs/RELEASE.md ("The
-# desktop installers' signing secrets") lists: deployment tags limited to v*, required reviewers, no
-# administrator bypass; the secrets are the Environment's, never the repository's, so no other workflow
-# or branch can read them.
+# It runs for a pushed v* tag, or by hand (workflow_dispatch) on a v* tag ("Use workflow from" the tag): the
+# build jobs run in the GitHub Environment "release", which holds every signing secret below and admits v*
+# tags only. The repository's owner sets that Environment up as docs/RELEASE.md ("The desktop installers'
+# signing secrets") lists: deployment tags limited to v*, required reviewers, no administrator bypass; the
+# secrets are the Environment's, never the repository's, so no other workflow or branch can read them.
 # No cache of target/ is restored here: what gets signed is built from scratch.
 #
-# Secrets (all optional; without them the installers are unsigned):
+# The `sums` job puts both architectures' files in one artifact, lataris-desktop-macos, with
+# SHA256SUMS.macos over them. A maintainer downloads it into the release directory beside what
+# scripts/release.sh wrote, signs SHA256SUMS.macos offline (docs/RELEASE.md, "Signing"), and
+# scripts/publish_release.sh uploads it with the rest; release.sh --verify checks it.
+#
+# Secrets (all optional; without them the app and dmg are unsigned, and macOS asks once before opening it):
 #   macOS signing      APPLE_CERTIFICATE (base64 .p12 of a "Developer ID Application" certificate),
 #                      APPLE_CERTIFICATE_PASSWORD
 #   macOS notarising   APPLE_ID, APPLE_PASSWORD (an app-specific password), APPLE_TEAM_ID;
 #                      or APPLE_API_ISSUER, APPLE_API_KEY (key id), APPLE_API_PRIVATE_KEY (.p8 text)
-#   Windows signing    WINDOWS_CERTIFICATE (base64 .pfx), WINDOWS_CERTIFICATE_PASSWORD;
-#                      or Azure Trusted Signing: AZURE_TENANT_ID, AZURE_CLIENT_ID,
-#                      AZURE_CLIENT_SECRET, with the variables (not secrets) AZURE_SIGNING_ENDPOINT,
-#                      AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE
-# GitHub does not allow `secrets` in a step's `if:`, so each job turns "is it set" into an
-# environment variable (HAS_*) and the signing steps test that. Secrets reach only the step that uses
-# them, in its own environment: never $GITHUB_ENV, which every later step would read.
+# GitHub does not allow `secrets` in a step's `if:`, so the job turns "is it set" into an environment
+# variable (HAS_*) and the signing steps test that. Secrets reach only the step that uses them, in its own
+# environment: never $GITHUB_ENV, which every later step would read.
 name: release-desktop
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -166,176 +168,50 @@ jobs:
           fi
           unset NOTARY_APPLE_ID NOTARY_APPLE_PASSWORD NOTARY_APPLE_TEAM_ID NOTARY_API_ISSUER NOTARY_API_KEY NOTARY_API_PRIVATE_KEY
           pnpm exec tauri build --target ${{ matrix.target }} --config src-tauri/tauri.bundle.macos.conf.json -- --locked
-      - name: collect the installers, with SHA256SUMS
+      # Stable names, signed or not (the website links to them): Lataris_<version>_<arch>.dmg as Tauri names
+      # it (aarch64, x64), and the app zipped beside it as Lataris_<version>_<arch>.app.zip.
+      - name: collect the app and the dmg
         run: |
           set -eu
           out="$RUNNER_TEMP/out"
           mkdir -p "$out"
           bundle="$TAURI/target/${{ matrix.target }}/release/bundle"
-          cp "$bundle"/dmg/*.dmg "$out/"
-          for a in "$bundle"/macos/*.app; do
-            ditto -c -k --keepParent "$a" "$out/$(basename "$a" .app)-${{ matrix.arch }}.app.zip"
-          done
-          if [ "$HAS_APPLE_CERT" != true ]; then
-            for f in "$out"/*; do mv "$f" "$(dirname "$f")/unsigned-$(basename "$f")"; done
-          fi
-          (cd "$out" && shasum -a 256 -- * > SHA256SUMS && cat SHA256SUMS)
+          dmgs=("$bundle"/dmg/*.dmg)
+          apps=("$bundle"/macos/*.app)
+          [ ${#dmgs[@]} = 1 ] && [ ${#apps[@]} = 1 ] || { echo "expected one dmg and one app: ${dmgs[*]} ${apps[*]}" >&2; exit 1; }
+          base="$(basename "${dmgs[0]}" .dmg)"
+          cp "${dmgs[0]}" "$out/$base.dmg"
+          ditto -c -k --keepParent "${apps[0]}" "$out/$base.app.zip"
+          signed="unsigned"
+          if [ "$HAS_APPLE_CERT" = true ]; then signed="signed"; fi
+          echo "${{ matrix.arch }}: $signed" | tee -a "$GITHUB_STEP_SUMMARY"
+          ls -la "$out"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lataris-desktop-macos-${{ matrix.arch }}
           path: ${{ runner.temp }}/out/
           if-no-files-found: error
 
-  windows:
-    name: Windows x86_64 - nsis and msi
-    runs-on: windows-latest
-    timeout-minutes: 120
-    environment: release
-    defaults:
-      run:
-        shell: bash
-    env:
-      TARGET: x86_64-pc-windows-msvc
-      HAS_WINDOWS_CERT: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
-      HAS_AZURE_SIGNING: ${{ secrets.AZURE_CLIENT_ID != '' }}
-      TAURI: apps/desktop/src-tauri
-      TIMESTAMP_URL: http://timestamp.digicert.com
+  sums:
+    name: SHA256SUMS.macos over both architectures
+    needs: macos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - name: a v* tag only (the signing secrets are for releases)
-        run: |
-          case "$GITHUB_REF" in refs/tags/v*) ;; *) echo "not a v* tag: $GITHUB_REF" >&2; exit 1 ;; esac
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          persist-credentials: false
-      - name: Rust toolchain from rust-toolchain.toml, and the target
-        run: rustup toolchain install && rustup target add "$TARGET" && rustc -vV
-      # The crates' sources only (each checked against Cargo.lock when used); no build output.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: release-desktop-sources-windows-${{ hashFiles('Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26.13.0
-      - name: pnpm, the version package.json names
-        run: |
-          npm install -g pnpm@12.21.0
-          pnpm --version
-          pnpm install --frozen-lockfile
-      - name: build latarisd, ltr-walletd and ltr-wallet-cli
-        run: cargo build --release --locked --target "$TARGET" -p latarisd -p ltr-walletd
-      - name: build the web wallet
-        run: pnpm --filter @ltr/wallet-web build
-      # The same three things `node apps/desktop/scripts/stage.mjs --target <triple>` stages, staged
-      # here directly.
-      - name: stage the programs and the web wallet
+          pattern: lataris-desktop-macos-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/macos
+      - name: SHA256SUMS.macos
         run: |
           set -eu
-          res="$TAURI/resources"
-          rm -rf "${res:?}/bin" "${res:?}/wallet-web"
-          mkdir -p "$res/bin" "$res/wallet-web"
-          for p in latarisd ltr-walletd ltr-wallet-cli; do
-            cp "target/$TARGET/release/$p.exe" "$res/bin/$p.exe"
-          done
-          cp -R apps/wallet-web/dist/. "$res/wallet-web/"
-          {
-            echo "Lataris desktop package: staged by .github/workflows/release-desktop.yml"
-            echo "commit: $GITHUB_SHA"
-            echo "target: $TARGET"
-            echo
-            (cd "$res" && find bin wallet-web -type f | LC_ALL=C sort | xargs sha256sum)
-          } > "$res/BUILD-INFO.txt"
-          cat "$res/BUILD-INFO.txt"
-      - name: import the signing certificate (WINDOWS_CERTIFICATE)
-        if: env.HAS_WINDOWS_CERT == 'true'
-        shell: pwsh
-        env:
-          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: |
-          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
-          $pw = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
-          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pw
-          Remove-Item $pfx
-          "CERT_THUMBPRINT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
-            Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
-          "SIGNTOOL=$($signtool.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      # Tauri signs the app and the installers; the programs it runs are resources, which it does
-      # not sign. Sign them first, so the installed copies are signed too.
-      - name: sign the programs (certificate)
-        if: env.HAS_WINDOWS_CERT == 'true'
-        run: |
-          set -eu
-          for p in "$TAURI"/resources/bin/*.exe; do
-            "$SIGNTOOL" sign /fd sha256 /tr "$TIMESTAMP_URL" /td sha256 /sha1 "$CERT_THUMBPRINT" "$p"
-            "$SIGNTOOL" verify /pa "$p"
-          done
-          echo "SIGN_CONFIG={\"bundle\":{\"windows\":{\"certificateThumbprint\":\"$CERT_THUMBPRINT\",\"timestampUrl\":\"$TIMESTAMP_URL\"}}}" >> "$GITHUB_ENV"
-      # trusted-signing-cli from crates.io, one version, its archive checked against the checksum crates.io
-      # published for it, built with its own Cargo.lock, and in a step that holds no secret (a build
-      # script runs code of every dependency).
-      - name: trusted-signing-cli 0.11.0 (pinned and checked)
-        if: env.HAS_WINDOWS_CERT != 'true' && env.HAS_AZURE_SIGNING == 'true'
-        env:
-          TSC_VERSION: 0.11.0
-          TSC_SHA256: 9e0fe15bddd5225798420bb3c36e22a8c5f70899ef24417e2d65dc20000a47c9
-        run: |
-          set -eu
-          crate="trusted-signing-cli-$TSC_VERSION"
-          (
-            cd "$RUNNER_TEMP"
-            curl -fsSL --proto '=https' --tlsv1.2 -o "$crate.crate" "https://static.crates.io/crates/trusted-signing-cli/$crate.crate"
-            echo "$TSC_SHA256  $crate.crate" | sha256sum -c -
-            tar -xzf "$crate.crate"
-          )
-          cargo install --locked --path "$RUNNER_TEMP/$crate"
-          trusted-signing-cli --version
-      - name: sign the programs (Azure Trusted Signing)
-        if: env.HAS_WINDOWS_CERT != 'true' && env.HAS_AZURE_SIGNING == 'true'
-        env:
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-          ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
-          ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
-          PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
-        run: |
-          set -eu
-          for p in "$TAURI"/resources/bin/*.exe; do
-            trusted-signing-cli -e "$ENDPOINT" -a "$ACCOUNT" -c "$PROFILE" "$p"
-          done
-          echo "SIGN_CONFIG={\"bundle\":{\"windows\":{\"signCommand\":\"trusted-signing-cli -e $ENDPOINT -a $ACCOUNT -c $PROFILE %1\"}}}" >> "$GITHUB_ENV"
-      # The Azure credentials are read by trusted-signing-cli, which Tauri runs only when the step
-      # above configured it; without the secrets they are empty and unused.
-      - name: tauri build (nsis, msi)
-        working-directory: apps/desktop
-        env:
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-        run: |
-          set -eu
-          extra=()
-          if [ -n "${SIGN_CONFIG:-}" ]; then extra=(--config "$SIGN_CONFIG"); fi
-          pnpm exec tauri build --target "$TARGET" --config src-tauri/tauri.bundle.windows.conf.json "${extra[@]}" -- --locked
-      - name: collect the installers, with SHA256SUMS
-        run: |
-          set -eu
-          out="$RUNNER_TEMP/out"
-          mkdir -p "$out"
-          bundle="$TAURI/target/$TARGET/release/bundle"
-          cp "$bundle"/nsis/*.exe "$bundle"/msi/*.msi "$out/"
-          if [ -z "${SIGN_CONFIG:-}" ]; then
-            for f in "$out"/*; do mv "$f" "$(dirname "$f")/unsigned-$(basename "$f")"; done
-          fi
-          (cd "$out" && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          cd "$RUNNER_TEMP/macos"
+          find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum >SHA256SUMS.macos
+          tee -a "$GITHUB_STEP_SUMMARY" <SHA256SUMS.macos
+          [ "$(wc -l <SHA256SUMS.macos)" = 4 ] || { echo "expected 4 files (dmg and app for two architectures)" >&2; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: lataris-desktop-windows-x86_64
-          path: ${{ runner.temp }}/out/
+          name: lataris-desktop-macos
+          path: ${{ runner.temp }}/macos/
           if-no-files-found: error

@@ -6,15 +6,19 @@ desktop app builds there. Linux remains the primary platform: releases are built
 
 - **`check.yml`, job `macos`** (every push and pull request, a macOS 15 runner): `cargo build --workspace
   --all-targets --locked` and `cargo test --workspace --locked`: every program of the workspace, and its
-  tests.
-- **`release-desktop.yml`** (on `v*` tags and by hand, macOS runners): builds `latarisd`, `ltr-walletd` and
+  tests; then the desktop app's build and clippy (`-D warnings`).
+- **`check.yml`, job `macos-smoke`** (every push and pull request): the desktop app built as an `.app`,
+  opened as a user opens it, on regtest; its node and wallet service checked, one payment made with the
+  bundled `ltr-wallet-cli`, then the app quit (`apps/desktop/scripts/smoke.mjs`).
+- **`release-desktop.yml`** (for a `v*` tag, pushed or chosen by hand): builds `latarisd`, `ltr-walletd` and
   `ltr-wallet-cli` for `aarch64-apple-darwin` and `x86_64-apple-darwin`, the web wallet, and the desktop app as
-  an `.app` and a `.dmg` for each architecture. They are signed and notarised only when the project's Apple
-  signing secrets are configured; otherwise the files are named `unsigned-…`.
+  an `.app` and a `.dmg` for each architecture, with `SHA256SUMS.macos` over the four files, which the
+  maintainers sign like the release's `SHA256SUMS` (`docs/RELEASE.md`, "macOS"). They are signed and
+  notarised only when the project's Apple secrets are configured; without them macOS asks once before the
+  app opens.
 
-The macOS installers have not yet been tested on Mac computers, and they are built outside the reproducible
-Linux release pipeline, so they are not in a release's `SHA256SUMS` (`docs/RELEASE.md`). Report what you find
-([docs/KNOWN_ISSUES.md](KNOWN_ISSUES.md) lists what is known).
+The macOS files are built on GitHub's macOS runners, not in the pinned image, so they are not reproducible;
+`SHA256SUMS.macos` and its signatures vouch for them.
 
 ## 1. Tools
 

@@ -10,15 +10,28 @@
 #                                    contrib/deploy/provision.sh installs a server from this file
 #   lataris-pos-VERSION.tar.gz       the point-of-sale server and its page: `node server/dist/main.js`
 #                                    (with its one run-time dependency, @ltr/sdk, in node_modules)
+#   lataris-VERSION-x86_64-pc-windows-gnu.zip
+#                                    the Windows programs (--in-image only): bin/ latarisd.exe, lataris-cli.exe,
+#                                    ltr-walletd.exe, ltr-wallet-cli.exe (RELEASE_WINDOWS_BINS; not the miner),
+#                                    web/wallet, README.md, SECURITY.md (and LICENSE*); cross-built with
+#                                    MinGW-w64, every program checked to import only Windows' own DLLs
 #   Lataris_DV_amd64.deb             the desktop app's Linux installers (--in-image only; DV is the desktop
 #   Lataris_DV_amd64.AppImage        app's version, apps/desktop/src-tauri/tauri.conf.json), built from
 #                                    the tarball above by apps/desktop/scripts/bundle-linux.sh
+#   Lataris_DV_x64-setup.exe         the desktop app's Windows installer (--in-image only), built from the zip
+#                                    above by apps/desktop/scripts/bundle-windows.sh
 #   lataris-VERSION.cdx.json         the software bill of materials (CycloneDX 1.5: the Rust crates of the
-#                                    workspace and of the desktop app, the JS apps and their npm packages)
+#                                    workspace and of the desktop app for Linux and Windows, the Windows
+#                                    installer's NSIS parts, the JS apps and their npm packages)
+#   latest.json                      the desktop app's update notice: {"date", "version"} and, when
+#                                    contrib/release-signers-next lists keys, "signers_next"
 #   SHA256SUMS                       the SHA-256 of every file above
 #   SHA256SUMS.<name>.sig            with --sign KEY: an SSH signature of SHA256SUMS (namespace lataris-release)
+#   latest.json.<name>.sig           with --sign KEY: an SSH signature of latest.json (namespace lataris-update)
+# The macOS installers come from .github/workflows/release-desktop.yml with their own SHA256SUMS.macos
+# (signed as SHA256SUMS.macos.<name>.sig); --verify checks them when they are in the directory.
 #
-# Usage: scripts/release.sh [--in-image] [--no-desktop] [--sign KEY --signer NAME]
+# Usage: scripts/release.sh [--in-image] [--no-desktop] [--no-windows] [--sign KEY --signer NAME]
 #                           [--dist DIR] [--work DIR] [COMMIT]
 #        scripts/release.sh --verify DIR [--signers FILE] [--min-signers N]
 #
@@ -28,7 +41,8 @@
 # own scripts/release.sh builds everything in one container with no network (`--network none`). This is
 # how a release is made: the installers are built only this way, and only this way do two builders get
 # the same bytes. Without --in-image the build runs on this machine (each step under scripts/heavy.sh),
-# without the desktop installers. --no-desktop leaves the installers out of an --in-image build.
+# without the desktop installers and the Windows files. --no-desktop leaves the installers out of an
+# --in-image build, --no-windows the Windows files.
 # Environment for --in-image: RELEASE_JOBS (cargo jobs, default 4), RELEASE_MEMORY (the container's
 # memory, default 8g), RELEASE_CACHE (downloaded crates and npm packages, kept between runs, default
 # target/release-cache; it holds downloads only, never build output), RELEASE_CONTAINER_DIR (where the
@@ -37,22 +51,58 @@
 # --dist and --work name the output and work directories (default dist/ and target/release-build/; both
 # are emptied first).
 #
-# --verify checks a downloaded release directory: every file of SHA256SUMS is present with its hash,
-# no other file is there (besides SHA256SUMS and SHA256SUMS.*.sig),
-# and SHA256SUMS carries valid signatures (ssh-keygen -Y verify, namespace lataris-release) from at
-# least N DISTINCT keys of the allowed-signers file (default contrib/release-signers, N = 2). Each
-# SHA256SUMS.*.sig is tried against each listed key on its own, so a key listed under two names, or
-# one key signing twice, counts once. It fails while the signers file lists no key. Use a signers
-# file from a copy of the repository you already trust, not one shipped with the release.
+# --verify checks a downloaded release directory: every file of SHA256SUMS (and of SHA256SUMS.macos, when
+# there is one) is present with its hash, no other file is there (besides the sums files and the .sig
+# files), and SHA256SUMS carries valid signatures (ssh-keygen -Y verify, namespace lataris-release) from at
+# least N DISTINCT keys of the allowed-signers file (default contrib/release-signers, N = 2), as does
+# SHA256SUMS.macos (SHA256SUMS.macos.*.sig) when present. latest.json.*.sig, when present, must hold N
+# valid signatures of latest.json in namespace lataris-update. Each signature is tried against each listed
+# key on its own, so a key listed under two names, or one key signing twice, counts once. It fails while
+# the signers file lists no key. Use a signers file from a copy of the repository you already trust, not
+# one shipped with the release.
 # Every byte except the signature is a function of the commit: the build reads `git archive` of it,
 # never the working tree; archive dates are the commit time, owners are 0, gzip stores no name or time,
 # the installers are dated and owned the same way, and the SBOM's time and serial number derive from
 # the commit. Verify a release as in docs/RELEASE.md.
 set -euo pipefail
 
+# release_signatures FILE NAMESPACE TMP SIG…: checks each SIG against FILE, namespace NAMESPACE, with each
+# key of the array `keys` on its own (release_verify sets it), and prints a line per signature. Sets
+# `signed_by` to the principals of the distinct keys that made a valid one (a key listed under two names,
+# or one key signing twice, counts once).
+release_signatures() {
+  local file="$1" ns="$2" tmp="$3" sig line key principal good
+  shift 3
+  local -A good_keys=()
+  for sig in "$@"; do
+    good=""
+    for line in "${keys[@]}"; do
+      principal="${line%%[[:space:]]*}"
+      principal="${principal%%,*}"
+      # The key itself: the token after the key type (ssh-*, ecdsa-*, sk-*).
+      key="$(awk '{ for (i = 1; i < NF; i++) if ($i ~ /^(ssh-|ecdsa-|sk-)/) { print $i " " $(i + 1); exit } }' <<<"$line")"
+      [ -n "$key" ] || continue
+      printf '%s\n' "$line" >"$tmp/one"
+      if ssh-keygen -Y verify -f "$tmp/one" -I "$principal" -n "$ns" -s "$sig" <"$file" >/dev/null 2>&1; then
+        good="$principal"
+        good_keys["$key"]="$principal"
+        printf '%s\n' "$key" >"$tmp/key.pub"
+        break
+      fi
+    done
+    if [ -n "$good" ]; then
+      echo "  $(basename "$sig"): valid, by $good, key $(ssh-keygen -l -f "$tmp/key.pub" 2>/dev/null | cut -d' ' -f2 || echo '?')"
+    else
+      echo "  $(basename "$sig"): NOT a valid signature ($ns) by any key of the signers file" >&2
+    fi
+  done
+  signed_by=("${good_keys[@]}")
+}
+
 # release_verify DIR SIGNERS MIN: exit 0 only if DIR passes every check above.
 release_verify() {
-  local dir="$1" signers="$2" min="$3" tmp line key keys=() principal sig good name
+  local dir="$1" signers="$2" min="$3" tmp name sig keys=() signed_by=() sums=(SHA256SUMS) s
+  local sigs_main=() sigs_mac=() sigs_latest=() listed="" extra=() report=""
   command -v ssh-keygen >/dev/null || { echo "release.sh --verify: ssh-keygen is needed" >&2; return 1; }
   [ -f "$dir/SHA256SUMS" ] || { echo "release.sh --verify: no SHA256SUMS in $dir" >&2; return 1; }
   [ -f "$signers" ] || { echo "release.sh --verify: no signers file $signers" >&2; return 1; }
@@ -63,60 +113,69 @@ release_verify() {
     echo "  (a maintainer adds their key first: docs/RELEASE.md, \"Keys\")" >&2
     return 1
   fi
-  if [ ! -s "$dir/SHA256SUMS" ] || ! (cd "$dir" && sha256sum --strict -c SHA256SUMS); then
-    echo "release.sh --verify: FAILED: the files do not match SHA256SUMS" >&2
-    return 1
-  fi
-  # Nothing else may sit in DIR: a file SHA256SUMS does not name (an added install.sh, a second archive)
-  # is not covered by any signature, and an OK for the directory would vouch for it.
-  local listed extra=()
-  listed="$(sed -E 's/^[0-9a-fA-F]{64} [ *]//; s#^\./##' "$dir/SHA256SUMS")"
+  # SHA256SUMS, and SHA256SUMS.macos when the macOS installers are here (built on GitHub's macOS runners).
+  [ ! -e "$dir/SHA256SUMS.macos" ] || sums+=(SHA256SUMS.macos)
+  for s in "${sums[@]}"; do
+    if [ ! -s "$dir/$s" ] || ! (cd "$dir" && sha256sum --strict -c "$s"); then
+      echo "release.sh --verify: FAILED: the files do not match $s" >&2
+      return 1
+    fi
+    listed+="$(sed -E 's/^[0-9a-fA-F]{64} [ *]//; s#^\./##' "$dir/$s")"$'\n'
+  done
+  # Nothing else may sit in DIR: a file no sums file names (an added install.sh, a second archive) is not
+  # covered by any signature, and an OK for the directory would vouch for it.
   while IFS= read -r name; do
     case "$name" in
-      SHA256SUMS | SHA256SUMS.*.sig) continue ;;
+      SHA256SUMS | SHA256SUMS.macos | SHA256SUMS.*.sig | latest.json.*.sig) continue ;;
     esac
     grep -qxF -- "$name" <<<"$listed" || extra+=("$name")
   done < <(cd "$dir" && find . -mindepth 1 ! -type d -printf '%P\n' | LC_ALL=C sort)
   if [ ${#extra[@]} -gt 0 ]; then
-    echo "release.sh --verify: FAILED: files that SHA256SUMS does not name (not covered by any signature):" >&2
+    echo "release.sh --verify: FAILED: files that SHA256SUMS (or SHA256SUMS.macos) does not name (not covered by any signature):" >&2
     printf '  %s\n' "${extra[@]}" >&2
     echo "  (remove them, or verify a directory holding only the release's files)" >&2
     return 1
   fi
+  # SHA256SUMS.<name>.sig signs SHA256SUMS, SHA256SUMS.macos.<name>.sig signs SHA256SUMS.macos (no signer is
+  # called macos), latest.json.<name>.sig signs latest.json for the update notice (namespace lataris-update).
+  for sig in "$dir"/SHA256SUMS.*.sig; do
+    [ -e "$sig" ] || continue
+    case "$(basename "$sig")" in
+      SHA256SUMS.macos.*.sig) sigs_mac+=("$sig") ;;
+      *) sigs_main+=("$sig") ;;
+    esac
+  done
+  for sig in "$dir"/latest.json.*.sig; do [ -e "$sig" ] && sigs_latest+=("$sig"); done
   tmp="$(mktemp -d)"
   # shellcheck disable=SC2064
   trap "rm -rf '$tmp'" RETURN
-  declare -A good_keys=()
-  for sig in "$dir"/SHA256SUMS.*.sig; do
-    [ -e "$sig" ] || continue
-    name="$(basename "$sig")"
-    good=""
-    for line in "${keys[@]}"; do
-      principal="${line%%[[:space:]]*}"
-      principal="${principal%%,*}"
-      # The key itself: the token after the key type (ssh-*, ecdsa-*, sk-*).
-      key="$(awk '{ for (i = 1; i < NF; i++) if ($i ~ /^(ssh-|ecdsa-|sk-)/) { print $i " " $(i + 1); exit } }' <<<"$line")"
-      [ -n "$key" ] || continue
-      printf '%s\n' "$line" > "$tmp/one"
-      if ssh-keygen -Y verify -f "$tmp/one" -I "$principal" -n lataris-release -s "$sig" \
-          < "$dir/SHA256SUMS" >/dev/null 2>&1; then
-        good="$principal"
-        good_keys["$key"]="$principal"
-        printf '%s\n' "$key" > "$tmp/key.pub"
-        break
-      fi
-    done
-    if [ -n "$good" ]; then
-      echo "  $name: valid, by $good, key $(ssh-keygen -l -f "$tmp/key.pub" 2>/dev/null | cut -d' ' -f2 || echo '?')"
-    else
-      echo "  $name: NOT a valid signature by any key of $signers" >&2
-    fi
-  done
-  if [ ${#good_keys[@]} -lt "$min" ]; then
-    echo "release.sh --verify: FAILED: valid signatures from ${#good_keys[@]} distinct key(s); $min required" >&2
+  release_signatures "$dir/SHA256SUMS" lataris-release "$tmp" ${sigs_main[@]+"${sigs_main[@]}"}
+  if [ ${#signed_by[@]} -lt "$min" ]; then
+    echo "release.sh --verify: FAILED: valid signatures from ${#signed_by[@]} distinct key(s); $min required" >&2
     return 1
   fi
-  echo "release.sh --verify: OK: files match SHA256SUMS, signed by ${#good_keys[@]} distinct keys (${good_keys[*]})"
+  report="files match SHA256SUMS, signed by ${#signed_by[@]} distinct keys (${signed_by[*]})"
+  if [ -e "$dir/SHA256SUMS.macos" ]; then
+    release_signatures "$dir/SHA256SUMS.macos" lataris-release "$tmp" ${sigs_mac[@]+"${sigs_mac[@]}"}
+    if [ ${#signed_by[@]} -lt "$min" ]; then
+      echo "release.sh --verify: FAILED: SHA256SUMS.macos: valid signatures from ${#signed_by[@]} distinct key(s); $min required" >&2
+      return 1
+    fi
+    report+="; files match SHA256SUMS.macos, signed by ${#signed_by[@]} distinct keys (${signed_by[*]})"
+  elif [ ${#sigs_mac[@]} -gt 0 ]; then
+    echo "release.sh --verify: FAILED: SHA256SUMS.macos signatures without a SHA256SUMS.macos" >&2
+    return 1
+  fi
+  if [ ${#sigs_latest[@]} -gt 0 ]; then
+    [ -f "$dir/latest.json" ] || { echo "release.sh --verify: FAILED: latest.json signatures without a latest.json" >&2; return 1; }
+    release_signatures "$dir/latest.json" lataris-update "$tmp" "${sigs_latest[@]}"
+    if [ ${#signed_by[@]} -lt "$min" ]; then
+      echo "release.sh --verify: FAILED: latest.json: valid signatures from ${#signed_by[@]} distinct key(s); $min required" >&2
+      return 1
+    fi
+    report+="; latest.json: signed by ${#signed_by[@]} distinct keys for the update notice"
+  fi
+  echo "release.sh --verify: OK: $report"
 }
 
 if [ "${1:-}" = "--verify" ]; then
@@ -150,11 +209,12 @@ run_heavy() {
   fi
 }
 
-# build_all SRC WORK DIST REV EPOCH VERSION DESKTOP: build every file of a release of the tree SRC (the
-# `git archive` of REV) into DIST, with WORK for the build; DESKTOP=1 adds the desktop installers.
+# build_all SRC WORK DIST REV EPOCH VERSION DESKTOP WINDOWS: build every file of a release of the tree SRC
+# (the `git archive` of REV) into DIST, with WORK for the build; DESKTOP=1 adds the desktop installers,
+# WINDOWS=1 the Windows files (the program zip, and with DESKTOP=1 the installer).
 build_all() {
-  local src="$1" work="$2" dist="$3" rev="$4" epoch="$5" version="$6" desktop="$7"
-  local triple name stage site_env site_args w f imports want have line
+  local src="$1" work="$2" dist="$3" rev="$4" epoch="$5" version="$6" desktop="$7" windows="$8"
+  local triple name stage site_env site_args w f imports want have line wname="" sbom_windows=()
   local pnpm_opts=(--frozen-lockfile --offline)
   triple="$(rustc -vV | sed -n 's/^host: //p')"
   name="lataris-$version-$triple"
@@ -223,22 +283,48 @@ with open(sys.argv[3], "w") as f:
 EOF
   release_tar "$stage" "lataris-pos-$version" "$dist/lataris-pos-$version.tar.gz" "$epoch"
 
-  if [ "$desktop" = 1 ]; then
-    echo "==> desktop installers, from $name.tar.gz"
-    # stage.mjs checks the tarball against a SHA256SUMS beside it, and BUILD-INFO.txt says so.
-    (cd "$dist" && sha256sum "$name.tar.gz" >SHA256SUMS)
-    run_heavy release-desktop bash "$src/apps/desktop/scripts/bundle-linux.sh" \
-      --from-release "$dist/$name.tar.gz" --out "$dist"
+  if [ "$windows" = 1 ]; then
+    wname="lataris-$version-$RELEASE_WINDOWS_TRIPLE"
+    echo "==> $wname.zip: ${RELEASE_WINDOWS_BINS[*]}"
+    run_heavy release-windows bash -c "$(declare -p RELEASE_WINDOWS_TRIPLE RELEASE_WINDOWS_BINS)
+      $(declare -f release_remap_check release_build_windows); release_build_windows '$src' '$work/target-windows'"
+    release_windows_zip "$src" "$work/target-windows" "$stage" "$dist" "$version" "$epoch"
   fi
 
-  echo "==> SBOM: the workspace, the desktop app, the JS apps"
+  if [ "$desktop" = 1 ]; then
+    echo "==> desktop installers, from $name.tar.gz${wname:+ and $wname.zip}"
+    # stage.mjs checks the archive against a SHA256SUMS beside it, and BUILD-INFO.txt says so.
+    (cd "$dist" && sha256sum "$name.tar.gz" ${wname:+"$wname.zip"} >SHA256SUMS)
+    run_heavy release-desktop bash "$src/apps/desktop/scripts/bundle-linux.sh" \
+      --from-release "$dist/$name.tar.gz" --out "$dist"
+    if [ "$windows" = 1 ]; then
+      run_heavy release-desktop-windows bash "$src/apps/desktop/scripts/bundle-windows.sh" \
+        --from-release "$dist/$wname.zip" --out "$dist"
+      # The installer's parts that are not crates, for the SBOM: NSIS's stub and plugins (Debian's
+      # nsis-common) and tauri's NSIS plugin (the image's copy, the x86-unicode DLL the installer carries).
+      sbom_windows=(--windows "$(dpkg-query -W -f '${Version}' nsis-common)" "$LATARIS_NSIS_TAURI_UTILS_VERSION"
+        "$LATARIS_NSIS_TAURI_UTILS_X86_UNICODE_SHA256")
+    fi
+  fi
+
+  echo "==> SBOM: the workspace, the desktop app, the JS apps${wname:+; the Rust crates for Windows too}"
   run_heavy release-sbom bash -c "set -euo pipefail; cd '$src'
     cargo cyclonedx --format json --spec-version 1.5 --all-features >/dev/null
-    cd apps/desktop/src-tauri && cargo cyclonedx --format json --spec-version 1.5 --all-features >/dev/null"
-  python3 -I "$src/scripts/sbom_merge.py" "$src" "$rev" "$epoch" "$version" >"$dist/lataris-$version.cdx.json"
+    (cd apps/desktop/src-tauri && cargo cyclonedx --format json --spec-version 1.5 --all-features >/dev/null)
+    if [ '$windows' = 1 ]; then
+      w='--target $RELEASE_WINDOWS_TRIPLE --target-in-filename'
+      cargo cyclonedx --format json --spec-version 1.5 --all-features \$w >/dev/null
+      (cd apps/desktop/src-tauri && cargo cyclonedx --format json --spec-version 1.5 --all-features \$w >/dev/null)
+    fi"
+  python3 -I "$src/scripts/sbom_merge.py" "$src" "$rev" "$epoch" "$version" ${sbom_windows[@]+"${sbom_windows[@]}"} \
+    >"$dist/lataris-$version.cdx.json"
+
+  echo "==> latest.json"
+  release_latest_json "$src" "$epoch" "$version" >"$dist/latest.json"
+  sed 's/^/    /' "$dist/latest.json"
 
   # Exactly the expected files, then their hashes.
-  want="$(release_artifacts "$src" "$version" "$triple" "$desktop")"
+  want="$(release_artifacts "$src" "$version" "$triple" "$desktop" "$windows")"
   have="$(cd "$dist" && find . -maxdepth 1 ! -name . ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort)"
   if [ "$want" != "$have" ]; then
     echo "release.sh: $dist does not hold exactly the release's files" >&2
@@ -258,13 +344,13 @@ if [ "${1:-}" = "--in-container" ]; then
   # release.env is written by the --in-image caller; read, not run.
   declare -A renv=()
   while IFS='=' read -r k v; do renv["$k"]="$v"; done <"$cdir/release.env"
-  for k in REV EPOCH VERSION DESKTOP; do
+  for k in REV EPOCH VERSION DESKTOP WINDOWS; do
     [ -n "${renv[$k]:-}" ] || { echo "release.sh --in-container: $k missing from $cdir/release.env" >&2; exit 2; }
   done
   echo "==> in $(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"'), as $(id -u):$(id -g), host $(hostname)"
   rustc -vV | sed -n 's/^\(rustc\|LLVM\)/  &/p'
   echo "  node $(node --version), pnpm $(pnpm --version), $(cc --version | sed -n 1p)"
-  build_all "$PWD" "$cdir" "$cdir/dist" "${renv[REV]}" "${renv[EPOCH]}" "${renv[VERSION]}" "${renv[DESKTOP]}"
+  build_all "$PWD" "$cdir" "$cdir/dist" "${renv[REV]}" "${renv[EPOCH]}" "${renv[VERSION]}" "${renv[DESKTOP]}" "${renv[WINDOWS]}"
   echo "==> done: $cdir/dist"
   exit 0
 fi
@@ -278,13 +364,13 @@ ROOT="$PWD"
 . scripts/release-env.sh
 
 usage() {
-  echo "usage: scripts/release.sh [--in-image] [--no-desktop] [--sign KEY --signer NAME] [--dist DIR] [--work DIR] [COMMIT]" >&2
+  echo "usage: scripts/release.sh [--in-image] [--no-desktop] [--no-windows] [--sign KEY --signer NAME] [--dist DIR] [--work DIR] [COMMIT]" >&2
   echo "       scripts/release.sh --verify DIR [--signers FILE] [--min-signers N]" >&2
   exit 2
 }
 abs() { case "$1" in /*) echo "$1" ;; *) echo "$caller/$1" ;; esac; }
 
-key="" signer="" in_image=0 desktop=1 dist="$ROOT/dist" work="$ROOT/target/release-build" commit=""
+key="" signer="" in_image=0 desktop=1 windows=1 dist="$ROOT/dist" work="$ROOT/target/release-build" commit=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --sign | --signer | --dist | --work)
@@ -298,6 +384,7 @@ while [ $# -gt 0 ]; do
       shift 2 ;;
     --in-image) in_image=1; shift ;;
     --no-desktop) desktop=0; shift ;;
+    --no-windows) windows=0; shift ;;
     -*) echo "release.sh: unknown option $1" >&2; usage ;;
     *)
       [ -z "$commit" ] || { echo "release.sh: one commit at most" >&2; usage; }
@@ -306,14 +393,17 @@ while [ $# -gt 0 ]; do
 done
 [ -z "$key" ] || [ -n "$signer" ] || { echo "release.sh: --sign needs --signer NAME" >&2; exit 2; }
 case "$signer" in *[!A-Za-z0-9._-]*) echo "release.sh: --signer may hold letters, digits, '.', '_' and '-' only" >&2; exit 2 ;; esac
+# SHA256SUMS.macos.<name>.sig signs the macOS sums: a signer called macos would make SHA256SUMS.macos.sig
+# names ambiguous.
+[ "$signer" != macos ] || { echo "release.sh: a signer may not be called macos (SHA256SUMS.macos is the macOS sums file)" >&2; exit 2; }
 for d in "$dist" "$work"; do
   case "$(realpath -m "$d")" in
     / | "$HOME" | "$ROOT" | "$(realpath -m "$HOME")") echo "release.sh: refusing to empty $d" >&2; exit 2 ;;
   esac
 done
-if [ "$in_image" = 0 ] && [ "$desktop" = 1 ]; then
-  echo "release.sh: a build on this machine leaves out the desktop installers (they are built in the pinned image: --in-image)" >&2
-  desktop=0
+if [ "$in_image" = 0 ] && { [ "$desktop" = 1 ] || [ "$windows" = 1 ]; }; then
+  echo "release.sh: a build on this machine leaves out the desktop installers and the Windows files (they are built in the pinned image: --in-image)" >&2
+  desktop=0 windows=0
 fi
 
 rev="$(git rev-parse "${commit:-HEAD}^{commit}")"
@@ -351,7 +441,7 @@ if [ "$in_image" = 1 ]; then
   mkdir -p "$work/src" "$work/image" "$work/logs" "$work/home" "$work/cache" "$cache/cargo" "$cache/pnpm-store"
   git archive "$rev" | tar -x -C "$work/src"
   git show "$rev:$dockerfile" >"$work/image/Dockerfile"
-  printf 'REV=%s\nEPOCH=%s\nVERSION=%s\nDESKTOP=%s\n' "$rev" "$epoch" "$version" "$desktop" >"$work/release.env"
+  printf 'REV=%s\nEPOCH=%s\nVERSION=%s\nDESKTOP=%s\nWINDOWS=%s\n' "$rev" "$epoch" "$version" "$desktop" "$windows" >"$work/release.env"
 
   echo "==> image $tag (from $dockerfile of ${rev:0:12}); log: $work/logs/image.log"
   HEAVY_LABEL=release-image scripts/heavy.sh docker build -q -t "$tag" "$work/image" >"$work/logs/image.log" 2>&1 || {
@@ -402,12 +492,14 @@ else
   rm -rf "$work" "$dist"
   mkdir -p "$src" "$dist"
   git archive "$rev" | tar -x -C "$src"
-  RELEASE_HEAVY="$ROOT/scripts/heavy.sh" build_all "$src" "$work" "$dist" "$rev" "$epoch" "$version" 0
+  RELEASE_HEAVY="$ROOT/scripts/heavy.sh" build_all "$src" "$work" "$dist" "$rev" "$epoch" "$version" 0 0
 fi
 
 if [ -n "$key" ]; then
   ssh-keygen -Y sign -q -f "$key" -n lataris-release "$dist/SHA256SUMS"
   mv "$dist/SHA256SUMS.sig" "$dist/SHA256SUMS.$signer.sig"
+  ssh-keygen -Y sign -q -f "$key" -n lataris-update "$dist/latest.json"
+  mv "$dist/latest.json.sig" "$dist/latest.json.$signer.sig"
 fi
 echo "==> $dist"
 (cd "$dist" && cat SHA256SUMS && ls -la)

@@ -12,6 +12,28 @@
 # (scripts/release_test.sh checks that against `cargo metadata`).
 RELEASE_BINS=(latarisd lataris-cli ltr-miner ltr-walletd ltr-wallet-cli ltr-explorer ltr-faucet ltr-pool)
 
+# The Windows release, cross-built on Linux in the pinned image (MinGW-w64): the programs of
+# lataris-VERSION-x86_64-pc-windows-gnu.zip (bin/, with web/wallet for ltr-walletd --web-dir), which the
+# desktop app's Windows installer carries too. The miner is not among them: until the programs are
+# code-signed, antivirus software quarantines an unsigned miner (docs/RELEASE.md).
+RELEASE_WINDOWS_TRIPLE=x86_64-pc-windows-gnu
+RELEASE_WINDOWS_BINS=(latarisd lataris-cli ltr-walletd ltr-wallet-cli)
+
+# The DLLs a Windows program of the release may import (release_pe_check): parts of Windows itself, by
+# lower-case name, and the API sets (api-ms-win-*, ext-ms-win-*), which the loader maps to them. Anything
+# else would have to travel with the program, and a MinGW runtime DLL (libgcc_s_seh-1.dll,
+# libwinpthread-1.dll, libstdc++-6.dll) is the usual way one sneaks in. The desktop app may also import
+# WebView2Loader.dll, which its installer puts beside it.
+RELEASE_PE_SYSTEM_DLLS=(
+  advapi32.dll bcrypt.dll bcryptprimitives.dll cfgmgr32.dll combase.dll comctl32.dll comdlg32.dll crypt32.dll
+  d2d1.dll d3d11.dll dbghelp.dll dnsapi.dll dwmapi.dll dwrite.dll dxgi.dll gdi32.dll gdiplus.dll imm32.dll
+  iphlpapi.dll kernel32.dll kernelbase.dll msimg32.dll msvcrt.dll mswsock.dll ncrypt.dll netapi32.dll
+  ntdll.dll ole32.dll oleaut32.dll opengl32.dll powrprof.dll propsys.dll psapi.dll rpcrt4.dll secur32.dll
+  setupapi.dll shcore.dll shell32.dll shlwapi.dll sspicli.dll ucrtbase.dll urlmon.dll user32.dll
+  userenv.dll uxtheme.dll version.dll winhttp.dll wininet.dll winmm.dll winspool.drv ws2_32.dll
+  wtsapi32.dll
+)
+
 # The web pages built by pnpm, in web/ of the same tarball (NAME:APP_DIR): the ones ltr-walletd,
 # ltr-explorer and ltr-faucet serve with --web-dir, and the website (a static file server's).
 # contrib/deploy/provision.sh installs them from there.
@@ -55,6 +77,134 @@ release_build() {
       CFLAGS="${CFLAGS:+$CFLAGS }-ffile-prefix-map=$src=/lataris -ffile-prefix-map=$cargo_home=/cargo" \
       cargo build --release --locked --bins
   )
+}
+
+# release_build_windows SRC TARGET_DIR: build RELEASE_WINDOWS_BINS of the tree in SRC for
+# RELEASE_WINDOWS_TRIPLE into TARGET_DIR/<triple>/release, with MinGW-w64. The paths are remapped as for
+# Linux, and the linker writes no time stamp into the PE header (--no-insert-timestamp; it would otherwise
+# write the build's time). With --target, RUSTFLAGS reach the target's crates only, not build scripts.
+release_build_windows() {
+  local src target cargo_home b bins=()
+  src="$(cd "$1" && pwd -P)"
+  target="$2"
+  cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+  release_remap_check "$src" "$cargo_home" || return 2
+  for b in "${RELEASE_WINDOWS_BINS[@]}"; do bins+=(--bin "$b"); done
+  (
+    cd "$src"
+    CARGO_TARGET_DIR="$target" \
+      RUSTFLAGS="--remap-path-prefix=$src=/lataris --remap-path-prefix=$cargo_home=/cargo -C link-arg=-Wl,--no-insert-timestamp" \
+      CFLAGS="${CFLAGS:+$CFLAGS }-ffile-prefix-map=$src=/lataris -ffile-prefix-map=$cargo_home=/cargo" \
+      cargo build --release --locked --target "$RELEASE_WINDOWS_TRIPLE" "${bins[@]}"
+  )
+}
+
+# release_windows_zip SRC TARGET_DIR STAGE OUT_DIR VERSION EPOCH: OUT_DIR/lataris-VERSION-<triple>.zip from
+# the programs release_build_windows wrote to TARGET_DIR, staged in STAGE: bin/ (RELEASE_WINDOWS_BINS, .exe),
+# web/wallet (SRC/apps/wallet-web/dist, built before), README.md, SECURITY.md and LICENSE* of SRC. The
+# programs pass release_pe_check first (x86_64-w64-mingw32-objdump).
+release_windows_zip() {
+  local src="$1" target="$2" stage="$3" outdir="$4" version="$5" epoch="$6" name f
+  name="lataris-$version-$RELEASE_WINDOWS_TRIPLE"
+  [ -f "$src/apps/wallet-web/dist/index.html" ] || { echo "release_windows_zip: build the web wallet first" >&2; return 1; }
+  rm -rf "${stage:?}/$name"
+  mkdir -p "$stage/$name/bin" "$stage/$name/web" "$outdir"
+  for f in "${RELEASE_WINDOWS_BINS[@]}"; do
+    install -m 0755 "$target/$RELEASE_WINDOWS_TRIPLE/release/$f.exe" "$stage/$name/bin/$f.exe"
+  done
+  cp -R "$src/apps/wallet-web/dist" "$stage/$name/web/wallet"
+  cp "$src/README.md" "$src/SECURITY.md" "$stage/$name/"
+  for f in "$src"/LICENSE*; do
+    if [ -e "$f" ]; then cp "$f" "$stage/$name/"; fi
+  done
+  find "$stage/$name" -type f ! -name '*.exe' -exec chmod 0644 {} +
+  echo "    the DLLs the programs import (only Windows' own may be there):"
+  release_pe_check x86_64-w64-mingw32-objdump "" "$stage/$name"/bin/*.exe || return 1
+  release_zip "$stage" "$name" "$outdir/$name.zip" "$epoch"
+}
+
+# release_pe_check OBJDUMP EXTRA FILE…: every FILE (a Windows program or DLL of the release) imports only
+# DLLs of RELEASE_PE_SYSTEM_DLLS, an API set, or EXTRA (one DLL name, "" for none), and carries no link time
+# stamp. Prints each file's imports; exit 1, naming the file and the DLL, on anything else.
+release_pe_check() {
+  local objdump="$1" extra="$2" f base stamp dll lower bad=0 dlls unknown
+  shift 2
+  extra="$(tr '[:upper:]' '[:lower:]' <<<"$extra")"
+  for f in "$@"; do
+    base="$(basename "$f")"
+    if ! stamp="$(python3 -I -c 'import struct, sys
+data = open(sys.argv[1], "rb").read(4096)
+if data[:2] != b"MZ": sys.exit("no MZ header")
+off, = struct.unpack_from("<I", data, 0x3c)
+if data[off:off + 4] != b"PE\0\0": sys.exit("no PE header")
+print(struct.unpack_from("<I", data, off + 8)[0])' "$f" 2>&1)"; then
+      echo "release_pe_check: $base: not a Windows program ($stamp)" >&2
+      bad=1
+      continue
+    fi
+    if [ "$stamp" != 0 ]; then
+      echo "release_pe_check: $base: link time stamp $stamp in the PE header (link with -Wl,--no-insert-timestamp)" >&2
+      bad=1
+    fi
+    dlls="$("$objdump" -p "$f" | sed -n 's/^[[:space:]]*DLL Name: *//p' | tr -d '\r' | LC_ALL=C sort -u)"
+    if [ -z "$dlls" ]; then
+      echo "release_pe_check: $base: $objdump -p lists no imported DLL" >&2
+      bad=1
+      continue
+    fi
+    unknown=()
+    while IFS= read -r dll; do
+      lower="$(tr '[:upper:]' '[:lower:]' <<<"$dll")"
+      case "$lower" in api-ms-win-*.dll | ext-ms-win-*.dll) continue ;; esac
+      [ -n "$extra" ] && [ "$lower" = "$extra" ] && continue
+      printf '%s\n' "${RELEASE_PE_SYSTEM_DLLS[@]}" | grep -qxF -- "$lower" && continue
+      unknown+=("$dll")
+    done <<<"$dlls"
+    if [ ${#unknown[@]} -gt 0 ]; then
+      echo "release_pe_check: $base: imports ${unknown[*]}, which Windows does not provide (allowed: Windows' own DLLs${extra:+ and $extra}; release-env.sh, RELEASE_PE_SYSTEM_DLLS)" >&2
+      bad=1
+    else
+      echo "  $base: $(tr '\n' ' ' <<<"$dlls")"
+    fi
+  done
+  return "$bad"
+}
+
+# release_zip PARENT NAME OUT EPOCH: PARENT/NAME as a zip whose bytes depend on the files only: names
+# sorted (directories as entries of their own), every date EPOCH (UTC), Unix modes 0755 for directories and
+# executable files and 0644 for the rest, deflate at level 9, no extra fields. Symbolic links are refused.
+release_zip() {
+  python3 -I - "$1" "$2" "$3" "$4" <<'EOF'
+import os, stat, sys, time, zipfile
+parent, name, out, epoch = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+date = time.gmtime(epoch)[:6]
+if date[0] < 1980:
+    sys.exit("release_zip: a zip cannot hold a date before 1980")
+entries = []
+for top, dirs, files in os.walk(os.path.join(parent, name)):
+    rel = os.path.relpath(top, parent).replace(os.sep, "/")
+    entries.append((rel + "/", None))
+    for f in files + [d for d in dirs if os.path.islink(os.path.join(top, d))]:
+        p = os.path.join(top, f)
+        if os.path.islink(p) or not os.path.isfile(p):
+            sys.exit(f"release_zip: {p} is not a plain file")
+        entries.append((rel + "/" + f, p))
+entries.sort(key=lambda e: e[0].encode())
+with zipfile.ZipFile(out, "w") as z:
+    for arc, path in entries:
+        info = zipfile.ZipInfo(arc, date_time=date)
+        info.create_system = 3
+        if path is None:
+            info.external_attr = ((stat.S_IFDIR | 0o755) << 16) | 0x10
+            info.compress_type = zipfile.ZIP_STORED
+            z.writestr(info, b"")
+        else:
+            mode = 0o755 if os.stat(path).st_mode & 0o111 else 0o644
+            info.external_attr = (stat.S_IFREG | mode) << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            with open(path, "rb") as fh:
+                z.writestr(info, fh.read(), compresslevel=9)
+EOF
 }
 
 # The commit time: archives take their file dates from it, never from the clock.
@@ -140,18 +290,62 @@ json_field() {
   python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$1" "$2"
 }
 
-# release_artifacts SRC VERSION TRIPLE DESKTOP: the names of the files a release of the tree SRC holds,
-# besides SHA256SUMS, sorted.
+# release_latest_json SRC EPOCH VERSION: latest.json, which the desktop app's update notice reads (on the
+# website, beside its signatures latest.json.<name>.sig, namespace lataris-update): the release's version, the
+# commit's date (UTC, YYYY-MM-DD) and, when SRC/contrib/release-signers-next lists keys (allowed-signers
+# format), "signers_next": each next key's name and key, which the current keys vouch for by signing this
+# file. Nothing else: no text and no address, so a stolen key cannot send words or links to the app.
+release_latest_json() {
+  python3 -I - "$1/contrib/release-signers-next" "$2" "$3" <<'EOF'
+import json, os, re, sys, time
+next_file, epoch, version = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?", version):
+    sys.exit(f"release_latest_json: '{version}' is not a version")
+doc = {"date": time.strftime("%Y-%m-%d", time.gmtime(epoch)), "version": version}
+signers = []
+if os.path.exists(next_file):
+    for line in open(next_file, encoding="utf-8"):
+        fields = line.split()
+        if not fields or fields[0].startswith("#"):
+            continue
+        name = fields[0].split(",")[0]
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+            sys.exit(f"release_latest_json: {next_file}: the name '{name}' may hold letters, digits, '.', '_' and '-' only")
+        key = next((f"{fields[i]} {fields[i + 1]}" for i in range(1, len(fields) - 1)
+                    if re.match(r"(ssh-|ecdsa-|sk-)", fields[i])), None)
+        if key is None:
+            sys.exit(f"release_latest_json: {next_file}: no key on the line of {name}")
+        signers.append({"key": key, "name": name})
+if signers:
+    doc["signers_next"] = signers
+json.dump(doc, sys.stdout, indent=2, sort_keys=True)
+sys.stdout.write("\n")
+EOF
+}
+
+# release_desktop_name SRC: the desktop app's installers' common prefix, PRODUCT_DVERSION (the app's own
+# version, apps/desktop/src-tauri/tauri.conf.json).
+release_desktop_name() {
+  local conf="$1/apps/desktop/src-tauri/tauri.conf.json"
+  echo "$(json_field "$conf" productName)_$(json_field "$conf" version)"
+}
+
+# release_artifacts SRC VERSION TRIPLE DESKTOP WINDOWS: the names of the files a release of the tree SRC
+# holds, besides SHA256SUMS, sorted. DESKTOP=1 adds the desktop installers, WINDOWS=1 the Windows files
+# (the program zip, and with DESKTOP=1 the installer).
 release_artifacts() {
-  local src="$1" version="$2" triple="$3" desktop="$4" conf
+  local src="$1" version="$2" triple="$3" desktop="$4" windows="$5" app
   {
     echo "lataris-$version-$triple.tar.gz"
     echo "lataris-pos-$version.tar.gz"
     echo "lataris-$version.cdx.json"
+    echo "latest.json"
     if [ "$desktop" = 1 ]; then
-      conf="$src/apps/desktop/src-tauri/tauri.conf.json"
-      echo "$(json_field "$conf" productName)_$(json_field "$conf" version)_amd64.deb"
-      echo "$(json_field "$conf" productName)_$(json_field "$conf" version)_amd64.AppImage"
+      app="$(release_desktop_name "$src")"
+      echo "${app}_amd64.deb"
+      echo "${app}_amd64.AppImage"
+      [ "$windows" != 1 ] || echo "${app}_x64-setup.exe"
     fi
+    [ "$windows" != 1 ] || echo "lataris-$version-$RELEASE_WINDOWS_TRIPLE.zip"
   } | LC_ALL=C sort
 }

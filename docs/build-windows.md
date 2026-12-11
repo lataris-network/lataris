@@ -5,13 +5,20 @@ On Windows the whole workspace builds: the node (`latarisd`, `lataris-cli`), the
 feature is not built here). The desktop app builds on its own (section 4). Linux remains the primary platform: releases are built on
 Linux, and the quality gate (`scripts/check.sh`) and the test suites are maintained for Linux and macOS.
 
-What runs on Windows in CI: **`release-desktop.yml`** (on `v*` tags and by hand, a Windows runner) builds
-`latarisd`, `ltr-walletd` and `ltr-wallet-cli` for `x86_64-pc-windows-msvc`, the web wallet, and the desktop
-app's NSIS and MSI installers. They are code-signed only when the project's signing secrets are configured;
-otherwise the files are named `unsigned-…`. No workflow runs the test suites on Windows, the Windows
-installers have not yet been tested on Windows machines, and they are built outside the reproducible Linux
-release pipeline, so they are not in a release's `SHA256SUMS` (`docs/RELEASE.md`,
-[docs/KNOWN_ISSUES.md](KNOWN_ISSUES.md)).
+What runs on Windows in CI (`check.yml`, every push and pull request):
+
+- **`windows`** (a Windows Server 2025 runner, MSVC): `cargo build --workspace --all-targets --locked` and
+  `cargo test --workspace --locked`, then the desktop app's clippy (`-D warnings`) and tests.
+- **`windows-package`** (Linux): the Windows program zip and the desktop app's installer, cross-built with
+  MinGW-w64 and NSIS by the release's own scripts (section 5), with the DLL gate and the installer's
+  contents check.
+- **`windows-smoke`** (a Windows Server 2025 runner): that installer, installed silently (`/S`) per user;
+  the app started on regtest, its node and wallet service checked, one payment made with the installed
+  `ltr-wallet-cli`, the wallet window driven by Playwright over WebView2's debugging port; then the app is
+  closed and uninstalled (`apps/desktop/scripts/smoke.mjs`).
+
+A release's Windows files are built on Linux, reproducibly, in the pinned image (section 5), and are in
+its `SHA256SUMS` like the Linux ones.
 
 ## 1. Tools
 
@@ -49,8 +56,7 @@ pnpm --filter @ltr/wallet-web build    # apps/wallet-web/dist, served by ltr-wal
 
 ## 4. The desktop app
 
-Build the programs and the web wallet as above, stage them, and build the installers, as `release-desktop.yml`
-does:
+Build the programs and the web wallet as above, stage them, and build the installer:
 
 ```sh
 T=x86_64-pc-windows-msvc
@@ -60,8 +66,40 @@ node apps/desktop/scripts/stage.mjs --target "$T"
 (cd apps/desktop && pnpm exec tauri build --target "$T" --config src-tauri/tauri.bundle.windows.conf.json -- --locked)
 ```
 
-Tauri downloads the NSIS and WiX tools it needs on the first build. The installers are in
-`apps/desktop/src-tauri/target/<target>/release/bundle/nsis` and `…/msi`. An installed app keeps its programs in
-`C:\Program Files\Lataris\bin` and its data in `~/.lataris-desktop`. The app runs the node and the wallet
+Tauri downloads the NSIS tools it needs on the first build. The installer, `Lataris_<version>_x64-setup.exe`, is in
+`apps/desktop/src-tauri/target/<target>/release/bundle/nsis` (NSIS only: `src-tauri/tauri.windows.conf.json`;
+the template is `src-tauri/windows/installer.nsi`). It installs per user, without asking for an administrator,
+into `%LOCALAPPDATA%\Programs\Lataris` (the programs in its `bin` folder), with an entry under "Installed
+apps" to uninstall it; `Lataris_<version>_x64-setup.exe /S` installs silently. The app keeps its data in
+`~/.lataris-desktop`. The app runs the node and the wallet
 service in a Windows job object, so if the app is killed, the node stops at once without its clean shutdown;
 quit the app normally instead. More on the app: `docs/DESKTOP.md`.
+
+## 5. The Windows release, cross-built on Linux
+
+Releases are not built on Windows. `scripts/release.sh --in-image` builds the Windows files on Linux, in
+the pinned image, beside the Linux ones (`docs/RELEASE.md`, "Windows"):
+
+- `lataris-<version>-x86_64-pc-windows-gnu.zip`: `latarisd.exe`, `lataris-cli.exe`, `ltr-walletd.exe`,
+  `ltr-wallet-cli.exe` and the web wallet, built for `x86_64-pc-windows-gnu` with MinGW-w64;
+- `Lataris_<version>_x64-setup.exe`: the desktop app's installer, made from that zip by
+  `apps/desktop/scripts/bundle-windows.sh` with Debian's NSIS.
+
+Every program imports only Windows' own DLLs (the app also `WebView2Loader.dll`, which the installer puts
+beside it) and carries no link time stamp; the build checks both, and checks every file the installer
+installs. Two builds of one commit give the same bytes (`scripts/repro_release.sh`). The miner is not in
+the Windows release until the Windows files are code-signed.
+
+On another Linux system with MinGW-w64 (`gcc-mingw-w64-x86-64-win32`, `binutils-mingw-w64-x86-64`), NSIS,
+7-Zip and the `x86_64-pc-windows-gnu` target, the same scripts build working files whose bytes differ from
+the release's, as CI's `windows-package` job does:
+
+```sh
+rustup target add x86_64-pc-windows-gnu
+pnpm install --frozen-lockfile && pnpm -r --filter "./packages/*" --if-present run build && pnpm --filter @ltr/wallet-web build
+. scripts/release-env.sh
+export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+release_build_windows "$PWD" target
+release_windows_zip "$PWD" target target/win-stage target/win-out 0.1.0 "$SOURCE_DATE_EPOCH"
+bash apps/desktop/scripts/bundle-windows.sh --from-release target/win-out/lataris-0.1.0-x86_64-pc-windows-gnu.zip --out target/win-out
+```

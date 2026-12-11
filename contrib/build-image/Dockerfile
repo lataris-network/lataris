@@ -213,6 +213,56 @@ ENV PATH=/opt/node/bin:/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/
     LTR_APPIMAGE_RUNTIME=/opt/lataris-tools/runtime-x86_64 \
     LTR_TAURI_TOOLS_CACHE=/opt/lataris-tools/tauri-cache
 
+# The Windows release, cross-built here (scripts/release.sh; apps/desktop/scripts/bundle-windows.sh): the
+# x86_64-pc-windows-gnu target of the same toolchain (rustup checks it against the channel manifest), MinGW-w64
+# (the C compiler and linker, the win32-threads variant only, so nothing can link libwinpthread-1.dll),
+# Debian's NSIS (makensis with its 32-bit stubs, plugins and headers in /usr/share/nsis, where the Tauri
+# CLI looks for them on Linux) and 7-Zip, which lists the installer's files for the release's own check.
+# Then tauri's NSIS plugin, nsis_tauri_utils, at the version and SHA-256 the Tauri CLI's bundler checks
+# (tauri-bundler 2.11.0, NSIS_PLUGINS): the zip and each of its three DLLs. It is unpacked into
+# LTR_TAURI_TOOLS_CACHE as tauri/NSIS-plugins/nsis_tauri_utils-VERSION/Plugins/<target>/, where the bundler
+# finds it valid and downloads nothing.
+ENV LATARIS_NSIS_TAURI_UTILS_VERSION=0.6.1 \
+    LATARIS_NSIS_TAURI_UTILS_SHA256=83aede92017ac290a7f2bd606b01950cab2c0e88093d5f2dc9d2ae83bd94db96 \
+    LATARIS_NSIS_TAURI_UTILS_X86_UNICODE_SHA256=fc918620b9b0cf5166bf2d341e961c60a10b27161f668225e6bff41e5371a8b9 \
+    LATARIS_NSIS_TAURI_UTILS_X86_ANSI_SHA256=f4987cf181a1b52dcdce0fc0ce5e1674bee9b6d10bda9bfd69e136b36d517014 \
+    LATARIS_NSIS_TAURI_UTILS_AMD64_UNICODE_SHA256=5dc24f5ceb783d7e90bfbe62548cfbb059b1cb9ad7618cbdbfa28fa5d3b992d6
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      gcc-mingw-w64-x86-64-win32=12.2.0-14+deb12u1+25.2+b1 \
+      gcc-mingw-w64-x86-64-win32-runtime=12.2.0-14+deb12u1+25.2+b1 \
+      gcc-mingw-w64-base=12.2.0-14+deb12u1+25.2+b1 \
+      binutils-mingw-w64-x86-64=2.40-2+10.4 \
+      mingw-w64-x86-64-dev=10.0.0-3 \
+      mingw-w64-common=10.0.0-3 \
+      nsis=3.08-3+deb12u1 \
+      nsis-common=3.08-3+deb12u1 \
+      p7zip-full=16.02+really26.02+dfsg-0+deb12u1 \
+      p7zip=16.02+really26.02+dfsg-0+deb12u1; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/*.bin; \
+    dpkg-query -W -f '${Package}=${Version}\n' | LC_ALL=C sort >/usr/share/lataris-build-image/packages.txt; \
+    rustup target add x86_64-pc-windows-gnu; \
+    chmod -R a+rX /opt/rustup; \
+    fetch() { curl --proto '=https' --tlsv1.2 -sSfL --retry 3 -o "$2" "$1"; echo "$3  $2" | sha256sum -c -; }; \
+    fetch "https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v${LATARIS_NSIS_TAURI_UTILS_VERSION}/nsis_tauri_utils.zip" \
+      /tmp/nsis-tauri-utils.zip "${LATARIS_NSIS_TAURI_UTILS_SHA256}"; \
+    plugin=/opt/lataris-tools/tauri-cache/tauri/NSIS-plugins/nsis_tauri_utils-${LATARIS_NSIS_TAURI_UTILS_VERSION}; \
+    mkdir -p "$plugin"; \
+    python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' /tmp/nsis-tauri-utils.zip "$plugin"; \
+    printf '%s  %s\n' \
+      "${LATARIS_NSIS_TAURI_UTILS_X86_UNICODE_SHA256}" "$plugin/Plugins/x86-unicode/nsis_tauri_utils.dll" \
+      "${LATARIS_NSIS_TAURI_UTILS_X86_ANSI_SHA256}" "$plugin/Plugins/x86-ansi/nsis_tauri_utils.dll" \
+      "${LATARIS_NSIS_TAURI_UTILS_AMD64_UNICODE_SHA256}" "$plugin/Plugins/amd64-unicode/nsis_tauri_utils.dll" | sha256sum -c -; \
+    rm -f /tmp/nsis-tauri-utils.zip; \
+    chmod -R a+rX /opt/lataris-tools; \
+    { rustup target list --installed | sed 's/^/rust target /'; x86_64-w64-mingw32-gcc --version | sed -n 1p; \
+      x86_64-w64-mingw32-ld --version | sed -n 1p; echo "makensis $(makensis -VERSION)"; } \
+      >>/usr/share/lataris-build-image/toolchain.txt; \
+    { 7z i | sed -n '/^7-Zip/p'; \
+      (cd /opt/lataris-tools && find tauri-cache/tauri/NSIS-plugins -type f | LC_ALL=C sort | xargs sha256sum); } \
+      >>/usr/share/lataris-build-image/tools.txt
+
 # Builds take their dependencies from a cargo home and a pnpm store fetched beforehand, never from the
 # network.
 ENV CARGO_NET_OFFLINE=true \

@@ -53,7 +53,11 @@ pinned by commit SHA, and the workflows read the repository only (`permissions: 
 | `sdk` | ubuntu-24.04 | the TypeScript SDK's tests, the Python SDK's tests in a virtual environment, the Rust SDK's tests |
 | `desktop` | ubuntu-24.04 | the desktop app (`apps/desktop/src-tauri`): its screen built, rustfmt, clippy `-D warnings`, tests |
 | `supply-chain` | ubuntu-24.04 | cargo-deny for the workspace and the desktop app, cargo-audit for every `Cargo.lock`, `pnpm audit --prod --audit-level high` |
-| `macos` | macos-15 | build of every target of the workspace and its tests |
+| `macos` | macos-15 | build of every target of the workspace and its tests; the desktop app's build and clippy `-D warnings` |
+| `macos-smoke` | macos-15 | the desktop app built as an `.app`, opened on regtest; its node and wallet service checked, one payment with the bundled `ltr-wallet-cli`, then quit (`apps/desktop/scripts/smoke.mjs`) |
+| `windows` | windows-2025 | build of every target of the workspace and its tests (MSVC); the desktop app's clippy `-D warnings` and tests |
+| `windows-package` | ubuntu-24.04 | the Windows program zip and the desktop app's installer, cross-built with MinGW-w64 and NSIS by the release's own scripts (`release_build_windows`, `release_windows_zip`, `bundle-windows.sh`), with the DLL gate and the installed-files check; Ubuntu's tools, not the pinned image's, so a test of the packaging, not a release |
+| `windows-smoke` | windows-2025 | that installer installed silently (`/S`) per user; the app started on regtest, one payment with the installed `ltr-wallet-cli`, the wallet window driven by Playwright over WebView2's debugging port (`connectOverCDP`); then closed and uninstalled (`apps/desktop/scripts/smoke.mjs`) |
 
 Other workflows:
 
@@ -61,7 +65,7 @@ Other workflows:
 |---|---|---|
 | `repro.yml` | weekly, on `v*` tags, by hand | the reproducible-build checks below; reports kept as artifacts |
 | `fuzz-nightly.yml` | each night, by hand | `scripts/fuzz_nightly.sh`, the corpus carried between nights in the Actions cache, crashes and logs kept as artifacts |
-| `release-desktop.yml` | on `v*` tags, by hand | the desktop app's macOS and Windows installers, unsigned unless signing secrets are configured (`docs/DESKTOP.md`); the Linux installers come from `scripts/release.sh --in-image` |
+| `release-desktop.yml` | on `v*` tags, by hand on a `v*` tag | the desktop app's macOS installers (`.dmg` and zipped `.app`, Apple silicon and Intel) with `SHA256SUMS.macos`, unsigned unless the Apple secrets are configured (`docs/RELEASE.md`, "macOS"); the Linux and Windows files come from `scripts/release.sh --in-image` |
 
 ### Not in CI
 Run by `scripts/check.sh` on a contributor's machine but not on every push: the chaos devnet (several nodes for
@@ -235,10 +239,11 @@ off after `cargo fetch --locked`, and requires every binary to be identical. The
 ### The whole release in the pinned image
 `scripts/repro_release.sh [COMMIT]` builds the whole release twice with `scripts/release.sh --in-image`, from empty
 work directories mounted at different paths and with different host names, and compares every file: the program
-tarball, the point of sale, the `.deb`, the AppImage, the SBOM and `SHA256SUMS`. The report is
-`target/repro-release/report.txt`. What it cannot show on its own is that another machine gets the same bytes:
-that takes two builders comparing their `SHA256SUMS` (`contrib/build-image/README.md`). The macOS and Windows
-installers are built by `release-desktop.yml` and are not covered.
+tarball, the point of sale, the Windows program zip, the `.deb`, the AppImage, the Windows installer, the SBOM,
+`latest.json` and `SHA256SUMS`. The report is `target/repro-release/report.txt`. What it cannot show on its own is
+that another machine gets the same bytes: that takes two builders comparing their `SHA256SUMS`
+(`contrib/build-image/README.md`). The macOS installers are built by `release-desktop.yml` on GitHub's runners
+and are not covered; `SHA256SUMS.macos` and its signatures vouch for them.
 
 ## Block propagation
 `scripts/propagation.py` measures block relay with real ML-DSA payments: regtest nodes linked in pairs through

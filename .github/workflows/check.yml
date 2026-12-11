@@ -266,7 +266,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: macos-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+            apps/desktop/src-tauri/target
+          key: macos-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
           restore-keys: macos-cargo-
       # The P2P tests bind peers to source addresses 127.0.0.2 to 127.0.0.21. Linux answers for all of
       # 127.0.0.0/8; macOS has only 127.0.0.1 on lo0 until the others are aliased.
@@ -278,3 +279,202 @@ jobs:
         run: cargo build --workspace --all-targets --locked
       - name: tests
         run: cargo test --workspace --locked
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: pnpm, the version package.json names
+        run: npm install -g "pnpm@$PNPM_VERSION" && pnpm --version
+      - name: desktop app (apps/desktop/src-tauri, its own Cargo workspace) - build, clippy -D warnings
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @ltr/desktop run build
+          cd apps/desktop/src-tauri
+          cargo build --locked --all-targets
+          cargo clippy --locked --all-targets -- -D warnings
+
+  macos-smoke:
+    name: macOS - desktop smoke (the .app on regtest, one payment)
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustc -vV
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            apps/desktop/src-tauri/target
+          key: macos-smoke-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
+          restore-keys: macos-smoke-cargo-
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: pnpm, the version package.json names
+        run: npm install -g "pnpm@$PNPM_VERSION" && pnpm --version
+      - name: the programs the app runs, and the web wallet
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm -r --filter "./packages/*" --if-present run build
+          pnpm --filter @ltr/wallet-web run build
+          cargo build --release --locked -p latarisd -p ltr-walletd
+      - name: the .app (stage.mjs, tauri build --bundles app; unsigned)
+        run: |
+          node apps/desktop/scripts/stage.mjs
+          cd apps/desktop
+          pnpm exec tauri build --bundles app --config src-tauri/tauri.bundle.macos.conf.json -- --locked
+      - name: smoke (apps/desktop/scripts/smoke.mjs)
+        run: node apps/desktop/scripts/smoke.mjs --app apps/desktop/src-tauri/target/release/bundle/macos/Lataris.app --out "$RUNNER_TEMP/smoke"
+      - name: keep the app's log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-smoke
+          path: ${{ runner.temp }}/smoke/*.log
+          retention-days: 14
+          if-no-files-found: ignore
+
+  windows:
+    name: Windows - build, tests, desktop app
+    runs-on: windows-2025
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustc -vV
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            apps/desktop/src-tauri/target
+          key: windows-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
+          restore-keys: windows-cargo-
+      # Cargo directly: a runner runs one job at a time. Windows answers for all of 127.0.0.0/8, which the
+      # P2P tests bind.
+      - name: build (the whole workspace, every target)
+        run: cargo build --workspace --all-targets --locked
+      - name: tests
+        run: cargo test --workspace --locked
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: pnpm, the version package.json names
+        run: npm install -g "pnpm@$PNPM_VERSION" && pnpm --version
+      - name: desktop app (apps/desktop/src-tauri, its own Cargo workspace) - clippy -D warnings, tests
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @ltr/desktop run build
+          cd apps/desktop/src-tauri
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+  # The Windows program zip and installer as scripts/release.sh makes them, cross-built on Linux with the
+  # same scripts (scripts/release-env.sh, apps/desktop/scripts/bundle-windows.sh) but Ubuntu's MinGW-w64 and
+  # NSIS, not the pinned image's: a test of the packaging and of the app, not a release (its bytes differ).
+  windows-package:
+    name: Windows - program zip and installer, cross-built (MinGW-w64, NSIS)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: MinGW-w64 (win32 threads), NSIS, 7-Zip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-win32 binutils-mingw-w64-x86-64 nsis p7zip-full
+      - name: Rust toolchain from rust-toolchain.toml, and the windows-gnu target
+        run: rustup toolchain install && rustup target add x86_64-pc-windows-gnu && rustc -vV
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            apps/desktop/src-tauri/target
+          key: windows-package-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
+          restore-keys: windows-package-cargo-
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: pnpm, the version package.json names
+        run: npm install -g "pnpm@$PNPM_VERSION" && pnpm --version
+      - name: the web wallet (the zip's web/wallet and the installer's)
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm -r --filter "./packages/*" --if-present run build
+          pnpm --filter @ltr/wallet-web run build
+      - name: the program zip (release_build_windows, release_windows_zip; the DLL gate)
+        run: |
+          set -euo pipefail
+          . scripts/release-env.sh
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          release_build_windows "$PWD" target
+          release_windows_zip "$PWD" target "$RUNNER_TEMP/stage" "$RUNNER_TEMP/out" "$version" "$(git log -1 --format=%ct)"
+          (cd "$RUNNER_TEMP/out" && sha256sum -- *.zip >SHA256SUMS)
+      - name: the installer (bundle-windows.sh; the DLL gate, every installed file checked)
+        run: |
+          set -euo pipefail
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          bash apps/desktop/scripts/bundle-windows.sh --from-release "$RUNNER_TEMP"/out/*.zip --out "$RUNNER_TEMP/out"
+          rm "$RUNNER_TEMP/out/SHA256SUMS"
+          (cd "$RUNNER_TEMP/out" && sha256sum -- * && ls -la)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-package
+          path: ${{ runner.temp }}/out/
+          retention-days: 14
+          if-no-files-found: error
+
+  windows-smoke:
+    name: Windows - desktop smoke (silent install, regtest payment, UI over CDP, uninstall)
+    needs: windows-package
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      # Playwright from the workspace (apps/wallet-web), to connect to WebView2; no browser is downloaded.
+      - name: pnpm, the version package.json names, and the workspace
+        run: |
+          npm install -g "pnpm@$env:PNPM_VERSION"
+          pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-package
+          path: ${{ runner.temp }}/pkg
+      - name: smoke (apps/desktop/scripts/smoke.mjs)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem "$env:RUNNER_TEMP\pkg\*_x64-setup.exe" | Select-Object -First 1
+          node apps/desktop/scripts/smoke.mjs --installer $setup.FullName --out "$env:RUNNER_TEMP\smoke"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: keep the app's log and the screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-smoke
+          path: |
+            ${{ runner.temp }}/smoke/*.log
+            ${{ runner.temp }}/smoke/*.png
+          retention-days: 14
+          if-no-files-found: ignore

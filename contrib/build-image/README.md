@@ -1,7 +1,8 @@
 # The pinned build image
 
-`Dockerfile` here defines the one system in which Lataris releases (linux/amd64) are built: the release
-binaries, the web apps, the website, the point-of-sale server and the desktop app's Linux installers. Two
+`Dockerfile` here defines the one system in which Lataris releases are built: the release binaries for
+Linux (x86-64) and Windows (x86-64, cross-built), the web apps, the website, the point-of-sale server, and
+the desktop app's Linux installers and Windows installer. Two
 people who build the same commit in it independently should get the same bytes, and can say so by
 comparing `SHA256SUMS`.
 
@@ -29,7 +30,8 @@ Rust toolchain alone is not enough; the whole build system has to be the same.
 | Base image | `debian:bookworm`, by the digest of its linux/amd64 manifest (`sha256:bcaa875e…`, index `sha256:1d04200c…`, created 2026-11-23), as `docker buildx imagetools inspect debian:bookworm` shows it. Debian 12's glibc (2.36) is what the artifacts are built against, so none needs a newer one. Measured: the release programs and the `.deb`'s files need glibc 2.34; the AppImage needs 2.35 (WebKitGTK and cairo; it leaves libcups to the system), so it starts on Ubuntu 22.04 and newer (docs/DESKTOP.md, "Installers") |
 | Debian packages | `snapshot.debian.org` at `20261123T000000Z` (bookworm, bookworm-updates, bookworm-security); the C toolchain by exact version (GCC 12.2.0-14+deb12u1, binutils 2.40-2, glibc 2.36-9+deb12u14, linux-libc-dev 6.1.192-2), and, for the desktop app, WebKitGTK 4.1 2.50.6-1~deb12u2, GTK 3.24.38-2~deb12u3, libsoup 3.2.3-0+deb12u2, dpkg-dev 1.21.23, squashfs-tools 4.5.1-1 and the rest named in the Dockerfile. The snapshot fixes every dependency's version too. apt checks the archive signatures with the base image's keyring. The image lists every installed package in `/usr/share/lataris-build-image/packages.txt` |
 | rustup | `rustup-init` 1.29.3, checked against its SHA-256 written in the Dockerfile; rustup then checks each toolchain component against the SHA-256 in the channel manifest it fetches over https (no signature check) |
-| Rust | the toolchain of `rust-toolchain.toml` (1.100.1, with rustfmt and clippy); `repro_containers.sh --pinned` and `release.sh --in-image` refuse a commit where the two differ |
+| Rust | the toolchain of `rust-toolchain.toml` (1.100.1, with rustfmt and clippy, and the `x86_64-pc-windows-gnu` target, which rustup checks against the channel manifest); `repro_containers.sh --pinned` and `release.sh --in-image` refuse a commit where the two differ |
+| Windows | MinGW-w64 from the same snapshot (`gcc-mingw-w64-x86-64-win32` 12.2.0-14+deb12u1+25.2+b1, win32 threads only, `binutils-mingw-w64-x86-64` 2.40-2+10.4, `mingw-w64-x86-64-dev` 10.0.0-3), NSIS 3.08 (`nsis` 3.08-3+deb12u1, whose stubs and plugins are in `/usr/share/nsis`) and 7-Zip (`p7zip-full`), and tauri's NSIS plugin `nsis_tauri_utils` 0.6.1, its zip and its three DLLs each by the SHA-256 the Tauri CLI's bundler (tauri-bundler 2.11.0) checks, unpacked where the bundler finds it, so it downloads nothing. `scripts/release_test.sh` holds those values against the bundler's |
 | Node.js, pnpm | node v26.13.0 (nodejs.org tarball) and pnpm 12.21.0 (the `pnpm` package and its native program `@pnpm/exe.linux-x64`), each by SHA-256 |
 | cargo-cyclonedx | 0.5.10, `cargo install --locked` (crates checked against its own `Cargo.lock`) |
 | AppImage tools | linuxdeploy (tauri-apps/binary-releases tag `linuxdeploy-07333c6`, the build the Tauri CLI 2.13.0 uses), its GTK plugin (the script the Tauri CLI embeds, from the tauri-bundler 2.11.0 crate), Tauri's AppRun (tag `apprun-old`), the AppImage runtime (AppImage/type2-runtime tag `20251108`), and Tauri's GStreamer plugin (tag `gst-plugin-tauri-v0.0.2`), each by SHA-256 (GitHub's published digests; the crates.io index checksum for the crate). No `continuous` or `latest` download. `/usr/share/lataris-build-image/tools.txt` lists the versions and the files' SHA-256 |
@@ -44,7 +46,7 @@ that every Debian package is named at a version.
 Not pinned: the image's own bytes (layer dates, apt's logs). Two builders' image IDs are not expected to
 match; what has to match is `packages.txt`, `toolchain.txt` and `tools.txt` (in the same folder of the
 image; `release.sh --in-image` writes their SHA-256 to `target/release-build/logs/image.txt`) and the
-release's files. The image is linux/amd64 only. Building it needs network (Docker Hub, snapshot.debian.org,
+release's files. The image is linux/amd64 only; it builds the Windows files by cross-compiling. Building it needs network (Docker Hub, snapshot.debian.org,
 static.rust-lang.org, nodejs.org, registry.npmjs.org, crates.io, github.com); it is about 3 GB; snapshot.debian.org is slow and sometimes refuses busy clients, so a failed
 `apt-get` is worth one retry before anything else. If Docker Hub ever stops serving that digest, the
 Dockerfile has to move to a new one, in a commit, and the comparison has to be run again.
