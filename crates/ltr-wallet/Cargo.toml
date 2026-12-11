@@ -9,6 +9,12 @@ repository.workspace = true
 homepage.workspace = true
 publish = false
 
+[features]
+default = ["native"]
+# A wallet directory: wallet.redb, wallet.ltw on disk, owner-only permissions. Without it the crate
+# builds for a browser (wasm32-unknown-unknown), where wallets are vaults ([WAL-14], ADR 0021).
+native = ["dep:redb", "dep:ltr-windows"]
+
 [dependencies]
 ltr-crypto.workspace = true
 ltr-primitives.workspace = true
@@ -23,7 +29,7 @@ getrandom = "0.4"
 hex.workspace = true
 hmac = "0.13"
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
-redb = "5"
+redb = { version = "5", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.11"
@@ -34,7 +40,11 @@ zeroize = { version = "1.8", features = ["zeroize_derive"] }
 
 # Owner-only files (the wallet files' mode 0600) through an ACL: the one crate allowed `unsafe`.
 [target.'cfg(windows)'.dependencies]
-ltr-windows.workspace = true
+ltr-windows = { workspace = true, optional = true }
+
+# std::time panics in a browser: both clocks come from the page there (clock.rs).
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+web-time = "1.1"
 
 [dev-dependencies]
 ltr-node.workspace = true

@@ -1,9 +1,9 @@
 //! Coin control, labels, the fee cap and dust warning, the recovery card ([WAL-9]) and the
 //! animated-QR PSLT transport ([WAL-10]): docs/WALLET.md and docs/RPC.md.
 
+use ltr_json::error::{INVALID_PARAMETER, RpcError};
+use ltr_json::json::put_amount;
 use ltr_primitives::{Address, Amount, OutPoint};
-use ltr_rpc::error::{INVALID_PARAMETER, RpcError};
-use ltr_rpc::json::put_amount;
 use ltr_wallet::fees::{self, FeeLimits};
 use ltr_wallet::frames::{self, DEFAULT_FRAME_BYTES, MAX_FRAME_BYTES, MAX_FRAMES};
 use ltr_wallet::labels::{self, LabelRef, outpoint_string, parse_outpoint};
@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 use super::{
     Params, R, WALLET_UNECONOMIC_OUTPUT, active_versions, fee_rate, lock, required, wallet_err,
 };
-use crate::service::Service;
+use crate::host::Host;
 
 /// How a payment is built: which coins, the fee cap, and whether an uneconomic output was
 /// confirmed. Read from the parameters that follow a method's own, from position `at`:
@@ -112,7 +112,7 @@ impl Spend {
     /// ([`fees::is_uneconomic`]).
     pub(super) fn check_dust(
         &self,
-        svc: &Service,
+        svc: &dyn Host,
         outs: &[(Address, Amount)],
         rate: u64,
     ) -> Result<(), RpcError> {
@@ -136,7 +136,7 @@ impl Spend {
 }
 
 /// What spending one P2PQH output costs at the node's normal estimate, and the fee cap.
-pub(super) fn spend_cost_json(svc: &Service, v: &mut Value) {
+pub(super) fn spend_cost_json(svc: &dyn Host, v: &mut Value) {
     let rate = fee_rate(svc, None);
     let mut cost = json!({
         "fee_rate": rate,
@@ -155,7 +155,7 @@ pub(super) fn spend_cost_json(svc: &Service, v: &mut Value) {
 }
 
 /// `freezecoins` / `unfreezecoins` (`coins`).
-pub(super) fn set_frozen(svc: &Service, p: &Params<'_>, frozen: bool) -> R {
+pub(super) fn set_frozen(svc: &dyn Host, p: &Params<'_>, frozen: bool) -> R {
     let coins = coin_list(p.get(0, "coins"), "coins")?;
     if coins.is_empty() {
         return Err(RpcError::params(
@@ -170,7 +170,7 @@ pub(super) fn set_frozen(svc: &Service, p: &Params<'_>, frozen: bool) -> R {
 
 /// `setlabel` (`ref`: an address, a txid or `<txid>:<vout>`; `label`, empty to clear). The
 /// first parameter is also read under its older name, `address`.
-pub(super) fn set_label(svc: &Service, p: &Params<'_>) -> R {
+pub(super) fn set_label(svc: &dyn Host, p: &Params<'_>) -> R {
     let reference = match p.opt_str(0, "ref")? {
         Some(r) => r,
         None => p.str(0, "address")?,
@@ -186,7 +186,7 @@ pub(super) fn set_label(svc: &Service, p: &Params<'_>) -> R {
 }
 
 /// `exportlabels`: every label as BIP-329 JSON Lines (one string).
-pub(super) fn export_labels(svc: &Service) -> R {
+pub(super) fn export_labels(svc: &dyn Host) -> R {
     let w = required(svc)?;
     let records = lock(&w).export_labels();
     Ok(json!(labels::to_jsonl(&records)))
@@ -195,7 +195,7 @@ pub(super) fn export_labels(svc: &Service) -> R {
 /// `importlabels` (`jsonl`, `include_contacts`?): checked as a whole, then applied in one
 /// commit. Labels of addresses that are not the wallet's own (address-book entries) are applied
 /// only with `include_contacts`; otherwise they are listed in `held_back`, unapplied.
-pub(super) fn import_labels(svc: &Service, p: &Params<'_>) -> R {
+pub(super) fn import_labels(svc: &dyn Host, p: &Params<'_>) -> R {
     let text = p.str(0, "jsonl")?;
     let include_contacts = p.opt_bool(1, "include_contacts")?.unwrap_or(false);
     let file = labels::parse_jsonl_active(text, svc.network(), active_versions(svc))
@@ -221,7 +221,7 @@ pub(super) fn import_labels(svc: &Service, p: &Params<'_>) -> R {
 }
 
 /// `getrecoverycard` ([WAL-9]): the non-secret fields of a recovery card. Never the words.
-pub(super) fn recovery_card(svc: &Service) -> R {
+pub(super) fn recovery_card(svc: &dyn Host) -> R {
     let w = required(svc)?;
     let g = lock(&w);
     if g.kind() != WalletKind::Hd {
@@ -252,7 +252,7 @@ pub(super) fn recovery_card(svc: &Service) -> R {
 /// whether it is this wallet's self-test address. The words are only used for this: not kept,
 /// not imported. Refused (-8) for a wallet without one (multisig, watch-only), as
 /// `getrecoverycard` is.
-pub(super) fn test_restore(svc: &Service, p: &Params<'_>) -> R {
+pub(super) fn test_restore(svc: &dyn Host, p: &Params<'_>) -> R {
     let words = Zeroizing::new(p.str(0, "words")?.to_owned());
     let passphrase = Zeroizing::new(p.opt_str(1, "passphrase")?.unwrap_or("").to_owned());
     // A well-formed phrase is checked before the wallet is touched.

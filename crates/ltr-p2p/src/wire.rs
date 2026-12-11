@@ -57,8 +57,9 @@ pub const MAX_ADDRS: usize = 1_000;
 pub const MAX_INV: usize = 1_000;
 /// Most headers in `headers`.
 pub const MAX_HEADERS: usize = 2_000;
-/// Most hashes in a `getheaders` locator.
-pub const MAX_LOCATOR: usize = ltr_chain::MAX_LOCATOR;
+/// Most hashes in a `getheaders` locator: the chain's own limit (`ltr_chain::MAX_LOCATOR`, held
+/// equal by a test), written out so the wire format builds without the node.
+pub const MAX_LOCATOR: usize = 101;
 
 const NETADDR_LEN: usize = 18;
 const TIMED_ADDR_LEN: usize = 16 + NETADDR_LEN;
@@ -700,6 +701,7 @@ impl Frame {
     }
 
     /// Bytes held for it until it is processed.
+    #[cfg(feature = "node")]
     pub(crate) fn held_bytes(&self) -> usize {
         match self {
             Self::Decoded(_) => 0,
@@ -1123,6 +1125,12 @@ pub(crate) fn decoded(raw: RawReceived) -> Received {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "node")]
+    #[test]
+    fn the_locator_limit_is_the_chains() {
+        assert_eq!(MAX_LOCATOR, ltr_chain::MAX_LOCATOR);
+    }
     use ltr_primitives::Network;
 
     const MAGIC: [u8; 4] = Network::Regtest.magic();

@@ -1,0 +1,19 @@
+[package]
+name = "ltr-json"
+description = "JSON-RPC errors, parameters and JSON views shared by the node RPC, walletd and the browser wallet (no I/O; builds for wasm32)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]
+ltr-primitives.workspace = true
+ltr-consensus.workspace = true
+hex.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,31 @@
+[package]
+name = "ltr-wallet-api"
+description = "The wallet's JSON-RPC method bodies, shared by ltr-walletd and the browser wallet, over a host and a node it does not choose (ADR 0021)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[features]
+default = ["native"]
+# The methods that make a wallet in a directory (createwallet, createwatchonly, createmultisig).
+native = ["ltr-wallet/native"]
+
+[dependencies]
+ltr-consensus.workspace = true
+ltr-json.workspace = true
+ltr-primitives.workspace = true
+ltr-wallet = { path = "../ltr-wallet", default-features = false }
+hex.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+zeroize = "1"
+
+[dev-dependencies]
+ltr-consensus = { workspace = true, features = ["testkit"] }
+
+[lints]
+workspace = true

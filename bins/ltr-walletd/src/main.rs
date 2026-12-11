@@ -13,7 +13,7 @@ use ltr_primitives::Network;
 use ltr_rpc::Auth;
 use ltr_rpc::client::Client;
 use ltr_wallet::WalletOptions;
-use ltr_walletd::node::NodeClient;
+use ltr_walletd::node::{NodeApi, NodeClient};
 use ltr_walletd::service::{Service, ServiceConfig};
 use ltr_walletd::web::WebConfig;
 use ltr_walletd::webhook::{self, Target, WebhookConfig};

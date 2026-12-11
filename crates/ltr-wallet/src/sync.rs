@@ -64,7 +64,7 @@ const MAX_RACES: u32 = 10;
 /// [`WalletError::DbLocked`] without asking the node anything, and the first sync after an
 /// unlock catches up from the last block the wallet recorded (the node keeps the blocks, so
 /// nothing needs to be buffered).
-pub fn sync(wallet: &Mutex<Wallet>, src: &impl ChainSource) -> Result<SyncReport> {
+pub fn sync(wallet: &Mutex<Wallet>, src: &(impl ChainSource + ?Sized)) -> Result<SyncReport> {
     if lock(wallet).is_db_sealed() {
         return Err(WalletError::DbLocked);
     }

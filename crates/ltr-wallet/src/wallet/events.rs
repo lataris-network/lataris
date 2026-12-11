@@ -348,7 +348,7 @@ mod tests {
             allow_weak_kdf: false,
             encrypt_db: false,
         };
-        let w = Wallet::create(
+        let mut w = Wallet::create(
             &path,
             Network::Regtest,
             "test password",

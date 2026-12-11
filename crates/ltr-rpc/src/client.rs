@@ -1,6 +1,5 @@
 //! Blocking JSON-RPC client, shared by `lataris-cli`, `ltr-wallet-cli` and `ltr-walletd`.
 
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -8,30 +7,7 @@ use serde_json::{Value, json};
 
 use crate::auth::Auth;
 
-/// Why a call failed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ClientError {
-    /// The server could not be reached, refused the credentials or sent garbage.
-    Connection(String),
-    /// The server answered with a JSON-RPC error.
-    Rpc {
-        /// JSON-RPC error code.
-        code: i64,
-        /// Error message.
-        message: String,
-    },
-}
-
-impl fmt::Display for ClientError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Connection(m) => f.write_str(m),
-            Self::Rpc { code, message } => write!(f, "RPC error {code}: {message}"),
-        }
-    }
-}
-
-impl std::error::Error for ClientError {}
+pub use ltr_json::ClientError;
 
 enum Credentials {
     /// Re-read on every call, so a restarted server's new cookie is picked up.

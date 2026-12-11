@@ -1339,6 +1339,29 @@ Identifiers are `[WAL-n]`; they are tested like consensus rules.
   is in memory and nothing is written to it: the wallet does not sync, and catches up from its last recorded
   block after an unlock. A change of encryption or password writes a complete new database
   (`wallet.redb.new`) and renames it over the old one.
+- **[WAL-14]** Browser vault (local; ADR 0021). A wallet with no file system keeps a [WAL-3] file and its
+  database as rows its host stores (in a browser, IndexedDB), always sealed as in [WAL-13] but under a key
+  kept inside the [WAL-3] file, so that one Argon2id run per unlock opens both:
+  ```
+  secrets.db_key = 32 random bytes, 64 hex digits in the [WAL-3] JSON   (absent from every native wallet file)
+  k_seal = HMAC-SHA256(db_key, "lataris vault seal v1");  k_id = HMAC-SHA256(db_key, "lataris vault row id v1")
+  plain "dbcrypt" = nonce (24) ‖ XChaCha20-Poly1305(k_seal, nonce, "lataris wallet.redb key check v1",
+                                                    aad = "lataris vault key check v1" ‖ vault id (16))
+  row id = HMAC-SHA256(k_id, kind u8 ‖ key)         kinds of [WAL-13], plus 6 block hash (key: height u32), 7 epoch
+  row    = write epoch u64 ‖ nonce (24) ‖ XChaCha20-Poly1305(k_seal, nonce, the [WAL-13] padded plaintext,
+                              aad = "lataris vault row v1" ‖ vault id ‖ row id ‖ write epoch u64)
+  epoch row (kind 7, key "epoch") = epoch u64 ‖ acc (32), written by the commit it names
+  acc    = Σ SHA-256(row id ‖ write epoch u64) mod 2^256 over every row but the epoch row (u64 limbs, little-endian)
+  ```
+  Only `version` (3), `network`, `kind` and `dbcrypt` stay in plaintext, under the host keys `plain/<name>`;
+  block hashes are sealed rows too. Every commit is one epoch: its rows carry it, `acc` is updated for each
+  row written or deleted, and the epoch row is rewritten in the same host transaction. A reader refuses a
+  vault whose key check does not open under the file's key, a row that does not open under its id, vault
+  and write epoch, a row written after the epoch the epoch row states, an epoch row not written by the
+  epoch it states, a missing epoch row in a vault with rows, and any `acc` that differs from the one it
+  recomputes: an older copy of a row, a deleted row or an injected row is refused. A copy of the whole vault
+  from one moment is consistent and not detectable by the vault itself. A new password rewrites only the
+  [WAL-3] file. While the wallet is locked nothing read from the rows is in memory.
 
 ## Node operations (non-consensus, local)
 

@@ -33,7 +33,7 @@ impl Wallet {
     pub(super) fn seed_now(&self) -> Option<&[u8; 64]> {
         self.unlocked
             .as_ref()
-            .filter(|u| u.until.is_none_or(|t| std::time::Instant::now() < t))
+            .filter(|u| u.until.is_none_or(|t| crate::clock::Instant::now() < t))
             .map(|u| &*u.seed)
     }
 
@@ -273,7 +273,7 @@ mod tests {
         drop(w);
         // Someone with write access to wallet.redb puts their keys at receive indices 3 and 4
         // (index 0 has a check of its own, which says the secrets do not match).
-        let store = Store::open(&dir.join(DB_FILE)).unwrap();
+        let mut store = Store::open(&dir.join(DB_FILE)).unwrap();
         let mut batch = Batch::default();
         for (index, key) in [(3, 201u8), (4, 202)] {
             let pk = TestKey::new(key).pk;
@@ -419,7 +419,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("w");
         drop(create(&dir, 5, false));
-        let store = Store::open(&dir.join(DB_FILE)).unwrap();
+        let mut store = Store::open(&dir.join(DB_FILE)).unwrap();
         let mut batch = Batch::default();
         batch.meta.push((
             super::super::window::GAP_META.into(),
@@ -444,7 +444,7 @@ mod tests {
         std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
         let target = tmp.path().join("wallet.ltw");
         std::os::unix::fs::symlink(&victim, tmp.path().join("wallet.tmp")).unwrap();
-        crate::wallet::write_private(&target, b"secret").unwrap();
+        crate::wallet::home::write_private(&target, b"secret").unwrap();
         assert_eq!(std::fs::read(&victim).unwrap(), b"do not touch");
         let meta = std::fs::symlink_metadata(&target).unwrap();
         assert!(meta.file_type().is_file(), "not a link");
@@ -454,7 +454,7 @@ mod tests {
         let left = tmp.path().join("wallet.tmp");
         std::fs::write(&left, b"old").unwrap();
         std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o644)).unwrap();
-        crate::wallet::write_private(&target, b"again").unwrap();
+        crate::wallet::home::write_private(&target, b"again").unwrap();
         assert_eq!(
             std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
             0o600

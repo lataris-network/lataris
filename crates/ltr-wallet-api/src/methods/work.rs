@@ -14,17 +14,17 @@
 use std::sync::Mutex;
 
 use ltr_consensus::pow::U256;
+use ltr_json::error::{INVALID_ADDRESS_OR_KEY, MISC_ERROR, RpcError};
 use ltr_primitives::{BlockHash, Txid};
-use ltr_rpc::error::{INVALID_ADDRESS_OR_KEY, MISC_ERROR, RpcError};
 use ltr_wallet::work::{
     RATE_WINDOW, WorkOnTop, WorkRate, chainwork_hex, rate_base_height, work_on_top,
 };
-use ltr_wallet::{ChainSource, TxStatus, Wallet};
+use ltr_wallet::{TxStatus, Wallet};
 use serde_json::{Value, json};
 
 use super::{lock, required};
-use crate::node::{HeaderInfo, NodeClient};
-use crate::service::Service;
+use crate::host::Host;
+use crate::node::{HeaderInfo, NodeApi};
 
 /// Attempts to read a consistent view while the node's chain moves.
 const ATTEMPTS: u32 = 3;
@@ -45,7 +45,7 @@ struct View {
     base: Option<HeaderInfo>,
 }
 
-fn read_view(node: &NodeClient, block: Option<(u32, BlockHash)>) -> Result<Option<View>, String> {
+fn read_view(node: &dyn NodeApi, block: Option<(u32, BlockHash)>) -> Result<Option<View>, String> {
     for _ in 0..ATTEMPTS {
         let tip_hash = node.best_block_hash()?;
         let tip = node.header(&tip_hash)?;
@@ -108,7 +108,7 @@ fn figures(v: &mut Value, w: &WorkOnTop) {
 /// The work on top of wallet transaction `txid`, without the wallet lock held while the node is
 /// asked. `Err` for a transaction the wallet does not have, or a node that cannot answer.
 pub(super) fn transaction_work(
-    svc: &Service,
+    svc: &dyn Host,
     w: &Mutex<Wallet>,
     txid: &Txid,
 ) -> Result<Value, RpcError> {
@@ -202,7 +202,7 @@ fn set_available(v: &mut Value, available: bool, reason: Option<&str>) {
 }
 
 /// `gettransactionwork` (`txid`).
-pub(super) fn get_transaction_work(svc: &Service, txid: &Txid) -> Result<Value, RpcError> {
+pub(super) fn get_transaction_work(svc: &dyn Host, txid: &Txid) -> Result<Value, RpcError> {
     let w = required(svc)?;
     let mut v = transaction_work(svc, &w, txid)?;
     insert(&mut v, "txid", json!(txid.to_string()));

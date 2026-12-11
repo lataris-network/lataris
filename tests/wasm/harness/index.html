@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Gate 0: the wallet core in a worker</title>
+<script type="module">
+  // run.mjs reads window.gate0 once the worker answers.
+  window.gate0 = new Promise((resolve) => {
+    const worker = new Worker("./worker.js", { type: "module" });
+    worker.onmessage = (event) => resolve(event.data);
+    worker.onerror = (event) => resolve({ ok: false, error: event.message || "worker error" });
+    worker.postMessage({ runs: Number(new URLSearchParams(location.search).get("runs") || 5) });
+  });
+</script>

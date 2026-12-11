@@ -25,6 +25,7 @@ ltr-consensus.workspace = true
 ltr-primitives.workspace = true
 ltr-rpc.workspace = true
 ltr-wallet.workspace = true
+ltr-wallet-api.workspace = true
 axum.workspace = true
 clap.workspace = true
 getrandom = "0.4"

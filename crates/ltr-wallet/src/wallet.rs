@@ -1,17 +1,14 @@
 //! The wallet: key pool, transaction tracking, balances, building and signing.
 //!
-//! State lives in memory and is written through to `wallet.redb` in one atomic commit per
-//! operation. Secrets are read from `wallet.ltw` only on unlock and kept in memory until
-//! [`Wallet::lock`] or the unlock timeout.
+//! State lives in memory and is written through to `wallet.redb` (or a browser vault's rows,
+//! [WAL-14]) in one atomic commit per operation. Secrets are read from `wallet.ltw` only on unlock
+//! and kept in memory until [`Wallet::lock`] or the unlock timeout.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs;
-use std::io::Write;
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+#[cfg(feature = "native")]
+use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use ltr_consensus::Params;
 use ltr_crypto::mldsa::PublicKey;
@@ -22,6 +19,7 @@ use ltr_primitives::{
 };
 use zeroize::Zeroizing;
 
+use crate::clock::Instant;
 use crate::coinselect::{self, Candidate, Target, fee_for};
 use crate::derive::{KeyChain, KeyPath, derive_key};
 use crate::error::{Result, WalletError};
@@ -34,22 +32,29 @@ use crate::payreq::{
     DEFAULT_INVOICE_EXPIRY, Invoice, InvoicePayment, InvoiceStatus, MAX_INVOICE_EXPIRY, PaymentUri,
     check_text, check_uri_len, invoice_status,
 };
+#[cfg(feature = "native")]
 use crate::perms;
 use crate::pslt::{Destination, MAX_FEE_RATE, OutputRole, Pslt, PsltReview};
 use crate::savings::{SavingsKey, SavingsKind, SavingsPath, derive_savings};
-use crate::store::{
-    Batch, DB_VERSION, DB_VERSION_ENCRYPTED, KeyEntry, Loaded, Store, TxRecord, TxStatus,
-};
+use crate::store::{Batch, KeyEntry, Loaded, Store, TxRecord, TxStatus};
+#[cfg(feature = "native")]
+use crate::store::{DB_VERSION, DB_VERSION_ENCRYPTED};
+use home::Home;
 
+mod addrsync;
 mod events;
 mod export;
+mod home;
 mod migrate;
 mod rescue;
 mod restored;
 mod sealed;
 mod sign;
+mod vault;
 mod verify;
 mod window;
+
+pub use vault::{VaultChanges, VaultImage};
 
 pub use migrate::{
     MAX_MIGRATION_BATCHES, MIGRATION_PRIVACY_NOTICE, MigrationBatch, MigrationOptions,
@@ -77,11 +82,14 @@ pub const GAP_LIMIT: u32 = 20;
 pub const DUST_LIMIT: u64 = 5_000;
 /// Input sequence that enables `lock_time` without enabling relative locks.
 pub const SEQUENCE_ENABLE_LOCKTIME: u32 = 0xFFFF_FFFE;
+#[cfg(feature = "native")]
 const DB_FILE: &str = "wallet.redb";
 /// A database being written by a migration (encrypting, decrypting, a new password), renamed
 /// over [`DB_FILE`] when complete ([WAL-13]).
+#[cfg(feature = "native")]
 const DB_NEW_FILE: &str = "wallet.redb.new";
-const SECRETS_FILE: &str = "wallet.ltw";
+#[cfg(feature = "native")]
+use home::SECRETS_FILE;
 
 /// HD (has secrets) or watch-only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -400,7 +408,7 @@ pub struct ReceiveAddress {
 
 /// A wallet.
 pub struct Wallet {
-    dir: PathBuf,
+    home: Home,
     store: Store,
     params: &'static Params,
     kind: WalletKind,
@@ -455,6 +463,8 @@ pub struct Wallet {
     /// How many of a cosigner's own keys of its multisig setup (receive, change) were checked
     /// against the seed.
     own_keys_verified: [usize; 2],
+    /// Address sync ([`crate::addrsync`]): the round under way, and the keys asked so far.
+    addr_sync: addrsync::AddrSync,
 }
 
 /// The meta key prefix of stored invoices ([WAL-8]).
@@ -632,9 +642,7 @@ pub fn check_new_password(password: &str) -> Result<()> {
 
 /// Current Unix time.
 pub fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+    crate::clock::now_secs()
 }
 
 /// Random `u64` from the operating system (0 if unavailable: only shuffles use it).
@@ -649,40 +657,6 @@ fn shuffle<T>(v: &mut [T]) {
         let j = usize::try_from(rand_u64() % (i as u64 + 1)).unwrap_or(0);
         v.swap(i, j);
     }
-}
-
-/// Write `bytes` to `path` readable only by this user (mode 0600; on Windows an owner-only ACL),
-/// atomically. The temporary file is always a new one, made by this call (review finding L7): a
-/// file or link left at its name is removed first (the link itself, never what it points to), and
-/// the create fails rather than open anything that appears there meanwhile, so it never takes an
-/// existing file's mode or follows a symbolic link.
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    match fs::remove_file(&tmp) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
-    }
-    {
-        // O_CREAT | O_EXCL: fails on any existing name, a symbolic link included.
-        #[cfg(unix)]
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        #[cfg(windows)]
-        let mut f = ltr_windows::private::create_file(&tmp, ltr_windows::private::Create::New)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, path)?;
-    // Windows cannot open a directory as a file (nor needs to: NTFS journals the rename).
-    #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        fs::File::open(dir)?.sync_all()?;
-    }
-    Ok(())
 }
 
 fn p2pqh_lock(program: &[u8; 32]) -> OutputLock {
@@ -867,7 +841,7 @@ fn bump_candidate(
 
 impl Wallet {
     fn empty(
-        dir: &Path,
+        home: Home,
         store: Store,
         network: Network,
         kind: WalletKind,
@@ -875,7 +849,7 @@ impl Wallet {
         options: WalletOptions,
     ) -> Self {
         Self {
-            dir: dir.to_owned(),
+            home,
             store,
             params: ltr_consensus::params(network),
             kind,
@@ -909,14 +883,17 @@ impl Wallet {
             rescanning: false,
             verified: HashSet::new(),
             own_keys_verified: [0, 0],
+            addr_sync: addrsync::AddrSync::default(),
         }
     }
 
     /// True if `dir` holds a wallet.
+    #[cfg(feature = "native")]
     pub fn exists(dir: &Path) -> bool {
         dir.join(DB_FILE).exists()
     }
 
+    #[cfg(feature = "native")]
     fn check_new_dir(dir: &Path) -> Result<()> {
         // Mode 0700: the files in it reveal the wallet even where they hold no key.
         if perms::create_private_dir(dir)? {
@@ -930,6 +907,7 @@ impl Wallet {
 
     /// Make the wallet directory and its files private (0700, 0600) where an earlier release, a
     /// backup tool or a hand-made directory left them readable by other users, saying so once.
+    #[cfg(feature = "native")]
     fn tighten_files(dir: &Path) -> Result<()> {
         let changed = perms::tighten_wallet_dir(dir, &[DB_FILE, DB_NEW_FILE, SECRETS_FILE])?;
         if !changed.is_empty() {
@@ -993,6 +971,7 @@ impl Wallet {
     /// Create an HD wallet in `dir` from `mnemonic`. Scanning starts at `birth_height`. The new
     /// wallet is unlocked. A wallet restored from words that were used before should be made
     /// with [`Wallet::create_restored`] instead, so that it never hands out an old address again.
+    #[cfg(feature = "native")]
     pub fn create(
         dir: &Path,
         network: Network,
@@ -1015,6 +994,7 @@ impl Wallet {
     /// Restore an HD wallet in `dir` from `mnemonic` (scanning from `birth_height`, normally 0).
     /// It hands out no address until a sync has brought it to the node's tip, and then none from
     /// before the restore ([WAL-8]; see [`Wallet::finish_restore_scan`]). Unlocked.
+    #[cfg(feature = "native")]
     pub fn create_restored(
         dir: &Path,
         network: Network,
@@ -1034,6 +1014,7 @@ impl Wallet {
         )
     }
 
+    #[cfg(feature = "native")]
     fn create_hd(
         dir: &Path,
         network: Network,
@@ -1053,29 +1034,48 @@ impl Wallet {
         secrets.db_encrypted = Some(options.encrypt_db);
         secrets.kind = Some("hd".into());
         let sealed = file::seal(&secrets, password, options.kdf)?;
-        write_private(&dir.join(SECRETS_FILE), &sealed)?;
+        home::write_private(&dir.join(SECRETS_FILE), &sealed)?;
         let store = Store::create(&dir.join(DB_FILE), sealed::new_key(password, options)?)?;
-        let mut w = Self::empty(dir, store, network, WalletKind::Hd, birth_height, options);
-        w.created = Some(now());
-        w.unlocked = Some(Unlocked {
+        let w = Self::empty(
+            Home::Dir(dir.to_owned()),
+            store,
+            network,
+            WalletKind::Hd,
+            birth_height,
+            options,
+        );
+        w.finish_new_hd(mnemonic, passphrase, restored)
+    }
+
+    /// The rest of making a new HD wallet, once its file and empty database exist: unlocked,
+    /// its meta records and key pool written.
+    fn finish_new_hd(
+        mut self,
+        mnemonic: &Mnemonic,
+        passphrase: &str,
+        restored: bool,
+    ) -> Result<Self> {
+        self.created = Some(now());
+        self.unlocked = Some(Unlocked {
             seed: mnemonic.to_seed(passphrase),
             until: None,
         });
         let mut batch = Batch::default();
-        w.base_meta(&mut batch);
+        self.base_meta(&mut batch);
         if restored {
             let scan = restored::RestoreScan::Scanning;
-            w.restore = Some(scan);
+            self.restore = Some(scan);
             batch
                 .meta
                 .push((restored::RESTORE_META.into(), scan.encode()));
         }
-        w.top_up(&mut batch);
-        w.store.commit(&batch)?;
-        Ok(w)
+        self.top_up(&mut batch);
+        self.store.commit(&batch)?;
+        Ok(self)
     }
 
     /// Create a watch-only wallet over `keys` (from [`Wallet::export_watch_keys`]).
+    #[cfg(feature = "native")]
     pub fn create_watch_only(
         dir: &Path,
         network: Network,
@@ -1088,7 +1088,7 @@ impl Wallet {
         Self::check_new_dir(dir)?;
         let store = Store::create(&dir.join(DB_FILE), None)?;
         let mut w = Self::empty(
-            dir,
+            Home::Dir(dir.to_owned()),
             store,
             network,
             WalletKind::WatchOnly,
@@ -1117,6 +1117,7 @@ impl Wallet {
     /// With `signer` (password, mnemonic, passphrase) it is that cosigner's wallet and can sign
     /// its share; the mnemonic's multisig keys must be one of the bundles. Without, it watches
     /// and builds (a coordinator).
+    #[cfg(feature = "native")]
     pub fn create_multisig(
         dir: &Path,
         network: Network,
@@ -1164,7 +1165,7 @@ impl Wallet {
             secrets.db_encrypted = Some(options.encrypt_db);
             secrets.kind = Some("multisig".into());
             let sealed = file::seal(&secrets, password, options.kdf)?;
-            write_private(&dir.join(SECRETS_FILE), &sealed)?;
+            home::write_private(&dir.join(SECRETS_FILE), &sealed)?;
         }
         let crypt = match signer {
             Some((password, _, _)) => sealed::new_key(password, options)?,
@@ -1172,7 +1173,7 @@ impl Wallet {
         };
         let store = Store::create(&dir.join(DB_FILE), crypt)?;
         let mut w = Self::empty(
-            dir,
+            Home::Dir(dir.to_owned()),
             store,
             network,
             WalletKind::Multisig,
@@ -1249,8 +1250,7 @@ impl Wallet {
             WalletKind::Hd => true,
             WalletKind::WatchOnly => false,
             WalletKind::Multisig => {
-                self.own_slot.is_some()
-                    || (self.store.is_sealed() && self.dir.join(SECRETS_FILE).exists())
+                self.own_slot.is_some() || (self.store.is_sealed() && self.home.has_secrets())
             }
         }
     }
@@ -1269,7 +1269,7 @@ impl Wallet {
     /// has one, and the kind in `wallet.redb` is not authenticated, so the database would skip
     /// every check against the recovery words while it hands out addresses.
     fn check_kind_against_secrets_file(&self) -> Result<()> {
-        if self.holds_secrets() || !self.dir.join(SECRETS_FILE).exists() {
+        if self.holds_secrets() || !self.home.has_secrets() {
             return Ok(());
         }
         tracing::error!(
@@ -1334,19 +1334,39 @@ impl Wallet {
 
     /// Open an existing wallet (locked). An encrypted database ([WAL-13]) opens with nothing
     /// read but its network and kind: addresses, history and labels load on [`Wallet::unlock`].
+    #[cfg(feature = "native")]
     pub fn open(dir: &Path, network: Network, options: WalletOptions) -> Result<Self> {
         Self::tighten_files(dir)?;
         let store = Store::open(&dir.join(DB_FILE))?;
-        let plain = |key: &str| store.plain_meta(key);
-        let version = plain("version")?
-            .and_then(|v| <[u8; 4]>::try_from(v.as_slice()).ok())
-            .map(u32::from_le_bytes);
         let expected = if store.is_encrypted() {
             DB_VERSION_ENCRYPTED
         } else {
             DB_VERSION
         };
-        if version != Some(expected) {
+        let kind = Self::check_plain_meta(|key| store.plain_meta(key), expected, network)?;
+        let encrypted = store.is_encrypted();
+        let mut w = Self::empty(Home::Dir(dir.to_owned()), store, network, kind, 0, options);
+        if !encrypted {
+            // A migration that stopped before its rename left the old database in place.
+            w.remove_stale_copy()?;
+            let loaded = w.store.load()?;
+            w.load_contents(loaded)?;
+        }
+        w.check_kind_against_secrets_file()?;
+        Ok(w)
+    }
+
+    /// Check a database's plaintext records (its format version, network and kind) and return
+    /// the wallet kind.
+    fn check_plain_meta(
+        plain: impl Fn(&str) -> Result<Option<Vec<u8>>>,
+        expected_version: u32,
+        network: Network,
+    ) -> Result<WalletKind> {
+        let version = plain("version")?
+            .and_then(|v| <[u8; 4]>::try_from(v.as_slice()).ok())
+            .map(u32::from_le_bytes);
+        if version != Some(expected_version) {
             return Err(WalletError::Db(
                 "unsupported wallet database version".into(),
             ));
@@ -1359,22 +1379,12 @@ impl Wallet {
                 expected: network.name().to_owned(),
             });
         }
-        let kind = match plain("kind")?.as_deref() {
-            Some(b"hd") => WalletKind::Hd,
-            Some(b"watch") => WalletKind::WatchOnly,
-            Some(b"multisig") => WalletKind::Multisig,
-            _ => return Err(WalletError::Db("unknown wallet kind".into())),
-        };
-        let encrypted = store.is_encrypted();
-        let mut w = Self::empty(dir, store, network, kind, 0, options);
-        if !encrypted {
-            // A migration that stopped before its rename left the old database in place.
-            w.remove_stale_copy()?;
-            let loaded = w.store.load()?;
-            w.load_contents(loaded)?;
+        match plain("kind")?.as_deref() {
+            Some(b"hd") => Ok(WalletKind::Hd),
+            Some(b"watch") => Ok(WalletKind::WatchOnly),
+            Some(b"multisig") => Ok(WalletKind::Multisig),
+            _ => Err(WalletError::Db("unknown wallet kind".into())),
         }
-        w.check_kind_against_secrets_file()?;
-        Ok(w)
     }
 
     /// Fill a wallet opened by [`Wallet::open`] from its database's records.
@@ -1434,7 +1444,7 @@ impl Wallet {
                 w.created = <[u8; 8]>::try_from(value.as_slice())
                     .ok()
                     .map(u64::from_le_bytes);
-            } else {
+            } else if !w.load_addr_sync_meta(key, value)? {
                 w.load_savings_meta(key, value)?;
             }
         }
@@ -1481,9 +1491,10 @@ impl Wallet {
         self.params.network
     }
 
-    /// The wallet directory.
-    pub fn dir(&self) -> &Path {
-        &self.dir
+    /// The wallet directory (none for a browser vault).
+    #[cfg(feature = "native")]
+    pub fn dir(&self) -> Option<&Path> {
+        self.home.dir()
     }
 
     /// HD or watch-only.
@@ -1889,7 +1900,12 @@ impl Wallet {
             ));
         }
         if self.store.is_sealed() {
-            self.unseal(password)?;
+            if self.store.is_vault() {
+                self.unseal_vault(&secrets)?;
+            } else {
+                #[cfg(feature = "native")]
+                self.unseal(password)?;
+            }
         }
         let result = self.unlock_with(&secrets, timeout);
         if result.is_err() && self.unlocked.is_none() && self.store.is_encrypted() {
@@ -1910,9 +1926,8 @@ impl Wallet {
 
     /// Write `wallet.ltw` again with `secrets` and the database's encryption flag, under
     /// `password` and the file's own Argon2id parameters.
-    fn save_db_flag(&self, secrets: &Secrets, password: &str) -> Result<()> {
-        let path = self.dir.join(SECRETS_FILE);
-        let params = file::read_params(&fs::read(&path)?)?;
+    fn save_db_flag(&mut self, secrets: &Secrets, password: &str) -> Result<()> {
+        let params = file::read_params(&self.home.read_secrets()?)?;
         let mut updated = Secrets::new(
             self.network(),
             &secrets.mnemonic()?,
@@ -1921,7 +1936,9 @@ impl Wallet {
         );
         updated.db_encrypted = Some(self.store.is_encrypted());
         updated.kind = Some(self.kind_name().into());
-        write_private(&path, &file::seal(&updated, password, params)?)
+        updated.db_key.clone_from(&secrets.db_key);
+        self.home
+            .write_secrets(file::seal(&updated, password, params)?)
     }
 
     fn unlock_with(&mut self, secrets: &Secrets, timeout: Option<Duration>) -> Result<()> {
@@ -1990,6 +2007,14 @@ impl Wallet {
         result
     }
 
+    /// Forget the secrets but keep everything read from the database: the browser vault's
+    /// "view" ([WAL-14]), where balances, history and handed-out addresses stay readable and
+    /// nothing can be signed, nor the key pool grow, until [`Wallet::unlock`]. [`Wallet::lock`]
+    /// also forgets the contents of an encrypted database.
+    pub fn lock_keys(&mut self) {
+        self.unlocked = None;
+    }
+
     /// Forget the secrets, and with an encrypted database ([WAL-13]) everything read from it.
     pub fn lock(&mut self) {
         self.unlocked = None;
@@ -2005,7 +2030,6 @@ impl Wallet {
             return Err(WalletError::WatchOnly);
         }
         check_new_password(new)?;
-        let path = self.dir.join(SECRETS_FILE);
         let mut secrets = self.read_secrets(old)?;
         self.check_secrets_kind(&secrets)?;
         // Saved with the password: the database's encryption and the wallet kind are recorded
@@ -2013,11 +2037,18 @@ impl Wallet {
         secrets.db_encrypted = Some(self.store.is_encrypted());
         secrets.kind = Some(self.kind_name().into());
         let sealed = file::seal(&secrets, new, self.options.kdf)?;
-        if self.store.is_encrypted() {
+        // A browser vault's row key is in the file itself: the rows stay as they are.
+        #[cfg(feature = "native")]
+        if let (false, true, Some(dir)) = (
+            self.store.is_vault(),
+            self.store.is_encrypted(),
+            self.home.dir(),
+        ) {
             // The database key follows the password ([WAL-13]).
-            return self.rekey_db(old, new, || write_private(&path, &sealed));
+            let path = dir.join(SECRETS_FILE);
+            return self.rekey_db(old, new, || home::write_private(&path, &sealed));
         }
-        write_private(&path, &sealed)
+        self.home.write_secrets(sealed)
     }
 
     /// The mnemonic and passphrase, for backup (needs the password even when unlocked). Both are
@@ -2042,7 +2073,7 @@ impl Wallet {
     /// Decrypt the secrets file, refusing weak parameters where the floor applies ([WAL-3]).
     fn read_secrets(&self, password: &str) -> Result<Secrets> {
         file::open_checked(
-            &fs::read(self.dir.join(SECRETS_FILE))?,
+            &self.home.read_secrets()?,
             password,
             self.enforces_kdf_floor(),
         )
@@ -2841,6 +2872,7 @@ impl Wallet {
             status: TxStatus::Pending,
             time: now(),
         };
+        self.addr_sync.own.insert(txid, rec.time);
         self.txs.insert(txid, rec.clone());
         batch.txs.push(rec);
         self.mark_used(tx, &mut batch);

@@ -11,6 +11,7 @@ publish = false
 
 [dependencies]
 ltr-crypto.workspace = true
+ltr-json.workspace = true
 ltr-primitives.workspace = true
 ltr-consensus.workspace = true
 ltr-chain.workspace = true

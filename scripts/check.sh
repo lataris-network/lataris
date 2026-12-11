@@ -20,6 +20,9 @@ HEAVY_LABEL=ltr-clippy "$HEAVY" cargo clippy --workspace --all-targets --locked 
 
 step "tests"
 HEAVY_LABEL=ltr-test "$HEAVY" cargo test --workspace --locked
+# The browser wallet's core built for wasm32, its dependency tree, and ltr-p2p without the node
+# (ADR 0021). Needs the wasm32-unknown-unknown target of the pinned toolchain.
+scripts/wasm_check.sh
 
 step "consensus vectors: the independent Python check of testdata/consensus/rules.json (with ML-DSA)"
 python3 -I scripts/vectors/rules_check.py

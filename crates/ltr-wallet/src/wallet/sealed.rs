@@ -7,16 +7,28 @@
 //! new `wallet.ltw`, then renames; if it stops between the two, the next unlock with the new
 //! password finds the old database refusing it and the new one accepting it, and finishes the
 //! rename.
+//!
+//! A browser vault ([WAL-14]) is always encrypted, under a key in its wallet file: none of these
+//! migrations applies to it, and only locking does.
 
+#[cfg(feature = "native")]
 use std::fs;
+#[cfg(feature = "native")]
+use std::path::PathBuf;
 
-use super::{DB_FILE, DB_NEW_FILE, SECRETS_FILE, Wallet, WalletOptions, write_private};
+use super::Wallet;
+#[cfg(feature = "native")]
+use super::{DB_FILE, DB_NEW_FILE, SECRETS_FILE, WalletOptions, home::write_private};
+#[cfg(feature = "native")]
 use crate::dbseal::{DbHeader, Sealer};
 use crate::error::{Result, WalletError};
+#[cfg(feature = "native")]
 use crate::file;
+#[cfg(feature = "native")]
 use crate::store::{Loaded, Store};
 
 /// A new database key for `password` when `options` ask for an encrypted database.
+#[cfg(feature = "native")]
 pub(super) fn new_key(
     password: &str,
     options: WalletOptions,
@@ -54,13 +66,25 @@ impl Wallet {
     /// Forget everything read from an encrypted database: the wallet in memory becomes what
     /// [`Wallet::open`] gives before an unlock.
     pub(super) fn reseal(&mut self) {
-        let store = self.store.sealed_handle();
-        let dir = self.dir.clone();
+        let mut store = std::mem::take(&mut self.store);
+        store.forget_keys();
+        let home = std::mem::take(&mut self.home);
         let (network, kind, options) = (self.network(), self.kind, self.options);
-        *self = Self::empty(&dir, store, network, kind, 0, options);
+        *self = Self::empty(home, store, network, kind, 0, options);
     }
 
-    /// Open a sealed database with `password` and load it. On failure the wallet stays sealed.
+    /// The wallet directory of a native wallet.
+    #[cfg(feature = "native")]
+    fn dir_path(&self) -> Result<PathBuf> {
+        self.home
+            .dir()
+            .map(std::path::Path::to_path_buf)
+            .ok_or_else(|| WalletError::Invalid("this wallet has no wallet directory".into()))
+    }
+
+    /// Open a sealed `wallet.redb` with `password` and load it. On failure the wallet stays
+    /// sealed.
+    #[cfg(feature = "native")]
     pub(super) fn unseal(&mut self, password: &str) -> Result<()> {
         let header = self
             .store
@@ -96,8 +120,10 @@ impl Wallet {
     /// The database refused `password`, which opened `wallet.ltw`: a password change may have
     /// stopped after writing `wallet.ltw` and before renaming the new database into place.
     /// If that new database is complete and opens with `password`, finish the rename.
+    #[cfg(feature = "native")]
     fn finish_rekey(&mut self, password: &str) -> Result<Sealer> {
-        let new_path = self.dir.join(DB_NEW_FILE);
+        let dir = self.dir_path()?;
+        let new_path = dir.join(DB_NEW_FILE);
         if !new_path.exists() {
             return Err(WalletError::Decrypt);
         }
@@ -115,16 +141,17 @@ impl Wallet {
         let sealer = Sealer::unlock(&header, password)?;
         drop(candidate);
         tracing::info!("finishing a password change that stopped before the database was renamed");
-        fs::rename(&new_path, self.dir.join(DB_FILE))?;
-        fs::File::open(&self.dir)?.sync_all()?;
-        self.store = Store::open(&self.dir.join(DB_FILE))?;
+        fs::rename(&new_path, dir.join(DB_FILE))?;
+        fs::File::open(&dir)?.sync_all()?;
+        self.store = Store::open(&dir.join(DB_FILE))?;
         Ok(sealer)
     }
 
     /// Delete a `wallet.redb.new` left by a migration that stopped before its rename (the
     /// database in use is complete without it).
+    #[cfg(feature = "native")]
     pub(super) fn remove_stale_copy(&self) -> Result<()> {
-        match fs::remove_file(self.dir.join(DB_NEW_FILE)) {
+        match fs::remove_file(self.dir_path()?.join(DB_NEW_FILE)) {
             Ok(()) => {
                 tracing::info!("removed an unfinished wallet database copy ({DB_NEW_FILE})");
                 Ok(())
@@ -136,20 +163,22 @@ impl Wallet {
 
     /// Write `loaded` to a new database (encrypted under `crypt`, or plaintext), run `between`
     /// once it is durable, then rename it over `wallet.redb` and use it.
+    #[cfg(feature = "native")]
     fn rewrite_store(
         &mut self,
         loaded: Loaded,
         crypt: Option<(DbHeader, Sealer)>,
         between: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        let new_path = self.dir.join(DB_NEW_FILE);
-        let path = self.dir.join(DB_FILE);
+        let dir = self.dir_path()?;
+        let new_path = dir.join(DB_NEW_FILE);
+        let path = dir.join(DB_FILE);
         self.remove_stale_copy()?;
         let sealer = crypt.as_ref().map(|(_, s)| s.clone());
         Store::write_copy(&new_path, loaded, crypt)?;
         between()?;
         fs::rename(&new_path, &path)?;
-        fs::File::open(&self.dir)?.sync_all()?;
+        fs::File::open(&dir)?.sync_all()?;
         let mut store = Store::open(&path)?;
         if let Some(s) = sealer {
             store.set_sealer(s);
@@ -170,6 +199,19 @@ impl Wallet {
         if !self.holds_secrets() {
             return Err(WalletError::WatchOnly);
         }
+        self.encrypt_db_file(password)
+    }
+
+    #[cfg(not(feature = "native"))]
+    #[allow(clippy::unused_self)] // the native one rewrites the wallet's files
+    fn encrypt_db_file(&mut self, _password: &str) -> Result<()> {
+        Err(WalletError::Invalid(
+            "only a wallet directory has a database to encrypt".into(),
+        ))
+    }
+
+    #[cfg(feature = "native")]
+    fn encrypt_db_file(&mut self, password: &str) -> Result<()> {
         let mut secrets = self.read_secrets(password)?;
         self.check_secrets_kind(&secrets)?;
         secrets.kind = Some(self.kind_name().into());
@@ -180,11 +222,9 @@ impl Wallet {
         // plaintext database is refused from now on. A stop before this leaves the flag behind,
         // which only lets the next unlock record it.
         secrets.db_encrypted = Some(true);
-        let params = file::read_params(&fs::read(self.dir.join(SECRETS_FILE))?)?;
-        write_private(
-            &self.dir.join(SECRETS_FILE),
-            &file::seal(&secrets, password, params)?,
-        )?;
+        let params = file::read_params(&self.home.read_secrets()?)?;
+        self.home
+            .write_secrets(file::seal(&secrets, password, params)?)?;
         if self.seed().is_none() {
             self.reseal();
         }
@@ -200,6 +240,24 @@ impl Wallet {
                 "the wallet database is not encrypted".into(),
             ));
         }
+        if self.store.is_vault() {
+            return Err(WalletError::Invalid(
+                "a browser wallet always keeps its data encrypted".into(),
+            ));
+        }
+        self.decrypt_db_file(password)
+    }
+
+    #[cfg(not(feature = "native"))]
+    #[allow(clippy::unused_self)] // the native one rewrites the wallet's files
+    fn decrypt_db_file(&mut self, _password: &str) -> Result<()> {
+        Err(WalletError::Invalid(
+            "only a wallet directory has a database to decrypt".into(),
+        ))
+    }
+
+    #[cfg(feature = "native")]
+    fn decrypt_db_file(&mut self, password: &str) -> Result<()> {
         let mut secrets = self.read_secrets(password)?;
         if self.store.is_sealed() {
             self.unseal(password)?;
@@ -217,7 +275,7 @@ impl Wallet {
         self.check_secrets_kind(&secrets)?;
         secrets.db_encrypted = Some(false);
         secrets.kind = Some(self.kind_name().into());
-        let path = self.dir.join(SECRETS_FILE);
+        let path = self.dir_path()?.join(SECRETS_FILE);
         let sealed = file::seal(&secrets, password, file::read_params(&fs::read(&path)?)?)?;
         self.rewrite_store(loaded, None, || write_private(&path, &sealed))?;
         tracing::info!("wallet database decrypted");
@@ -227,6 +285,7 @@ impl Wallet {
     /// Encrypt the database again under `new` (a password change), running `write_secrets`
     /// (which writes the new `wallet.ltw`) after the new database is durable and before it is
     /// renamed into place.
+    #[cfg(feature = "native")]
     pub(super) fn rekey_db(
         &mut self,
         old: &str,

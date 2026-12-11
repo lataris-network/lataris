@@ -105,7 +105,7 @@ async fn run_rpc(app: &App, body: &[u8], caller: &Caller) -> Value {
                         RpcError::params("no open check: ask getrecoverychallenge first")
                     })?;
                     blocking(Box::new(move || {
-                        methods::check_recovery_words(&svc, &params, &positions)
+                        methods::check_recovery_words(&*svc, &params, &positions)
                     }))
                     .await
                 }

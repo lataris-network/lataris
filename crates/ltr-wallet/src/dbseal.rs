@@ -7,6 +7,10 @@
 //! them (a row's id is a keyed hash of its kind and its plaintext key, so an update replaces the
 //! row without the plaintext key being stored). Each row's plaintext (kind, key, value) is padded
 //! with zeros to a multiple of [`PAD`] bytes, and its id is the associated data.
+//!
+//! A browser vault ([WAL-14], [`crate::store::snapshot`]) seals its rows the same way, under a
+//! key kept in the wallet file instead of one derived from the password, and its associated data
+//! also binds the vault's id and the row's write epoch ([`Binding::Vault`]).
 
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
@@ -15,23 +19,34 @@ use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use crate::error::{Result, WalletError};
-use crate::file::{self, KdfParams};
+use crate::file;
+#[cfg(feature = "native")]
+use crate::file::KdfParams;
 
+#[cfg(feature = "native")]
 const HEADER_VERSION: u8 = 1;
+#[cfg(feature = "native")]
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
 /// What the check value seals.
 const CHECK: &[u8; 32] = b"lataris wallet.redb key check v1";
 /// Header bytes before the nonce: version, the three cost parameters, salt.
+#[cfg(feature = "native")]
 const PREFIX_LEN: usize = 1 + 12 + SALT_LEN;
 /// The encoded header's length.
+#[cfg(feature = "native")]
 pub(crate) const HEADER_LEN: usize = PREFIX_LEN + NONCE_LEN + CHECK.len() + TAG_LEN;
 /// Row plaintexts are padded to a multiple of this many bytes, so a row's size tells only
 /// roughly how large the record is.
 pub const PAD: usize = 256;
 /// Associated data of every row, before its id.
+#[cfg(feature = "native")]
 const ROW_AAD: &[u8] = b"lataris wallet.redb row v1";
+/// Associated data of a browser vault's rows, before the vault id, the row id and the epoch.
+const VAULT_ROW_AAD: &[u8] = b"lataris vault row v1";
+/// Associated data of a browser vault's key check, before the vault id.
+const VAULT_CHECK_AAD: &[u8] = b"lataris vault key check v1";
 /// Length of a row id.
 pub(crate) const ROW_ID_LEN: usize = 32;
 /// Largest row plaintext accepted (a wallet transaction is at most a block, 4 MB).
@@ -50,6 +65,10 @@ pub(crate) enum RowKind {
     Label = 4,
     /// A savings key, by program.
     Savings = 5,
+    /// A synced block hash, by height (a browser vault; `wallet.redb` keeps them in plaintext).
+    Block = 6,
+    /// A browser vault's epoch and row sum ([`crate::store::snapshot`]).
+    Epoch = 7,
 }
 
 impl RowKind {
@@ -60,12 +79,40 @@ impl RowKind {
             3 => Some(Self::Tx),
             4 => Some(Self::Label),
             5 => Some(Self::Savings),
+            6 => Some(Self::Block),
+            7 => Some(Self::Epoch),
             _ => None,
         }
     }
 }
 
+/// What a row's associated data binds besides its id.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Binding<'a> {
+    /// Nothing more: a row of `wallet.redb`.
+    #[cfg(feature = "native")]
+    Db,
+    /// A browser vault's row: the vault and the commit that wrote it.
+    Vault {
+        /// The vault's id.
+        id: &'a [u8; 16],
+        /// The commit that wrote the row.
+        epoch: u64,
+    },
+}
+
+impl Binding<'_> {
+    fn aad(self, row_id: &[u8]) -> Vec<u8> {
+        match self {
+            #[cfg(feature = "native")]
+            Self::Db => [ROW_AAD, row_id].concat(),
+            Self::Vault { id, epoch } => [VAULT_ROW_AAD, id, row_id, &epoch.to_le_bytes()].concat(),
+        }
+    }
+}
+
 /// What an encrypted database keeps in plaintext about its key.
+#[cfg(feature = "native")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DbHeader {
     /// Argon2id cost.
@@ -87,6 +134,7 @@ fn u32_at(b: &[u8], at: usize) -> Result<u32> {
         .ok_or_else(|| bad("truncated header"))
 }
 
+#[cfg(feature = "native")]
 impl DbHeader {
     fn prefix(params: KdfParams, salt: &[u8; SALT_LEN]) -> Vec<u8> {
         let mut out = Vec::with_capacity(PREFIX_LEN);
@@ -175,6 +223,7 @@ fn cipher(key: &[u8; 32]) -> Result<XChaCha20Poly1305> {
 }
 
 impl Sealer {
+    #[cfg(feature = "native")]
     fn from_master(master: &[u8; 32]) -> Result<Self> {
         let enc = hmac(master, b"lataris wallet.redb seal v1", &[]);
         Ok(Self {
@@ -183,7 +232,53 @@ impl Sealer {
         })
     }
 
+    /// The keys of a browser vault, from the key in its wallet file ([WAL-14]).
+    pub(crate) fn from_vault_key(key: &[u8; 32]) -> Result<Self> {
+        let enc = hmac(key, b"lataris vault seal v1", &[]);
+        Ok(Self {
+            aead: cipher(&enc)?,
+            id: hmac(key, b"lataris vault row id v1", &[]),
+        })
+    }
+
+    /// A browser vault's key check: [`CHECK`] sealed under this key for vault `id` (nonce, then
+    /// ciphertext).
+    pub(crate) fn vault_check(&self, id: &[u8; 16]) -> Result<Vec<u8>> {
+        let nonce: [u8; NONCE_LEN] = file::random()?;
+        let ct = self
+            .aead
+            .encrypt(
+                &XNonce::from(nonce),
+                Payload {
+                    msg: CHECK,
+                    aad: &[VAULT_CHECK_AAD, id].concat(),
+                },
+            )
+            .map_err(|_| bad("encryption failed"))?;
+        Ok([nonce.as_slice(), &ct].concat())
+    }
+
+    /// True when `check` is this key's check for vault `id`.
+    pub(crate) fn vault_check_opens(&self, id: &[u8; 16], check: &[u8]) -> bool {
+        let Some((nonce, ct)) = check.split_at_checked(NONCE_LEN) else {
+            return false;
+        };
+        let Ok(nonce) = <[u8; NONCE_LEN]>::try_from(nonce) else {
+            return false;
+        };
+        self.aead
+            .decrypt(
+                &XNonce::from(nonce),
+                Payload {
+                    msg: ct,
+                    aad: &[VAULT_CHECK_AAD, id].concat(),
+                },
+            )
+            .is_ok_and(|p| p.as_slice() == CHECK)
+    }
+
     /// A new key for `password`: the header to store and the keys to use.
+    #[cfg(feature = "native")]
     pub(crate) fn create(password: &str, params: KdfParams) -> Result<(DbHeader, Self)> {
         let salt: [u8; SALT_LEN] = file::random()?;
         let nonce: [u8; NONCE_LEN] = file::random()?;
@@ -213,6 +308,7 @@ impl Sealer {
 
     /// The keys `password` gives for `header`: [`WalletError::Decrypt`] when the check value
     /// does not open (wrong password, or a changed header).
+    #[cfg(feature = "native")]
     pub(crate) fn unlock(header: &DbHeader, password: &str) -> Result<Self> {
         let master = file::derive_key(password.as_bytes(), &header.salt, header.params)?;
         let sealer = Self::from_master(&master)?;
@@ -240,12 +336,24 @@ impl Sealer {
         *hmac(self.id.as_slice(), &[kind as u8], &[key])
     }
 
-    /// Seal a row: its id and the stored bytes (nonce, then ciphertext).
+    /// Seal a row of `wallet.redb`: its id and the stored bytes (nonce, then ciphertext).
+    #[cfg(feature = "native")]
     pub(crate) fn seal_row(
         &self,
         kind: RowKind,
         key: &[u8],
         value: &[u8],
+    ) -> Result<([u8; ROW_ID_LEN], Vec<u8>)> {
+        self.seal_row_bound(kind, key, value, Binding::Db)
+    }
+
+    /// Seal a row bound to `binding`: its id and the sealed bytes (nonce, then ciphertext).
+    pub(crate) fn seal_row_bound(
+        &self,
+        kind: RowKind,
+        key: &[u8],
+        value: &[u8],
+        binding: Binding<'_>,
     ) -> Result<([u8; ROW_ID_LEN], Vec<u8>)> {
         let id = self.row_id(kind, key);
         let len = 1 + 4 + key.len() + 4 + value.len();
@@ -266,8 +374,7 @@ impl Sealer {
         plain.extend_from_slice(value);
         plain.resize(padded, 0);
         let nonce: [u8; NONCE_LEN] = file::random()?;
-        let mut aad = ROW_AAD.to_vec();
-        aad.extend_from_slice(&id);
+        let aad = binding.aad(&id);
         let ct = self
             .aead
             .encrypt(
@@ -284,17 +391,28 @@ impl Sealer {
         Ok((id, out))
     }
 
-    /// Open the row stored under `id`: its kind, key and value. A row moved to another id, or
-    /// changed in any byte, is refused.
+    /// Open the `wallet.redb` row stored under `id`: its kind, key and value. A row moved to
+    /// another id, or changed in any byte, is refused.
+    #[cfg(feature = "native")]
     pub(crate) fn open_row(&self, id: &[u8], stored: &[u8]) -> Result<(RowKind, Vec<u8>, Vec<u8>)> {
+        self.open_row_bound(id, stored, Binding::Db)
+    }
+
+    /// Open a row bound to `binding` stored under `id`. A row moved to another id or binding,
+    /// or changed in any byte, is refused.
+    pub(crate) fn open_row_bound(
+        &self,
+        id: &[u8],
+        stored: &[u8],
+        binding: Binding<'_>,
+    ) -> Result<(RowKind, Vec<u8>, Vec<u8>)> {
         if stored.len() < NONCE_LEN + TAG_LEN + PAD || stored.len() > NONCE_LEN + TAG_LEN + MAX_ROW
         {
             return Err(bad("row of a wrong size"));
         }
         let (nonce, ct) = stored.split_at(NONCE_LEN);
         let nonce: [u8; NONCE_LEN] = nonce.try_into().map_err(|_| bad("row nonce"))?;
-        let mut aad = ROW_AAD.to_vec();
-        aad.extend_from_slice(id);
+        let aad = binding.aad(id);
         let plain = Zeroizing::new(
             self.aead
                 .decrypt(&XNonce::from(nonce), Payload { msg: ct, aad: &aad })

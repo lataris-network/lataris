@@ -2,6 +2,7 @@
 //! protocol on purpose. The raw peer binds 127.0.0.2 or 127.0.0.3, so discouraging it never
 //! touches the honest nodes on 127.0.0.1.
 
+#![cfg(feature = "node")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

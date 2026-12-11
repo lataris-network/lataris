@@ -1,5 +1,7 @@
-//! The node, seen through its JSON-RPC API: the wallet's [`ChainSource`], plus broadcasting
-//! and fee estimates.
+//! The node the wallet service follows: [`NodeApi`] (from `ltr-wallet-api`), what the service
+//! needs of any node (the wallet's [`ChainSource`], plus broadcasting, fee estimates and header
+//! facts), and [`NodeClient`], latarisd seen through its JSON-RPC API. Another implementation
+//! (the Android app's light client) runs the same [`crate::service::Service`].
 
 use ltr_primitives::encode::{Decode, Encode};
 use ltr_primitives::{Block, BlockHash, Network, Transaction, Txid, decode};
@@ -8,8 +10,7 @@ use ltr_rpc::error::{INVALID_ADDRESS_OR_KEY, INVALID_PARAMETER};
 use ltr_wallet::ChainSource;
 use serde_json::{Value, json};
 
-/// Confirmation target used when a caller gives no fee rate.
-pub const DEFAULT_CONF_TARGET: u32 = 6;
+pub use ltr_wallet_api::node::{DEFAULT_CONF_TARGET, HeaderInfo, NodeApi};
 
 /// A latarisd JSON-RPC endpoint.
 pub struct NodeClient {
@@ -36,30 +37,33 @@ impl NodeClient {
         Self { client }
     }
 
-    /// The node's URL.
-    pub fn url(&self) -> &str {
-        self.client.url()
-    }
-
     fn call(&self, method: &str, params: &[Value]) -> Result<Value, String> {
         self.client
             .call(method, params)
             .map_err(|e| format!("{method}: {e}"))
     }
+}
 
-    /// Follow the node's event stream; see [`Client::follow_events`].
-    pub fn follow_events(&self, on_event: impl FnMut(&str) -> bool) -> Result<(), ClientError> {
-        self.client.follow_events(on_event)
+impl NodeApi for NodeClient {
+    fn url(&self) -> &str {
+        self.client.url()
+    }
+
+    /// See [`Client::follow_events`].
+    fn follow_events(&self, on_event: &mut dyn FnMut(&str) -> bool) -> Result<(), String> {
+        self.client
+            .follow_events(on_event)
+            .map_err(|e| e.to_string())
     }
 
     /// The node's network.
-    pub fn network(&self) -> Result<Network, String> {
+    fn network(&self) -> Result<Network, String> {
         let info = self.call("getblockchaininfo", &[])?;
         parse(info.get("chain").unwrap_or(&Value::Null), "chain name")
     }
 
     /// Submit `tx`. Node errors (policy, conflicts) come back with the node's code.
-    pub fn broadcast(&self, tx: &Transaction) -> Result<Txid, ClientError> {
+    fn broadcast(&self, tx: &Transaction) -> Result<Txid, ClientError> {
         let v = self
             .client
             .call("sendrawtransaction", &[json!(hex::encode(tx.encode()))])?;
@@ -68,7 +72,7 @@ impl NodeClient {
 
     /// A mempool transaction's fee (units), virtual size, and whether it has unconfirmed parents;
     /// `None` if the node does not hold it.
-    pub fn mempool_entry(&self, txid: &Txid) -> Option<(u64, u64, bool)> {
+    fn mempool_entry(&self, txid: &Txid) -> Option<(u64, u64, bool)> {
         let v = self
             .call("getmempoolentry", &[json!(txid.to_string())])
             .ok()?;
@@ -82,19 +86,19 @@ impl NodeClient {
     }
 
     /// The node's fee-rate estimate for confirmation within `target` blocks (units/vB).
-    pub fn fee_rate(&self, target: u32) -> Option<u64> {
+    fn fee_rate(&self, target: u32) -> Option<u64> {
         let v = self.call("estimatesmartfee", &[json!(target)]).ok()?;
         v.get("feerate").and_then(Value::as_u64)
     }
 
     /// The hash of the node's active tip (`getbestblockhash`).
-    pub fn best_block_hash(&self) -> Result<BlockHash, String> {
+    fn best_block_hash(&self) -> Result<BlockHash, String> {
         parse(&self.call("getbestblockhash", &[])?, "block hash")
     }
 
     /// What the work figures need of the header of `hash` (`getblockheader`), as the node says
     /// it: nothing here is checked against proof of work.
-    pub fn header(&self, hash: &BlockHash) -> Result<HeaderInfo, String> {
+    fn header(&self, hash: &BlockHash) -> Result<HeaderInfo, String> {
         let v = self.call("getblockheader", &[json!(hash.to_string()), json!(true)])?;
         let field = |k: &str| v.get(k).unwrap_or(&Value::Null);
         let bad = |k: &str| format!("node sent a bad {k} for block {hash}: {}", field(k));
@@ -122,32 +126,6 @@ impl NodeClient {
             active,
             prev,
         })
-    }
-}
-
-/// A block header as the node describes it, for the work on top of a payment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HeaderInfo {
-    /// Its height.
-    pub height: u32,
-    /// Its time.
-    pub time: u64,
-    /// The chain's cumulative work up to and including it.
-    pub chainwork: ltr_consensus::pow::U256,
-    /// In the node's active chain.
-    pub active: bool,
-    /// Its parent (`None` for the genesis block).
-    pub prev: Option<BlockHash>,
-}
-
-impl HeaderInfo {
-    /// The part the arithmetic uses.
-    pub fn work(&self) -> ltr_wallet::work::HeaderWork {
-        ltr_wallet::work::HeaderWork {
-            height: self.height,
-            time: self.time,
-            chainwork: self.chainwork,
-        }
     }
 }
 

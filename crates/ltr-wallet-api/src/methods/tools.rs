@@ -2,7 +2,7 @@
 //! docs/WALLET.md, "Signing messages", "Wallet health", "Exporting the history" and "Reorganisation
 //! notices".
 
-use ltr_rpc::error::RpcError;
+use ltr_json::error::RpcError;
 use ltr_wallet::wallet::StuckPayment;
 use ltr_wallet::wallet::now;
 use ltr_wallet::{
@@ -12,7 +12,7 @@ use ltr_wallet::{
 use serde_json::{Value, json};
 
 use super::{Params, R, key_pool_warnings, lock, required, status_json, wallet_err};
-use crate::service::{Service, SyncStatus};
+use crate::host::{Host, SyncStatus};
 
 /// What every health answer says first: it looks, it does not promise.
 pub const HEALTH_NOTE: &str = "A health check is not a guarantee: it reports what this wallet \
@@ -21,7 +21,7 @@ pub const HEALTH_NOTE: &str = "A health check is not a guarantee: it reports wha
 
 /// `signmessage` (`address`, `message`): a [WAL-11] signature, base64. The wallet must be
 /// unlocked; the address must be one of its own single-key addresses.
-pub(super) fn sign_message(svc: &Service, p: &Params<'_>) -> R {
+pub(super) fn sign_message(svc: &dyn Host, p: &Params<'_>) -> R {
     let address = p.str(0, "address")?;
     let message = p.str(1, "message")?;
     let w = required(svc)?;
@@ -34,13 +34,13 @@ pub(super) fn sign_message(svc: &Service, p: &Params<'_>) -> R {
 /// `verifymessage` (`address`, `signature`, `message`): true when the signature shows that the
 /// key of `address` signed `message` on this network. Needs no wallet. A malformed address or
 /// signature is an error (-5, -8); a signature by another key, or of another message, is false.
-pub(super) fn verify_message(svc: &Service, p: &Params<'_>) -> R {
+pub(super) fn verify_message(svc: &dyn Host, p: &Params<'_>) -> R {
     let address = p.str(0, "address")?;
     let signature = p.str(1, "signature")?;
     let message = p.str(2, "message")?;
     ltr_wallet::message::p2pqh_address_program(svc.network(), address).map_err(|e| {
         RpcError::new(
-            ltr_rpc::error::INVALID_ADDRESS_OR_KEY,
+            ltr_json::error::INVALID_ADDRESS_OR_KEY,
             wallet_err(&e).message,
         )
     })?;
@@ -50,7 +50,7 @@ pub(super) fn verify_message(svc: &Service, p: &Params<'_>) -> R {
 }
 
 /// `exporttransactions`: the history as CSV text (docs/WALLET.md, "Exporting the history").
-pub(super) fn export_transactions(svc: &Service) -> R {
+pub(super) fn export_transactions(svc: &dyn Host) -> R {
     let w = required(svc)?;
     let csv = lock(&w).transactions_csv();
     Ok(json!(csv))
@@ -91,7 +91,7 @@ fn event_json(e: &WalletEvent, w: &Wallet) -> Value {
 }
 
 /// `listwalletevents` (`count`? default 100): newest first.
-pub(super) fn list_events(svc: &Service, p: &Params<'_>) -> R {
+pub(super) fn list_events(svc: &dyn Host, p: &Params<'_>) -> R {
     let count = usize::try_from(p.opt_u64(0, "count")?.unwrap_or(100)).unwrap_or(usize::MAX);
     let w = required(svc)?;
     let g = lock(&w);
@@ -110,8 +110,10 @@ fn days(secs: u64) -> u64 {
 
 /// How invoice webhook delivery stands, for the health check: counts only, never the receiver's
 /// address or the error text (a browser session reads this too).
-fn webhook_health(svc: &Service, findings: &mut Vec<String>) -> Value {
-    let hooks = crate::webhook::info(svc);
+fn webhook_health(svc: &dyn Host, findings: &mut Vec<String>) -> Value {
+    let hooks = svc
+        .webhook_info()
+        .unwrap_or_else(|| serde_json::json!({ "enabled": false }));
     let enabled = hooks
         .get("enabled")
         .and_then(Value::as_bool)
@@ -183,7 +185,7 @@ fn stuck_findings(stuck: &[StuckPayment], current: bool) -> Vec<String> {
 
 /// `getwallethealth`: what this service can check about the wallet now, with a finding for each
 /// thing that needs attention (docs/WALLET.md, "Wallet health").
-pub(super) fn wallet_health(svc: &Service) -> R {
+pub(super) fn wallet_health(svc: &dyn Host) -> R {
     let w = required(svc)?;
     let now = now();
     let status = svc.status();

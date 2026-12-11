@@ -1,6 +1,12 @@
 //! The Lataris wallet library (SPEC §9, ADR 0008).
+//!
+//! With the default `native` feature a wallet lives in a directory (`wallet.ltw`,
+//! `wallet.redb`). Without it the crate builds for a browser (`wasm32-unknown-unknown`), where a
+//! wallet is a vault whose file and sealed rows the host keeps ([WAL-14], ADR 0021).
 #![forbid(unsafe_code)]
 
+pub mod addrsync;
+pub mod clock;
 pub mod coinselect;
 pub mod dbseal;
 pub mod derive;
@@ -13,6 +19,7 @@ pub mod message;
 pub mod mnemonic;
 pub mod multisig;
 pub mod payreq;
+#[cfg(feature = "native")]
 pub mod perms;
 pub mod pslt;
 pub mod savings;
@@ -43,8 +50,9 @@ pub use wallet::{
 pub use wallet::{
     Balances, CoinControl, ContactLabel, DEFAULT_WATCH_EXPORT, KEY_POOL_WARN, LabelImport,
     MAX_ADDRESS_SEARCH, MAX_RESCAN_GAP, MIN_PASSWORD_CHARS, ReceiveAddress, SpendOptions,
-    TxSummary, Utxo, WATCH_BUNDLE_FORMAT, Wallet, WalletInfo, WalletKind, WalletOptions, WatchKey,
-    check_new_password, first_receive_address, parse_watch_keys, watch_bundle_json,
+    TxSummary, Utxo, VaultChanges, VaultImage, WATCH_BUNDLE_FORMAT, Wallet, WalletInfo, WalletKind,
+    WalletOptions, WatchKey, check_new_password, first_receive_address, parse_watch_keys,
+    watch_bundle_json,
 };
 pub use wallet::{
     MAX_MIGRATION_BATCHES, MIGRATION_PRIVACY_NOTICE, MigrationBatch, MigrationOptions,

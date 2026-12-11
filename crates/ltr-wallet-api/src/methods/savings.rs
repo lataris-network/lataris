@@ -3,10 +3,10 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use ltr_json::error::{INVALID_PARAMETER, RpcError};
+use ltr_json::json::{put_amount, set};
 use ltr_primitives::encode::Encode;
 use ltr_primitives::{ActiveVersions, Address, Amount, Network, Transaction};
-use ltr_rpc::error::{INVALID_PARAMETER, RpcError};
-use ltr_rpc::json::{put_amount, set};
 use ltr_wallet::labels::outpoint_string;
 use ltr_wallet::{
     Balances, MIGRATION_PRIVACY_NOTICE, MigrationOptions, MigrationPlan, MigrationSchedule,
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::control::fee_limits;
 use super::{Params, R, WALLET_ERROR, amounts, broadcast, fee_rate, lock, required, wallet_err};
-use crate::service::Service;
+use crate::host::Host;
 
 /// One savings lock: its kind, version, program, encoding, its address where savings are
 /// active (`active`; [ADDR-1], ADR 0020), and where its keys are.
@@ -47,7 +47,7 @@ fn schedule_json(s: Option<MigrationSchedule>) -> Value {
 
 /// `getsavingsinfo`: whether savings work here and why not, the balances, the locks handed out
 /// and a migration in progress.
-pub(super) fn info(svc: &Service) -> R {
+pub(super) fn info(svc: &dyn Host) -> R {
     let w = required(svc)?;
     let g = lock(&w);
     let reason = g.check_savings().err().map(|e| e.to_string());
@@ -93,7 +93,7 @@ fn four(b: &Balances) -> Value {
 
 /// `getbalances`: the ordinary coins' balances; savings coins ([WAL-12]) apart, under
 /// `savings`, when there are any (a payment spends them only when asked).
-pub(super) fn balances(svc: &Service) -> R {
+pub(super) fn balances(svc: &dyn Host) -> R {
     let w = required(svc)?;
     let g = lock(&w);
     let mut v = four(&g.balances());
@@ -117,7 +117,7 @@ fn kind_param(p: &Params<'_>, i: usize) -> Result<SavingsKind, RpcError> {
 
 /// `getsavingslock` (`kind`? `hybrid` or `p2slh`, default hybrid; `new`? default false): the
 /// savings lock to receive into, and its address, reused until something pays it unless `new`.
-pub(super) fn get_lock(svc: &Service, p: &Params<'_>) -> R {
+pub(super) fn get_lock(svc: &dyn Host, p: &Params<'_>) -> R {
     let kind = kind_param(p, 0)?;
     let fresh = p.opt_bool(1, "new")?.unwrap_or(false);
     let w = required(svc)?;
@@ -236,7 +236,7 @@ fn check_expected(plan: &MigrationPlan, expected: Option<&[Vec<String>]>) -> Res
 /// shows the plan and changes nothing; a run sends the batches that are due now and keeps the rest
 /// as the migration in progress, and with `expect_batches` (the coins of each batch as the dry
 /// run listed them) refuses unless its plan is that one. `cancel` ends a migration in progress.
-pub(super) fn migrate(svc: &Service, p: &Params<'_>) -> R {
+pub(super) fn migrate(svc: &dyn Host, p: &Params<'_>) -> R {
     let dry_run = p.opt_bool(0, "dry_run")?.unwrap_or(true);
     let rate = fee_rate(svc, p.opt_u64(1, "fee_rate")?);
     let batches = p.opt_u64(2, "batches")?.unwrap_or(1);
@@ -274,13 +274,16 @@ pub(super) fn migrate(svc: &Service, p: &Params<'_>) -> R {
 /// run cannot push savings beyond the restore gap ([WAL-12]); a new migration of which nothing
 /// went out is not recorded ([`Wallet::record_migration`]).
 fn run(
-    svc: &Service,
+    svc: &dyn Host,
     w: &Mutex<Wallet>,
     options: &MigrationOptions,
     expected: Option<&[Vec<String>]>,
 ) -> R {
     let limits = options.limits;
-    let _one_at_a_time = svc.send_lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let _one_at_a_time = svc
+        .send_lock()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let (plan, txs, start, end) = {
         let mut g = lock(w);
         // Where savings are refused, say why before asking for the password.

@@ -49,6 +49,10 @@ pub enum WalletError {
         /// Spendable total.
         available: u64,
     },
+    /// A browser vault's rows do not match its epoch: a row is older, missing or not its own
+    /// ([WAL-14]). The vault is refused; the recovery words restore the wallet.
+    #[error("{0}")]
+    Inconsistent(String),
     /// The wallet database does not match the recovery words (review finding M5): it holds a key
     /// they do not derive, or it is unencrypted where the wallet file says it was encrypted.
     /// Someone may have altered `wallet.redb`; the wallet refuses to unlock with it.
@@ -84,6 +88,7 @@ pub enum WalletError {
     Io(#[from] std::io::Error),
 }
 
+#[cfg(feature = "native")]
 macro_rules! db_err {
     ($($t:ty),*) => {$(
         impl From<$t> for WalletError {
@@ -93,6 +98,7 @@ macro_rules! db_err {
         }
     )*};
 }
+#[cfg(feature = "native")]
 db_err!(
     redb::Error,
     redb::DatabaseError,

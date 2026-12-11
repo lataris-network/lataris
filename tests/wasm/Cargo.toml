@@ -1,0 +1,28 @@
+[package]
+name = "ltr-wasm-check"
+description = "The browser wallet's core built for wasm32 (ADR 0021): the build check and the Argon2id timing harness"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Everything is for the browser target only: natively this crate is empty, so the workspace build,
+# clippy and tests do not pull wasm-bindgen or getrandom's browser backend. getrandom 0.4 needs only
+# its `wasm_js` feature here, no cfg or rustflags (ADR 0021); no library turns it on.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+ltr-crypto = { path = "../../crates/ltr-crypto" }
+ltr-primitives = { path = "../../crates/ltr-primitives" }
+ltr-wallet = { path = "../../crates/ltr-wallet", default-features = false }
+# The shared method bodies (and ltr-json under them), as the browser worker uses them.
+ltr-wallet-api = { path = "../../crates/ltr-wallet-api", default-features = false }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+wasm-bindgen = "=0.2.130"
+
+[lints]
+workspace = true

@@ -1,113 +1,15 @@
 //! JSON views of chain objects. Amounts appear twice: `value` as an exact decimal string
-//! ("50.00000000", never a float) and `units` as an integer.
+//! ("50.00000000", never a float) and `units` as an integer. The views that need no node live in
+//! `ltr-json` and are re-exported here.
 
 use ltr_chain::{BlockEntry, Chainstate};
-use ltr_consensus::pow::target_from_compact;
 use ltr_mempool::{Mempool, MempoolEntry};
 use ltr_node::mining::BlockTemplate;
 use ltr_primitives::encode::Encode;
-use ltr_primitives::{Address, Amount, Block, LockKind, Network, OutputLock, Transaction};
+use ltr_primitives::{Block, Network};
 use serde_json::{Value, json};
 
-/// Set `key` on a JSON object (no-op on anything else, so it can never panic).
-pub fn set(obj: &mut Value, key: impl Into<String>, value: Value) {
-    if let Some(map) = obj.as_object_mut() {
-        map.insert(key.into(), value);
-    }
-}
-
-/// `bits` as 8 hex digits.
-pub fn bits_hex(bits: u32) -> String {
-    format!("{bits:08x}")
-}
-
-/// The 256-bit target of `bits`, as 64 hex digits (empty if `bits` is invalid).
-pub fn target_hex(bits: u32) -> String {
-    target_from_compact(bits).map_or_else(|_| String::new(), |t| hex::encode(t.to_be_bytes::<32>()))
-}
-
-/// An output lock.
-pub fn lock_json(lock: &OutputLock, network: Network) -> Value {
-    let kind = match lock.kind() {
-        LockKind::DataCarrier(_) => "data",
-        LockKind::P2pqh(_) => "p2pqh",
-        LockKind::P2pqms(_) => "p2pqms",
-        // [LOCK-6], [LOCK-7]: versions 0x03 and 0x04 have these meanings only on a network that
-        // activates them (regtest today); elsewhere they stay reserved ([LOCK-5]).
-        LockKind::Reserved
-            if lock.version == ltr_primitives::lock::VERSION_P2SLH
-                && ltr_consensus::params(network).slh_dsa_activation.is_some() =>
-        {
-            "p2slh"
-        }
-        LockKind::Reserved
-            if lock.version == ltr_primitives::lock::VERSION_P2HYB
-                && ltr_consensus::params(network).slh_dsa_activation.is_some() =>
-        {
-            "p2hyb"
-        }
-        LockKind::Reserved => "reserved",
-        LockKind::Malformed => "malformed",
-    };
-    let mut v = json!({
-        "version": lock.version,
-        "type": kind,
-        "program": hex::encode(&lock.program),
-    });
-    if let Some(addr) = Address::from_lock(lock, network) {
-        set(&mut v, "address", json!(addr.to_string()));
-    }
-    v
-}
-
-/// An amount as `{value, units}` members merged into `obj`.
-pub fn put_amount(obj: &mut Value, key: &str, a: Amount) {
-    set(obj, key, json!(a.to_string()));
-    set(obj, format!("{key}_units"), json!(a.units()));
-}
-
-/// A transaction.
-pub fn tx_json(tx: &Transaction, network: Network) -> Value {
-    let vin: Vec<Value> = tx
-        .inputs
-        .iter()
-        .map(|i| {
-            let witness: Vec<String> = i.witness.items().iter().map(hex::encode).collect();
-            if tx.is_coinbase() {
-                json!({ "coinbase": witness.first().cloned().unwrap_or_default(), "sequence": i.sequence })
-            } else {
-                json!({
-                    "txid": i.prevout.txid.to_string(),
-                    "vout": i.prevout.vout,
-                    "sequence": i.sequence,
-                    "witness": witness,
-                })
-            }
-        })
-        .collect();
-    let vout: Vec<Value> = tx
-        .outputs
-        .iter()
-        .enumerate()
-        .map(|(n, o)| {
-            let mut v = json!({ "n": n, "lock": lock_json(&o.lock, network) });
-            put_amount(&mut v, "value", o.value);
-            v
-        })
-        .collect();
-    json!({
-        "txid": tx.txid().to_string(),
-        "wtxid": tx.wtxid().to_string(),
-        "version": tx.version,
-        "size": tx.total_size(),
-        "vsize": tx.vsize(),
-        "weight": tx.weight(),
-        "locktime": tx.lock_time,
-        "vin": vin,
-        "vout": vout,
-        "hex": hex::encode(tx.encode()),
-    })
-}
+pub use ltr_json::json::{bits_hex, lock_json, put_amount, set, target_hex, tx_json};
 
 /// A block header with chain context.
 pub fn header_json(e: &BlockEntry, chain: &Chainstate) -> Value {
@@ -213,26 +115,4 @@ pub fn template_json(t: &BlockTemplate, network: Network, longpollid: &str) -> V
         "transactions": txs,
         "longpollid": longpollid,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn versions_3_and_4_are_named_only_where_they_are_active() {
-        // covers: [LOCK-6], [LOCK-7]
-        let lock = |version| OutputLock {
-            version,
-            program: vec![7; 32],
-        };
-        let kind = |l: &OutputLock, n| lock_json(l, n)["type"].clone();
-        assert_eq!(kind(&lock(3), Network::Regtest), "p2slh");
-        assert_eq!(kind(&lock(4), Network::Regtest), "p2hyb");
-        for n in [Network::Main, Network::Devnet] {
-            assert_eq!(kind(&lock(3), n), "reserved");
-            assert_eq!(kind(&lock(4), n), "reserved");
-        }
-        assert_eq!(kind(&lock(5), Network::Regtest), "reserved");
-    }
 }

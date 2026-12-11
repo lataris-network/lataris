@@ -41,6 +41,13 @@ if [ -n "$LTR_MEMGUARD" ] && [ "${HEAVY_NO_MEMGUARD:-}" != 1 ]; then
   guard=("$LTR_MEMGUARD" ${margs[@]+"${margs[@]}"} --label "$LABEL" --)
 fi
 
+# A job started from inside a heavy job already holds the lock (and its watchdog already watches the
+# machine): it runs at once. Waiting for the lock here would wait for its own parent forever.
+if [ "${LTR_HEAVY_HELD:-}" = "$LOCK" ]; then
+  exec "$@"
+fi
+export LTR_HEAVY_HELD="$LOCK"
+
 if command -v flock >/dev/null 2>&1; then
   exec flock "$LOCK" ${guard[@]+"${guard[@]}"} "$@"
 fi

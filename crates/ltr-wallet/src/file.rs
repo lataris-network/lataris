@@ -89,6 +89,11 @@ pub struct Secrets {
     /// `db_encrypted`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// A browser vault's row key ([WAL-14]), 64 hex digits: kept here so that one Argon2id run
+    /// per unlock opens both this file and the vault's rows. Absent from every native wallet
+    /// file, and ignored by releases before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db_key: Option<String>,
 }
 
 impl Secrets {
@@ -102,7 +107,24 @@ impl Secrets {
             created,
             db_encrypted: None,
             kind: None,
+            db_key: None,
         }
+    }
+
+    /// Keep `key` as the vault's row key.
+    pub fn set_db_key(&mut self, key: &[u8; 32]) {
+        self.db_key = Some(hex::encode(key));
+    }
+
+    /// The vault's row key, if this file has one.
+    pub fn db_key(&self) -> Result<Option<Zeroizing<[u8; 32]>>> {
+        let Some(h) = &self.db_key else {
+            return Ok(None);
+        };
+        let mut key = Zeroizing::new([0u8; 32]);
+        hex::decode_to_slice(h, key.as_mut())
+            .map_err(|_| WalletError::File("a malformed vault key".into()))?;
+        Ok(Some(key))
     }
 
     /// The validated mnemonic.
@@ -177,6 +199,7 @@ fn json_capacity(secrets: &Secrets) -> usize {
         .len()
         .saturating_add(secrets.mnemonic.len())
         .saturating_add(secrets.passphrase.len())
+        .saturating_add(secrets.db_key.as_ref().map_or(0, String::len))
         .saturating_mul(6)
         .saturating_add(256)
 }
@@ -356,6 +379,24 @@ mod tests {
             assert_eq!(again.passphrase, passphrase);
             assert_eq!(*json, serde_json::to_vec(&s).unwrap());
         }
+    }
+
+    #[test]
+    fn a_vault_key_round_trips_and_native_files_have_none() {
+        // covers: [WAL-14]
+        let mut s = secrets();
+        assert!(s.db_key().unwrap().is_none());
+        assert!(!String::from_utf8_lossy(&serde_json::to_vec(&s).unwrap()).contains("db_key"));
+        s.set_db_key(&[0xab; 32]);
+        let json = secrets_json(&s).unwrap();
+        assert_eq!(json.capacity(), json_capacity(&s), "reallocated");
+        let sealed = seal(&s, "pw", KdfParams::INSECURE_TEST).unwrap();
+        assert_eq!(
+            *open(&sealed, "pw").unwrap().db_key().unwrap().unwrap(),
+            [0xab; 32]
+        );
+        s.db_key = Some("not hex".into());
+        assert!(s.db_key().is_err());
     }
 
     #[test]

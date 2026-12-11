@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "bins/*", "tests/functional", "benches", "packages/sdk-rust"]
+members = ["crates/*", "bins/*", "tests/functional", "tests/wasm", "benches", "packages/sdk-rust"]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,6 +20,8 @@ ltr-chain = { path = "crates/ltr-chain" }
 ltr-mempool = { path = "crates/ltr-mempool" }
 ltr-p2p = { path = "crates/ltr-p2p" }
 ltr-rpc = { path = "crates/ltr-rpc" }
+ltr-json = { path = "crates/ltr-json" }
+ltr-wallet-api = { path = "crates/ltr-wallet-api" }
 ltr-wallet = { path = "crates/ltr-wallet" }
 ltr-node = { path = "crates/ltr-node" }
 ltr-windows = { path = "crates/ltr-windows" }

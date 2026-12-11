@@ -9,13 +9,19 @@ repository.workspace = true
 homepage.workspace = true
 publish = false
 
+[features]
+default = ["node"]
+# The P2P service of a node (connections, sync, relay). Without it: the protocol alone, for a light
+# client that keeps no chain of its own (no ltr-chain, ltr-mempool or ltr-node).
+node = ["dep:ltr-chain", "dep:ltr-mempool", "dep:ltr-node"]
+
 [dependencies]
 ltr-crypto.workspace = true
 ltr-primitives.workspace = true
 ltr-consensus.workspace = true
-ltr-chain.workspace = true
-ltr-mempool.workspace = true
-ltr-node.workspace = true
+ltr-chain = { workspace = true, optional = true }
+ltr-mempool = { workspace = true, optional = true }
+ltr-node = { workspace = true, optional = true }
 getrandom = "0.4"
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
 hkdf = "0.13"

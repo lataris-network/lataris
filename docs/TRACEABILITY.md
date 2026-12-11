@@ -124,6 +124,7 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | WAL-11 | 4 | message_ref.py |  |
 | WAL-12 | 5 | slh_wallet_ref.py |  |
 | WAL-13 | 3 | n/a (not consensus) |  |
+| WAL-14 | 3 | n/a (not consensus) |  |
 | OPS-1 | 5 | n/a (not consensus) |  |
 | OPS-2 | 2 | n/a (not consensus) |  |
 | OPS-3 | 3 | n/a (not consensus) |  |

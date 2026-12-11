@@ -10,8 +10,10 @@ use ltr_primitives::Network;
 use ltr_wallet::{SyncReport, Wallet, WalletError, WalletOptions};
 use tokio::sync::Notify;
 
+use ltr_wallet_api::Host;
+
 use crate::attempts::PasswordGuard;
-use crate::node::NodeClient;
+use crate::node::NodeApi;
 use crate::webhook::Hub;
 
 /// How the service runs.
@@ -27,33 +29,13 @@ pub struct ServiceConfig {
     pub poll: Duration,
 }
 
-/// What the sync thread last saw.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SyncStatus {
-    /// The node's tip height at the last successful contact: read when each sync starts (so a
-    /// long catch-up shows how far it has to go), and the wallet's height after a sync that
-    /// reached the tip.
-    pub node_height: Option<u32>,
-    /// The last sync error (cleared by a successful sync).
-    pub error: Option<String>,
-    /// When a sync last brought the wallet to the node's tip (Unix seconds); `None` until the
-    /// first one since the service started.
-    pub last_synced: Option<u64>,
-}
+pub use ltr_wallet_api::SyncStatus;
 
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Who unlocked the wallet last.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UnlockOrigin {
-    /// The command-line client (the cookie-authenticated API).
-    Cli,
-    /// The browser session with this id, for at most [`crate::web::MAX_WEB_UNLOCK_SECS`]: only
-    /// that session may sign with it; every other one sees the wallet locked.
-    Web(String),
-}
+pub use ltr_wallet_api::UnlockOrigin;
 
 /// The current unlock, as the service tracks it: who made it, and when it ends.
 #[derive(Clone, Debug, Default)]
@@ -75,7 +57,7 @@ struct ChainView {
 /// The running service.
 pub struct Service {
     config: ServiceConfig,
-    node: NodeClient,
+    node: Box<dyn NodeApi>,
     wallet: RwLock<Option<Arc<Mutex<Wallet>>>>,
     /// Held from building a transaction to recording it, so two sends never pick the same coins.
     pub(crate) send_lock: Mutex<()>,
@@ -101,8 +83,8 @@ pub struct Service {
 }
 
 impl Service {
-    /// Lock the wallet directory and open the wallet in it, if there is one.
-    pub fn open(config: ServiceConfig, node: NodeClient) -> Result<Self, String> {
+    /// Lock the wallet directory and open the wallet in it, if there is one; follow `node`.
+    pub fn open(config: ServiceConfig, node: impl NodeApi + 'static) -> Result<Self, String> {
         // Mode 0700: the cookie, the wallet files and the webhook secret are in it.
         if ltr_wallet::perms::create_private_dir(&config.dir)
             .map_err(|e| format!("cannot create {}: {e}", config.dir.display()))?
@@ -136,7 +118,7 @@ impl Service {
         };
         Ok(Self {
             config,
-            node,
+            node: Box::new(node),
             wallet: RwLock::new(wallet),
             send_lock: Mutex::new(()),
             status: Mutex::new(SyncStatus::default()),
@@ -235,8 +217,8 @@ impl Service {
     }
 
     /// The node.
-    pub fn node(&self) -> &NodeClient {
-        &self.node
+    pub fn node(&self) -> &dyn NodeApi {
+        &*self.node
     }
 
     /// The loaded wallet.
@@ -332,10 +314,10 @@ impl Service {
         };
         // The node's tip before catching up, which may take minutes: until then the wallet is
         // known to be behind. A failure here shows in the sync's own error just below.
-        if let Ok(tip) = ltr_wallet::ChainSource::tip_height(&self.node) {
+        if let Ok(tip) = self.node.tip_height() {
             guard(&self.status).node_height = Some(tip);
         }
-        let result = ltr_wallet::sync(&w, &self.node);
+        let result = ltr_wallet::sync(&w, &*self.node);
         *view = ChainView {
             settled: result.is_ok(),
             resets,
@@ -369,7 +351,7 @@ impl Service {
     pub fn run_event_loop(&self) {
         let mut failing = false;
         while !self.stopping.load(Ordering::SeqCst) {
-            let result = self.node().follow_events(|name| {
+            let result = self.node().follow_events(&mut |name| {
                 if failing {
                     tracing::info!("following the node's events again");
                     failing = false;
@@ -421,16 +403,92 @@ impl Service {
     }
 }
 
+/// How long an address request waits for a restored wallet's scan to end once the wallet is at
+/// the node's tip, before it is refused.
+const RESTORE_SCAN_WAIT: Duration = Duration::from_secs(1);
+
+/// The method bodies (`ltr-wallet-api`) run over the service.
+impl Host for Service {
+    fn network(&self) -> Network {
+        self.network()
+    }
+    fn wallet(&self) -> Option<Arc<Mutex<Wallet>>> {
+        self.wallet()
+    }
+    fn node(&self) -> &dyn NodeApi {
+        self.node()
+    }
+    fn options(&self) -> WalletOptions {
+        self.options()
+    }
+    fn status(&self) -> SyncStatus {
+        self.status()
+    }
+    fn wake(&self) {
+        self.wake();
+    }
+    fn send_lock(&self) -> &Mutex<()> {
+        &self.send_lock
+    }
+    fn passwords(&self) -> &PasswordGuard {
+        self.passwords()
+    }
+    fn unlock_origin(&self) -> Option<UnlockOrigin> {
+        self.unlock_origin()
+    }
+    fn note_unlock(&self, origin: UnlockOrigin, deadline: Option<Instant>) {
+        self.note_unlock(origin, deadline);
+    }
+    fn note_lock(&self) {
+        self.note_lock();
+    }
+    fn rescan(&self, w: &Mutex<Wallet>, gap: Option<u32>) -> Result<u32, WalletError> {
+        self.rescan(w, gap)
+    }
+    fn webhook_info(&self) -> Option<serde_json::Value> {
+        Some(crate::webhook::info(self))
+    }
+    /// A restored wallet hands out addresses once its scan is done ([WAL-8]), and a wallet that
+    /// is rescanning once the rescan is done ([WAL-5]). When the wallet is at the node's tip as
+    /// last read, only the end of that sync may be left (its mempool check), so wait for the
+    /// scan to end, at most [`RESTORE_SCAN_WAIT`], so that a caller who saw the wallet at the tip
+    /// is not refused; otherwise do not wait. Never waits for the sync itself: a sync that goes
+    /// on (the node's tip grew meanwhile, or the node is still catching up) can take minutes, and
+    /// the caller is refused (-8) and can ask again.
+    fn wait_for_restore_scan(&self, w: &Mutex<Wallet>) {
+        let deadline = Instant::now() + RESTORE_SCAN_WAIT;
+        loop {
+            let (scanning, synced) = {
+                let g = guard(w);
+                (g.restore_scanning() || g.rescanning(), g.synced_height())
+            };
+            let at_tip = synced.is_some() && synced >= self.status().node_height;
+            if !scanning || !at_tip || Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    fn dir(&self) -> &Path {
+        self.dir()
+    }
+    fn install(&self, w: Wallet) {
+        self.install(w);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use ltr_rpc::client::Client;
+    use ltr_wallet::ChainSource;
     use ltr_wallet::Mnemonic;
     use ltr_wallet::file::KdfParams;
     use serde_json::json;
 
     use super::*;
     use crate::methods;
+    use crate::node::NodeClient;
 
     const PW: &str = "test password";
 
@@ -627,7 +685,7 @@ mod tests {
             assert_eq!(e.code, methods::WALLET_TOO_MANY_ATTEMPTS, "{method}");
             assert_eq!(e.message, "too many attempts, try again in 1 s");
         }
-        let e = methods::check_recovery_words(&svc, &json!([PW, ["a", "b", "c"]]), &[0, 1, 2])
+        let e = methods::check_recovery_words(&*svc, &json!([PW, ["a", "b", "c"]]), &[0, 1, 2])
             .unwrap_err();
         assert_eq!(e.code, methods::WALLET_TOO_MANY_ATTEMPTS);
         // A new password below the floor is refused before the old one is tried, uncounted.
@@ -640,6 +698,103 @@ mod tests {
             0,
             "a right password resets the count"
         );
+    }
+
+    /// A node answering from memory: a regtest chain of the genesis block alone, a fixed fee
+    /// estimate, and every broadcast refused with the node's code.
+    struct MemoryNode;
+
+    impl ChainSource for MemoryNode {
+        fn tip_height(&self) -> Result<u32, String> {
+            Ok(0)
+        }
+        fn block_hash(&self, height: u32) -> Result<Option<ltr_primitives::BlockHash>, String> {
+            Ok((height == 0).then(|| ltr_wallet::genesis_hash(Network::Regtest)))
+        }
+        fn block(&self, _: &ltr_primitives::BlockHash) -> Result<ltr_primitives::Block, String> {
+            Ok(ltr_consensus::params(Network::Regtest).genesis.clone())
+        }
+        fn mempool_txids(&self) -> Result<Vec<ltr_primitives::Txid>, String> {
+            Ok(Vec::new())
+        }
+        fn mempool_tx(
+            &self,
+            _: &ltr_primitives::Txid,
+        ) -> Result<Option<ltr_primitives::Transaction>, String> {
+            Ok(None)
+        }
+    }
+
+    impl NodeApi for MemoryNode {
+        fn url(&self) -> &'static str {
+            "memory"
+        }
+        fn network(&self) -> Result<Network, String> {
+            Ok(Network::Regtest)
+        }
+        fn broadcast(
+            &self,
+            _: &ltr_primitives::Transaction,
+        ) -> Result<ltr_primitives::Txid, ltr_rpc::client::ClientError> {
+            Err(ltr_rpc::client::ClientError::Rpc {
+                code: -26,
+                message: "refused by the memory node".into(),
+            })
+        }
+        fn mempool_entry(&self, _: &ltr_primitives::Txid) -> Option<(u64, u64, bool)> {
+            None
+        }
+        fn fee_rate(&self, _: u32) -> Option<u64> {
+            Some(7)
+        }
+        fn best_block_hash(&self) -> Result<ltr_primitives::BlockHash, String> {
+            Ok(ltr_wallet::genesis_hash(Network::Regtest))
+        }
+        fn header(&self, _: &ltr_primitives::BlockHash) -> Result<crate::node::HeaderInfo, String> {
+            Err("no headers here".into())
+        }
+        fn follow_events(&self, _: &mut dyn FnMut(&str) -> bool) -> Result<(), String> {
+            Err("no event stream".into())
+        }
+    }
+
+    #[test]
+    fn the_service_follows_any_node_api() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("w");
+        let config = ServiceConfig {
+            network: Network::Regtest,
+            dir: dir.clone(),
+            options: WalletOptions {
+                kdf: KdfParams::INSECURE_TEST,
+                ..WalletOptions::default()
+            },
+            poll: Duration::from_secs(60),
+        };
+        let svc = Service::open(config, MemoryNode).unwrap();
+        assert_eq!(svc.node().url(), "memory");
+        let w = Wallet::create(
+            &dir,
+            Network::Regtest,
+            PW,
+            &Mnemonic::from_entropy(&[3; 32]),
+            "",
+            0,
+            WalletOptions {
+                kdf: KdfParams::INSECURE_TEST,
+                ..WalletOptions::default()
+            },
+        )
+        .unwrap();
+        svc.install(w);
+        let report = svc.sync_once().unwrap().unwrap();
+        assert_eq!((report.connected, report.height), (1, Some(0)));
+        assert_eq!(svc.status().node_height, Some(0));
+        let fees = methods::call(&svc, "estimatefees", &json!([])).unwrap();
+        assert!(fees.to_string().contains('7'), "{fees}");
+        // A node's refusal comes back with the node's code.
+        let e = methods::call(&svc, "finalizepslt", &json!(["not a pslt"])).unwrap_err();
+        assert_ne!(e.code, -26, "a bad PSLT is refused before any broadcast");
     }
 
     #[cfg(unix)]
