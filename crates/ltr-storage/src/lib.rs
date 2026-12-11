@@ -231,13 +231,11 @@ impl FlatFiles {
     }
 
     /// Make the directory entries of the files durable (a file just created), so that a power
-    /// loss cannot leave the database pointing into a file whose name was lost.
+    /// loss cannot leave the database pointing into a file whose name was lost. Only unix has a
+    /// directory fsync; elsewhere there is nothing to call.
+    #[cfg(unix)]
     fn sync_dir(&self) -> Result<()> {
-        #[cfg(unix)]
         File::open(&self.dir)?.sync_all()?;
-        #[cfg(test)]
-        self.dir_syncs
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 
@@ -271,7 +269,11 @@ impl FlatFiles {
         // A new file (or one left empty by an earlier run, whose entry may not be durable yet):
         // its name must reach the disk before the database records a position in it.
         if created || start == 0 {
+            #[cfg(unix)]
             self.sync_dir()?;
+            #[cfg(test)]
+            self.dir_syncs
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         tail.len = start + record;
         Ok(FilePos {

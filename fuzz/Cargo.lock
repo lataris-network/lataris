@@ -1823,6 +1823,7 @@ dependencies = [
  "ltr-mempool",
  "ltr-primitives",
  "ltr-storage",
+ "ltr-windows",
  "rustix",
  "thiserror",
  "tokio",

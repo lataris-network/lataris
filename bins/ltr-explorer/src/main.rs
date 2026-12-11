@@ -31,7 +31,14 @@ struct Args {
     /// Network: main, testnet (the public test network, also called devnet) or regtest.
     #[arg(long, env = "LTR_NETWORK", default_value = "main", value_parser = parse_network)]
     network: Network,
-    /// Base data directory (default: ~/.lataris): the index goes in
+    #[cfg_attr(
+        unix,
+        doc = " Base data directory (default: ~/.lataris): the index goes in"
+    )]
+    #[cfg_attr(
+        windows,
+        doc = r" Base data directory (default: %LOCALAPPDATA%\Lataris): the index goes in"
+    )]
     /// <datadir>/<network>/explorer/ and the node's cookie is read from <datadir>/<network>/.cookie.
     #[arg(long, env = "LTR_DATADIR")]
     datadir: Option<PathBuf>,
@@ -175,21 +182,6 @@ fn init_logging(args: &Args) {
     }
 }
 
-async fn signal() {
-    let ctrl_c = tokio::signal::ctrl_c();
-    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-        Ok(mut term) => {
-            tokio::select! {
-                _ = ctrl_c => {}
-                _ = term.recv() => {}
-            }
-        }
-        Err(_) => {
-            let _ = ctrl_c.await;
-        }
-    }
-}
-
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Where visitors' addresses come from; empty settings (as compose passes them) count as unset.
@@ -252,8 +244,8 @@ async fn run(args: Args) -> Result<(), BoxError> {
     let datadir = args
         .datadir
         .clone()
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".lataris")))
-        .ok_or("no --datadir given and HOME is not set")?;
+        .or_else(ltr_rpc::datadir::default_datadir)
+        .ok_or(ltr_rpc::datadir::NO_DATADIR)?;
     let net_dir = datadir.join(args.network.name());
     if let Some(dir) = &args.web_dir
         && !dir.join("index.html").is_file()
@@ -331,7 +323,7 @@ async fn run(args: Args) -> Result<(), BoxError> {
         per_address: args.max_connections_per_address,
         ..ConnLimits::default()
     };
-    serve(listener, app, limits, signal()).await?;
+    serve(listener, app, limits, ltr_rpc::shutdown::signal()).await?;
     stop.store(true, Ordering::Relaxed);
     let _ = syncer.join();
     tracing::info!("explorer stopped");

@@ -2164,6 +2164,7 @@ dependencies = [
  "ltr-mempool",
  "ltr-primitives",
  "ltr-storage",
+ "ltr-windows",
  "rustix",
  "tempfile",
  "thiserror",

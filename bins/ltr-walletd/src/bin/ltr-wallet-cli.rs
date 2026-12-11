@@ -71,7 +71,11 @@ struct Args {
     /// directories).
     #[arg(long, env = "LTR_NETWORK", default_value = "main", value_parser = parse_network)]
     network: Network,
-    /// Base data directory (default: ~/.lataris).
+    #[cfg_attr(unix, doc = " Base data directory (default: ~/.lataris).")]
+    #[cfg_attr(
+        windows,
+        doc = r" Base data directory (default: %LOCALAPPDATA%\Lataris)."
+    )]
     #[arg(long, env = "LTR_DATADIR")]
     datadir: Option<PathBuf>,
     /// Wallet directory (default: <datadir>/<network>/wallet).

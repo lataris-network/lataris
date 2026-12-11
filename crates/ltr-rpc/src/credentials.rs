@@ -56,14 +56,44 @@ pub fn holds_credentials(text: &str) -> bool {
 }
 
 /// A warning when the configuration file at `path`, whose contents are `text`, holds RPC
-/// credentials ([`holds_credentials`]) and users who need not may read it (Unix modes; elsewhere
-/// `None`): see [`mode_warning`].
+/// credentials ([`holds_credentials`]) and users who need not may read it: on unix by its mode
+/// (see [`mode_warning`]), on Windows by its ACL (`Everyone`, `Authenticated Users` or `Users`
+/// may read it). `None` when it cannot be told, and on other systems.
 pub fn config_file_warning(path: &Path, text: &str) -> Option<String> {
     if !holds_credentials(text) {
         return None;
     }
+    file_access_warning(path)
+}
+
+#[cfg(unix)]
+fn file_access_warning(path: &Path) -> Option<String> {
     let (mode, own) = file_mode_and_owner(path)?;
     mode_warning(path, mode, own)
+}
+
+#[cfg(windows)]
+fn file_access_warning(path: &Path) -> Option<String> {
+    ltr_windows::private::readable_by_others(path)
+        .ok()?
+        .then(|| acl_warning(path))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn file_access_warning(_path: &Path) -> Option<String> {
+    None
+}
+
+/// The warning for a credentials file whose ACL lets other users read it: the fix gives the file
+/// to the user running the node alone, as mode 0600 does on unix.
+#[cfg(any(windows, test))]
+fn acl_warning(path: &Path) -> String {
+    format!(
+        "{} holds RPC credentials and other users of this machine may read it: icacls \"{}\" \
+         /inheritance:r /grant:r \"%USERNAME%:F\"",
+        path.display(),
+        path.display()
+    )
 }
 
 /// The warning for a credentials file of Unix `mode`, `own`ed by the user running the node or not:
@@ -71,6 +101,7 @@ pub fn config_file_warning(path: &Path, text: &str) -> Option<String> {
 /// user can make it 0600). A file of another user (root, as the deploy kit writes it) that only its
 /// group reads is how a service is given its settings: no warning. The advice is the one that fits:
 /// `chmod 600` for the running user's own file, else `chmod o-r`.
+#[cfg(any(unix, test))]
 fn mode_warning(path: &Path, mode: u32, own: bool) -> Option<String> {
     let others = mode & 0o004 != 0;
     let group = mode & 0o040 != 0;
@@ -103,11 +134,6 @@ fn file_mode_and_owner(path: &Path) -> Option<(u32, bool)> {
         m.permissions().mode(),
         m.uid() == rustix::process::geteuid().as_raw(),
     ))
-}
-
-#[cfg(not(unix))]
-fn file_mode_and_owner(_path: &Path) -> Option<(u32, bool)> {
-    None
 }
 
 /// A configuration file's error `message` without the file's own text: the lines a parser
@@ -220,6 +246,45 @@ mod tests {
         }
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(config_file_warning(&path, "network = \"testnet\"\n"), None);
+    }
+
+    #[test]
+    fn the_windows_warning_names_the_file_and_the_fix() {
+        let w = acl_warning(Path::new(r"C:\ProgramData\Lataris\lataris.toml"));
+        assert!(
+            w.starts_with(r"C:\ProgramData\Lataris\lataris.toml holds RPC credentials"),
+            "{w}"
+        );
+        assert!(w.contains("other users of this machine may read it"), "{w}");
+        assert!(
+            w.ends_with(r#"icacls "C:\ProgramData\Lataris\lataris.toml" /inheritance:r /grant:r "%USERNAME%:F""#),
+            "{w}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_with_credentials_others_can_read_is_warned_about_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lataris.toml");
+        let text = "rpcauth = [\"explorer:read:00$00\"]\n";
+        drop(ltr_windows::private::create_file(&path, ltr_windows::private::Create::New).unwrap());
+        std::fs::write(&path, text).unwrap();
+        // Owner-only: no warning.
+        assert_eq!(config_file_warning(&path, text), None);
+        // Everyone may read it: warned, with the fix; and not when the file holds no credentials.
+        let granted = std::process::Command::new("icacls")
+            .arg(&path)
+            .args(["/grant", "*S-1-1-0:R"])
+            .output()
+            .unwrap();
+        assert!(granted.status.success(), "{granted:?}");
+        let w = config_file_warning(&path, text).unwrap();
+        assert!(w.contains("icacls"), "{w}");
+        assert_eq!(config_file_warning(&path, "network = \"testnet\"\n"), None);
+        // Restricted again: quiet.
+        ltr_windows::private::restrict(&path).unwrap();
+        assert_eq!(config_file_warning(&path, text), None);
     }
 
     #[test]

@@ -41,7 +41,14 @@ struct Args {
     /// directories).
     #[arg(long, env = "LTR_NETWORK", default_value = "main", value_parser = parse_network)]
     network: Network,
-    /// Base data directory (default: ~/.lataris), to find the node's cookie and the
+    #[cfg_attr(
+        unix,
+        doc = " Base data directory (default: ~/.lataris), to find the node's cookie and the"
+    )]
+    #[cfg_attr(
+        windows,
+        doc = r" Base data directory (default: %LOCALAPPDATA%\Lataris), to find the node's cookie and the"
+    )]
     /// default wallet directory <datadir>/<network>/wallet.
     #[arg(long, env = "LTR_DATADIR")]
     datadir: Option<PathBuf>,

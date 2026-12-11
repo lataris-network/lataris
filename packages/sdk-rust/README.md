@@ -27,7 +27,7 @@ request.amount;                                   // Some(150_000_000): u64 unit
 parse_ltr("0.25")?;                               // 25_000_000
 format_ltr(150_000_000);                          // "1.5"
 
-let node = NodeClient::local(Network::Regtest, None, None)?;   // ~/.lataris/regtest/.cookie
+let node = NodeClient::local(Network::Regtest, None, None)?;   // ~/.lataris/regtest/.cookie (Windows: %LOCALAPPDATA%\Lataris\regtest\.cookie)
 node.get_blockchain_info()?.blocks;
 let wallet = WalletClient::local(Network::Regtest, None, None, None)?;  // …/regtest/wallet/.cookie
 wallet.send(&SendRequest {

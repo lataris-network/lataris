@@ -20,9 +20,13 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 
-# Free space on the data directory's filesystem (`statvfs`) for `gethealth`, without unsafe code.
+# Free space on the data directory's filesystem (`statvfs`; `GetDiskFreeSpaceExW` on Windows) for `gethealth`, without unsafe code.
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", default-features = false, features = ["fs", "std"] }
+
+# The same on Windows (`GetDiskFreeSpaceExW`): the one crate allowed `unsafe`.
+[target.'cfg(windows)'.dependencies]
+ltr-windows.workspace = true
 
 [dev-dependencies]
 ltr-consensus = { workspace = true, features = ["testkit"] }

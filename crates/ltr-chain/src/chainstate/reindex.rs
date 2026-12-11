@@ -545,11 +545,13 @@ fn log_progress(p: &ReindexProgress) {
     );
 }
 
+/// Make the entries of `dir` durable. Only unix has a directory fsync; elsewhere this only checks
+/// that the directory is there.
 fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     File::open(dir)?.sync_all()?;
     #[cfg(not(unix))]
-    let _ = dir;
+    fs::metadata(dir)?;
     Ok(())
 }
 

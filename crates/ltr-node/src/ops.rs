@@ -116,7 +116,14 @@ fn free_bytes(path: &Path) -> Option<u64> {
     s.f_bavail.checked_mul(s.f_frsize)
 }
 
-#[cfg(not(unix))]
+/// The bytes free to this user on the disk that holds `path`; a junction or a symbolic link
+/// leads to the disk it points at.
+#[cfg(windows)]
+fn free_bytes(path: &Path) -> Option<u64> {
+    ltr_windows::disk::free_bytes(path).ok()
+}
+
+#[cfg(not(any(unix, windows)))]
 fn free_bytes(_path: &Path) -> Option<u64> {
     None
 }
@@ -159,7 +166,7 @@ mod tests {
         std::fs::write(dir.path().join("sub").join("b"), [0_u8; 234]).unwrap();
         let u = disk_usage(dir.path());
         assert_eq!(u.data_bytes, 1_234);
-        if cfg!(unix) {
+        if cfg!(any(unix, windows)) {
             assert!(u.free_bytes.is_some_and(|f| f > 0), "{u:?}");
         }
         assert_eq!(

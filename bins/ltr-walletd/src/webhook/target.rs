@@ -405,7 +405,7 @@ impl Target {
                 // connection went to.
                 let name = ServerName::try_from(self.host.clone())
                     .map_err(|_| format!("{} is not a valid TLS server name", self.host))?;
-                let conn = rustls::ClientConnection::new(tls_config()?, name)
+                let conn = rustls::ClientConnection::new(tls_config(), name)
                     .map_err(|e| format!("TLS: {e}"))?;
                 let mut s = Tls { conn, tcp };
                 s.handshake(clock)?;
@@ -436,20 +436,22 @@ impl Target {
     }
 }
 
-/// The TLS client setup: the Mozilla root store, TLS 1.2 and 1.3, built once.
-fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
-    static CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+/// The TLS client setup: the Mozilla root store, TLS 1.2 and 1.3, built once. The crypto provider is
+/// rustls's process default, which is the ring provider: `ring` is the only provider feature this
+/// workspace enables, and rustls installs it on first use (it panics if two were ever enabled, which the
+/// TLS tests would show). `rustls::crypto::ring::default_provider` is deprecated since 0.23.48.
+fn tls_config() -> Arc<rustls::ClientConfig> {
+    static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
             let roots = rustls::RootCertStore {
                 roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
             };
-            rustls::ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .map(|b| Arc::new(b.with_root_certificates(roots).with_no_client_auth()))
-            .map_err(|e| format!("TLS setup: {e}"))
+            Arc::new(
+                rustls::ClientConfig::builder()
+                    .with_root_certificates(roots)
+                    .with_no_client_auth(),
+            )
         })
         .clone()
 }
@@ -716,7 +718,19 @@ mod tests {
 
     #[test]
     fn the_tls_setup_builds() {
-        assert!(tls_config().is_ok());
+        // The ring provider with its full TLS 1.3 and 1.2 suites.
+        let config = tls_config();
+        let got: Vec<_> = config
+            .crypto_provider()
+            .cipher_suites
+            .iter()
+            .map(rustls::SupportedCipherSuite::suite)
+            .collect();
+        let want: Vec<_> = rustls::crypto::ring::ALL_CIPHER_SUITES
+            .iter()
+            .map(rustls::SupportedCipherSuite::suite)
+            .collect();
+        assert_eq!(got, want);
     }
 
     #[test]

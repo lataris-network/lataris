@@ -25,9 +25,14 @@ pub fn create_private_dir(dir: &Path) -> io::Result<bool> {
         if let Some(parent) = dir.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, DIR_MODE);
+        let builder = {
+            let mut builder = fs::DirBuilder::new();
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, DIR_MODE);
+            builder
+        };
+        #[cfg(not(unix))]
+        let builder = fs::DirBuilder::new();
         match builder.create(dir) {
             Ok(()) => {}
             // Made meanwhile by another process: tightened below like any existing one.

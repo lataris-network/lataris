@@ -94,7 +94,14 @@ struct Args {
     /// Most miner connections per IPv4 /24 or IPv6 /48.
     #[arg(long, default_value_t = 64)]
     max_per_subnet: usize,
-    /// Base data directory (default: ~/.lataris), to find the node's cookie.
+    #[cfg_attr(
+        unix,
+        doc = " Base data directory (default: ~/.lataris), to find the node's cookie."
+    )]
+    #[cfg_attr(
+        windows,
+        doc = r" Base data directory (default: %LOCALAPPDATA%\Lataris), to find the node's cookie."
+    )]
     #[arg(long, env = "LTR_DATADIR")]
     datadir: Option<PathBuf>,
     /// Node RPC URL (default: `http://127.0.0.1:<the network's RPC port>/`).
@@ -146,29 +153,14 @@ fn client(args: &Args) -> Result<Client, String> {
     let datadir = args
         .datadir
         .clone()
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".lataris")))
-        .ok_or("no --datadir given and HOME is not set")?;
+        .or_else(ltr_rpc::datadir::default_datadir)
+        .ok_or(ltr_rpc::datadir::NO_DATADIR)?;
     let cookie = args.node_cookie.clone().unwrap_or_else(|| {
         datadir
             .join(args.network.name())
             .join(ltr_rpc::auth::COOKIE_FILE)
     });
     Ok(Client::with_cookie(&url, &cookie, RPC_TIMEOUT))
-}
-
-async fn shutdown_signal() {
-    let ctrl_c = tokio::signal::ctrl_c();
-    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-        Ok(mut term) => {
-            tokio::select! {
-                _ = ctrl_c => {}
-                _ = term.recv() => {}
-            }
-        }
-        Err(_) => {
-            let _ = ctrl_c.await;
-        }
-    }
 }
 
 fn print_totals<'a>(blocks: impl IntoIterator<Item = &'a BlockEntry>) {
@@ -308,7 +300,7 @@ async fn run(args: Args) -> Result<(), String> {
     tracing::info!(node = node.url(), "waiting for the first block template");
     let first = tokio::select! {
         r = templates.wait_for(Option::is_some) => r.ok().and_then(|t| t.clone()),
-        () = shutdown_signal() => return Ok(()),
+        () = ltr_rpc::shutdown::signal() => return Ok(()),
     };
     let first = first.ok_or("the template poller stopped")?;
     let window = work_of(first.target).saturating_mul(u128::from(args.window_factor));
@@ -339,7 +331,9 @@ async fn run(args: Args) -> Result<(), String> {
             }
         });
     }
-    Arc::clone(&pool).serve(listener, shutdown_signal()).await;
+    Arc::clone(&pool)
+        .serve(listener, ltr_rpc::shutdown::signal())
+        .await;
     // The shares of the current ledger period are written before the process ends.
     pool.flush_ledger().await;
     tracing::info!("pool stopped");

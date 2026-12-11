@@ -20,10 +20,10 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_FLAGS, ACL, ACL_REVISION, AddAccessAllowedAceEx, CONTAINER_INHERIT_ACE,
     DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetLengthSid, GetSecurityDescriptorControl,
-    InitializeAcl, InitializeSecurityDescriptor, OBJECT_INHERIT_ACE,
+    InitializeAcl, InitializeSecurityDescriptor, IsWellKnownSid, OBJECT_INHERIT_ACE,
     PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
     SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SetSecurityDescriptorControl,
-    SetSecurityDescriptorDacl,
+    SetSecurityDescriptorDacl, WinAuthenticatedUserSid, WinBuiltinUsersSid, WinWorldSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_ALWAYS, CREATE_NEW, CreateFileW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
@@ -34,6 +34,13 @@ use windows_sys::Win32::Storage::FileSystem::{
 const SD_REVISION: u32 = 1;
 /// `ACCESS_ALLOWED_ACE_TYPE`, as `ACE_HEADER::AceType` holds it.
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+/// `INHERIT_ONLY_ACE`, in `ACE_HEADER::AceFlags`: the entry is for what is made inside a directory,
+/// not for the directory itself.
+const INHERIT_ONLY_ACE: u8 = 0x08;
+/// What reading the file's data takes: `FILE_READ_DATA`, and the generic rights that include it
+/// (`GENERIC_READ`, `GENERIC_ALL`; the system maps them to the specific ones when it stores an
+/// entry, so they are rarely seen here).
+const READ_RIGHTS: u32 = 0x0000_0001 | 0x8000_0000 | 0x1000_0000;
 
 /// The owner-only DACL, and a security descriptor holding it for `CreateFileW`.
 struct OwnerOnly {
@@ -236,6 +243,69 @@ pub fn is_owner_only(path: &Path) -> io::Result<bool> {
     Ok(same && mask & FILE_ALL_ACCESS == FILE_ALL_ACCESS)
 }
 
+/// Whether `path`'s DACL lets users other than its owner read its contents: no DACL at all (which
+/// grants everyone everything), or an entry that allows `Everyone`, `Authenticated Users` or the
+/// `Users` group to read. What a file inherits in the user's own profile does not (only the user,
+/// `SYSTEM` and the Administrators are on it); what is made under `C:\ProgramData` does. `Deny`
+/// entries are not weighed. For the start-up warning about a configuration file that holds a
+/// password.
+pub fn readable_by_others(path: &Path) -> io::Result<bool> {
+    let name = wide_path(path)?;
+    let mut dacl: *mut ACL = ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: `name` is NUL-terminated. On success the call allocates `sd` (freed by `Local`) and
+    // points `dacl` into it.
+    let e = unsafe {
+        GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut dacl,
+            ptr::null_mut(),
+            &raw mut sd,
+        )
+    };
+    if e != 0 {
+        return Err(error(e));
+    }
+    let sd = Local(sd);
+    if dacl.is_null() {
+        return Ok(true);
+    }
+    // SAFETY: a non-null `dacl` points into `sd`, alive here.
+    let count = unsafe { (*dacl).AceCount };
+    for i in 0..u32::from(count) {
+        let mut ace: *mut core::ffi::c_void = ptr::null_mut();
+        // SAFETY: `i` is below the entry count; the pointer written points into `sd`.
+        check(unsafe { GetAce(dacl, i, &raw mut ace) })?;
+        let ace = ace.cast::<ACCESS_ALLOWED_ACE>();
+        // SAFETY: every entry starts with an ACE_HEADER; this one is inside `sd`.
+        let header = unsafe { (*ace).Header };
+        if header.AceType != ACCESS_ALLOWED_ACE_TYPE || header.AceFlags & INHERIT_ONLY_ACE != 0 {
+            continue;
+        }
+        // SAFETY: an ACCESS_ALLOWED_ACE: the mask, then the SID from `SidStart` on.
+        let mask = unsafe { (*ace).Mask };
+        if mask & READ_RIGHTS == 0 {
+            continue;
+        }
+        // SAFETY: as above; only the field's address is taken.
+        let sid: PSID = unsafe { (&raw mut (*ace).SidStart).cast() };
+        let everyone = [WinWorldSid, WinAuthenticatedUserSid, WinBuiltinUsersSid]
+            .into_iter()
+            // SAFETY: `sid` is a valid SID inside `sd`, alive during the call.
+            .any(|kind| unsafe { IsWellKnownSid(sid, kind) } != 0);
+        if everyone {
+            drop(sd);
+            return Ok(true);
+        }
+    }
+    drop(sd);
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -279,5 +349,31 @@ mod tests {
         assert!(!is_owner_only(&d.join("f")).unwrap());
         restrict(&d.join("f")).unwrap();
         assert!(is_owner_only(&d.join("f")).unwrap());
+    }
+
+    /// `icacls path /grant *S-1-1-0:R`: Everyone may read it.
+    fn grant_everyone_read(path: &Path) {
+        let status = std::process::Command::new("icacls")
+            .arg(path)
+            .args(["/grant", "*S-1-1-0:R"])
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "{status:?}");
+    }
+
+    #[test]
+    fn only_a_dacl_that_lets_everyone_or_users_read_counts_as_readable_by_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config");
+        drop(create_file(&p, Create::New).unwrap());
+        assert!(
+            !readable_by_others(&p).unwrap(),
+            "an owner-only file is not readable by others"
+        );
+        grant_everyone_read(&p);
+        assert!(readable_by_others(&p).unwrap(), "Everyone may read it now");
+        restrict(&p).unwrap();
+        assert!(!readable_by_others(&p).unwrap(), "and not once restricted");
+        assert!(readable_by_others(&dir.path().join("missing")).is_err());
     }
 }

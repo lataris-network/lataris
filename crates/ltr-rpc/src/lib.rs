@@ -9,6 +9,7 @@ pub mod access;
 pub mod auth;
 pub mod client;
 pub mod credentials;
+pub mod datadir;
 pub mod error;
 pub mod health;
 pub mod json;
@@ -16,6 +17,7 @@ pub mod jsonrpc;
 pub mod login_limit;
 pub mod methods;
 pub mod metrics;
+pub mod shutdown;
 pub mod txoutproof;
 pub mod web;
 

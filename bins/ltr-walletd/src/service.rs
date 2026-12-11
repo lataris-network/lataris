@@ -424,8 +424,6 @@ impl Service {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use std::fs;
-
     use ltr_rpc::client::Client;
     use ltr_wallet::Mnemonic;
     use ltr_wallet::file::KdfParams;
@@ -647,6 +645,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_wallet_directory_is_made_private_when_the_service_opens_it() {
+        use std::fs;
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("w");

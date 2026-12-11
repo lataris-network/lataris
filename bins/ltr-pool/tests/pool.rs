@@ -261,6 +261,7 @@ impl Miner {
 
     /// Connect from the local address `from` (a loopback address other than 127.0.0.1, on
     /// Linux).
+    #[cfg(target_os = "linux")]
     async fn connect_from(from: &str, addr: SocketAddr) -> Self {
         let socket = tokio::net::TcpSocket::new_v4().unwrap();
         socket.bind(format!("{from}:0").parse().unwrap()).unwrap();

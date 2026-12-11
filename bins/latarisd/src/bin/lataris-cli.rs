@@ -36,7 +36,14 @@ struct Args {
     /// Network: main, testnet or regtest (devnet is the same network as testnet).
     #[arg(long, env = "LTR_NETWORK", default_value = "main", value_parser = parse_network)]
     network: Network,
-    /// Base data directory, to find the cookie file (default: ~/.lataris).
+    #[cfg_attr(
+        unix,
+        doc = " Base data directory, to find the cookie file (default: ~/.lataris)."
+    )]
+    #[cfg_attr(
+        windows,
+        doc = r" Base data directory, to find the cookie file (default: %LOCALAPPDATA%\Lataris)."
+    )]
     #[arg(long, env = "LTR_DATADIR")]
     datadir: Option<PathBuf>,
     /// Node address.

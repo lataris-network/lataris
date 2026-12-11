@@ -86,7 +86,14 @@ struct Args {
     /// Coinbase tag.
     #[arg(long, default_value = "/ltr-miner/")]
     tag: String,
-    /// Base data directory (default: ~/.lataris), to find the node's cookie.
+    #[cfg_attr(
+        unix,
+        doc = " Base data directory (default: ~/.lataris), to find the node's cookie."
+    )]
+    #[cfg_attr(
+        windows,
+        doc = r" Base data directory (default: %LOCALAPPDATA%\Lataris), to find the node's cookie."
+    )]
     #[arg(long, env = "LTR_DATADIR")]
     datadir: Option<PathBuf>,
     /// Node RPC URL (default: `http://127.0.0.1:<the network's RPC port>/`).
@@ -134,7 +141,8 @@ fn init_logging(args: &Args) {
     }
 }
 
-/// Set `stop` on Ctrl-C or SIGTERM.
+/// Set `stop` when the program is asked to stop (Ctrl-C, SIGTERM; on Windows also Ctrl-Break, the
+/// console closing and the system shutting down).
 fn watch_signals(stop: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let Ok(rt) = tokio::runtime::Builder::new_current_thread()
@@ -143,20 +151,7 @@ fn watch_signals(stop: Arc<AtomicBool>) {
         else {
             return;
         };
-        rt.block_on(async {
-            let ctrl_c = tokio::signal::ctrl_c();
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                Ok(mut term) => {
-                    tokio::select! {
-                        _ = ctrl_c => {}
-                        _ = term.recv() => {}
-                    }
-                }
-                Err(_) => {
-                    let _ = ctrl_c.await;
-                }
-            }
-        });
+        rt.block_on(ltr_rpc::shutdown::signal());
         stop.store(true, Ordering::Relaxed);
     });
 }
@@ -337,8 +332,8 @@ fn run(args: &Args) -> Result<(), String> {
         let datadir = args
             .datadir
             .clone()
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".lataris")))
-            .ok_or("no --datadir given and HOME is not set")?;
+            .or_else(ltr_rpc::datadir::default_datadir)
+            .ok_or(ltr_rpc::datadir::NO_DATADIR)?;
         let cookie = args.node_cookie.clone().unwrap_or_else(|| {
             datadir
                 .join(args.network.name())

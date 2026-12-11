@@ -1,9 +1,9 @@
 # Building on Windows
 
-On Windows the node (`latarisd`, `lataris-cli`), the wallet service (`ltr-walletd`, `ltr-wallet-cli`) and the
-desktop app build. The explorer, the faucet, the pool and the miner are Unix programs (they rely on Unix
-signals) and do not build for Windows. Linux remains the primary platform: releases are built on Linux, and
-the quality gate (`scripts/check.sh`) and the test suites are maintained for Linux and macOS.
+On Windows the whole workspace builds: the node (`latarisd`, `lataris-cli`), the wallet service
+(`ltr-walletd`, `ltr-wallet-cli`), the explorer, the faucet, the pool, the miner (CPU; the optional `gpu`
+feature is not built here). The desktop app builds on its own (section 4). Linux remains the primary platform: releases are built on
+Linux, and the quality gate (`scripts/check.sh`) and the test suites are maintained for Linux and macOS.
 
 What runs on Windows in CI: **`release-desktop.yml`** (on `v*` tags and by hand, a Windows runner) builds
 `latarisd`, `ltr-walletd` and `ltr-wallet-cli` for `x86_64-pc-windows-msvc`, the web wallet, and the desktop
@@ -25,18 +25,19 @@ release pipeline, so they are not in a release's `SHA256SUMS` (`docs/RELEASE.md`
 - **WebView2**: the desktop app's window. It is part of Windows 11 and of current Windows 10; on an offline
   Windows 10 machine (an offline signer), install Microsoft's offline WebView2 installer first.
 
-## 2. The node and the wallet service
+## 2. The programs
 
 In Git Bash, from the repository:
 
 ```sh
-cargo build --release --locked -p latarisd -p ltr-walletd
+cargo build --release --locked
 ```
 
-This writes `latarisd.exe`, `lataris-cli.exe`, `ltr-walletd.exe` and `ltr-wallet-cli.exe` to `target/release`.
-Their flags are the same as on Linux. When `HOME` is not set, as in a normal Windows session outside Git Bash,
-the node and the wallet service keep their data in `%LOCALAPPDATA%\Lataris`. Do not build the whole workspace
-(`cargo build` without `-p`): the Unix-only programs fail to compile.
+This writes `latarisd.exe`, `lataris-cli.exe`, `ltr-walletd.exe`, `ltr-wallet-cli.exe`, `ltr-explorer.exe`,
+`ltr-faucet.exe`, `ltr-pool.exe` and `ltr-miner.exe` to `target/release`. Their flags are the same as on Linux.
+Without `--datadir` (or `LTR_DATADIR`) they keep their data, and look for the node's cookie, in
+`%LOCALAPPDATA%\Lataris`. Windows has no `HOME`: the programs do not read it, in Git Bash either. Where a
+program says "default: `~/.lataris`" on Linux, `--help` on Windows says `%LOCALAPPDATA%\Lataris`.
 
 `scripts/heavy.sh` runs under Git Bash; without `flock(1)` it runs each command directly and says so.
 

@@ -6,6 +6,7 @@
 //!   on unix. Their DACL is protected (nothing is inherited from the directory above) and has one
 //!   entry: full access for the user this process runs as.
 //! - [`console`]: a line read from the console, with echo off for a password.
+//! - [`disk`]: the free space of the disk a directory is on.
 //! - [`process`]: the desktop app's job object, which ends the app's programs when the app ends
 //!   however it ends, and Ctrl-Break, which asks one of them to stop.
 //!
@@ -16,6 +17,8 @@
 // new module holds none unless it says so here.
 #[allow(unsafe_code)]
 pub mod console;
+#[allow(unsafe_code)]
+pub mod disk;
 #[allow(unsafe_code)]
 pub mod private;
 #[allow(unsafe_code)]

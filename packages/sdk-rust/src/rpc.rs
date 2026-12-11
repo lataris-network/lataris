@@ -91,14 +91,29 @@ impl CredentialSource {
     }
 }
 
-/// The services' default base directory, `~/.lataris` (`$HOME`, or `%USERPROFILE%` on Windows).
+/// The services' default base directory, where the node puts it: `~/.lataris` (`$HOME`) on unix and
+/// `%LOCALAPPDATA%\Lataris` on Windows, which has no `HOME`.
 pub fn default_data_dir() -> Result<PathBuf, Error> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    default_data_dir_in(|name| std::env::var_os(name))
+}
+
+#[cfg(unix)]
+fn default_data_dir_in(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<PathBuf, Error> {
+    env("HOME")
         .filter(|h| !h.is_empty())
         .map(|h| PathBuf::from(h).join(".lataris"))
         .ok_or_else(|| {
             Error::Credentials("no home directory: give the data directory explicitly".into())
+        })
+}
+
+#[cfg(windows)]
+fn default_data_dir_in(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<PathBuf, Error> {
+    env("LOCALAPPDATA")
+        .filter(|d| !d.is_empty())
+        .map(|d| PathBuf::from(d).join("Lataris"))
+        .ok_or_else(|| {
+            Error::Credentials("LOCALAPPDATA is not set: give the data directory explicitly".into())
         })
 }
 
@@ -481,6 +496,43 @@ pub fn wallet_rpc(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_default_data_dir_is_where_the_node_keeps_it_on_unix() {
+        let env = |name: &str| (name == "HOME").then(|| OsString::from("/home/ann"));
+        assert_eq!(
+            default_data_dir_in(env).unwrap(),
+            Path::new("/home/ann/.lataris")
+        );
+        // An empty HOME, and the Windows variables, are no home.
+        let empty = |name: &str| (name == "HOME").then(OsString::new);
+        assert!(default_data_dir_in(empty).is_err());
+        let windows = |name: &str| {
+            matches!(name, "LOCALAPPDATA" | "USERPROFILE").then(|| OsString::from("/x"))
+        };
+        assert!(default_data_dir_in(windows).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_default_data_dir_is_where_the_node_keeps_it_on_windows() {
+        let env = |name: &str| {
+            match name {
+                "LOCALAPPDATA" => Some(r"C:\Users\ann\AppData\Local"),
+                "USERPROFILE" | "HOME" => Some(r"C:\Users\ann"),
+                _ => None,
+            }
+            .map(OsString::from)
+        };
+        assert_eq!(
+            default_data_dir_in(env).unwrap(),
+            Path::new(r"C:\Users\ann\AppData\Local\Lataris")
+        );
+        let none = |name: &str| (name == "USERPROFILE").then(|| OsString::from(r"C:\Users\ann"));
+        assert!(default_data_dir_in(none).is_err());
+    }
 
     #[test]
     fn base64_rfc4648_vectors() {

@@ -55,7 +55,14 @@ struct Args {
     /// refused.
     #[arg(long, env = "LTR_NETWORK", default_value = "testnet", value_parser = parse_network)]
     network: Network,
-    /// Base data directory (default: ~/.lataris). The faucet keeps its state in
+    #[cfg_attr(
+        unix,
+        doc = " Base data directory (default: ~/.lataris). The faucet keeps its state in"
+    )]
+    #[cfg_attr(
+        windows,
+        doc = r" Base data directory (default: %LOCALAPPDATA%\Lataris). The faucet keeps its state in"
+    )]
     /// <datadir>/<network>/faucet/ and finds the wallet service's cookie in
     /// <datadir>/<network>/wallet/.cookie.
     #[arg(long, env = "LTR_DATADIR")]
@@ -219,21 +226,6 @@ fn init_logging(args: &Args) {
         builder.json().init();
     } else {
         builder.init();
-    }
-}
-
-async fn signal() {
-    let ctrl_c = tokio::signal::ctrl_c();
-    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-        Ok(mut term) => {
-            tokio::select! {
-                _ = ctrl_c => {}
-                _ = term.recv() => {}
-            }
-        }
-        Err(_) => {
-            let _ = ctrl_c.await;
-        }
     }
 }
 
@@ -426,8 +418,8 @@ async fn run(args: Args) -> Result<(), BoxError> {
     let datadir = args
         .datadir
         .clone()
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".lataris")))
-        .ok_or("no --datadir given and HOME is not set")?;
+        .or_else(ltr_rpc::datadir::default_datadir)
+        .ok_or(ltr_rpc::datadir::NO_DATADIR)?;
     let net_dir = datadir.join(args.network.name());
     if let Some(dir) = &args.web_dir
         && !dir.join("index.html").is_file()
@@ -499,7 +491,7 @@ async fn run(args: Args) -> Result<(), BoxError> {
         per_address: args.max_connections_per_address,
         ..ConnLimits::default()
     };
-    serve(listener, app, limits, signal()).await?;
+    serve(listener, app, limits, ltr_rpc::shutdown::signal()).await?;
     drop(stop_tx);
     tokio::task::spawn_blocking(move || payer_thread.join())
         .await?

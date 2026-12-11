@@ -71,7 +71,14 @@ struct Args {
     /// its files use: its data directory is <datadir>/devnet/.
     #[arg(long, env = "LTR_NETWORK", default_value = "main", value_parser = parse_network)]
     network: Network,
-    /// Base data directory (default: ~/.lataris). The node uses <datadir>/<network>/.
+    #[cfg_attr(
+        unix,
+        doc = " Base data directory (default: ~/.lataris). The node uses <datadir>/<network>/."
+    )]
+    #[cfg_attr(
+        windows,
+        doc = r" Base data directory (default: %LOCALAPPDATA%\Lataris). The node uses <datadir>/<network>/."
+    )]
     #[arg(long, env = "LTR_DATADIR")]
     datadir: Option<PathBuf>,
     /// Configuration file (default: <datadir>/lataris.toml, if it exists). Keys are the long flag

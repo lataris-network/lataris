@@ -24,7 +24,7 @@ hex.workspace = true
 hmac = "0.13"
 serde_json.workspace = true
 sha2 = "0.11"
-tokio = { workspace = true, features = ["sync", "time", "rt", "fs"] }
+tokio = { workspace = true, features = ["sync", "time", "rt", "fs", "signal", "macros"] }
 tokio-stream = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 ureq.workspace = true

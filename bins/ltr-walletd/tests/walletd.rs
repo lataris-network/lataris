@@ -3348,6 +3348,8 @@ fn messages_health_history_events_and_the_rescue_drill() {
         format!("\u{FEFF}{csv}"),
         "the file starts with a UTF-8 byte order mark, for spreadsheets"
     );
+    // The file is private to its owner: mode 0600 (Windows: an ACL, which `ltr-windows` tests).
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
