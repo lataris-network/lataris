@@ -224,3 +224,21 @@ Notes:
 - Native speakers should still read the screens before a language is announced. Points the translators could not settle: "signer" (the device or program that signs; no glossary entry; "Firmatario", "Офлайн-подписант", "جهاز توقيع", "서명기", "imzalayıcı"), "watch-only" (French "Lecture seule", Italian "Solo osservazione"), "pruned node" (German "Pruned Node", Arabic "مشذّبة", Korean "가지치기", Turkish "budanmış"), and the column heading "What it does" over an output's verdict.
 
 Second pass on the final texts with `gpt-6-luna` (a fresh Codex call per language, its own prompt, back-translation and meaning changes, 2026-12-11): 64 items in each of the twelve languages, 0 flagged. Before it, an extra pass on another model (`gpt-6.1-sol`, run before the owner's rule to use `gpt-6-luna` only) had flagged three strings that were corrected and are in the texts luna saw: Japanese and Korean `model.it_could_lie_about_the_chain` (the network "you chose" had become the network "the node chose") and Brazilian Portuguese `model.pays_out_of_this_wallet` ("Paga para fora desta carteira"); one flag on Chinese `app.restore_hint` was declined ("bundle" is the English word). The first pass above was run with the `codex` on PATH, whose model is not recorded.
+
+### The web wallet (`apps/wallet-web`, 2026-12-12)
+All 1 334 keys (`en.ts` with `en-browser.ts`) in the 12 other languages, one file per language in `apps/wallet-web/src/i18n/`;
+see `docs/WALLET.md`, "Translations". Drafts by Codex (gpt-6-luna) in 12 chunks of about 113 keys with the glossary; each draft was
+validated for keys, placeholders and markup before it was kept. The safety check was a separate fresh-context Codex call per
+language (gpt-6-luna, back-translation and meaning changes) over the 649 keys that speak of recovery words, passwords,
+sending, fees, swaps, refunds, backups, keys, addresses and warnings. It flagged 6 to 17 per language (ar 17, ru 16, pt-BR 15,
+it 14, ja 13, sq 12, ko 11, de 9, es 9, tr 8, fr 6, zh-CN 6; 136 in all) and each corrected text it proposed was applied after the
+placeholders were checked again. Examples: "release keys" read as generic keys, an added reason for a session ending, "kept" for
+"keep the swap" read as "continue", "claim" as a right instead of the claiming transaction. The swap screens name Bitcoin and
+Ethereum as the English source does (the website's no-other-coin rule is for the website). Messages that `ltr-walletd` and the
+swap service send (errors, health findings) are shown as the service sends them, in English. Plurals follow English (one and
+other) in every language, and amounts in Arabic sentences are not isolated yet (a figure like "2 551.499 942 64 LTR" can
+reorder in the hint lines). Terms for native review: the swap vocabulary (maker, quote, claim, refund) in every language, Albanian
+and Turkish wording around LTR, Korean and Japanese wording of "recovery words" and "Regtest".
+Checks: `e2e/languages.spec.ts` (13 languages, 8 screens each, desktop and phone: lang and dir, no catalogue key shown,
+nothing wider than the screen, axe on Settings, the menu in Settings and the header remembered across a reload, Arabic code
+and hashes left to right); Arabic and Japanese screenshots at 1280 and 412 px reviewed.

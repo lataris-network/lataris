@@ -10,6 +10,7 @@ import { useSession } from "../session";
 import { displayLabel } from "../text";
 import { useWalletInfo } from "../wallet";
 import { checkNewPassword, errorText, NewPassword, Section } from "./common";
+import { WalletLanguageMenu } from "../i18n/language";
 import { t } from "../i18n/t";
 
 function ChangePassword() {
@@ -433,6 +434,7 @@ export function SettingsPage() {
               hint={t("settings.the_default_follows_your_device")}
               names={{ system: t("settings.follow_my_device"), light: t("settings.light"), dark: t("settings.dark") }}
             />
+            <WalletLanguageMenu />
           </Section>
           <Section title={t("settings.payment_links")}>
             <PaymentLinks />

@@ -7,11 +7,13 @@ import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router";
+import type { Locale } from "@ltr/ui-kit";
+import { LanguageProvider } from "../i18n/language";
 import { SessionProvider } from "../session";
 import { BrowserApp } from "./BrowserApp";
 import { VaultProvider } from "./vault";
 
-export function mountBrowser(root: HTMLElement, client: QueryClient): void {
+export function mountBrowser(root: HTMLElement, client: QueryClient, locale: Locale): void {
   let trip: (() => void) | null = null;
   let tripped = false;
   const onTripwire = (f: () => void) => {
@@ -29,17 +31,19 @@ export function mountBrowser(root: HTMLElement, client: QueryClient): void {
   }
   createRoot(root).render(
     <StrictMode>
-      <QueryClientProvider client={client}>
-        <Announcer>
-          <BrowserRouter>
-            <VaultProvider onTripwire={onTripwire}>
-              <SessionProvider>
-                <BrowserApp />
-              </SessionProvider>
-            </VaultProvider>
-          </BrowserRouter>
-        </Announcer>
-      </QueryClientProvider>
+      <LanguageProvider initial={locale}>
+        <QueryClientProvider client={client}>
+          <Announcer>
+            <BrowserRouter>
+              <VaultProvider onTripwire={onTripwire}>
+                <SessionProvider>
+                  <BrowserApp />
+                </SessionProvider>
+              </VaultProvider>
+            </BrowserRouter>
+          </Announcer>
+        </QueryClientProvider>
+      </LanguageProvider>
     </StrictMode>,
   );
 }

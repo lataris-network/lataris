@@ -10,8 +10,12 @@ code,
   unicode-bidi: isolate;
 }
 .num,
+.hash,
 .hash code,
 .hash-full,
+code,
+pre,
+.mono,
 .ltr-isolate {
   direction: ltr;
 }

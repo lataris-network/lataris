@@ -1109,13 +1109,18 @@ a page on another origin trying `fetch` and form POSTs (refused, nothing changed
 every page at phone size and in the dark scheme with axe and no overflow.
 
 ### Translations
-The web wallet's text is in one English catalogue, `apps/wallet-web/src/i18n/en.ts` (keys `<file>.<words>`),
-read through `t("key")` or `t("key", { name: value })` for text with a `{name}` placeholder
-(`src/i18n/t.ts`). Only English exists. To add a language:
-1. Copy `en.ts` to `<code>.ts` (for example `de.ts`), export it as `const de: Catalogue`, and translate every
+The web wallet's text is in one English catalogue, `apps/wallet-web/src/i18n/en.ts` (keys `<file>.<words>`; the browser
+wallet's screens are in `en-browser.ts`, spread into it), read through `t("key")` or `t("key", { name: value })` for text
+with a `{name}` placeholder (`src/i18n/t.ts`). It ships in 13 languages: English and `es pt-BR fr de zh-CN ja it tr ko ru
+ar sq`, one file each (`src/i18n/<code>.ts`, loaded on demand as its own chunk). The reader's language is the stored
+choice (`ltr-locale`, the kit's `readStoredLocale`); the browser wallet starts in English and offers the browser's language
+(the kit's offer bar, the region hint from this origin's `/api/region` only when the browser names nothing but English), the
+desktop app takes the browser's language. The language menu is in Settings ("Appearance") and in the header; a change
+remembers the choice and reloads, because text that modules compute when they load stays in the language they loaded
+with (`main.tsx` loads the catalogue before it imports the app). Arabic reads right to left (`<html dir="rtl">`). To add a language:
+1. Copy `en.ts` (and `en-browser.ts`) into `<code>.ts`, export it as `const <name>: Catalogue`, and translate every
    value. Keep every key and every `{placeholder}`; product names (Lataris, LTR, PSLT, P2SLH) stay as written.
-2. Add it to `catalogues` in `t.ts`, and call `setLanguage("<code>")` in `main.tsx` before the first render
-   (text that modules compute when they load stays in the language they loaded with).
+2. Add it to `loaders` in `t.ts` and to the kit's locales.
 3. Run `pnpm --filter @ltr/wallet-web test`: `i18n/catalogue.test.ts` fails if a catalogue lacks a key or a
    placeholder, if a key is unused, or if a JSX text node or a visible attribute (`aria-label`, `title`,
    `placeholder`, `alt`, and the components' `label`, `hint`, `caption`, `empty`, `submitText`, `detail`,
@@ -1125,7 +1130,7 @@ read through `t("key")` or `t("key", { name: value })` for text with a `{name}` 
    (`about ${n} seconds`); the units LTR and vB do not count. A single word in a plain string outside the
    markup (`"Fee"` passed to a function) is not caught: that check is a heuristic, not a parser of meaning.
 
-Not covered yet: plurals follow English (one and other, chosen in the code), a sentence that wraps a link or
+Not covered yet: plurals follow English (one and other, chosen in the code, for every language), a sentence that wraps a link or
 emphasis is split into several keys around it, numbers and dates are formatted the same in every language,
 the shared components of `apps/ui-kit` (loading and copy texts, format helpers) keep their own English, and
 messages from `ltr-walletd` (errors, health findings, notices) are shown as the service sends them.

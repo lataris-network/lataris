@@ -79,6 +79,12 @@ check "Caddy: /.well-known/security.txt as text/plain" bash -c \
   "grep -q '@security_txt path /.well-known/security.txt' '$work/native/website/etc/caddy/Caddyfile' \
    && grep -q 'header @security_txt Content-Type \"text/plain; charset=utf-8\"' '$work/native/website/etc/caddy/Caddyfile'"
 
+# The website's 404 pages: a missing address under a language prefix gets that language's 404.html, status 404.
+check "Caddy: /<lang>/404.html with status 404 for a missing address under a language prefix" bash -c \
+  "grep -q 'import not_found_lang' '$work/native/website/etc/caddy/Caddyfile' \
+   && grep -q 'rewrite \* /{re.lang.1}/404.html' '$work/native/website/etc/caddy/Caddyfile' \
+   && grep -q 'path_regexp lang ^/(es|pt-BR|fr|de|zh-CN|ja|it|tr|ko|ru|ar|sq)' '$work/native/website/etc/caddy/Caddyfile'"
+
 # security.txt (RFC 9116): the fields, an Expires in the future and at most about a year ahead.
 security_txt() {
   python3 -I - "$repo/apps/website/public/.well-known/security.txt" "$(sed -n 's/^WEBSITE_HOST=//p' "$kit/site.env")" <<'PY'

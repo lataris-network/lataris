@@ -15,7 +15,7 @@ ${WEBSITE_HOST} {
 	# serve that file at once, rather than file_server's redirect to /why/.
 	try_files {path} {path}/index.html
 	file_server
-	import not_found
+	import not_found_lang
 }
 
 ${WWW_HOST} {

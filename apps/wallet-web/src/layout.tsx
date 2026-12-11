@@ -7,6 +7,7 @@ import "./pages/Swap.css";
 import { useSwapInfo } from "./pages/SwapApi";
 import { useSession } from "./session";
 import { useLoaded, useWalletInfo } from "./wallet";
+import { WalletLanguageMenu } from "./i18n/language";
 import { t } from "./i18n/t";
 
 /** The page's title. On a test network it carries the network's name ("Send · Lataris Wallet · Testnet"):
@@ -165,6 +166,9 @@ export function Layout({ children, nav = true }: { children: ReactNode; nav?: bo
             </nav>
           )}
           <LockStatus />
+          <div className="header-language">
+            <WalletLanguageMenu compact />
+          </div>
         </div>
         {group && group.pages.length > 1 && (
           <nav className="subnav" aria-label={t("layout.pages_of_group", { group: group.label })}>

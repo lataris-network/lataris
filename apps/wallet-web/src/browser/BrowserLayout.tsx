@@ -7,6 +7,7 @@ import { formatNumber, Icon, Logo, networkLabel, NetworkMark, SkipLink, Status, 
 import { useQueryClient } from "@tanstack/react-query";
 import { createContext, type ReactNode, useContext, useEffect, useRef } from "react";
 import { Link, useLocation } from "react-router";
+import { WalletLanguageMenu, WalletLanguageOffer } from "../i18n/language";
 import { t } from "../i18n/t";
 import { useVault, VaultCode, VaultError } from "./vault";
 
@@ -154,6 +155,7 @@ export function BrowserLayout({ children, nav }: { children: ReactNode; nav: boo
   return (
     <div className="shell">
       <SkipLink label={t("browserlayout.skip_to_content")} />
+      <WalletLanguageOffer />
       <header className="topbar app-rail">
         <div className="topbar-inner">
           {/* The lockup draws the name; it is written once more for assistive technology only. */}
@@ -173,6 +175,9 @@ export function BrowserLayout({ children, nav }: { children: ReactNode; nav: boo
             </nav>
           )}
           {nav && <LockStatus />}
+          <div className="header-language">
+            <WalletLanguageMenu compact />
+          </div>
         </div>
       </header>
       <main id="main" className="page" tabIndex={-1} ref={main}>

@@ -1641,3 +1641,48 @@ details[open] > summary {
     inset-block-start: 3.8125rem;
   }
 }
+
+/* The home page's header over the wall, from 1024 px: the navigation ends where the language menu starts (the menu
+   in the header's own corner, the navigation's copy of it hidden), and in a right-to-left language the whole strip
+   is mirrored: the brand at the right, the menu at the left, the navigation between them reading from the right.
+   The wall itself below stays the physical object the comp shows. */
+@media (width >= 64rem) {
+  .shell-home .home-phone-header .site-nav .nav-language { display: none; }
+  .shell-home .home-phone-header .site-nav { right: 22.9cqw; }
+  .shell-home .home-phone-header .site-language {
+    position: absolute;
+    top: 0.49cqw;
+    right: 1.58cqw;
+    pointer-events: auto;
+  }
+  [dir="rtl"] .shell-home .home-phone-header .site-nav {
+    left: 22.9cqw;
+    right: 44.26cqw;
+  }
+  [dir="rtl"] .shell-home .home-phone-header .site-language {
+    right: auto;
+    left: 1.58cqw;
+  }
+  [dir="rtl"] .shell-home .home-phone-header .brand {
+    left: auto;
+    right: 2.57cqw;
+  }
+  [dir="rtl"] .shell-home .home-phone-header .site-nav .group-panel {
+    left: 0;
+    right: auto;
+  }
+}
+@media (53.75rem < width < 64rem) {
+  [dir="rtl"] .shell-home .home-phone-header .site-nav {
+    left: 1.58cqw;
+    right: 44.26cqw;
+  }
+  [dir="rtl"] .shell-home .home-phone-header .brand {
+    left: auto;
+    right: 2.57cqw;
+  }
+  [dir="rtl"] .shell-home .home-phone-header .site-nav .group-panel {
+    left: 0;
+    right: auto;
+  }
+}

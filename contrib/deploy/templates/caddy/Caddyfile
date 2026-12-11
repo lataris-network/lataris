@@ -69,4 +69,32 @@ ${CADDY_GLOBAL}
 	}
 }
 
+# The website's own 404 pages: under a language prefix the missing address gets that language's
+# /<lang>/404.html (status 404), anywhere else /404.html. The prefixes are the website's languages
+# (apps/ui-kit/src/i18n/locales.ts, without English, which has no prefix).
+(not_found_lang) {
+	handle_errors {
+		@missing_lang {
+			expression `{err.status_code} == 404`
+			path_regexp lang ^/(es|pt-BR|fr|de|zh-CN|ja|it|tr|ko|ru|ar|sq)(/|$)
+		}
+		handle @missing_lang {
+			rewrite * /{re.lang.1}/404.html
+			file_server {
+				status 404
+			}
+		}
+		@missing expression `{err.status_code} == 404`
+		handle @missing {
+			rewrite * /404.html
+			file_server {
+				status 404
+			}
+		}
+		handle {
+			respond "{err.status_code} {err.status_text}" {err.status_code}
+		}
+	}
+}
+
 # The sites of this machine's roles follow (contrib/deploy/templates/caddy/sites/<role>.caddy).

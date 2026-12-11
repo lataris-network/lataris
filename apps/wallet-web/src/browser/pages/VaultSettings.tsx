@@ -4,6 +4,7 @@
 import { Field, formatNumber, Hash, Ledger, networkLabel, Status, ThemeSwitch, useAnnounce } from "@ltr/ui-kit";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import { Link } from "react-router";
+import { WalletLanguageMenu } from "../../i18n/language";
 import { t } from "../../i18n/t";
 import { checkNewPassword, Section } from "../../pages/common";
 import { useBrowserTitle, useFocusHeading, vaultErrorText } from "../BrowserLayout";
@@ -324,6 +325,7 @@ export function VaultSettings() {
             hint={t("settings.the_default_follows_your_device")}
             names={{ system: t("settings.follow_my_device"), light: t("settings.light"), dark: t("settings.dark") }}
           />
+          <WalletLanguageMenu />
         </Section>
         <Section title={t("vaultsettings.recovery_card")} id="s-card">
           <p>{t("vaultsettings.print_a_card_with_everything_a")}</p>

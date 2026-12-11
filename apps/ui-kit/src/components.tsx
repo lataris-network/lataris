@@ -8,6 +8,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -667,7 +668,10 @@ export function Card({
   actions?: ReactNode;
   children: ReactNode;
 }) {
-  const headingId = id ?? `card-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+  // The title's own words name the heading (an address that stays); a title in another script has no such words, so
+  // the heading gets a generated one (two cards must never share an id).
+  const generated = useId();
+  const headingId = id ?? (/^[\x20-\x7e]*$/.test(title) ? `card-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}` : generated);
   return (
     <section className="card" aria-labelledby={headingId}>
       <div className="card-head">

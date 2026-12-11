@@ -25,6 +25,9 @@ export default defineConfig({
     // The everyday features (send everything, several recipients, cancel, search, theme, …), on a wallet
     // service of their own, after the flows.
     { name: "everyday", testMatch: /everyday\.spec\.ts/, dependencies: ["desktop"], use: { ...devices["Desktop Chrome"] } },
+    // The wallet in every language (e2e/languages.spec.ts), on the first wallet service; at phone size too.
+    { name: "languages", testMatch: /languages\.spec\.ts/, dependencies: ["desktop"], use: { ...devices["Desktop Chrome"] } },
+    { name: "languages-phone", testMatch: /languages\.spec\.ts/, dependencies: ["desktop"], use: { ...devices["Pixel 7"] } },
     // The installable app (manifest, service worker, offline, installability): once, after the flows.
     { name: "pwa", testMatch: /pwa\.spec\.ts/, dependencies: ["desktop"], use: { ...devices["Desktop Chrome"] } },
   ],

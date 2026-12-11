@@ -1126,3 +1126,12 @@ textarea.mono {
   font-weight: 600;
   color: var(--c-text-2);
 }
+
+/* The language menu in the header rail (a compact select; its label is hidden but names it). */
+.header-language {
+  margin-inline-start: var(--s-3);
+  flex: none;
+}
+.header-language .lang-menu select {
+  max-inline-size: 11rem;
+}

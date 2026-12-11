@@ -288,9 +288,26 @@ test.describe("Arabic reads right to left", () => {
         await fitsWidth(page);
         // The brand is at the right, the page's text starts at the right.
         const brand = await page.locator("header .brand").first().boundingBox();
-        if (path !== "/ar") expect(brand && brand.x + brand.width / 2 > width / 2, `${path} brand on the right`).toBe(true);
+        expect(brand && brand.x + brand.width / 2 > width / 2, `${path} brand on the right`).toBe(true);
         const h1 = await page.getByRole("heading", { level: 1 }).boundingBox();
-        if (path !== "/ar") expect(h1 && h1.x + h1.width / 2 > width / 2 || h1 && h1.width > width * 0.6, `${path} h1 starts on the right`).toBe(true);
+        const h1Flow = await page.getByRole("heading", { level: 1 }).evaluate((el) => {
+          const cs = getComputedStyle(el);
+          const box = el.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const text = range.getBoundingClientRect();
+          // The words end at the box's right edge (they start on the right), whether the box is the page's width or the wall's door.
+          return { dir: cs.direction, gap: Math.round(box.right - text.right) };
+        });
+        expect(h1Flow.dir, `${path} h1 direction`).toBe("rtl");
+        expect(h1Flow.gap, `${path} h1 starts on the right`).toBeLessThanOrEqual(2);
+        if (path === "/ar" && width >= 1024) {
+          // The home header mirrors: the language menu at the left, the navigation between it and the brand.
+          const menu = await page.locator(".home-phone-header .site-language").boundingBox();
+          const nav = await page.locator(".home-phone-header .site-nav").boundingBox();
+          expect(menu && menu.x + menu.width / 2 < width / 2, "/ar language menu at the left").toBe(true);
+          expect(menu && nav && menu.x + menu.width <= nav.x + 1, "/ar menu and navigation do not overlap").toBe(true);
+        }
         // Commands, hashes and addresses are left to right.
         const rtlCode = await page.$$eval("pre, pre code", (els) => els.filter((e) => getComputedStyle(e).direction !== "ltr").length);
         expect(rtlCode, `${path}: code blocks left to right`).toBe(0);

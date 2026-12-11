@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { parseAst } from "vite";
 import { describe, expect, it } from "vitest";
 import { en } from "./en";
-import { catalogues, t } from "./t";
+import { catalogues, LANGUAGE_CODES, loadLanguage, t } from "./t";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const LETTER = /\p{L}/u;
@@ -252,7 +252,9 @@ describe("the English catalogue", () => {
     expect(problems).toEqual([]);
   });
 
-  it("is matched by every other language, key for key and placeholder for placeholder", () => {
+  it("is matched by every other language, key for key and placeholder for placeholder", async () => {
+    await Promise.all(LANGUAGE_CODES.map(loadLanguage));
+    expect(Object.keys(catalogues).sort()).toEqual([...LANGUAGE_CODES].sort());
     for (const [code, c] of Object.entries(catalogues)) {
       expect(Object.keys(c).sort(), code).toEqual(Object.keys(en).sort());
       for (const [key, text] of Object.entries(en)) {
