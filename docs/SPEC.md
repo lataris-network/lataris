@@ -775,6 +775,9 @@ checked before allocation ([SER-4]).
   leaves the mempool. Transactions that arrived from peers are announced once only, as before ([P2P-7]), so
   the repetition marks nothing but what this node's user sent, which every peer could already learn from the
   first announcement. The set is not saved: after a restart a wallet's next submission puts a transaction back.
+  A node in its initial block download ([OPS-1]), or below the height a peer gave in its `version`, does not
+  ask that peer for announced transactions and does not count them as delivered: it could not accept them
+  yet, and a fetch would end the sender's rebroadcast.
 - **[P2P-25]** Pruned nodes. Service bit 10 (`NETWORK_LIMITED`) means the node serves at
   least the blocks up to **2,880** below its tip, and maybe no older ones. A node that prunes or has pruned
   ([CHAIN-5]) sends `NETWORK_LIMITED` instead of `NETWORK` in its `version`. It answers `getdata` for a block

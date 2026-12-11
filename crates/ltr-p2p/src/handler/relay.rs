@@ -81,11 +81,23 @@ impl Handler {
         let now = Instant::now();
         let mut want = Vec::new();
         let mut unknown_block = false;
+        // Read before the state lock below: it takes that lock itself.
+        let ibd = self.node.is_initial_block_download();
         {
             let st = self.node.state();
             let Some(p) = self.peers.get_mut(&id) else {
                 return;
             };
+            // [P2P-24]: a node still downloading the chain cannot take a transaction (its inputs
+            // are missing or not mature yet), and a peer that is asked for one counts it as
+            // delivered and stops announcing it. So it asks for none while it is in its initial
+            // download, or below the height this peer said it had when it connected. A header
+            // ahead of the tip alone does not count: that is every block's few seconds of
+            // download, and transactions announced then would be lost.
+            let behind = ibd
+                || p.version
+                    .as_ref()
+                    .is_some_and(|v| v.start_height > st.chain.height());
             for i in inv {
                 match i.kind {
                     // [P2P-18] step 2: we asked for no transactions on this connection.
@@ -99,6 +111,9 @@ impl Handler {
                             continue;
                         }
                         p.known_txs.insert(i.hash);
+                        if behind {
+                            continue;
+                        }
                         let wtxid = Wtxid(i.hash);
                         // [P2P-24]: a peer that announces it already has it.
                         self.node.broadcast_done(&wtxid);

@@ -2131,6 +2131,47 @@ async fn a_payment_sent_while_alone_reaches_the_first_peer_by_rebroadcast() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_behind_its_peer_asks_for_no_transactions() {
+    // covers: [P2P-24]
+    // A peer that is asked for a transaction counts it as delivered and stops announcing it
+    // ([P2P-24]). A node still downloading the chain cannot take one (its inputs are missing or
+    // not mature yet), so it must not ask: else the payment is lost. Found on a slow runner,
+    // where the first announcement came while the receiver had 16 of 102 blocks.
+    let b = TestNode::start(|_| {});
+    let mut raw = Raw::connect([127, 0, 0, 2], b.addr()).await;
+    let Message::Version(mut v) = Raw::version(1) else {
+        unreachable!()
+    };
+    v.start_height = 1_000;
+    raw.send(&Message::Version(v)).await;
+    let mut got = (false, false);
+    while got != (true, true) {
+        match raw.recv(10).await.expect("handshake") {
+            Message::Version(_) => got.0 = true,
+            Message::Verack => got.1 = true,
+            _ => {}
+        }
+    }
+    raw.send(&Message::Verack).await;
+    raw.send(&Message::Inv(vec![Inv {
+        kind: InvKind::Tx,
+        hash: ltr_crypto::Hash256::from_bytes([7; 32]),
+    }]))
+    .await;
+    // Every message for two seconds: none asks for the transaction.
+    let end = Instant::now() + Duration::from_secs(2);
+    while let Some(m) = raw.recv(1).await {
+        assert!(
+            !matches!(m, Message::GetData(_)),
+            "a node behind its peer asked for a transaction"
+        );
+        if Instant::now() > end {
+            break;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pruning_node_serves_recent_blocks_and_old_ones_come_from_another_peer() {
     // covers: [P2P-25]
     use ltr_p2p::wire::{NETWORK_LIMITED_MIN_BLOCKS, SERVICE_NETWORK, SERVICE_NETWORK_LIMITED};
