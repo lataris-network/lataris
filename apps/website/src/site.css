@@ -1564,3 +1564,33 @@ details[open] > summary {
 .download-all {
   margin: 0;
 }
+
+/* The status page's incident notes (pages/Status.tsx): the kit's notice plate, one per note, calm. */
+.incident-list {
+  display: grid;
+  gap: var(--s-4);
+}
+.incident {
+  display: grid;
+  row-gap: var(--s-2);
+  padding: var(--s-4);
+}
+.incident > * {
+  margin: 0;
+}
+.incident h3 {
+  font-size: var(--t-h3);
+}
+.incident-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1) var(--s-4);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  color: var(--c-text-2);
+}
+.incident-body {
+  max-width: var(--read-measure);
+  white-space: pre-line;
+}

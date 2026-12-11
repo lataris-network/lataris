@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatNumber } from "@ltr/ui-kit";
-import type { Defaults, LogLine } from "./api";
+import type { Defaults, LogLine, Peer, UpdateView } from "./api";
 import {
   addSample,
   advice,
@@ -12,8 +12,22 @@ import {
   estimateText,
   hasErrors,
   hostOk,
+  forwardingSteps,
   initialForm,
   isLoopbackHost,
+  linkProblemText,
+  MINE_SHARES,
+  miningText,
+  nativeText,
+  p2pPort,
+  peerClassName,
+  peerCounts,
+  peerDirection,
+  peerTransport,
+  pingText,
+  standingText,
+  testnetServices,
+  updateLine,
   MAX_PEERS,
   MIN_SPAN_MS,
   minPruneMib,
@@ -267,9 +281,14 @@ describe("modes in the form", () => {
       watch_only: false,
       prune_mib: 4000,
       peers: ["127.0.0.1:47433"],
+      accept_incoming: false,
     });
+    // Accepting incoming connections is for the app's own node only.
+    expect(choiceFromForm({ ...form, acceptIncoming: true }).accept_incoming).toBe(true);
+    expect(choiceFromForm({ ...form, mode: "cold", acceptIncoming: true }).accept_incoming).toBe(false);
+    expect(choiceFromForm({ ...remote, acceptIncoming: true }).accept_incoming).toBe(false);
     const cold = choiceFromForm({ ...form, mode: "cold", watchOnly: true, peers: "10.0.0.1", pruned: true });
-    expect(cold).toEqual({ network: "devnet", datadir: "~/.lataris-desktop", mode: "cold", watch_only: false, prune_mib: 0, peers: [] });
+    expect(cold).toEqual({ network: "devnet", datadir: "~/.lataris-desktop", mode: "cold", watch_only: false, prune_mib: 0, peers: [], accept_incoming: false });
     expect(choiceFromForm({ ...remote, remoteHost: " 10.0.0.2 " }).remote).toEqual({
       host: "10.0.0.2",
       rpc_port: 47432,
@@ -436,5 +455,122 @@ describe("offline signer review", () => {
     expect(reviewProblems({ ...review, network_matches: false })).toEqual(["This PSLT is for another network."]);
     expect(reviewProblems({ ...review, warnings: ["fee too high"] })).toEqual(["fee too high"]);
     expect(reviewProblems({ ...review, outputs: [{ address: "a", role: "payment" }] })[0]).toMatch(/no wallet/);
+  });
+});
+
+const peer = (over: Partial<Peer> = {}): Peer => ({
+  class: "ipv4",
+  inbound: false,
+  connection: "outbound",
+  transport: "v2",
+  ping_ms: 42,
+  height: 10,
+  ...over,
+});
+
+describe("the peer list", () => {
+  it("names the address type, the direction, the encryption and the ping", () => {
+    expect(peerClassName("onion")).toBe("Tor");
+    expect(peerClassName("ipv6")).toBe("IPv6");
+    expect(peerDirection(peer())).toBe("Outgoing");
+    expect(peerDirection(peer({ inbound: true, connection: "inbound" }))).toBe("Incoming");
+    expect(peerDirection(peer({ connection: "manual" }))).toBe("Outgoing · added by you");
+    expect(peerDirection(peer({ connection: "block-relay-only" }))).toBe("Outgoing · blocks only");
+    expect(peerTransport("v2")).toBe("Encrypted (v2)");
+    expect(peerTransport("v1")).toBe("Not encrypted (v1)");
+    expect(peerTransport("unknown")).toBe("Not known");
+    expect(pingText(42)).toBe("42 ms");
+    expect(pingText(null)).toBe("—");
+  });
+
+  it("counts the two directions", () => {
+    expect(peerCounts([])).toEqual({ incoming: 0, outgoing: 0 });
+    expect(peerCounts([peer(), peer({ inbound: true }), peer({ inbound: true })])).toEqual({ incoming: 2, outgoing: 1 });
+  });
+});
+
+describe("accepting incoming connections", () => {
+  it("gives the port the app listens on and the steps to forward it", () => {
+    expect(p2pPort("devnet")).toBe(47_473);
+    expect(p2pPort("regtest")).toBe(47_573);
+    const steps = forwardingSteps(47_473);
+    expect(steps).toHaveLength(5);
+    expect(steps.join(" ")).toContain("TCP port 47473");
+    expect(steps.join(" ")).not.toMatch(/\{\w+\}/);
+  });
+});
+
+describe("test coins, mining and payments", () => {
+  it("offers the faucet and the explorer on Testnet only", () => {
+    expect(testnetServices("devnet")).toBe(true);
+    expect(testnetServices("main")).toBe(false);
+    expect(testnetServices("regtest")).toBe(false);
+    expect(testnetServices(undefined)).toBe(false);
+  });
+
+  it("says where a payment stands", () => {
+    expect(standingText({ standing: "pending", confirmations: 0 })).toBe("Waiting for a block");
+    expect(standingText({ standing: "confirmed", confirmations: 1 })).toBe("Confirmed");
+    expect(standingText({ standing: "confirmed", confirmations: 12 })).toBe("12 confirmations");
+  });
+
+  it("says what mining does", () => {
+    expect(miningText({ state: "off" })).toBe("Off");
+    expect(miningText({ state: "running" })).toBe("Mining");
+    expect(miningText({ state: "paused_on_battery" })).toBe("Paused on battery power");
+    expect(MINE_SHARES[0]).toBe(25);
+  });
+});
+
+const update = (over: Partial<UpdateView> = {}): UpdateView => ({
+  keys_built_in: true,
+  enabled: true,
+  available: null,
+  download_url: "https://lataris.com/download",
+  checked_at: null,
+  error: null,
+  checking: false,
+  ...over,
+});
+
+describe("the update notice", () => {
+  it("puts a newer version before everything else", () => {
+    expect(updateLine(update({ available: "0.2.0", error: "x", enabled: false }))).toEqual({ kind: "available", version: "0.2.0" });
+  });
+
+  it("says why there is no answer", () => {
+    expect(updateLine(update({ keys_built_in: false, enabled: false }))).toEqual({ kind: "no_keys" });
+    expect(updateLine(update({ enabled: false }))).toEqual({ kind: "off" });
+    expect(updateLine(update({ error: "no network", checked_at: 5 }))).toEqual({ kind: "error", error: "no network" });
+    expect(updateLine(update({ checked_at: 5 }))).toEqual({ kind: "current", checkedAt: 5 });
+    expect(updateLine(update())).toEqual({ kind: "never" });
+  });
+});
+
+describe("a payment link that was not opened", () => {
+  it("has a sentence for every reason", () => {
+    for (const p of ["not_a_link", "too_long", "bad_address", "wrong_network", "bad_amount", "bad_text", "bad_parameter"] as const) {
+      expect(linkProblemText(p).length).toBeGreaterThan(10);
+    }
+  });
+});
+
+describe("the texts the app shows for the system", () => {
+  it("come from the catalogue, with their placeholders left for the app to fill", () => {
+    const n = nativeText();
+    expect(n.tray_quit).toBe("Quit");
+    expect(n.payment_received).toContain("{amount}");
+    expect(n.payment_confirmed).toContain("{amount}");
+    expect(n.payments_several).toContain("{count}");
+    expect(Object.keys(n).sort()).toEqual([
+      "notify_title",
+      "payment_confirmed",
+      "payment_received",
+      "payments_several",
+      "tray_quit",
+      "tray_show",
+      "tray_tooltip",
+      "tray_wallet",
+    ]);
   });
 });

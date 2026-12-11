@@ -26,8 +26,15 @@ path = "src/main.rs"
 tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
-tauri = { version = "2.13.0", features = [] }
+tauri = { version = "2.13.0", features = ["tray-icon", "image-png"] }
 tauri-plugin-single-instance = "2.5.5"
+# Official Tauri plugins only. Notifications and start at login are switches in Settings, the deep
+# link is the `lataris:` payment link, the dialog is the native "Save diagnostics" file picker (Rust
+# calls it; no window is given a dialog permission).
+tauri-plugin-notification = "2.8"
+tauri-plugin-deep-link = "2.6"
+tauri-plugin-autostart = "2.7"
+tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.23"
@@ -41,6 +48,11 @@ libc = "0.2"
 # workspace's one crate that calls the Windows API).
 [target.'cfg(windows)'.dependencies]
 ltr-windows = { path = "../../../crates/ltr-windows" }
+
+[features]
+# The miner is shown on Windows only in a build whose miner is code-signed (docs/DESKTOP.md,
+# "Mining testnet coins"). Off by default; Linux and macOS never need it.
+windows-miner = []
 
 [lints.rust]
 missing_docs = "warn"

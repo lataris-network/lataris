@@ -30,6 +30,10 @@ use serde_json::{Value, json};
 
 use crate::args;
 use crate::config::{self, Mode, Ports, Programs, SearchPath, Settings};
+use crate::deeplink;
+use crate::miner;
+use crate::payments::{self, Payment};
+use crate::peers::{self, PeerView};
 use crate::ports;
 use crate::process::{self, Logs, Proc, Source, StopPolicy, Stopped};
 use crate::rpc::{self, Client, Identity};
@@ -46,6 +50,9 @@ pub trait Ui: Send + 'static {
     fn focus_wallet(&self);
     /// Close the wallet window, if it is open.
     fn close_wallet(&self);
+    /// A payment arrived or was confirmed (the app turns it into a notification if the person
+    /// wants them).
+    fn payment(&self, _event: &payments::Event) {}
 }
 
 /// Where the app is in its life.
@@ -139,6 +146,9 @@ pub struct WalletSummary {
     pub node_height: Option<u64>,
     /// Why the last sync with the node failed, if it did.
     pub sync_error: Option<String>,
+    /// Whether the wallet is still reading old blocks (the first scan after a restore, or a
+    /// rescan): payments it finds then are not new.
+    pub scanning: bool,
 }
 
 /// When the recovery words were last checked (`getwallethealth`'s `backup`).
@@ -187,6 +197,39 @@ pub struct Status {
     pub cli: Option<PathBuf>,
     /// Whether the offline signer's wallet directory holds a wallet.
     pub cold_wallet: bool,
+    /// The connected peers.
+    pub peers: Vec<PeerView>,
+    /// The wallet's newest payments.
+    pub payments: Vec<Payment>,
+    /// "Mine testnet coins".
+    pub mining: MiningView,
+    /// Why the last `lataris:` link was not opened.
+    pub link_problem: Option<deeplink::Problem>,
+    /// What the programs say their versions are.
+    pub versions: Versions,
+}
+
+/// What the screen shows of "Mine testnet coins".
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct MiningView {
+    /// Whether mining can be offered now: the build offers it, the miner is installed, the
+    /// network is Testnet and the app runs its own node.
+    pub offered: bool,
+    /// Whether it runs, waits for the charger, or is off.
+    pub state: miner::State,
+    /// The threads it uses (or would use).
+    pub threads: usize,
+    /// Why it is off when it stopped by itself or could not start.
+    pub note: Option<String>,
+}
+
+/// The versions the programs print for `--version`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Versions {
+    /// `latarisd`.
+    pub node: Option<String>,
+    /// `ltr-walletd`.
+    pub wallet: Option<String>,
 }
 
 impl Status {
@@ -206,6 +249,11 @@ impl Status {
             health_note: None,
             cli: None,
             cold_wallet: false,
+            peers: Vec::new(),
+            payments: Vec::new(),
+            mining: MiningView::default(),
+            link_problem: None,
+            versions: Versions::default(),
         }
     }
 }
@@ -227,6 +275,16 @@ pub struct Env {
     pub wallet_stop: StopPolicy,
     /// Stopping the node.
     pub node_stop: StopPolicy,
+    /// Stopping the miner.
+    pub miner_stop: StopPolicy,
+    /// Whether the computer runs on battery now (none: not known).
+    pub power: fn() -> Option<bool>,
+    /// How often it asks.
+    pub power_every: Duration,
+    /// How many processor cores there are.
+    pub cores: fn() -> usize,
+    /// Where the log is also written on disk (none: only in memory).
+    pub log_dir: Option<PathBuf>,
 }
 
 impl Env {
@@ -240,6 +298,11 @@ impl Env {
             health_poll: Duration::from_secs(60),
             wallet_stop: process::WALLET_STOP,
             node_stop: process::NODE_STOP,
+            miner_stop: process::MINER_STOP,
+            power: miner::power::on_battery,
+            power_every: Duration::from_secs(30),
+            cores: || thread::available_parallelism().map_or(1, usize::from),
+            log_dir: None,
         }
     }
 }
@@ -250,6 +313,15 @@ enum Cmd {
     OpenWallet {
         sign_in: bool,
     },
+    /// Open the wallet at a page (a `lataris:` link), signed in.
+    OpenLink {
+        path: String,
+    },
+    SetMining {
+        on: bool,
+        percent: u8,
+    },
+    LinkProblem(Option<deeplink::Problem>),
     WalletCall {
         method: &'static str,
         params: Value,
@@ -281,6 +353,19 @@ impl Supervisor {
     ) -> Self {
         let status = Arc::new(Mutex::new(Status::new()));
         let logs = Logs::new();
+        if let Some(dir) = &env.log_dir {
+            match crate::applog::RotatingLog::open(
+                dir,
+                crate::applog::MAX_FILES,
+                crate::applog::MAX_BYTES,
+            ) {
+                Ok(file) => logs.set_sink(Box::new(file)),
+                Err(e) => logs.push(
+                    Source::App,
+                    &format!("cannot write the log file in {}: {e}", dir.display()),
+                ),
+            }
+        }
         let (tx, rx) = mpsc::channel();
         if let Some(message) = problem {
             lock(&status).problem = Some(Problem {
@@ -307,6 +392,15 @@ impl Supervisor {
             last_health_poll: None,
             last_unsettled: None,
             prune_help: HashMap::new(),
+            version_of: HashMap::new(),
+            watcher: payments::Watcher::new(),
+            pending_path: None,
+            miner: None,
+            mine_wanted: false,
+            mine_percent: crate::prefs::DEFAULT_MINE_PERCENT,
+            mine_address: None,
+            on_battery: None,
+            last_power: None,
         };
         // Whether the latarisd that would run offers --prune, for the first-run screen.
         let probe = probe_settings(settings.as_ref(), defaults);
@@ -360,6 +454,22 @@ impl Supervisor {
     /// out" in the page, or 8 hours idle).
     pub fn open_wallet(&self, sign_in: bool) {
         self.send(Cmd::OpenWallet { sign_in });
+    }
+
+    /// Open the wallet at `path` (a page of the web wallet, such as `/send?uri=…`), signed in with
+    /// a new one-time token. Before the wallet service runs the page waits for it.
+    pub fn open_link(&self, path: String) {
+        self.send(Cmd::OpenLink { path });
+    }
+
+    /// Start or stop "Mine testnet coins", with `percent` of the cores.
+    pub fn set_mining(&self, on: bool, percent: u8) {
+        self.send(Cmd::SetMining { on, percent });
+    }
+
+    /// Show (or, with none, clear) why a `lataris:` link was not opened.
+    pub fn set_link_problem(&self, problem: Option<deeplink::Problem>) {
+        self.send(Cmd::LinkProblem(problem));
     }
 
     /// Call `method` of the running wallet service with its API cookie, for the app's own screen
@@ -459,6 +569,17 @@ struct Worker {
     /// The last reason logged for a port not confirmed yet (see [`Worker::confirmed`]).
     last_unsettled: Option<String>,
     prune_help: HashMap<PathBuf, bool>,
+    version_of: HashMap<PathBuf, Option<String>>,
+    /// Which wallet payments were told of.
+    watcher: payments::Watcher,
+    /// A page of the web wallet to open once the wallet service runs.
+    pending_path: Option<String>,
+    miner: Option<Proc>,
+    mine_wanted: bool,
+    mine_percent: u8,
+    mine_address: Option<String>,
+    on_battery: Option<bool>,
+    last_power: Option<Instant>,
 }
 
 /// How long an RPC call from the supervisor may take.
@@ -467,6 +588,10 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(3);
 const SLOW: Duration = Duration::from_secs(20);
 /// How many log lines a problem shows.
 const TAIL: usize = 40;
+/// The most peers the peer list shows.
+const MAX_PEERS_SHOWN: usize = 125;
+/// How many of the wallet's newest transactions each reading looks at.
+const PAYMENTS_READ: u64 = 20;
 
 impl Worker {
     fn run(&mut self, rx: &Receiver<Cmd>) {
@@ -477,7 +602,10 @@ impl Worker {
                     Some(s) => self.start(s),
                     None => self.log("nothing to restart: no settings yet"),
                 },
-                Ok(Cmd::OpenWallet { sign_in }) => self.open_wallet(sign_in, false),
+                Ok(Cmd::OpenWallet { sign_in }) => self.open_wallet(sign_in, false, None),
+                Ok(Cmd::OpenLink { path }) => self.open_link(path),
+                Ok(Cmd::SetMining { on, percent }) => self.set_mining(on, percent),
+                Ok(Cmd::LinkProblem(p)) => self.update(|s| s.link_problem = p),
                 Ok(Cmd::WalletCall {
                     method,
                     params,
@@ -559,6 +687,8 @@ impl Worker {
 
     fn fail(&mut self, kind: ProblemKind, message: String, tail_of: Option<Source>) {
         self.log(&message);
+        self.mine_wanted = false;
+        self.stop_miner();
         let log_tail = tail_of.map_or_else(Vec::new, |s| self.logs.tail(s, TAIL));
         self.set_stage(Stage::Failed);
         self.update(|s| {
@@ -695,6 +825,30 @@ impl Worker {
         Some(b)
     }
 
+    /// What `program --version` prints (its first line), asked once per program.
+    fn version_of(&mut self, program: &Path) -> Option<String> {
+        if let Some(v) = self.version_of.get(program) {
+            return v.clone();
+        }
+        let mut cmd = Command::new(program);
+        cmd.arg("--version");
+        process::clean_env(&mut cmd);
+        let version = cmd
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .next()
+                    .map(|l| l.trim().chars().take(80).collect::<String>())
+            })
+            .filter(|l| !l.is_empty());
+        self.version_of
+            .insert(program.to_path_buf(), version.clone());
+        version
+    }
+
     /// For the first-run screen: whether the `latarisd` the settings would run offers `--prune`.
     /// Only the app's own node is asked: a remote-node app and the offline signer run no
     /// `latarisd`, not even `latarisd --help`.
@@ -721,6 +875,10 @@ impl Worker {
         Ok(())
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one start-up sequence, read top to bottom"
+    )]
     fn start(&mut self, settings: Settings) {
         // Also forgets which ports were confirmed as the children's.
         self.stop_children();
@@ -729,9 +887,17 @@ impl Worker {
         self.last_poll = None;
         self.last_wallet_poll = None;
         self.last_health_poll = None;
+        // Mining never starts again by itself after a restart, and the next reading of the
+        // wallet's payments is a new baseline.
+        self.mine_wanted = false;
+        self.mine_address = None;
+        self.watcher.reset();
         self.update(|s| {
             s.settings = Some(settings.clone());
             s.problem = None;
+            s.mining = MiningView::default();
+            s.peers.clear();
+            s.payments.clear();
             s.chain = None;
             s.wallet_info = None;
             s.backup = None;
@@ -786,7 +952,13 @@ impl Worker {
                 );
             }
         }
+        let versions = Versions {
+            node: programs.node.as_deref().and_then(|p| self.version_of(p)),
+            wallet: self.version_of(&programs.wallet),
+        };
+        self.update(|s| s.versions = versions);
         self.programs = Some(programs.clone());
+        self.publish_mining(None);
         let ports = (self.env.ports)(settings.network);
         if let Some(e) = ports::first_taken(&ports::needed_for(settings.mode, ports)) {
             return self.fail(ProblemKind::PortInUse, e, None);
@@ -923,6 +1095,8 @@ impl Worker {
         }
         if let Some(status) = self.node.as_mut().and_then(Proc::exited) {
             self.node_confirmed = false;
+            self.mine_wanted = false;
+            self.stop_miner();
             self.ui.close_wallet();
             let client = self.stop_client(Child::Wallet);
             self.wallet_confirmed = false;
@@ -975,7 +1149,8 @@ impl Worker {
                     self.set_stage(Stage::Running);
                     self.set_phase(Phase::Running, "Running");
                     // Its port was checked just now.
-                    self.open_wallet(false, true);
+                    let page = self.pending_path.take();
+                    self.open_wallet(false, true, page.as_deref());
                 } else if self.stage == Stage::WaitWallet {
                     self.note_wait("Waiting for the wallet service");
                 }
@@ -983,6 +1158,7 @@ impl Worker {
             Stage::Running => {
                 if local {
                     self.poll_chain(false);
+                    self.drive_miner();
                 }
                 self.poll_wallet();
             }
@@ -1018,8 +1194,12 @@ impl Worker {
         let Ok(info) = c.call("getblockchaininfo", &json!([])) else {
             return false;
         };
+        let mut peer_list = Vec::new();
         let (peers, peer_height) = match c.call("getpeerinfo", &json!([])) {
-            Ok(Value::Array(list)) => peer_heights(&list),
+            Ok(Value::Array(list)) => {
+                peer_list = peers::parse(&list, MAX_PEERS_SHOWN);
+                peer_heights(&list)
+            }
             _ => (
                 c.call("getconnectioncount", &json!([]))
                     .ok()
@@ -1040,8 +1220,15 @@ impl Worker {
             peer_height,
             pruned: info.get("pruned").and_then(Value::as_bool).unwrap_or(false),
         };
-        self.update(|s| s.chain = Some(chain));
+        self.update(|s| {
+            s.chain = Some(chain);
+            s.peers = peer_list;
+        });
         true
+    }
+
+    fn status_chain(&self) -> Option<Chain> {
+        lock(&self.status).chain.clone()
     }
 
     /// Ask the wallet service for the wallet (every `poll`) and its health (every `health_poll`).
@@ -1062,14 +1249,32 @@ impl Worker {
         };
         let info = wallet_summary(&v);
         let loaded = info.loaded;
+        // The wallet is up to date with the node, and the node with the network: what it finds
+        // now is new, not history it is only now reading.
+        let caught_up = !info.scanning
+            && info.synced_height.is_some()
+            && info.synced_height >= info.node_height
+            && self
+                .status_chain()
+                .is_none_or(|c| c.peer_height.is_none_or(|p| c.blocks + 2 >= p));
         self.update(|s| s.wallet_info = Some(info));
         if !loaded {
             self.last_health_poll = None;
+            self.watcher.reset();
             self.update(|s| {
                 s.backup = None;
                 s.health_note = None;
+                s.payments.clear();
             });
             return;
+        }
+        if let Ok(list) = c.call("listtransactions", &json!([PAYMENTS_READ])) {
+            let txs = payments::parse(&list);
+            for event in self.watcher.observe(&txs, caught_up) {
+                self.ui.payment(&event);
+            }
+            let recent = payments::recent(&txs);
+            self.update(|s| s.payments = recent);
         }
         if self
             .last_health_poll
@@ -1129,7 +1334,7 @@ impl Worker {
 
     /// Open (or, with `sign_in`, sign in again) the wallet window. Before the page loads, the
     /// wallet port is checked again, unless `just_checked` (the service became ready this tick).
-    fn open_wallet(&mut self, sign_in: bool, just_checked: bool) {
+    fn open_wallet(&mut self, sign_in: bool, just_checked: bool, path: Option<&str>) {
         if self.stage != Stage::Running {
             self.log("the wallet window opens once the wallet service runs");
             return;
@@ -1148,7 +1353,7 @@ impl Worker {
             return;
         }
         let open = self.ui.wallet_open();
-        if open && !sign_in {
+        if open && !sign_in && path.is_none() {
             self.ui.focus_wallet();
             return;
         }
@@ -1202,7 +1407,12 @@ impl Worker {
             self.log("the wallet service sent a sign-in token of an unexpected form");
             return;
         }
-        let url = format!("http://127.0.0.1:{}/#token={token}", ports.wallet);
+        // The page's own address, then the token: the page trades it for a session whatever the page.
+        let url = format!(
+            "http://127.0.0.1:{}{}#token={token}",
+            ports.wallet,
+            path.unwrap_or("/")
+        );
         if open {
             self.ui.navigate_wallet(&url, ports.wallet);
             self.ui.focus_wallet();
@@ -1214,8 +1424,195 @@ impl Worker {
         self.publish_children();
     }
 
+    /// A `lataris:` link, checked: open the wallet at its page once the wallet service runs.
+    fn open_link(&mut self, path: String) {
+        if self.mode() == Mode::Cold {
+            self.log("the offline signer has no wallet window: the payment link was not opened");
+            return;
+        }
+        if self.stage == Stage::Running {
+            self.open_wallet(false, false, Some(&path));
+        } else {
+            self.log("the payment link opens once the wallet service runs");
+            self.pending_path = Some(path);
+        }
+    }
+
+    /// The share of the processor "Mine testnet coins" would use, in threads.
+    fn mine_threads(&self) -> usize {
+        miner::threads((self.env.cores)(), self.mine_percent)
+    }
+
+    fn set_mining(&mut self, on: bool, percent: u8) {
+        self.mine_percent = percent.clamp(1, 100);
+        if !on {
+            self.mine_wanted = false;
+            self.stop_miner();
+            self.publish_mining(None);
+            return;
+        }
+        let refusal = match (&self.settings, &self.programs) {
+            _ if self.stage != Stage::Running => Some("mining starts once the wallet service runs"),
+            (Some(s), _) if s.mode != Mode::Local => Some("mining needs the app's own node"),
+            (Some(s), _) if !miner::network_allowed(s.network) => {
+                Some("mining is for Testnet only")
+            }
+            (_, Some(p)) if p.miner.is_none() => Some("this app has no miner"),
+            (Some(_), Some(_)) => None,
+            _ => Some("mining needs the settings first"),
+        };
+        if let Some(why) = refusal {
+            self.log(why);
+            self.mine_wanted = false;
+            self.publish_mining(Some(why.to_owned()));
+            return;
+        }
+        self.mine_wanted = true;
+        self.log(&format!(
+            "mining testnet coins with {} thread(s)",
+            self.mine_threads()
+        ));
+        // Starts (or waits for the charger) on this tick, not on the next.
+        self.last_power = None;
+        self.drive_miner();
+    }
+
+    /// Start or stop the miner as the wish, the network and the power say.
+    fn drive_miner(&mut self) {
+        if let Some(status) = self.miner.as_mut().and_then(Proc::exited) {
+            self.miner = None;
+            self.mine_wanted = false;
+            self.log(&format!("ltr-miner exited ({status}): mining is off"));
+            self.publish_mining(Some(format!("The miner stopped ({status}). See the log.")));
+            return;
+        }
+        let Some(network) = self.settings.as_ref().map(|s| s.network) else {
+            return;
+        };
+        if self
+            .last_power
+            .is_none_or(|t| t.elapsed() >= self.env.power_every)
+        {
+            self.on_battery = (self.env.power)();
+            self.last_power = Some(Instant::now());
+        }
+        match miner::decide(self.mine_wanted, network, self.on_battery) {
+            miner::Action::Run if self.miner.is_none() => self.start_miner(),
+            miner::Action::Run => {}
+            miner::Action::Pause | miner::Action::Stop => {
+                if self.miner.is_some() {
+                    self.log(if self.mine_wanted {
+                        "the computer runs on battery: mining waits for the charger"
+                    } else {
+                        "mining stopped"
+                    });
+                }
+                self.stop_miner();
+            }
+        }
+        self.publish_mining(None);
+    }
+
+    fn start_miner(&mut self) {
+        let (Some(settings), Some(Some(program)), Some(ports)) = (
+            self.settings.clone(),
+            self.programs.as_ref().map(|p| p.miner.clone()),
+            self.ports(),
+        ) else {
+            return;
+        };
+        if self.mine_address.is_none() {
+            let address = self.wallet_client().and_then(|c| {
+                c.call("getreceiveaddress", &json!([]))
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+            });
+            if address.is_none() {
+                self.mine_wanted = false;
+                self.log("mining needs a wallet: create or restore one first");
+                self.publish_mining(Some(
+                    "Mining pays the wallet. Create or restore a wallet first.".to_owned(),
+                ));
+                return;
+            }
+            self.mine_address = address;
+        }
+        let Some(address) = self.mine_address.clone() else {
+            return;
+        };
+        let miner_args = miner::args(&settings, ports, self.mine_threads(), &address);
+        self.log(&format!(
+            "running {} (mining to this wallet)",
+            program.display()
+        ));
+        match Proc::spawn(
+            "ltr-miner",
+            &program,
+            &miner_args,
+            Source::Miner,
+            &self.logs,
+        ) {
+            Ok(p) => {
+                self.log(&format!("ltr-miner started, PID {}", p.pid()));
+                self.miner = Some(p);
+            }
+            Err(e) => {
+                self.mine_wanted = false;
+                self.log(&format!("cannot start {}: {e}", program.display()));
+                self.publish_mining(Some(format!("The miner did not start: {e}")));
+            }
+        }
+    }
+
+    /// Stop the miner (SIGTERM, then a kill): it has no RPC and holds no state.
+    fn stop_miner(&mut self) {
+        if let Some(mut p) = self.miner.take() {
+            let policy = self.env.miner_stop;
+            p.terminate();
+            if p.wait_for(policy.after_term).is_none() {
+                self.log("ltr-miner did not stop in time: killing it");
+                p.kill();
+            }
+        }
+    }
+
+    fn publish_mining(&mut self, note: Option<String>) {
+        let offered = miner::offered()
+            && self
+                .settings
+                .as_ref()
+                .is_some_and(|s| s.mode == Mode::Local && miner::network_allowed(s.network))
+            && self.programs.as_ref().is_some_and(|p| p.miner.is_some());
+        let state = if self.miner.as_mut().is_some_and(|p| p.exited().is_none()) {
+            miner::State::Running
+        } else if self.mine_wanted {
+            miner::State::PausedOnBattery
+        } else {
+            miner::State::Off
+        };
+        let threads = self.mine_threads();
+        self.update(|s| {
+            let keep = s.mining.note.take();
+            s.mining = MiningView {
+                offered,
+                state,
+                threads,
+                // A note stays until mining is asked for again.
+                note: note.or_else(|| {
+                    if state == miner::State::Off {
+                        keep
+                    } else {
+                        None
+                    }
+                }),
+            };
+        });
+    }
+
     /// Stop the wallet service, then the node.
     fn stop_children(&mut self) {
+        self.mine_wanted = false;
+        self.stop_miner();
         // A child whose port is not confirmed as its own gets no RPC `stop`: SIGTERM instead.
         let wallet_client = self.stop_client(Child::Wallet);
         let node_client = self.stop_client(Child::Node);
@@ -1303,6 +1700,9 @@ fn wallet_summary(v: &Value) -> WalletSummary {
         synced_height: v.get("synced_height").and_then(Value::as_u64),
         node_height: v.get("node_height").and_then(Value::as_u64),
         sync_error: text("sync_error"),
+        scanning: ["restore_scanning", "rescanning"]
+            .iter()
+            .any(|k| v.get(k).and_then(Value::as_bool).unwrap_or(false)),
     }
 }
 
@@ -1393,9 +1793,13 @@ mod tests {
         urls: Arc<Mutex<Vec<String>>>,
         navigations: Arc<Mutex<Vec<String>>>,
         closes: Arc<Mutex<u32>>,
+        told: Arc<Mutex<Vec<payments::Event>>>,
     }
 
     impl Ui for FakeUi {
+        fn payment(&self, event: &payments::Event) {
+            lock(&self.told).push(event.clone());
+        }
         fn wallet_open(&self) -> bool {
             self.open.load(Ordering::SeqCst)
         }
@@ -1466,9 +1870,14 @@ def answer(m, params):
         if m == "createwatchonly":
             open(os.path.join(d, "wallet.redb"), "w").close()
         return {"keys": len(params[0]["keys"])}, None
-    r = {"getblockchaininfo": {"chain": net, "blocks": 12, "headers": 15, "pruned": False},
+    if m == "listtransactions":
+        return (from_file("transactions.json") or []), None
+    r = {"getblockchaininfo": from_file("chaininfo.json") or {"chain": net, "blocks": 12, "headers": 15, "pruned": False},
          "getconnectioncount": 2,
-         "getpeerinfo": [{"handshake": True, "startingheight": 20, "synced_headers": None},
+         "getreceiveaddress": "tlt1qpzry9x8gf2tvdw0s3jn54khce6mua7l",
+         "getpeerinfo": [{"handshake": True, "startingheight": 20, "synced_headers": None,
+                          "network": "ipv4", "inbound": False, "connection_type": "outbound",
+                          "transport_protocol_type": "v2", "pingtime": 0.05, "addr": "203.0.113.9:47433"},
                          {"handshake": False, "startingheight": 0, "synced_headers": None}],
          "websignin": {"token": "ab" * 32, "expires_in": 600}, "stop": "stopping"}
     return (r[m], None) if m in r else (None, (-32601, "method not found: " + m))
@@ -1581,6 +1990,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
             mode: Mode::Local,
             remote: None,
             watch_only: false,
+            accept_incoming: false,
         };
         let env = Env {
             search: SearchPath::default(),
@@ -1590,6 +2000,11 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
             health_poll: Duration::from_millis(200),
             wallet_stop: FAST,
             node_stop: FAST,
+            miner_stop: FAST,
+            power: || Some(false),
+            power_every: Duration::from_millis(100),
+            cores: || 8,
+            log_dir: None,
         };
         Fixture { dir, settings, env }
     }
@@ -1689,7 +2104,12 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
         let bin = f.settings.bin_dir.clone().unwrap();
         let ran = read(&bin.join(config::NODE_BIN).with_extension("ran"));
         assert_eq!(ran.lines().filter(|l| *l == "--help").count(), 1, "{ran}");
-        assert_eq!(ran.lines().count(), 2, "{ran}");
+        assert_eq!(
+            ran.lines().filter(|l| *l == "--version").count(),
+            1,
+            "{ran}"
+        );
+        assert_eq!(ran.lines().count(), 3, "{ran}");
         drop(f.dir);
     }
 
@@ -2309,6 +2729,250 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
         assert!(watch_only_check(Err("refused".into())).is_err());
     }
 
+    static PAYMENT_PORTS: std::sync::LazyLock<Ports> = std::sync::LazyLock::new(free_ports);
+    static MINER_PORTS: std::sync::LazyLock<Ports> = std::sync::LazyLock::new(free_ports);
+    static NO_MINER_PORTS: std::sync::LazyLock<Ports> = std::sync::LazyLock::new(free_ports);
+    static LINK_PORTS: std::sync::LazyLock<Ports> = std::sync::LazyLock::new(free_ports);
+    static BATTERY: AtomicBool = AtomicBool::new(false);
+
+    fn write_json(dir: &Path, name: &str, v: &Value) {
+        std::fs::write(dir.join(name), v.to_string()).unwrap();
+    }
+
+    #[test]
+    fn peers_and_new_payments_come_from_the_nodes_and_the_wallets_answers() {
+        need_python();
+        let f = fixture("payments", |_| *PAYMENT_PORTS);
+        let data = f.settings.datadir.clone();
+        std::fs::create_dir_all(&data).unwrap();
+        // The wallet is up to date with a node that is up to date with its peers.
+        write_json(
+            &data,
+            "walletinfo.json",
+            &json!({"loaded": true, "kind": "hd", "synced_height": 20, "node_height": 20}),
+        );
+        write_json(
+            &data,
+            "chaininfo.json",
+            &json!({"chain": "regtest", "blocks": 20, "headers": 20, "pruned": false}),
+        );
+        write_json(
+            &data,
+            "transactions.json",
+            &json!([
+                {"txid": "aa", "status": "confirmed", "confirmations": 9, "received_units": 7, "sent_units": 0, "time": 5}
+            ]),
+        );
+        let ui = FakeUi::default();
+        let sup = Supervisor::launch(
+            f.env.clone(),
+            Box::new(ui.clone()),
+            Some(f.settings.clone()),
+            None,
+            &f.settings,
+        );
+        let s = wait_until(&sup, "the old payment listed", |s| {
+            !s.payments.is_empty() && !s.peers.is_empty()
+        });
+        // The peer list holds what a person can use, and the handshake-less peer is not in it.
+        assert_eq!(s.peers.len(), 1);
+        let p = &s.peers[0];
+        assert_eq!(
+            (p.class, p.inbound, p.transport, p.ping_ms),
+            ("ipv4", false, "v2", Some(50))
+        );
+        assert!(!format!("{:?}", s.peers).contains("203.0.113.9"));
+        assert!(
+            lock(&ui.told).is_empty(),
+            "what was there at the start is not news"
+        );
+        // A payment arrives, then reaches a block.
+        write_json(
+            &data,
+            "transactions.json",
+            &json!([
+                {"txid": "bb", "status": "pending", "confirmations": 0, "received_units": 250_000_000, "sent_units": 0, "time": 6},
+                {"txid": "aa", "status": "confirmed", "confirmations": 9, "received_units": 7, "sent_units": 0, "time": 5}
+            ]),
+        );
+        let end = Instant::now() + Duration::from_secs(20);
+        while lock(&ui.told).is_empty() {
+            assert!(Instant::now() < end, "no notification");
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(
+            lock(&ui.told).as_slice(),
+            [payments::Event::Received { units: 250_000_000 }]
+        );
+        write_json(
+            &data,
+            "transactions.json",
+            &json!([
+                {"txid": "bb", "status": "confirmed", "confirmations": 1, "received_units": 250_000_000, "sent_units": 0, "time": 6}
+            ]),
+        );
+        while lock(&ui.told).len() < 2 {
+            assert!(Instant::now() < end, "no confirmation");
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(
+            lock(&ui.told)[1],
+            payments::Event::Confirmed { units: 250_000_000 }
+        );
+        thread::sleep(Duration::from_millis(600));
+        assert_eq!(lock(&ui.told).len(), 2, "each told once");
+        assert!(sup.quit(Duration::from_secs(30)));
+    }
+
+    fn miner_fixture(tag: &str, ports: fn(Network) -> Ports, network: Network) -> Fixture {
+        let mut f = fixture(tag, ports);
+        f.settings.network = network;
+        let bin = f.settings.bin_dir.clone().unwrap();
+        // A miner that says how it was started and then waits to be stopped.
+        write_program(
+            &bin.join(config::MINER_BIN),
+            "#!/bin/sh\necho \"$@\" > \"$0.args\"\necho miner up\nexec sleep 300\n",
+        );
+        std::fs::create_dir_all(&f.settings.datadir).unwrap();
+        write_json(
+            &f.settings.datadir,
+            "walletinfo.json",
+            &json!({"loaded": true, "kind": "hd", "synced_height": 12, "node_height": 12}),
+        );
+        f
+    }
+
+    #[test]
+    fn testnet_mining_starts_pauses_on_battery_and_stops() {
+        need_python();
+        let mut f = miner_fixture("miner", |_| *MINER_PORTS, Network::Devnet);
+        f.env.power = || Some(BATTERY.load(Ordering::SeqCst));
+        let sup = Supervisor::launch(
+            f.env.clone(),
+            Box::new(FakeUi::default()),
+            Some(f.settings.clone()),
+            None,
+            &f.settings,
+        );
+        let s = wait_until(&sup, "running", |s| {
+            s.phase == Phase::Running && s.mining.offered
+        });
+        assert_eq!(s.mining.state, miner::State::Off);
+        assert_eq!(s.mining.threads, 2, "a quarter of 8 cores");
+        sup.set_mining(true, 25);
+        let s = wait_until(&sup, "mining", |s| s.mining.state == miner::State::Running);
+        assert_eq!(s.mining.threads, 2);
+        let args = read(
+            &f.settings
+                .bin_dir
+                .clone()
+                .unwrap()
+                .join(config::MINER_BIN)
+                .with_extension("args"),
+        );
+        // The miner pays this wallet, on the app's own node, with the processor only.
+        assert!(
+            args.contains("--address tlt1qpzry9x8gf2tvdw0s3jn54khce6mua7l"),
+            "{args}"
+        );
+        assert!(args.contains("--threads 2"), "{args}");
+        assert!(
+            args.contains(&format!("--node-url http://127.0.0.1:{}/", MINER_PORTS.rpc)),
+            "{args}"
+        );
+        assert!(!args.contains("gpu"), "{args}");
+        let logged = log_text(&sup).join("\n");
+        assert!(logged.contains("miner up"), "{logged}");
+        // On battery the miner stops and mining waits; with the charger it goes on.
+        BATTERY.store(true, Ordering::SeqCst);
+        wait_until(&sup, "paused", |s| {
+            s.mining.state == miner::State::PausedOnBattery
+        });
+        BATTERY.store(false, Ordering::SeqCst);
+        wait_until(&sup, "mining again", |s| {
+            s.mining.state == miner::State::Running
+        });
+        sup.set_mining(false, 25);
+        wait_until(&sup, "off", |s| s.mining.state == miner::State::Off);
+        assert!(sup.quit(Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn mining_is_not_offered_off_testnet() {
+        need_python();
+        let f = miner_fixture("no-miner", |_| *NO_MINER_PORTS, Network::Regtest);
+        let sup = Supervisor::launch(
+            f.env.clone(),
+            Box::new(FakeUi::default()),
+            Some(f.settings.clone()),
+            None,
+            &f.settings,
+        );
+        wait_until(&sup, "running", |s| s.phase == Phase::Running);
+        sup.set_mining(true, 25);
+        let s = wait_until(&sup, "a reason", |s| s.mining.note.is_some());
+        assert!(!s.mining.offered);
+        assert_eq!(s.mining.state, miner::State::Off);
+        thread::sleep(Duration::from_millis(300));
+        assert!(
+            !f.settings
+                .bin_dir
+                .clone()
+                .unwrap()
+                .join(config::MINER_BIN)
+                .with_extension("args")
+                .exists(),
+            "the miner never ran"
+        );
+        assert!(sup.quit(Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn a_payment_link_opens_the_wallet_at_its_page_signed_in() {
+        need_python();
+        let f = fixture("link", |_| *LINK_PORTS);
+        let ui = FakeUi::default();
+        let sup = Supervisor::launch(
+            f.env.clone(),
+            Box::new(ui.clone()),
+            Some(f.settings.clone()),
+            None,
+            &f.settings,
+        );
+        // Sent at once, before the wallet service runs: it waits for it.
+        sup.open_link("/send?uri=lataris%3Atlt1abc".to_owned());
+        wait_until(&sup, "the window", |s| s.wallet_window);
+        let token = "ab".repeat(32);
+        let port = LINK_PORTS.wallet;
+        assert_eq!(
+            lock(&ui.urls).as_slice(),
+            [format!(
+                "http://127.0.0.1:{port}/send?uri=lataris%3Atlt1abc#token={token}"
+            )]
+        );
+        // Later, with the window open: the same window goes to the page, with a new token.
+        sup.open_link("/send?uri=lataris%3Atlt1xyz".to_owned());
+        let end = Instant::now() + Duration::from_secs(10);
+        while lock(&ui.navigations).is_empty() {
+            assert!(Instant::now() < end, "no navigation");
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(
+            lock(&ui.navigations).as_slice(),
+            [format!(
+                "http://127.0.0.1:{port}/send?uri=lataris%3Atlt1xyz#token={token}"
+            )]
+        );
+        assert_eq!(lock(&ui.urls).len(), 1);
+        sup.set_link_problem(Some(deeplink::Problem::WrongNetwork));
+        wait_until(&sup, "the notice", |s| {
+            s.link_problem == Some(deeplink::Problem::WrongNetwork)
+        });
+        sup.set_link_problem(None);
+        wait_until(&sup, "no notice", |s| s.link_problem.is_none());
+        assert!(sup.quit(Duration::from_secs(30)));
+    }
+
     #[test]
     fn wallet_answers_are_read_field_by_field() {
         assert_eq!(
@@ -2320,9 +2984,15 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
                 kind: Some("watchonly".into()),
                 synced_height: Some(5),
                 node_height: Some(7),
-                sync_error: None
+                sync_error: None,
+                scanning: false,
             }
         );
+        assert!(
+            wallet_summary(&json!({"loaded": true, "restore_scanning": true})).scanning,
+            "the first scan after a restore"
+        );
+        assert!(wallet_summary(&json!({"loaded": true, "rescanning": true})).scanning);
         assert_eq!(
             wallet_summary(&json!({"loaded": false})),
             WalletSummary::default()

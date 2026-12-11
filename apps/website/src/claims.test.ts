@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { amountParts, formatCoins, formatNumber } from "@ltr/ui-kit";
 import { describe, expect, it } from "vitest";
 import { formatLtr, MAIN, totalSupply } from "./monetary";
-import { allPageTexts, htmlText, pageText } from "./render.test-helpers";
+import { allPageTexts, htmlText, pageText, siteHtml } from "./render.test-helpers";
 import { REPO, repoText } from "./repo.test-helpers";
 
 const pages = allPageTexts();
@@ -145,3 +145,18 @@ function crateDirs(dir: string): string[] {
     .filter((n) => existsSync(new URL(`${dir}${n}/Cargo.toml`, REPO)))
     .map((n) => `${dir}${n}`);
 }
+
+describe("the FAQ's account of what the services keep", () => {
+  it("credits DB-IP as its licence asks, linking db-ip.com", () => {
+    const html = siteHtml("/faq");
+    expect(html).toMatch(/<a\b[^>]*\bhref="https:\/\/db-ip\.com"[^>]*>IP Geolocation by DB-IP<\/a> \(CC BY 4\.0\)/);
+    expect(pageText("/faq")).not.toMatch(/IP to country data/);
+  });
+
+  it("says the wallet service keeps no logs, the faucet keeps claim counts, and the site has no cookies or analytics", () => {
+    const t = pageText("/faq");
+    expect(t).toContain("This website sets no cookies and has no analytics.");
+    expect(t).toContain("It keeps no logs of those requests.");
+    expect(t).toContain("keeps a count of claims for each address and each client network");
+  });
+});

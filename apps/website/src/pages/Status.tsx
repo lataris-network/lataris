@@ -13,6 +13,15 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Page, Section } from "../components";
 import {
+  fetchIncidents,
+  type IncidentsFile,
+  INCIDENTS_URL,
+  nextNotes,
+  type Note,
+  NOTE_STATE_WORD,
+  visibleNotes,
+} from "../incidents";
+import {
   announceKey,
   detailFacts,
   fetchStatus,
@@ -55,6 +64,37 @@ function When({ unix }: { unix: number }) {
     <time dateTime={new Date(unix * 1000).toISOString()} title={formatTime(unix)}>
       {formatDate(unix)}
     </time>
+  );
+}
+
+/** One of the operator's notes: its title, where it stands, when it began and last changed, the services it
+ * touches, and what the operator wrote, as plain text. */
+function NoteCard({ note }: { note: Note }) {
+  const done = note.state === "resolved";
+  const id = `note-${note.id}`;
+  return (
+    <article className="notice incident" aria-labelledby={id}>
+      <h3 id={id}>{note.title}</h3>
+      <p className="incident-meta">
+        <KitStatus kind={done ? "done" : "pending"} tone={done ? "ok" : "warn"}>
+          {NOTE_STATE_WORD[note.state]}
+        </KitStatus>
+        <span>
+          Started <When unix={note.started} />
+        </span>
+        {done && note.resolved !== null ? (
+          <span>
+            Resolved <When unix={note.resolved} />
+          </span>
+        ) : (
+          <span>
+            Updated <When unix={note.updated} />
+          </span>
+        )}
+        {note.affects.length > 0 && <span>Affects {note.affects.join(", ")}</span>}
+      </p>
+      {note.body !== "" && <p className="incident-body">{note.body}</p>}
+    </article>
   );
 }
 
@@ -157,21 +197,42 @@ export function StatusView({
   result,
   now,
   announcement = "",
+  notes = null,
 }: {
   result: StatusResult;
   now: number;
   announcement?: string;
+  /** The operator's incident notes, when the status host serves any. */
+  notes?: IncidentsFile | null;
 }) {
   const view = shown(result, now);
+  const { open, resolved } = visibleNotes(notes, now);
+  const written = notes ? (
+    <p>
+      Written by the people who run the services. Last updated <When unix={notes.updatedAt} />.
+    </p>
+  ) : null;
   return (
     <Page
       path="/status"
       lede="The state of each public service, from a probe that checks them once a minute."
       aside={<Overall view={view} />}
+      contents={false}
     >
       <div className="visually-hidden" role="status" aria-live="polite" aria-atomic="true">
         {announcement}
       </div>
+
+      {open.length > 0 && (
+        <Section id="incidents" title="Current incidents">
+          {written}
+          <div className="stacked incident-list">
+            {open.map((n) => (
+              <NoteCard key={n.id} note={n} />
+            ))}
+          </div>
+        </Section>
+      )}
 
       {(view.kind === "current" || view.kind === "stale") && (
         <Section id="services" title="Services">
@@ -186,6 +247,17 @@ export function StatusView({
               rows={view.file.services}
               rowKey={(s) => s.key}
             />
+          </div>
+        </Section>
+      )}
+
+      {resolved.length > 0 && (
+        <Section id="resolved" title="Recently resolved">
+          {open.length === 0 && written}
+          <div className="stacked incident-list">
+            {resolved.map((n) => (
+              <NoteCard key={n.id} note={n} />
+            ))}
           </div>
         </Section>
       )}
@@ -210,6 +282,7 @@ export function StatusView({
 export function StatusPage() {
   const [result, setResult] = useState<StatusResult>({ kind: "loading" });
   const [now, setNow] = useState(() => Date.now() / 1000);
+  const [notes, setNotes] = useState<IncidentsFile | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const said = useRef<string | null>(null);
 
@@ -221,9 +294,13 @@ export function StatusPage() {
       inflight?.abort();
       const ctrl = new AbortController();
       inflight = ctrl;
-      const file = await fetchStatus(STATUS_URL, { signal: ctrl.signal });
+      const [file, outcome] = await Promise.all([
+        fetchStatus(STATUS_URL, { signal: ctrl.signal }),
+        fetchIncidents(INCIDENTS_URL, { signal: ctrl.signal }),
+      ]);
       if (!alive || ctrl.signal.aborted) return;
       setResult((old) => nextResult(old, file));
+      setNotes((old) => nextNotes(old, outcome));
       setNow(Date.now() / 1000);
     };
     const start = () => {
@@ -261,5 +338,5 @@ export function StatusPage() {
     setAnnouncement(line);
   }, [key, line]);
 
-  return <StatusView result={result} now={now} announcement={announcement} />;
+  return <StatusView result={result} now={now} announcement={announcement} notes={notes} />;
 }

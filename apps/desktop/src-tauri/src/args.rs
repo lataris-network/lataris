@@ -26,6 +26,13 @@ pub fn node_args(s: &Settings, ports: Ports) -> Vec<OsString> {
         v.push("--prune".into());
         v.push(s.prune_mib.to_string().into());
     }
+    // Other nodes may connect in: listen on every address, on the app's own P2P port (the router
+    // has to forward it, which the app's Settings screen explains).
+    if s.accept_incoming {
+        v.push("--listen".into());
+        v.push("--p2pbind".into());
+        v.push("0.0.0.0".into());
+    }
     // Checked by `Settings::validate` to be plain IP addresses, so none can pass as another flag.
     for p in &s.peers {
         v.push("--addnode".into());
@@ -143,6 +150,7 @@ mod tests {
             mode: Mode::Local,
             remote: None,
             watch_only: false,
+            accept_incoming: false,
         }
     }
 

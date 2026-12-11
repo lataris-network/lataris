@@ -20,7 +20,9 @@ Lataris (Tauri)
  │                    watch-only setup, the offline signer, the backup reminder
  │                    └─ IPC: status, logs, configure, restart, open_wallet (sign_in), quit,
  │                       create_watch_only, import_watch_keys, cold_import, cold_sign, cold_frames,
- │                       cold_save, dismiss_backup_reminder
+ │                       cold_save, dismiss_backup_reminder, log_history, set_preferences,
+ │                       set_native_text, set_mining, open_link, save_diagnostics,
+ │                       check_updates_now, dismiss_link_notice
  ├─ window "wallet"  http://127.0.0.1:<wallet port>/  (the web wallet, served by ltr-walletd)
  │                    no IPC, no other origin, no new windows, no downloads, nothing kept on disk
  └─ supervisor thread (what it runs depends on the mode, see "Modes")
@@ -177,8 +179,8 @@ for nothing beyond that list (above). A release of another commit gives other ha
   signature). Both are listed in the release's `SHA256SUMS`, which maintainers sign with SSH keys
   (`release.sh --sign`; check with `release.sh --verify`, docs/RELEASE.md). Until `contrib/release-signers`
   lists the maintainers' keys, no release is signed.
-- **Linux x86-64 only** in this pipeline. macOS and Windows installers are built by `.github/workflows/release-desktop.yml`
-  on those systems' runners, outside this pipeline and its reproducibility check (see "Building on macOS
+- **Linux x86-64 only** in this pipeline. macOS and Windows installers are built by the release workflow
+  (`.github/workflows/release-desktop.yml`) on those systems' runners, outside this pipeline and its reproducibility check (see "Building on macOS
   and Windows").
 
 ### Smoke test of the installers
@@ -218,8 +220,10 @@ yet, and the desktop app has not been run on either system.
   the MinGW target (`x86_64-pc-windows-gnu`); `ltr-explorer`, `ltr-faucet`, `ltr-pool` and `ltr-miner` stay
   Unix-only (they use Unix signals).
 - **Installers** come from `.github/workflows/release-desktop.yml`, on macOS and Windows runners (on `v*`
-  tags and by hand). They are unsigned unless the signing secrets are set (Apple Developer ID and
-  notarisation, a Windows code-signing certificate). They are built outside `scripts/release.sh`, so they
+  tags and by hand). The Windows installer is an NSIS one (installing for the current user, no
+  administrator rights, no MSI); the macOS files are `Lataris_<version>_aarch64.dmg` and `.app.zip`
+  and `Lataris_<version>_x64.dmg` and `.app.zip`. They are unsigned unless the signing secrets are set
+  (Apple Developer ID and notarisation, a Windows code-signing certificate). They are built outside `scripts/release.sh`, so they
   are not in the release's `SHA256SUMS` and not covered by its reproducibility check (docs/RELEASE.md).
 - **By hand**, on the target system: build `latarisd` and `ltr-walletd` for it (`cargo build --release
   --locked --target <triple> -p latarisd -p ltr-walletd`), build the web wallet, stage them with
@@ -227,9 +231,11 @@ yet, and the desktop app has not been run on either system.
   PE, `.exe` names on Windows, never stripped), then
   `pnpm exec tauri build --target <triple> --config src-tauri/tauri.bundle.macos.conf.json` (or
   `tauri.bundle.windows.conf.json`).
-- **Where things go.** On a Mac the programs live in `Lataris.app/Contents/Resources/bin`; on Windows in
-  `C:\Program Files\Lataris\bin`. The app's data stays in `~/.lataris-desktop` on both. When `HOME` is not
-  set on Windows, the node and the wallet service default to `%LOCALAPPDATA%\Lataris`.
+- **Where things go.** On a Mac the programs live in `Lataris.app/Contents/Resources/bin`; on Windows, where
+  the installer puts the app for the current user only, in `%LOCALAPPDATA%\Programs\Lataris\bin`. The app's
+  data is in `%LOCALAPPDATA%\Lataris Desktop` on Windows, `~/Library/Application Support/Lataris Desktop`
+  on a Mac and `~/.lataris-desktop` on Linux (see "Data folder"). When `HOME` is not set on Windows, the
+  node and the wallet service default to `%LOCALAPPDATA%\Lataris`.
 - **Windows specifics.** An offline signer on Windows 10 needs WebView2 installed first, from Microsoft's
   offline installer (it cannot be downloaded on a machine kept off the network). The children run in a job
   object: if the app is killed, the job object ends the node at once, without the clean stop (and flush)
@@ -261,7 +267,7 @@ restarts both programs.
 | How the app runs | node and wallet on this computer | or wallet here with the node on another computer (`"mode": "remote"`, with `"remote"`), or offline signer (`"mode": "cold"`); see "Modes". A `settings.json` from before the modes is read as the default |
 | Watch-only wallet | off | `"watch_only": true`: the wallet lives in `<dir>/<network>/watch-only/` (see "Modes"); not with the offline signer |
 | Network | Testnet | Testnet is the first choice; main is shown, disabled ("not available yet"); regtest is under **Developer**, a disclosure below them (open when regtest is the saved choice) |
-| Data directory | `~/.lataris-desktop` | the node uses `<dir>/<network>/`, the wallet `<dir>/<network>/wallet/`; created with mode 0700 when new (on Windows, an owner-only ACL). An existing directory must be private (see "Another local user" below) |
+| Data directory | `%LOCALAPPDATA%\Lataris Desktop` (Windows), `~/Library/Application Support/Lataris Desktop` (macOS), `~/.lataris-desktop` (Linux) | the node uses `<dir>/<network>/`, the wallet `<dir>/<network>/wallet/`; created with mode 0700 when new (on Windows, an owner-only ACL). An existing directory must be private (see "Another local user" below) |
 | Peers | none | up to 8 addresses, `ip` or `ip:port`, each passed as `--addnode` |
 | Storage | full node | or pruned: `--prune <MiB>`, at least 3,072 MiB on Testnet (1 on regtest); the newest 2,880 blocks are always kept |
 
@@ -270,8 +276,8 @@ node finds its first peers through the network's DNS seeds (`crates/ltr-p2p/src/
 and needs no peer typed in. Until one answers, the status says "No peers yet. Looking for other testnet
 nodes". Peers added in the form are connected to as well: to join the test network that `devnet/up.sh`
 starts on this computer (docs/DEVNET.md), add `127.0.0.1:47433` (its node 1). The app's own ports differ
-from that network's, so both run side by side. The app does not mine: coins come from the faucet, a miner
-or another wallet.
+from that network's, so both run side by side. Coins come from the faucet ("Get test coins" on the
+dashboard), from "Mine testnet coins" or from another wallet.
 
 **Pruning and restoring a wallet.** A wallet restored from its 24 words reads every block from height 0
 (`getblock`), to find its coins. A pruned node no longer has the old blocks, so once it has pruned, a
@@ -530,6 +536,101 @@ in `ui-state.json` next to `settings.json` (mode 0600); it shows again after 7 d
 `getwallethealth` (an older build: "method not found"), no reminder is shown and the status card says
 that the app cannot tell when the words were last checked.
 
+## Around the node
+Everything here is in `src-tauri/src` and is reached from the app's own window only. Its switches are in
+`preferences.json` beside `settings.json` (mode 0600), so changing one restarts nothing; the one switch that
+changes the node's command line, "Accept incoming connections", is in `settings.json` and restarts.
+
+### Data folder and logs
+A first run proposes `%LOCALAPPDATA%\Lataris Desktop` on Windows, `~/Library/Application Support/Lataris
+Desktop` on macOS and `~/.lataris-desktop` on Linux (`config::default_datadir`). A saved `settings.json`
+keeps the folder it names. The log is also written to `<default data folder>/logs/`: `lataris-desktop.log`,
+then `.1.log` to `.4.log`, newest first, each at most 2 MiB (`applog.rs`; at most about 10 MiB in all, mode
+0600 on Unix). Every line of the in-memory log (the app's, the node's, the wallet service's, the miner's) goes
+there as `2026-12-11T10:20:30.123Z node text`. The log view shows the lines of earlier runs from these files
+first, then this run's.
+
+### Tray, background, start at login
+A tray icon (Tauri's own, with the menu Show Lataris, Open the wallet, Quit) exists wherever the system has a
+tray. **Keep running in the background** (off by default) makes the close button hide the window instead of
+quitting: the node and the wallet keep running and the tray icon brings the window back. It applies only if
+the tray icon exists (`tray::close_action`), because a hidden app with nothing to bring it back would be lost;
+the screen says so when there is no tray. **Start when I sign in** (off by default, `tauri-plugin-autostart`)
+adds the system's login entry (a Windows registry entry, a macOS LaunchAgent, a Linux autostart file) that
+starts the app with `--background`; with a tray icon the window then starts hidden. Starting the app again
+brings the running one forward.
+
+### Payment notifications
+The supervisor reads the wallet's `listtransactions` on each poll. `payments::Watcher` raises "Payment
+received" when a new incoming payment appears and "Payment confirmed" when one it saw reaches a block. It
+says nothing about what was there when the app started, about payments found while the wallet or the node is
+still catching up (a restore would otherwise notify once per old payment), about mining rewards or payments
+out, and it folds more than three at once into one "N new payments". The system notification
+(`tauri-plugin-notification`) is shown only while "Payment notifications" is on (the default). Its words, and
+the tray menu's, come from the screen's catalogue (`native.*` keys) through `set_native_text`; the English
+ones in `native.rs` stand until then.
+
+### Payment links
+`lataris:` links (`tauri-plugin-deep-link`, scheme from `plugins.deep-link.desktop.schemes` in
+`tauri.conf.json`) open the wallet window at `/send?uri=<the link>#token=<one-time sign-in token>`. The app
+checks the link first (`deeplink.rs`, the rules of `crates/ltr-wallet/src/payreq.rs`): scheme, an address of
+the running network, a decimal amount of at most 8 places, texts without control or text-direction
+characters, no repeated or `req-` parameter, at most 4,096 bytes. A link that fails is not opened; the screen
+says why. The wallet page and the wallet service check it again, and nothing is paid without Send. A second
+start with a link hands it to the running app (`tauri-plugin-single-instance`); a link that arrives before the
+wallet service runs waits for it. The Linux `.deb` and AppImage get `MimeType=x-scheme-handler/lataris` in
+their `.desktop` file from that configuration; the Windows and macOS installers register the scheme through
+the bundle configuration (`tauri.windows.conf.json`, `tauri.macos.conf.json`).
+
+### Updates
+`update::check(now)` asks whether a newer version exists. It never downloads or installs anything: its answer
+is a version number, the notice's text is fixed and so is its link, `https://lataris.com/download`. The
+daily check runs when "Check for updates once a day" is on, which it is by default only in a build with
+release keys (`build.rs` takes them from `contrib/release-signers`); a build without them cannot check, and
+`check` returns `Ok(None)` without touching the network. A check is due a day after the last answer and an
+hour after the last try. **The contract of the fetch** (the one function, `update::fetch_verified`, still to
+be written): one `GET` of `https://lataris.com/latest.json` (`{"date", "version"[, "signers_next":
+[{"key", "name"}]]}`), a generic `User-Agent`, no cookies; the signatures are `latest.json.<name>.sig` beside
+it, made with `ssh-keygen -Y sign -n lataris-update`; the answer counts only with valid signatures of two
+different keys from `contrib/release-signers` (whose lines allow `namespaces="lataris-release,lataris-update"`),
+and `signers_next` is honoured only when the current two signed it. About shows the version, the programs'
+versions, the log folder and a "Check now" button.
+
+### Help, diagnostics, bug reports
+The Help menu opens the FAQ (`https://lataris.com/faq`), the discussions
+(`https://github.com/lataris-network/lataris/discussions`) and a new bug report whose text holds the app's
+version, the system and the network, and nothing else. The screen never gives the app an address: it names a
+link (`open_link`) and `links.rs` makes the address from fixed parts and checked values; only five fixed
+sites are opened (`links::allowed`), through `xdg-open`, `open` or `rundll32 url.dll,FileProtocolHandler`,
+never a shell. **Save diagnostics** asks where to save (`tauri-plugin-dialog`, called by the app; the window
+has no dialog permission) and writes a text file made from a short list of facts (versions, system, the
+choices that matter, peer count, height, the newest 200 log lines). It opens no file of the data directory.
+The log lines pass through a scrubber that removes addresses, 24-word runs, values after `password`,
+`cookie`, `token`, `seed` and the like, hexadecimal strings of 32 digits or more, peers' IP addresses and the
+user's name in a path. `diagnostics.rs` tests that wallet files, cookies, passwords, recovery words and
+addresses never appear.
+
+### Peers and incoming connections
+The peer list is `getpeerinfo` reduced to the kind of address (IPv4, IPv6, Tor, I2P), the direction, the
+encryption (v2 or v1) and the ping; peers' addresses never reach the screen. **Accept incoming connections**
+(Settings, off by default, own node only) starts the node with `--listen --p2pbind 0.0.0.0`, so other nodes
+can connect to the P2P port (Testnet 47473, regtest 47573); the screen lists the router steps (forward that
+TCP port to this computer). Without it the node only connects out.
+
+### Mining testnet coins
+On Testnet, when the bundled `ltr-miner` is in the app's `bin` directory, the dashboard offers a card that
+runs it against the app's own node, paying a receive address of this wallet: CPU only, 25 % of the cores by
+default (a preference: 25, 50, 75 or 100 %, at least one thread), paused while the computer runs on battery
+(Linux `/sys/class/power_supply`, macOS `pmset`; Windows does not say, so it is not paused). It starts only
+when asked, never again by itself after a restart, stops with the node and with the app, and is never offered
+on regtest or the main network. It is hidden on Windows unless the build has the `windows-miner` Cargo feature
+(set once the miner is code-signed).
+
+### Faucet and explorer
+On Testnet only, "Get test coins" opens `https://faucet.lataris.com/?address=<a receive address of this
+wallet>`, and the payments list and the address link open `https://explorer.lataris.com/tx/<id>` and
+`/address/<address>`.
+
 ## Translations
 The app's own screen keeps its text in one English catalogue, `src/i18n/en.ts` (keys `<file>.<words>`), read
 through `tr("key")` / `t("key", { name: value })` (`src/i18n/t.ts`; `{name}` marks a placeholder). Only English
@@ -538,24 +639,26 @@ exists. To add a language, copy `en.ts` to `<code>.ts`, translate every value (k
 call `setLanguage("<code>")` in `main.tsx` before the first render. `pnpm --filter @ltr/desktop test` runs
 `src/i18n/catalogue.test.ts`, which fails on a missing key or placeholder, an unused key, or text written
 straight into the markup (JSX text, `aria-label`, `title`, `placeholder`, `alt`, or a component's `label`,
-`hint`, `caption`, `empty`, `submitText`, `detail`, `what`). The wallet window is the web wallet, which has its
+`hint`, `caption`, `empty`, `submitText`, `detail`, `what`). Texts the system shows for the app (the tray menu, the notifications) are in the same catalogue under
+`native.` and are sent to the app at start. The wallet window is the web wallet, which has its
 own catalogue (docs/WALLET.md, "Translations"). Not covered yet: English plurals and time units in the sync
 estimate (`durationRange` in `model.ts`), messages that come from latarisd, ltr-walletd or `ltr-wallet-cli`, and
 the shared `apps/ui-kit` components.
 
 ## What it does not do
-- It does not run the main network, mine, run the explorer, or expose anything beyond 127.0.0.1. The
-  node's P2P listener stays on loopback (latarisd's default). It connects out to the peers the Testnet
+- It does not run the main network, mine anywhere but on Testnet, run the explorer, or expose anything
+  beyond 127.0.0.1 unless "Accept incoming connections" is on (then only the node's P2P port, on every
+  address). The node's P2P listener is on loopback otherwise (latarisd's default). It connects out to the peers the Testnet
   seeds name and to those you added (see "First run"). With a remote node, `ltr-walletd` connects out to
   that node only, over plain HTTP (no TLS: `ltr-walletd`'s node client has none).
 - It does not scan QR codes with a camera (the offline signer takes the frames as text or a file),
   and does not switch the computer's network off for the offline signer.
 - It does not manage Tor, `--connect`, `--txindex` or other node flags. A `lataris.toml` you place in
   the data directory still applies, because latarisd reads it.
-- It does not keep logs on disk or update itself. Its installers carry no signature of their own; the
+- It does not update itself: the update notice only says that a newer version exists (see "Updates"). Its installers carry no signature of their own; the
   release's signed `SHA256SUMS` covers them (see "Installers").
 - It has not been run on macOS or Windows: those ports are built in CI and by cross-compiling, and their
-  installers, built by `release-desktop.yml`, have not been tried (see "Building on macOS and Windows"). The orphan protection
+  installers, built by the release workflow, have not been tried (see "Building on macOS and Windows"). The orphan protection
   above is described for Linux (`prctl`); on Windows a job object ends the children when the app dies,
   without a clean stop.
 - It does not handle the app itself receiving SIGTERM or SIGINT gracefully: the app dies, and the

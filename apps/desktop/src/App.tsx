@@ -47,6 +47,7 @@ import {
   NETWORKS,
   networkName,
   outputVerdict,
+  p2pPort,
   PHASES,
   percent,
   plainHttpOverNetwork,
@@ -63,8 +64,22 @@ import {
   watchOnlyWallet,
 } from "./model";
 import { t as tr } from "./i18n/t";
+import {
+  AboutDialog,
+  AcceptIncoming,
+  HelpMenu,
+  LinkNotice,
+  MiningCard,
+  PaymentsCard,
+  PeersCard,
+  PreferencesCard,
+  UpdateBanner,
+  useNativeText,
+} from "./panels";
 
 const LOG_LINES = 1_500;
+/** Lines of earlier runs read back from the log files. */
+const HISTORY_LINES = 300;
 /** The largest file read in as an PSLT, frames or a watch-key bundle. */
 const MAX_FILE_BYTES = 64 << 20;
 /** Blocks a pruned node always keeps (latarisd's MIN_BLOCKS_TO_KEEP). */
@@ -152,6 +167,8 @@ function modeName(s: Settings | null): string | null {
 export function App() {
   const { data: status, error } = usePoll(desktop.status, 1_000);
   const [editing, setEditing] = useState(false);
+  const [about, setAbout] = useState(false);
+  useNativeText();
   const announce = useAnnounce();
   const main = useRef<HTMLElement>(null);
   const phase = status?.phase;
@@ -194,6 +211,7 @@ export function App() {
           {status && (
             <span className="topbar-end">
               <Badge tone={PHASES[status.phase].tone}>{PHASES[status.phase].label}</Badge>
+              <HelpMenu onAbout={() => setAbout(true)} />
               {!setup && (
                 <button type="button" className="button-secondary" onClick={() => setEditing(true)} disabled={status.phase === "stopping"}>
                   <Icon name="settings" size={18} />
@@ -217,6 +235,7 @@ export function App() {
           status && <Dashboard status={status} />
         )}
       </main>
+      {status && <AboutDialog status={status} open={about} onClose={() => setAbout(false)} />}
     </div>
   );
 }
@@ -453,6 +472,13 @@ function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone: () => 
                 </Field>
               </Panel>
               <Panel number={plate()} className="setup-plate">
+                <AcceptIncoming
+                  checked={form.acceptIncoming}
+                  port={p2pPort(form.network)}
+                  onChange={(on) => set({ acceptIncoming: on })}
+                />
+              </Panel>
+              <Panel number={plate()} className="setup-plate">
                 <Choices legend={tr("app.storage")}>
                   <label className="choice">
                     <input type="radio" name="storage" checked={!form.pruned} onChange={() => set({ pruned: false })} />
@@ -516,6 +542,7 @@ function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone: () => 
           </div>
         </form>
         <aside className="setup-aside">
+          {current && <PreferencesCard status={status} />}
           <p className="hint">
             {tr("app.settings_are_saved_in")}
             <Path value={d.settings_file} />
@@ -798,6 +825,8 @@ function Dashboard({ status }: { status: AppStatus }) {
         </p>
       </div>
       <Problem status={s} />
+      <UpdateBanner update={s.update} />
+      <LinkNotice problem={s.link_problem} />
       {mode !== "cold" && <BackupReminder status={s} />}
       {/* From 1024 px two columns: the height on its name plate with the one key tag, the mode's own work
           and the log on the left; the sync ledger and the programs' plate on the right. Narrower, one
@@ -828,6 +857,8 @@ function Dashboard({ status }: { status: AppStatus }) {
             {watchOnly && mode !== "cold" && <WatchOnlyCard status={s} />}
             {mode === "cold" && <ColdSigner status={s} />}
             {mode === "cold" && actionError && <ErrorMessage title={tr("app.that_did_not_work")} detail={actionError} />}
+            {mode !== "cold" && !watchOnly && <PaymentsCard status={s} />}
+            {s.mining.offered && <MiningCard status={s} />}
           </div>
           <div className="dash-log">
             <LogView />
@@ -840,6 +871,7 @@ function Dashboard({ status }: { status: AppStatus }) {
             {mode === "remote" && <RemoteLedger status={s} actions={programActions} />}
             {mode === "cold" && <SignerLedger status={s} actions={programActions} />}
           </div>
+          {mode === "local" && <div className="dash-peers">{<PeersCard peers={s.peers} />}</div>}
         </div>
       </div>
     </div>
@@ -1418,10 +1450,23 @@ function Review({ imported, problems }: { imported: Imported; problems: string[]
 
 function LogView() {
   const [lines, setLines] = useState<LogLine[]>([]);
+  // The log files on disk hold the earlier runs; this run's lines follow them.
+  const [earlier, setEarlier] = useState<LogLine[]>([]);
   const [filter, setFilter] = useState<LogFilter>("all");
   const [follow, setFollow] = useState(true);
   const box = useRef<HTMLPreElement>(null);
   const last = useRef(0);
+
+  useEffect(() => {
+    let live = true;
+    desktop.logHistory(HISTORY_LINES).then(
+      (h) => live && setEarlier(h),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -1443,6 +1488,7 @@ function LogView() {
   }, []);
 
   const shown = filter === "all" ? lines : lines.filter((l) => l.source === filter);
+  const shownEarlier = filter === "all" ? earlier : earlier.filter((l) => l.source === filter);
   useEffect(() => {
     if (follow && box.current) box.current.scrollTop = box.current.scrollHeight;
   }, [shown.length, follow]);
@@ -1459,6 +1505,7 @@ function LogView() {
               <option value="all">{tr("app.everything")}</option>
               <option value="node">{tr("app.latarisd")}</option>
               <option value="wallet">{tr("app.ltr_walletd")}</option>
+              <option value="miner">{tr("panels.log_miner")}</option>
               <option value="app">{tr("app.the_app")}</option>
             </select>
           </label>
@@ -1469,15 +1516,23 @@ function LogView() {
         </div>
       </div>
       <pre className="log" ref={box} tabIndex={0} role="log" aria-label={tr("app.log_of_the_node_the_wallet")}>
-        {shown.length === 0
-          ? tr("app.nothing_yet")
-          : shown.map((l) => (
-              <span key={l.seq} className={`log-line log-${l.source}`}>
-                <span className="log-source">{SOURCE_NAMES[l.source]}</span>
-                <span className="log-text">{l.text}</span>
-                {"\n"}
-              </span>
-            ))}
+        {shown.length === 0 && shownEarlier.length === 0 && tr("app.nothing_yet")}
+        {shownEarlier.length > 0 && <span className="log-divider">{tr("panels.log_earlier")}{"\n"}</span>}
+        {shownEarlier.map((l, i) => (
+          <span key={`h${i}`} className={`log-line log-${l.source}`}>
+            <span className="log-source">{SOURCE_NAMES[l.source]}</span>
+            <span className="log-text">{l.text}</span>
+            {"\n"}
+          </span>
+        ))}
+        {shownEarlier.length > 0 && <span className="log-divider">{tr("panels.log_this_run")}{"\n"}</span>}
+        {shown.map((l) => (
+          <span key={l.seq} className={`log-line log-${l.source}`}>
+            <span className="log-source">{SOURCE_NAMES[l.source]}</span>
+            <span className="log-text">{l.text}</span>
+            {"\n"}
+          </span>
+        ))}
       </pre>
     </section>
   );

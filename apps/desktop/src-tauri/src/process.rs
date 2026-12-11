@@ -45,6 +45,8 @@ pub enum Source {
     Node,
     /// ltr-walletd.
     Wallet,
+    /// ltr-miner ("Mine testnet coins").
+    Miner,
 }
 
 /// One line of output.
@@ -60,16 +62,28 @@ pub struct LogLine {
     pub text: String,
 }
 
+/// Where every line is also written (the log file on disk, [`crate::applog`]).
+pub trait LogSink: Send + std::fmt::Debug {
+    /// Write one line. A sink that cannot write drops the line: it must never stop the app.
+    fn write(&mut self, line: &LogLine);
+}
+
 /// The last [`LOG_CAPACITY`] lines of output.
 #[derive(Debug, Default)]
 pub struct Logs {
     inner: Mutex<(u64, VecDeque<LogLine>)>,
+    sink: Mutex<Option<Box<dyn LogSink>>>,
 }
 
 impl Logs {
     /// An empty log.
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// Also write every line from now on to `sink`.
+    pub fn set_sink(&self, sink: Box<dyn LogSink>) {
+        *self.sink.lock().unwrap_or_else(PoisonError::into_inner) = Some(sink);
     }
 
     /// Add a line.
@@ -92,12 +106,22 @@ impl Logs {
         if g.1.len() >= LOG_CAPACITY {
             g.1.pop_front();
         }
-        g.1.push_back(LogLine {
+        let line = LogLine {
             seq,
             at_ms,
             source,
             text,
-        });
+        };
+        g.1.push_back(line.clone());
+        drop(g);
+        if let Some(sink) = self
+            .sink
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            sink.write(&line);
+        }
     }
 
     /// Lines after `seq`, at most `max`, oldest first (the newest `max` if more are waiting).
@@ -476,6 +500,12 @@ pub const WALLET_STOP: StopPolicy = StopPolicy {
 pub const NODE_STOP: StopPolicy = StopPolicy {
     after_rpc: Duration::from_secs(60),
     after_term: Duration::from_secs(20),
+};
+
+/// The miner: it holds no state, so it only gets the time to leave.
+pub const MINER_STOP: StopPolicy = StopPolicy {
+    after_rpc: Duration::from_secs(0),
+    after_term: Duration::from_secs(10),
 };
 
 /// How a child ended.

@@ -693,3 +693,110 @@
   border-radius: var(--r-1);
   box-shadow: var(--recess);
 }
+
+/* =====================================================================================================
+   Help, About, preferences, peers, payments, mining. Tokens only, the same plates and seams.
+   ===================================================================================================== */
+.help-menu {
+  position: relative;
+}
+.help-menu > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.help-menu > summary::-webkit-details-marker {
+  display: none;
+}
+.help-list {
+  position: absolute;
+  inset-inline-end: 0;
+  z-index: 20;
+  min-width: 15rem;
+  margin: var(--s-1) 0 0;
+  padding: var(--s-2);
+  list-style: none;
+  background: var(--c-plate-hi);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--plate-edge);
+}
+.help-list button {
+  width: 100%;
+  justify-content: space-between;
+}
+.help-result {
+  flex-basis: 100%;
+  max-width: var(--measure);
+}
+.about {
+  max-width: min(32rem, calc(100vw - var(--s-8)));
+  padding: 0;
+  color: var(--c-text);
+  background: var(--c-plate-hi);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--plate-edge);
+}
+.about::backdrop {
+  background: var(--c-backdrop, rgb(0 0 0 / 0.45));
+}
+.about-body {
+  display: grid;
+  gap: var(--s-4);
+  padding: var(--s-6);
+}
+.about-body > * {
+  margin: 0;
+}
+.update-banner,
+.link-notice {
+  display: grid;
+  gap: var(--s-2);
+}
+.update-banner > *,
+.link-notice > * {
+  margin: 0;
+}
+.prefs {
+  display: grid;
+  gap: var(--s-4);
+  margin-top: var(--s-4);
+}
+.pref small {
+  display: block;
+  max-width: var(--measure);
+  color: var(--c-text-2);
+}
+.forwarding {
+  margin-top: var(--s-4);
+}
+.forwarding ol {
+  margin: var(--s-2) 0;
+  padding-inline-start: 1.5rem;
+  max-width: var(--measure);
+}
+.forwarding li + li {
+  margin-top: var(--s-2);
+}
+.dash-peers {
+  order: 4;
+  min-width: 0;
+}
+.payment-label .tn {
+  font-variant-numeric: tabular-nums;
+}
+.link-button {
+  padding: 0;
+  min-height: 0;
+  color: inherit;
+  background: none;
+  border: 0;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+.log-divider {
+  color: var(--c-text-2);
+  font-weight: 650;
+}

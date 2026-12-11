@@ -135,7 +135,7 @@ const QAS: Qa[] = [
           </li>
           <li>
             <strong>The language hint</strong> looks up the country of a visitor’s address in a local file and keeps
-            nothing. IP to country data by <a href="https://db-ip.com">DB-IP</a>, CC BY 4.0.
+            nothing. <a href="https://db-ip.com">IP Geolocation by DB-IP</a> (CC BY 4.0).
           </li>
         </ul>
       </>

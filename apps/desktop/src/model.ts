@@ -5,15 +5,22 @@ import type {
   Backup,
   Chain,
   Defaults,
+  LinkProblem,
   LogLine,
+  Mining,
   Mode,
+  NativeText,
   Network,
+  Payment,
+  Peer,
+  PeerClass,
   Phase,
   ProblemKind,
   PsltOutput,
   PsltReview,
   RemoteNode,
   Settings,
+  UpdateView,
   WalletSummary,
 } from "./api";
 import { t } from "./i18n/t";
@@ -184,6 +191,8 @@ export interface SetupForm {
   remotePassword: string;
   /** The operator has read the remote-node warning (for the node now in the form). */
   remoteUnderstood: boolean;
+  /** Accept incoming connections from other nodes. */
+  acceptIncoming: boolean;
 }
 
 /** The form for the current settings (or the defaults). */
@@ -204,6 +213,7 @@ export function initialForm(current: Settings | null, d: Defaults): SetupForm {
     remoteUser: r?.rpc_user ?? "",
     remotePassword: "",
     remoteUnderstood: current?.mode === "remote",
+    acceptIncoming: current?.accept_incoming ?? false,
   };
 }
 
@@ -389,6 +399,7 @@ export const SOURCE_NAMES: Record<LogLine["source"], string> = {
   app: "app",
   node: "node",
   wallet: "wallet",
+  miner: "miner",
 };
 
 /** The command's choice from the form. */
@@ -400,8 +411,13 @@ export function choiceFromForm(f: SetupForm): import("./api").Choice {
     watch_only: f.mode !== "cold" && f.watchOnly,
   };
   if (f.mode === "local")
-    return { ...base, prune_mib: f.pruned ? Number(f.pruneMib) : 0, peers: parsePeers(f.peers) };
-  const choice = { ...base, prune_mib: 0, peers: [] };
+    return {
+      ...base,
+      prune_mib: f.pruned ? Number(f.pruneMib) : 0,
+      peers: parsePeers(f.peers),
+      accept_incoming: f.acceptIncoming,
+    };
+  const choice = { ...base, prune_mib: 0, peers: [], accept_incoming: false };
   if (f.mode === "cold") return choice;
   return {
     ...choice,
@@ -579,4 +595,145 @@ export function reviewProblems(r: PsltReview): string[] {
     out.push(t("model.this_computer_has_no_wallet_to"));
   out.push(...(r.warnings ?? []));
   return out;
+}
+
+// ---- Peers ----
+
+const PEER_CLASSES: Record<PeerClass, () => string> = {
+  ipv4: () => t("model.peer_ipv4"),
+  ipv6: () => t("model.peer_ipv6"),
+  onion: () => t("model.peer_onion"),
+  i2p: () => t("model.peer_i2p"),
+  other: () => t("model.peer_other"),
+};
+
+/** The kind of address, as people say it. */
+export function peerClassName(c: PeerClass): string {
+  return (PEER_CLASSES[c] ?? PEER_CLASSES.other)();
+}
+
+/** Which way a connection was made, and how it came about when that is worth saying. */
+export function peerDirection(p: Pick<Peer, "inbound" | "connection">): string {
+  const way = p.inbound ? t("model.peer_incoming") : t("model.peer_outgoing");
+  switch (p.connection) {
+    case "manual":
+      return `${way} · ${t("model.peer_added_by_you")}`;
+    case "block-relay-only":
+      return `${way} · ${t("model.peer_blocks_only")}`;
+    case "feeler":
+      return `${way} · ${t("model.peer_test")}`;
+    default:
+      return way;
+  }
+}
+
+/** How a connection is protected. */
+export function peerTransport(tr: Peer["transport"]): string {
+  if (tr === "v2") return t("model.peer_encrypted");
+  if (tr === "v1") return t("model.peer_plain");
+  return t("model.peer_unknown");
+}
+
+/** A ping in milliseconds, or a dash before the first one is measured. */
+export function pingText(ms: number | null): string {
+  return ms === null ? "—" : t("model.ping_ms", { ms: formatNumber(ms) });
+}
+
+/** How many peers connected to the node and how many the node connected to. */
+export function peerCounts(peers: readonly Peer[]): { incoming: number; outgoing: number } {
+  const incoming = peers.filter((p) => p.inbound).length;
+  return { incoming, outgoing: peers.length - incoming };
+}
+
+/** The steps to let other nodes connect from outside a home network, for the P2P `port`. */
+export function forwardingSteps(port: number): string[] {
+  return [
+    t("model.forward_step_router"),
+    t("model.forward_step_find"),
+    t("model.forward_step_forward", { port }),
+    t("model.forward_step_save"),
+    t("model.forward_step_firewall"),
+  ];
+}
+
+/** The P2P port the app's node listens on: the network's default plus 40 (`src-tauri/src/config.rs`:
+ * Testnet 47473, regtest 47573). */
+export function p2pPort(network: Network): number {
+  return network === "regtest" ? 47_573 : 47_473;
+}
+
+// ---- Payments, mining, updates, links ----
+
+/** Whether the faucet and the explorer are offered: on the public test network only. */
+export function testnetServices(network: Network | undefined): boolean {
+  return network === "devnet";
+}
+
+/** A payment's standing in words. */
+export function standingText(p: Pick<Payment, "standing" | "confirmations">): string {
+  if (p.standing === "pending") return t("model.payment_waiting");
+  return p.confirmations > 1 ? t("model.payment_confirmations", { n: formatNumber(p.confirmations) }) : t("model.payment_confirmed_once");
+}
+
+/** What the mining plate says. */
+export function miningText(m: Pick<Mining, "state">): string {
+  if (m.state === "running") return t("model.mining_running");
+  if (m.state === "paused_on_battery") return t("model.mining_paused");
+  return t("model.mining_off");
+}
+
+/** The shares of the processor mining may use. */
+export const MINE_SHARES = [25, 50, 75, 100] as const;
+
+/** The notice about the update. */
+export type UpdateLine =
+  | { kind: "available"; version: string }
+  | { kind: "no_keys" }
+  | { kind: "off" }
+  | { kind: "error"; error: string }
+  | { kind: "current"; checkedAt: number }
+  | { kind: "never" };
+
+/** What the About box says about updates: a newer version beats everything, then why there is no answer. */
+export function updateLine(u: UpdateView): UpdateLine {
+  if (u.available) return { kind: "available", version: u.available };
+  if (!u.keys_built_in) return { kind: "no_keys" };
+  if (!u.enabled) return { kind: "off" };
+  if (u.error) return { kind: "error", error: u.error };
+  if (u.checked_at !== null) return { kind: "current", checkedAt: u.checked_at };
+  return { kind: "never" };
+}
+
+/** Why a payment link was not opened, in a sentence. */
+export function linkProblemText(p: LinkProblem): string {
+  switch (p) {
+    case "not_a_link":
+      return t("model.link_not_a_link");
+    case "too_long":
+      return t("model.link_too_long");
+    case "bad_address":
+      return t("model.link_bad_address");
+    case "wrong_network":
+      return t("model.link_wrong_network");
+    case "bad_amount":
+      return t("model.link_bad_amount");
+    case "bad_text":
+      return t("model.link_bad_text");
+    case "bad_parameter":
+      return t("model.link_bad_parameter");
+  }
+}
+
+/** The texts of the tray menu and the notifications, in the screen's language (sent to the app). */
+export function nativeText(): NativeText {
+  return {
+    tray_show: t("native.tray_show"),
+    tray_wallet: t("native.tray_wallet"),
+    tray_quit: t("native.tray_quit"),
+    tray_tooltip: t("native.tray_tooltip"),
+    notify_title: t("native.notify_title"),
+    payment_received: t("native.payment_received", { amount: "{amount}" }),
+    payment_confirmed: t("native.payment_confirmed", { amount: "{amount}" }),
+    payments_several: t("native.payments_several", { count: "{count}" }),
+  };
 }

@@ -14,12 +14,66 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// The folder name of the app's data on Windows and macOS (Linux keeps [`DEFAULT_DATADIR_NAME`]).
+pub const DATA_FOLDER_NAME: &str = "Lataris Desktop";
+
+/// The systems whose data folder differs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    /// `~/.lataris-desktop`.
+    Linux,
+    /// `~/Library/Application Support/Lataris Desktop`.
+    MacOs,
+    /// `%LOCALAPPDATA%\Lataris Desktop`.
+    Windows,
+}
+
+impl Platform {
+    /// The system this build runs on.
+    pub const fn current() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else {
+            Self::Linux
+        }
+    }
+}
+
+/// The data folder a first run proposes on `platform`: `%LOCALAPPDATA%\Lataris Desktop` on
+/// Windows (`<home>\AppData\Local` when the variable is missing or not absolute),
+/// `~/Library/Application Support/Lataris Desktop` on macOS, `~/.lataris-desktop` elsewhere.
+pub fn datadir_for(platform: Platform, home: &Path, local_app_data: Option<&Path>) -> PathBuf {
+    match platform {
+        Platform::Linux => home.join(DEFAULT_DATADIR_NAME),
+        Platform::MacOs => home
+            .join("Library")
+            .join("Application Support")
+            .join(DATA_FOLDER_NAME),
+        Platform::Windows => local_app_data
+            .filter(|p| p.is_absolute())
+            .map_or_else(|| home.join("AppData").join("Local"), Path::to_path_buf)
+            .join(DATA_FOLDER_NAME),
+    }
+}
+
+/// The data folder this system proposes (see [`datadir_for`]).
+pub fn default_datadir(home: &Path) -> PathBuf {
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    datadir_for(Platform::current(), home, local.as_deref())
+}
+
 /// The node program (with [`std::env::consts::EXE_SUFFIX`], `.exe` on Windows, on its file).
 pub const NODE_BIN: &str = "latarisd";
 /// The wallet service program.
 pub const WALLET_BIN: &str = "ltr-walletd";
 /// The wallet command-line tool: the offline signer's only program (cold mode).
 pub const CLI_BIN: &str = "ltr-wallet-cli";
+
+/// The CPU miner of "Mine testnet coins" (with the node and the wallet service in the bundle on
+/// Linux and macOS; on Windows only in a build with the `windows-miner` feature).
+pub const MINER_BIN: &str = "ltr-miner";
 /// The data directory's name in the home directory, unless the operator picks another.
 pub const DEFAULT_DATADIR_NAME: &str = ".lataris-desktop";
 /// The smallest prune target latarisd accepts on main and devnet (SPEC [CHAIN-5]), in MiB.
@@ -289,6 +343,10 @@ pub struct Settings {
     /// Run the watch-only wallet (`<datadir>/<network>/watch-only/`) instead of the spending one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub watch_only: bool,
+    /// Accept incoming connections from other nodes (`--listen --p2pbind 0.0.0.0` on the P2P
+    /// port). Off by default: the node then only connects out, and the router needs nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accept_incoming: bool,
 }
 
 impl Settings {
@@ -296,7 +354,7 @@ impl Settings {
     pub fn defaults(home: &Path) -> Self {
         Self {
             network: Network::Devnet,
-            datadir: home.join(DEFAULT_DATADIR_NAME),
+            datadir: default_datadir(home),
             prune_mib: 0,
             peers: Vec::new(),
             bin_dir: None,
@@ -304,6 +362,7 @@ impl Settings {
             mode: Mode::Local,
             remote: None,
             watch_only: false,
+            accept_incoming: false,
         }
     }
 
@@ -470,7 +529,7 @@ pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
 
 /// Write `json` to `path` atomically, mode 0600 (on Windows an owner-only ACL). The temporary file
 /// is removed first, so a file another user left there (with other permissions) is never reused.
-fn write_private(path: &Path, json: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private(path: &Path, json: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -850,6 +909,9 @@ pub struct Programs {
     pub wallet: PathBuf,
     /// The built web wallet.
     pub web_dir: PathBuf,
+    /// The CPU miner, when the app has one and this build offers it (see
+    /// [`crate::miner::offered`]); a missing miner is not an error.
+    pub miner: Option<PathBuf>,
 }
 
 #[cfg(unix)]
@@ -948,10 +1010,16 @@ pub fn locate(search: &SearchPath, settings: &Settings) -> Result<Programs, Stri
         Mode::Local => Some(find_program_or(NODE_BIN, &bins, &search.hint(NODE_BIN))?),
         Mode::Remote | Mode::Cold => None,
     };
+    let miner = if settings.mode == Mode::Local && crate::miner::offered() {
+        find_program(MINER_BIN, &bins).ok()
+    } else {
+        None
+    };
     Ok(Programs {
         node,
         wallet: find_program_or(WALLET_BIN, &bins, &search.hint(WALLET_BIN))?,
         web_dir: find_web_dir_or(&search.web_dirs(settings), &search.hint("web"))?,
+        miner,
     })
 }
 
@@ -985,6 +1053,15 @@ pub struct UiState {
     /// When the backup reminder was last put off (Unix seconds).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_reminder_dismissed_at: Option<u64>,
+    /// When the update check last got an answer (Unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_checked_at: Option<u64>,
+    /// When the update check was last tried, answered or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_attempted_at: Option<u64>,
+    /// The newer version the last check found, as `1.2.3`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_available: Option<String>,
 }
 
 /// The file [`UiState`] lives in.
@@ -1025,6 +1102,7 @@ mod tests {
             mode: Mode::Local,
             remote: None,
             watch_only: false,
+            accept_incoming: false,
         }
     }
 
@@ -1094,6 +1172,39 @@ mod tests {
         }
         s.peers = vec!["127.0.0.1".into(); MAX_PEERS + 1];
         assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn the_data_folder_follows_the_system() {
+        let home = Path::new("/home/u");
+        assert_eq!(
+            datadir_for(Platform::Linux, home, None),
+            Path::new("/home/u/.lataris-desktop")
+        );
+        assert_eq!(
+            datadir_for(Platform::MacOs, home, None),
+            Path::new("/home/u/Library/Application Support/Lataris Desktop")
+        );
+        let local = Path::new("/c/Users/u/AppData/Local");
+        assert_eq!(
+            datadir_for(Platform::Windows, home, Some(local)),
+            Path::new("/c/Users/u/AppData/Local/Lataris Desktop")
+        );
+        // %LOCALAPPDATA% missing or not a full path: the folder it normally is.
+        let fallback = Path::new("/home/u/AppData/Local/Lataris Desktop");
+        assert_eq!(datadir_for(Platform::Windows, home, None), fallback);
+        assert_eq!(
+            datadir_for(Platform::Windows, home, Some(Path::new("relative"))),
+            fallback
+        );
+        // The first run proposes this system's folder, and it passes the settings' own checks.
+        let d = Settings::defaults(home);
+        assert_eq!(d.datadir, default_datadir(home));
+        assert!(d.validate().is_ok());
+        assert_eq!(
+            Platform::current() == Platform::Linux,
+            cfg!(not(any(windows, target_os = "macos")))
+        );
     }
 
     #[test]
@@ -1759,6 +1870,9 @@ mod tests {
         assert_eq!(load_ui_state(&path), UiState::default());
         let st = UiState {
             backup_reminder_dismissed_at: Some(1_800_000_000),
+            update_checked_at: Some(1_800_000_100),
+            update_attempted_at: Some(1_800_000_200),
+            update_available: Some("0.2.0".to_owned()),
         };
         save_ui_state(&path, &st).unwrap();
         assert_eq!(load_ui_state(&path), st);

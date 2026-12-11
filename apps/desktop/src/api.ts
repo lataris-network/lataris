@@ -20,6 +20,8 @@ export interface Settings {
   mode?: Mode;
   remote?: RemoteNode;
   watch_only?: boolean;
+  /** Accept incoming connections from other nodes (opens the node's P2P port to the network). */
+  accept_incoming?: boolean;
 }
 
 /** A node on another computer. The saved password never reaches this screen. */
@@ -37,6 +39,8 @@ export interface WalletSummary {
   synced_height: number | null;
   node_height: number | null;
   sync_error: string | null;
+  /** Still reading old blocks (a restore or a rescan). */
+  scanning: boolean;
 }
 
 /** `getwallethealth`'s `backup`. */
@@ -71,6 +75,96 @@ export interface Chain {
   pruned: boolean;
 }
 
+/** The kind of address a peer has. */
+export type PeerClass = "ipv4" | "ipv6" | "onion" | "i2p" | "other";
+export type PeerConnection = "inbound" | "outbound" | "manual" | "block-relay-only" | "feeler";
+
+/** A connected peer: the app never sends its address to this screen. */
+export interface Peer {
+  class: PeerClass;
+  inbound: boolean;
+  connection: string;
+  transport: "v2" | "v1" | "unknown";
+  ping_ms: number | null;
+  height: number | null;
+}
+
+/** One transaction of the wallet. */
+export interface Payment {
+  txid: string;
+  /** What the wallet gained (positive) or lost (negative), in units. */
+  net_units: number;
+  standing: "pending" | "confirmed" | "dropped";
+  confirmations: number;
+  time: number | null;
+  coinbase: boolean;
+}
+
+export type MiningState = "off" | "running" | "paused_on_battery";
+
+/** "Mine testnet coins". */
+export interface Mining {
+  /** Whether it can be offered now (this build, the miner installed, Testnet, the app's own node). */
+  offered: boolean;
+  state: MiningState;
+  threads: number;
+  note: string | null;
+}
+
+/** Why a `lataris:` link was not opened. */
+export type LinkProblem = "not_a_link" | "too_long" | "bad_address" | "wrong_network" | "bad_amount" | "bad_text" | "bad_parameter";
+
+export interface Versions {
+  node: string | null;
+  wallet: string | null;
+}
+
+/** The app's own switches (preferences.json); they apply at once and restart nothing. */
+export interface Preferences {
+  keep_running: boolean;
+  start_at_login: boolean;
+  payment_notifications: boolean;
+  /** Unset: on only when this build has release keys. */
+  update_check?: boolean;
+  /** The share of the cores mining uses, 1 to 100. */
+  mine_percent: number;
+}
+
+export interface AppInfo {
+  version: string;
+  os: string;
+  log_dir: string;
+  tray: boolean;
+}
+
+export interface UpdateView {
+  keys_built_in: boolean;
+  enabled: boolean;
+  /** A newer version, `1.2.3`. */
+  available: string | null;
+  download_url: string;
+  checked_at: number | null;
+  error: string | null;
+  checking: boolean;
+}
+
+/** The links the app opens in the browser: it makes each address itself. */
+export type LinkRequest =
+  | { kind: "faq" | "discussions" | "download" | "report_bug" | "faucet" | "explorer_address" }
+  | { kind: "explorer_tx"; txid: string };
+
+/** The texts of the tray menu and the notifications (`src-tauri/src/native.rs`). */
+export interface NativeText {
+  tray_show: string;
+  tray_wallet: string;
+  tray_quit: string;
+  tray_tooltip: string;
+  notify_title: string;
+  payment_received: string;
+  payment_confirmed: string;
+  payments_several: string;
+}
+
 export interface Defaults {
   datadir: string;
   prune_mib: number;
@@ -97,6 +191,14 @@ export interface Status {
   cli: string | null;
   /** Whether the offline signer's wallet directory holds a wallet. */
   cold_wallet: boolean;
+  peers: Peer[];
+  payments: Payment[];
+  mining: Mining;
+  link_problem: LinkProblem | null;
+  versions: Versions;
+  preferences: Preferences;
+  app: AppInfo;
+  update: UpdateView;
   defaults: Defaults;
   remote_password_saved: boolean;
   /** When the backup reminder was last put off (Unix seconds). */
@@ -106,7 +208,7 @@ export interface Status {
 export interface LogLine {
   seq: number;
   at_ms: number;
-  source: "app" | "node" | "wallet";
+  source: "app" | "node" | "wallet" | "miner";
   text: string;
 }
 
@@ -117,6 +219,7 @@ export interface Choice {
   peers: string[];
   mode: Mode;
   watch_only: boolean;
+  accept_incoming: boolean;
   /** In the remote mode. An empty password keeps the saved one (same host, port and user only). */
   remote?: {
     host: string;
@@ -191,6 +294,16 @@ export const desktop = {
   coldFrames: (pslt: string) => invoke<string[]>("cold_frames", { pslt }),
   coldSave: (pslt: string) => invoke<string>("cold_save", { pslt }),
   dismissBackupReminder: () => invoke<null>("dismiss_backup_reminder"),
+  /** The log of earlier runs, read from the files on disk (oldest first). */
+  logHistory: (max: number) => invoke<LogLine[]>("log_history", { max }),
+  setPreferences: (preferences: Preferences) => invoke<Preferences>("set_preferences", { preferences }),
+  setNativeText: (text: NativeText) => invoke<null>("set_native_text", { text }),
+  setMining: (on: boolean) => invoke<null>("set_mining", { on }),
+  openLink: (link: LinkRequest) => invoke<null>("open_link", { link }),
+  /** Ask where to save, then write the redacted diagnostics there; the path, or null if cancelled. */
+  saveDiagnostics: () => invoke<string | null>("save_diagnostics"),
+  checkUpdatesNow: () => invoke<UpdateView>("check_updates_now"),
+  dismissLinkNotice: () => invoke<null>("dismiss_link_notice"),
 };
 
 /** The message of a rejected command (Rust returns strings). */

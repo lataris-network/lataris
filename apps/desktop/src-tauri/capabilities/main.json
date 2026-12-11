@@ -7,6 +7,7 @@
   "permissions": [
     "allow-status",
     "allow-logs",
+    "allow-log-history",
     "allow-configure",
     "allow-restart",
     "allow-open-wallet",
@@ -17,6 +18,13 @@
     "allow-cold-frames",
     "allow-cold-save",
     "allow-dismiss-backup-reminder",
+    "allow-set-preferences",
+    "allow-set-native-text",
+    "allow-set-mining",
+    "allow-open-link",
+    "allow-save-diagnostics",
+    "allow-check-updates-now",
+    "allow-dismiss-link-notice",
     "allow-quit"
   ]
 }

@@ -1,3 +1,5 @@
+// A test says a collection is empty the plainest way.
+#![cfg_attr(test, allow(clippy::assert_is_empty))]
 //! Lataris desktop app: runs `latarisd` and `ltr-walletd` as child processes and shows the web
 //! wallet that `ltr-walletd` serves on 127.0.0.1, signed in with walletd's own one-time sign-in
 //! token. See `docs/DESKTOP.md`.
@@ -13,15 +15,27 @@
 //! against a node the operator names; or an offline signer that runs nothing and connects nowhere
 //! (`cold`).
 
+pub mod applog;
 pub mod args;
 pub mod cold;
 pub mod config;
+pub mod deeplink;
+pub mod diagnostics;
+pub mod links;
+pub mod miner;
+pub mod native;
+pub mod open;
+pub mod payments;
+pub mod peers;
 pub mod ports;
+pub mod prefs;
 pub mod process;
 pub mod rpc;
 pub mod supervisor;
 #[cfg(test)]
 mod testutil;
+pub mod tray;
+pub mod update;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -38,9 +52,17 @@ use tauri::{
 
 use serde_json::{Value, json};
 
+use tauri_plugin_autostart::ManagerExt as _;
+use tauri_plugin_deep_link::DeepLinkExt as _;
+use tauri_plugin_dialog::DialogExt as _;
+use tauri_plugin_notification::NotificationExt as _;
+
 use crate::config::{Mode, Network, RemoteNode, SearchPath, Settings, UiState};
+use crate::native::NativeText;
+use crate::prefs::Preferences;
 use crate::process::LogLine;
 use crate::supervisor::{Env, Status, Supervisor, Ui};
+use crate::update::Schedule;
 
 /// The app's own window.
 pub const MAIN: &str = "main";
@@ -51,6 +73,18 @@ const QUIT_LIMIT: Duration = Duration::from_secs(150);
 /// The largest watch-key bundle read (a bundle of 100,000 keys per chain stays well below).
 const MAX_BUNDLE: usize = 64 << 20;
 
+/// What the app knows about the update check.
+#[derive(Debug, Default)]
+struct UpdateInfo {
+    schedule: Schedule,
+    /// A newer version, when the last check found one.
+    available: Option<update::Version>,
+    /// Why the last check gave no answer.
+    error: Option<String>,
+    /// A check is running.
+    checking: bool,
+}
+
 struct AppState {
     sup: Supervisor,
     /// A release build: see [`search_path`].
@@ -58,6 +92,17 @@ struct AppState {
     settings_path: PathBuf,
     ui_state_path: PathBuf,
     ui_state: Mutex<UiState>,
+    prefs_path: PathBuf,
+    prefs: Mutex<Preferences>,
+    /// The words of the tray menu and the notifications (the screen sends its translations).
+    native: Mutex<NativeText>,
+    /// Whether the tray icon exists (closing the window may hide it only then).
+    tray: AtomicBool,
+    update: Mutex<UpdateInfo>,
+    /// Where the log files are.
+    log_dir: PathBuf,
+    /// When this run began (Unix milliseconds): the log on disk before it is history.
+    started_ms: u64,
     home: PathBuf,
     quitting: AtomicBool,
     done: AtomicBool,
@@ -83,6 +128,42 @@ struct StatusView {
     remote_password_saved: bool,
     /// When the backup reminder was last put off (Unix seconds).
     backup_reminder_dismissed_at: Option<u64>,
+    /// The app's own switches.
+    preferences: Preferences,
+    /// The app, the system and where its files are.
+    app: AppInfo,
+    /// The update notice.
+    update: UpdateView,
+}
+
+/// What the About box says.
+#[derive(Serialize)]
+struct AppInfo {
+    version: &'static str,
+    os: String,
+    /// Where the log files are.
+    log_dir: String,
+    /// Whether a tray icon exists.
+    tray: bool,
+}
+
+/// The update notice, as the screen shows it.
+#[derive(Clone, Serialize)]
+struct UpdateView {
+    /// Whether this build has release keys. Without them the check cannot run.
+    keys_built_in: bool,
+    /// Whether the daily check runs.
+    enabled: bool,
+    /// A newer version, if one was found.
+    available: Option<update::Version>,
+    /// The fixed page to download it from.
+    download_url: &'static str,
+    /// When the last check was answered (Unix seconds).
+    checked_at: Option<u64>,
+    /// Why the last check gave no answer.
+    error: Option<String>,
+    /// A check is running now.
+    checking: bool,
 }
 
 /// The first-run choice.
@@ -102,6 +183,9 @@ struct Choice {
     /// The node, in the remote mode.
     #[serde(default)]
     remote: Option<RemoteChoice>,
+    /// Accept incoming connections from other nodes.
+    #[serde(default)]
+    accept_incoming: bool,
 }
 
 /// A remote node as the screen sends it: an empty password keeps the saved one (for the same
@@ -164,7 +248,12 @@ fn settings_from_choice(
         mode: choice.mode,
         remote,
         watch_only: choice.watch_only,
+        accept_incoming: choice.accept_incoming && choice.mode == Mode::Local,
     }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The current time in Unix seconds.
@@ -199,10 +288,20 @@ fn status(webview: Webview, state: State<'_, AppState>) -> Result<StatusView, St
         .ui_state
         .lock()
         .map_or(None, |u| u.backup_reminder_dismissed_at);
+    let preferences = lock(&state.prefs).clone();
+    let update = update_view(&state, &preferences);
     Ok(StatusView {
         status,
         remote_password_saved,
         backup_reminder_dismissed_at,
+        preferences,
+        update,
+        app: AppInfo {
+            version: env!("CARGO_PKG_VERSION"),
+            os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+            log_dir: state.log_dir.display().to_string(),
+            tray: state.tray.load(Ordering::SeqCst),
+        },
         defaults: Defaults {
             datadir: d.datadir.display().to_string(),
             prune_mib: config::MIN_PRUNE_MIB,
@@ -380,6 +479,298 @@ fn dismiss_backup_reminder(webview: Webview, state: State<'_, AppState>) -> Resu
         .map_err(|e| format!("cannot save {}: {e}", state.ui_state_path.display()))
 }
 
+/// The log of earlier runs, read from the files on disk (at most `max` lines, oldest first).
+#[tauri::command(async)]
+fn log_history(
+    webview: Webview,
+    state: State<'_, AppState>,
+    max: usize,
+) -> Result<Vec<LogLine>, String> {
+    only_main(&webview)?;
+    Ok(applog::read_tail(
+        &state.log_dir,
+        state.started_ms,
+        max.min(5_000),
+    ))
+}
+
+fn update_view(state: &AppState, prefs: &Preferences) -> UpdateView {
+    let u = lock(&state.update);
+    UpdateView {
+        keys_built_in: update::keys_built_in(),
+        enabled: prefs.update_check_on(update::keys_built_in()),
+        available: u.available,
+        download_url: update::DOWNLOAD_URL,
+        checked_at: u.schedule.checked_at,
+        error: u.error.clone(),
+        checking: u.checking,
+    }
+}
+
+/// Change the app's switches. Start at login is changed in the system first: if the system
+/// refuses, nothing is saved and the screen says why.
+#[tauri::command(async)]
+fn set_preferences(
+    webview: Webview,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    preferences: Preferences,
+) -> Result<Preferences, String> {
+    only_main(&webview)?;
+    preferences.validate()?;
+    let manager = app.autolaunch();
+    let now = manager.is_enabled().unwrap_or(false);
+    match tray::autostart_change(preferences.start_at_login, now) {
+        tray::Autostart::Enable => manager
+            .enable()
+            .map_err(|e| format!("cannot turn on start at login: {e}"))?,
+        tray::Autostart::Disable => manager
+            .disable()
+            .map_err(|e| format!("cannot turn off start at login: {e}"))?,
+        tray::Autostart::Keep => {}
+    }
+    prefs::save(&state.prefs_path, &preferences)
+        .map_err(|e| format!("cannot save {}: {e}", state.prefs_path.display()))?;
+    *lock(&state.prefs) = preferences.clone();
+    Ok(preferences)
+}
+
+/// The texts of the tray menu and the notifications, in the screen's language.
+#[tauri::command]
+fn set_native_text(
+    webview: Webview,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    text: NativeText,
+) -> Result<(), String> {
+    only_main(&webview)?;
+    text.validate()?;
+    tray::retext(&app, &text);
+    *lock(&state.native) = text;
+    Ok(())
+}
+
+/// Start or stop mining Testnet coins with the CPU (its share of the cores is a preference).
+#[tauri::command]
+fn set_mining(webview: Webview, state: State<'_, AppState>, on: bool) -> Result<(), String> {
+    only_main(&webview)?;
+    let percent = lock(&state.prefs).mine_percent;
+    state.sup.set_mining(on, percent);
+    Ok(())
+}
+
+/// Forget the notice about a `lataris:` link that was not opened.
+#[tauri::command]
+fn dismiss_link_notice(webview: Webview, state: State<'_, AppState>) -> Result<(), String> {
+    only_main(&webview)?;
+    state.sup.set_link_problem(None);
+    Ok(())
+}
+
+/// A link the screen may ask the app to open (see [`links`]): the screen names it, the app makes
+/// the address.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum LinkRequest {
+    Faq,
+    Discussions,
+    Download,
+    ReportBug,
+    Faucet,
+    ExplorerAddress,
+    ExplorerTx { txid: String },
+}
+
+/// A receive address of the running wallet.
+fn receive_address(state: &AppState) -> Result<String, String> {
+    state
+        .sup
+        .wallet_call("getreceiveaddress", json!([]))?
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "the wallet gave no address".to_owned())
+}
+
+/// Open one of the app's fixed links in the browser.
+#[tauri::command(async)]
+fn open_link(
+    webview: Webview,
+    state: State<'_, AppState>,
+    link: LinkRequest,
+) -> Result<(), String> {
+    only_main(&webview)?;
+    let network = state.sup.status().settings.map(|s| s.network);
+    let link = match link {
+        LinkRequest::Faq => links::Link::Faq,
+        LinkRequest::Discussions => links::Link::Discussions,
+        LinkRequest::Download => links::Link::Download,
+        LinkRequest::ReportBug => links::Link::ReportBug,
+        LinkRequest::Faucet => links::Link::Faucet {
+            address: receive_address(&state)?,
+        },
+        LinkRequest::ExplorerAddress => links::Link::ExplorerAddress {
+            address: receive_address(&state)?,
+        },
+        LinkRequest::ExplorerTx { txid } => links::Link::ExplorerTx { txid },
+    };
+    let url = links::url(&link, &links::Facts::here(network), network)?;
+    open::url(&url)
+}
+
+/// The diagnostics text for the app as it is now.
+fn diagnostics_text(state: &AppState) -> String {
+    let status = state.sup.status();
+    let prefs = lock(&state.prefs).clone();
+    let phase = serde_json::to_value(status.phase)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let log_tail = state
+        .sup
+        .logs()
+        .after(0, diagnostics::LOG_LINES)
+        .iter()
+        .map(|l| applog::format_line(l).trim_end().to_owned())
+        .collect();
+    diagnostics::build(&diagnostics::Report {
+        app_version: env!("CARGO_PKG_VERSION"),
+        os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        node_version: status.versions.node.clone(),
+        wallet_version: status.versions.wallet.clone(),
+        settings: status.settings.as_ref(),
+        prefs: &prefs,
+        update_keys: update::keys_built_in(),
+        phase,
+        chain: status.chain.as_ref(),
+        log_tail,
+        home: &state.home,
+        now: now_secs(),
+    })
+}
+
+/// Save the diagnostics where the person chooses. `None`: they closed the dialog.
+#[tauri::command(async)]
+fn save_diagnostics(
+    webview: Webview,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    only_main(&webview)?;
+    let text = diagnostics_text(&state);
+    let Some(chosen) = app
+        .dialog()
+        .file()
+        .set_file_name("lataris-diagnostics.txt")
+        .add_filter("Text", &["txt"])
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let path = chosen.into_path().map_err(|e| e.to_string())?;
+    diagnostics::save(&path, &text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(Some(path.display().to_string()))
+}
+
+/// Ask for the update now, and keep the answer.
+fn run_update_check(app: &AppHandle) -> UpdateView {
+    let state = app.state::<AppState>();
+    {
+        let mut u = lock(&state.update);
+        if u.checking {
+            drop(u);
+            return update_view(&state, &lock(&state.prefs).clone());
+        }
+        u.checking = true;
+    }
+    let now = now_secs();
+    let result = update::check(now);
+    {
+        let mut u = lock(&state.update);
+        u.checking = false;
+        u.schedule.attempted_at = Some(now);
+        match result {
+            Ok(found) => {
+                u.schedule.checked_at = Some(now);
+                u.available = found;
+                u.error = None;
+            }
+            Err(e) => u.error = Some(e.to_string()),
+        }
+        let mut ui = lock(&state.ui_state);
+        ui.update_checked_at = u.schedule.checked_at;
+        ui.update_attempted_at = u.schedule.attempted_at;
+        ui.update_available = u.available.map(|v| v.to_string());
+        let _ = config::save_ui_state(&state.ui_state_path, &ui);
+    }
+    update_view(&state, &lock(&state.prefs).clone())
+}
+
+/// Ask whether a newer version exists, now (the About box's button).
+#[tauri::command(async)]
+fn check_updates_now(webview: Webview, app: AppHandle) -> Result<UpdateView, String> {
+    only_main(&webview)?;
+    if !update::keys_built_in() {
+        return Err("this build has no release keys, so it cannot check".to_owned());
+    }
+    Ok(run_update_check(&app))
+}
+
+/// Once a day, when the person has not turned it off.
+fn spawn_update_scheduler(app: AppHandle) {
+    let _ = thread::Builder::new()
+        .name("updates".into())
+        .spawn(move || {
+            loop {
+                thread::sleep(Duration::from_secs(60));
+                let Some(state) = app.try_state::<AppState>() else {
+                    continue;
+                };
+                if state.done.load(Ordering::SeqCst) {
+                    return;
+                }
+                let on = lock(&state.prefs).update_check_on(update::keys_built_in());
+                let due = lock(&state.update).schedule.due(now_secs());
+                if on && due {
+                    run_update_check(&app);
+                }
+            }
+        });
+}
+
+/// A `lataris:` link from the system: check it, then open the wallet at its page (or say why not).
+fn handle_link(app: &AppHandle, raw: &str) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let network = state
+        .sup
+        .status()
+        .settings
+        .map_or(Network::Devnet, |s| s.network);
+    match deeplink::parse(raw, network) {
+        Ok(link) => {
+            state.sup.set_link_problem(None);
+            state.sup.open_link(link.path);
+        }
+        Err(problem) => {
+            state.sup.logs().push(
+                process::Source::App,
+                &format!("a payment link was refused: {problem:?}"),
+            );
+            state.sup.set_link_problem(Some(problem));
+            // The notice is on the app's own screen: bring it forward.
+            tray::show_main(app);
+        }
+    }
+}
+
+/// The tray's "Open the wallet".
+fn open_wallet_from_tray(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.sup.open_wallet(false);
+    }
+}
+
 #[tauri::command]
 fn quit(webview: Webview, app: AppHandle) -> Result<(), String> {
     only_main(&webview)?;
@@ -491,6 +882,29 @@ impl Ui for TauriUi {
             let _ = w.destroy();
         }
     }
+
+    fn payment(&self, event: &payments::Event) {
+        let Some(state) = self.app.try_state::<AppState>() else {
+            return;
+        };
+        if !lock(&state.prefs).payment_notifications {
+            return;
+        }
+        let (title, body) = lock(&state.native).notification(event);
+        let shown = self
+            .app
+            .notification()
+            .builder()
+            .title(title)
+            .body(body)
+            .show();
+        if let Err(e) = shown {
+            state.sup.logs().push(
+                process::Source::App,
+                &format!("cannot show a notification: {e}"),
+            );
+        }
+    }
 }
 
 /// Development builds look for the programs and the web wallet in the repository they were built
@@ -544,7 +958,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let config_dir = app.path().app_config_dir()?;
     let settings_path = config_dir.join(config::SETTINGS_FILE);
     let ui_state_path = config_dir.join(config::UI_STATE_FILE);
+    let prefs_path = config_dir.join(prefs::PREFS_FILE);
     let ui_state = config::load_ui_state(&ui_state_path);
+    let prefs = prefs::load(&prefs_path);
     let (settings, problem) = match config::load(&settings_path) {
         Ok(s) => (s, None),
         Err(e) => (None, Some(format!("{e}. Choose the settings again."))),
@@ -560,49 +976,100 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    // The tray icon first: whether it exists decides whether the window may start hidden.
+    let native = NativeText::default();
+    let tray_exists = tray::create(&handle, &native).is_some();
+    let args: Vec<String> = std::env::args().collect();
+    let hidden = tray::starts_hidden(&args, tray_exists);
     WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title("Lataris")
         .inner_size(1_000.0, 760.0)
         .min_inner_size(560.0, 480.0)
+        .visible(!hidden)
         .on_navigation(move |u| is_app_url(u, dev_url.as_ref()))
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_download(|_, _| false)
         .build()?;
     let defaults = Settings::defaults(&home);
+    let log_dir = config::default_datadir(&home).join("logs");
+    let mut env = Env::new(search);
+    env.log_dir = Some(log_dir.clone());
     let sup = Supervisor::launch(
-        Env::new(search),
-        Box::new(TauriUi { app: handle }),
+        env,
+        Box::new(TauriUi {
+            app: handle.clone(),
+        }),
         settings,
         problem,
         &defaults,
     );
+    let schedule = Schedule {
+        checked_at: ui_state.update_checked_at,
+        attempted_at: ui_state.update_attempted_at,
+    };
+    // A version found earlier counts only while it is still newer than this one.
+    let available = ui_state
+        .update_available
+        .as_deref()
+        .and_then(|v| v.parse::<update::Version>().ok())
+        .and_then(|v| update::newer(update::current(), v));
     app.manage(AppState {
         sup,
         packaged,
         settings_path,
         ui_state_path,
         ui_state: Mutex::new(ui_state),
+        prefs_path,
+        prefs: Mutex::new(prefs),
+        native: Mutex::new(native),
+        tray: AtomicBool::new(tray_exists),
+        update: Mutex::new(UpdateInfo {
+            schedule,
+            available,
+            ..UpdateInfo::default()
+        }),
+        log_dir,
+        started_ms: now_secs().saturating_mul(1_000),
         home,
         quitting: AtomicBool::new(false),
         done: AtomicBool::new(false),
     });
+    // The link the app was started with, and the links the system hands it later (macOS).
+    if let Some(link) = deeplink::from_args(&args) {
+        handle_link(&handle, link);
+    }
+    let for_links = handle.clone();
+    app.deep_link().on_open_url(move |event| {
+        for url in event.urls() {
+            handle_link(&for_links, url.as_str());
+        }
+    });
+    spawn_update_scheduler(handle);
     Ok(())
 }
 
 /// Run the app.
 pub fn run() {
     let builder = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            // A second start brings this one forward instead.
-            if let Some(w) = app.get_webview_window(MAIN) {
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // A second start hands its payment link, if it has one, to this app, and brings it
+            // forward either way.
+            match deeplink::from_args(&args) {
+                Some(link) => handle_link(app, link),
+                None => tray::show_main(app),
             }
         }))
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![tray::BACKGROUND_ARG]),
+        ))
         .invoke_handler(tauri::generate_handler![
             status,
             logs,
+            log_history,
             configure,
             restart,
             open_wallet,
@@ -613,6 +1080,13 @@ pub fn run() {
             cold_frames,
             cold_save,
             dismiss_backup_reminder,
+            set_preferences,
+            set_native_text,
+            set_mining,
+            open_link,
+            save_diagnostics,
+            check_updates_now,
+            dismiss_link_notice,
             quit
         ])
         .on_window_event(|window, event| {
@@ -620,10 +1094,18 @@ pub fn run() {
                 && let WindowEvent::CloseRequested { api, .. } = event
             {
                 let app = window.app_handle();
-                if !app.state::<AppState>().done.load(Ordering::SeqCst) {
-                    // Closing the app's window quits the app: stop the children first.
+                let state = app.state::<AppState>();
+                if !state.done.load(Ordering::SeqCst) {
+                    let keep = lock(&state.prefs).keep_running;
                     api.prevent_close();
-                    begin_quit(app);
+                    match tray::close_action(keep, state.tray.load(Ordering::SeqCst)) {
+                        // The programs keep running; the tray icon brings the window back.
+                        tray::CloseAction::Hide => {
+                            let _ = window.hide();
+                        }
+                        // Closing the app's window quits the app: stop the children first.
+                        tray::CloseAction::Quit => begin_quit(app),
+                    }
                 }
             }
         })
@@ -737,6 +1219,7 @@ mod tests {
             peers: vec![" 127.0.0.1:47433 ".into(), String::new()],
             mode,
             watch_only: false,
+            accept_incoming: false,
             remote,
         }
     }

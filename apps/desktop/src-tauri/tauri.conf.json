@@ -44,6 +44,13 @@
       "capabilities": ["main"]
     }
   },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["lataris"]
+      }
+    }
+  },
   "bundle": {
     "active": false,
     "targets": ["deb", "appimage"],

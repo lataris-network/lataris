@@ -392,8 +392,8 @@ test("the FAQ answers the troubleshooting questions, what the services keep, and
   }
   const keeps = main.locator("#keeps");
   await expect(keeps).toContainText("no cookies and has no analytics");
-  await expect(keeps).toContainText("IP to country data by DB-IP, CC BY 4.0.");
-  await expect(keeps.getByRole("link", { name: "DB-IP" })).toHaveAttribute("href", "https://db-ip.com");
+  await expect(keeps).toContainText("IP Geolocation by DB-IP (CC BY 4.0)");
+  await expect(keeps.getByRole("link", { name: "IP Geolocation by DB-IP", exact: true })).toHaveAttribute("href", "https://db-ip.com");
   await expect(main.locator("#password")).toContainText("24 recovery words");
   await expect(main.locator("#updates")).toContainText("Switch the check off");
   await accessible(page);
