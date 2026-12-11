@@ -797,11 +797,25 @@ fn quit(webview: Webview, app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Stop the children in order on a thread of its own, then exit.
+/// How long the process may outlive its own exit request before it is ended directly. The children
+/// are stopped by then, or (the job object, the parent-death signal) end with the process.
+const EXIT_GRACE: Duration = Duration::from_secs(5);
+
+/// Stop the children in order on a thread of its own, then exit. The windows go at once, so the
+/// person sees the app close while the children stop; if the exit request does not end the process
+/// (the event loop cannot be reached, as when another program closed its helper windows), the
+/// process ends itself [`EXIT_GRACE`] later.
 fn begin_quit(app: &AppHandle) {
     let state = app.state::<AppState>();
     if state.quitting.swap(true, Ordering::SeqCst) {
         return;
+    }
+    state
+        .sup
+        .logs()
+        .push(process::Source::App, "quitting: stopping the programs");
+    for window in app.webview_windows().values() {
+        let _ = window.hide();
     }
     let handle = app.clone();
     let spawned = thread::Builder::new().name("quit".into()).spawn(move || {
@@ -814,7 +828,15 @@ fn begin_quit(app: &AppHandle) {
                 .push(process::Source::App, "quitting took too long");
         }
         state.done.store(true, Ordering::SeqCst);
+        state
+            .sup
+            .logs()
+            .push(process::Source::App, "the programs are stopped: exiting");
         app.exit(0);
+        thread::sleep(EXIT_GRACE);
+        // Only reached when the exit request did nothing.
+        app.cleanup_before_exit();
+        std::process::exit(0);
     });
     if spawned.is_err() {
         state.done.store(true, Ordering::SeqCst);

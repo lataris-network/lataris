@@ -1,6 +1,5 @@
 import {
   type Column,
-  formatDate,
   formatTime,
   Loading,
   NodeGlyph,
@@ -10,15 +9,16 @@ import {
   type Tone,
   VisuallyHidden,
 } from "@ltr/ui-kit";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Page, Section } from "../components";
+import { type I18n, useI18n } from "../i18n/use";
 import {
   fetchIncidents,
   type IncidentsFile,
   INCIDENTS_URL,
   nextNotes,
   type Note,
-  NOTE_STATE_WORD,
+  noteStateWord,
   visibleNotes,
 } from "../incidents";
 import {
@@ -33,7 +33,7 @@ import {
   REFRESH_MS,
   type Service,
   type ServiceState,
-  STATE_WORD,
+  stateWord,
   STATUS_URL,
   type StatusResult,
   type StatusShown,
@@ -60,16 +60,31 @@ function Lamp({ kind, tone }: { kind: LampKind; tone: Tone }) {
 /** A time as the page prints it: the date and minute in UTC, exact to the second for assistive technology
  * and on hover. */
 function When({ unix }: { unix: number }) {
+  const x = useI18n();
   return (
     <time dateTime={new Date(unix * 1000).toISOString()} title={formatTime(unix)}>
-      {formatDate(unix)}
+      {x.date(unix)}
     </time>
+  );
+}
+
+/** A catalogue text with a time in it: `{date}` becomes the <When> of `unix`, the other placeholders come
+ * from `vars`. */
+function withWhen(x: I18n, key: Parameters<I18n["t"]>[0], unix: number, vars: Record<string, string> = {}): ReactNode {
+  const [before = "", ...after] = x.t(key, vars).split("{date}");
+  return (
+    <>
+      {before}
+      <When unix={unix} />
+      {after.join("{date}")}
+    </>
   );
 }
 
 /** One of the operator's notes: its title, where it stands, when it began and last changed, the services it
  * touches, and what the operator wrote, as plain text. */
 function NoteCard({ note }: { note: Note }) {
+  const x = useI18n();
   const done = note.state === "resolved";
   const id = `note-${note.id}`;
   return (
@@ -77,21 +92,15 @@ function NoteCard({ note }: { note: Note }) {
       <h3 id={id}>{note.title}</h3>
       <p className="incident-meta">
         <KitStatus kind={done ? "done" : "pending"} tone={done ? "ok" : "warn"}>
-          {NOTE_STATE_WORD[note.state]}
+          {noteStateWord(note.state, x)}
         </KitStatus>
-        <span>
-          Started <When unix={note.started} />
-        </span>
+        <span>{withWhen(x, "status.note.started", note.started)}</span>
         {done && note.resolved !== null ? (
-          <span>
-            Resolved <When unix={note.resolved} />
-          </span>
+          <span>{withWhen(x, "status.note.resolved", note.resolved)}</span>
         ) : (
-          <span>
-            Updated <When unix={note.updated} />
-          </span>
+          <span>{withWhen(x, "status.note.updated", note.updated)}</span>
         )}
-        {note.affects.length > 0 && <span>Affects {note.affects.join(", ")}</span>}
+        {note.affects.length > 0 && <span>{x.t("status.note.affects", { services: note.affects.join(", ") })}</span>}
       </p>
       {note.body !== "" && <p className="incident-body">{note.body}</p>}
     </article>
@@ -110,31 +119,26 @@ function Nothing({ said }: { said: string }) {
 
 /** The overall state, on the masthead's plate: what the latest file says, or why there is nothing to say. */
 function Overall({ view }: { view: StatusShown }) {
+  const x = useI18n();
   switch (view.kind) {
     case "loading":
-      return <Loading what="the latest check" />;
+      return <Loading what="" text={x.t("status.loading")} />;
     case "nodata":
       return (
         <>
           <p className="side-label">
-            <Lamp kind="pending" tone="muted" /> No status data is available right now.
+            <Lamp kind="pending" tone="muted" /> {x.t("status.nodata")}
           </p>
-          <p>
-            The status service may be unreachable, or it has not published a check yet. That says nothing about the
-            services themselves. Another attempt follows every minute.
-          </p>
+          <p>{x.t("status.nodata.text")}</p>
         </>
       );
     case "stale":
       return (
         <>
           <p className="side-label">
-            <Lamp kind="pending" tone="muted" /> Status unknown
+            <Lamp kind="pending" tone="muted" /> {x.t("status.stale")}
           </p>
-          <p>
-            The last check is from <When unix={view.file.generatedAt} />, {formatAgo(view.age)}. The services below are
-            shown as they were then.
-          </p>
+          <p>{withWhen(x, "status.stale.text", view.file.generatedAt, { ago: formatAgo(view.age, x) })}</p>
         </>
       );
     case "current": {
@@ -142,11 +146,9 @@ function Overall({ view }: { view: StatusShown }) {
       return (
         <>
           <p className="side-label">
-            <Lamp kind={look.kind} tone={look.tone} /> {overallText(view.file)}
+            <Lamp kind={look.kind} tone={look.tone} /> {overallText(view.file, x)}
           </p>
-          <p>
-            Last checked <When unix={view.file.generatedAt} />, {formatAgo(view.age)}.
-          </p>
+          <p>{withWhen(x, "status.current.text", view.file.generatedAt, { ago: formatAgo(view.age, x) })}</p>
         </>
       );
     }
@@ -155,9 +157,10 @@ function Overall({ view }: { view: StatusShown }) {
 
 /** The message (when it is not "ok") over the facts from the details. */
 function Details({ s }: { s: Service }) {
+  const x = useI18n();
   const message = messageText(s);
-  const facts = detailFacts(s).join(", ");
-  if (!message && !facts) return <Nothing said="None" />;
+  const facts = detailFacts(s, x).join(", ");
+  if (!message && !facts) return <Nothing said={x.t("status.none")} />;
   return (
     <>
       {message}
@@ -167,22 +170,22 @@ function Details({ s }: { s: Service }) {
   );
 }
 
-function columns(stale: boolean): Column<Service>[] {
+function columns(stale: boolean, x: I18n): Column<Service>[] {
   return [
-    { header: "Service", cell: (s) => s.name, rowHeader: true },
+    { header: x.t("status.col.service"), cell: (s) => s.name, rowHeader: true },
     {
-      header: stale ? "Last known state" : "State",
+      header: stale ? x.t("status.col.state.stale") : x.t("status.col.state"),
       // A last known state keeps its lamp and its word but not its hue: it is not live.
       cell: (s) => (
         <KitStatus kind={LOOK[s.status].kind} tone={stale ? "muted" : LOOK[s.status].tone}>
-          {STATE_WORD[s.status]}
+          {stateWord(s.status, x)}
         </KitStatus>
       ),
     },
-    { header: "Details", cell: (s) => <Details s={s} /> },
+    { header: x.t("status.col.details"), cell: (s) => <Details s={s} /> },
     {
-      header: "Response time",
-      cell: (s) => (s.latencyMs === null ? <Nothing said="Not measured" /> : latencyText(s.latencyMs)),
+      header: x.t("status.col.latency"),
+      cell: (s) => (s.latencyMs === null ? <Nothing said={x.t("status.not_measured")} /> : latencyText(s.latencyMs, x)),
       align: "end",
     },
   ];
@@ -205,17 +208,14 @@ export function StatusView({
   /** The operator's incident notes, when the status host serves any. */
   notes?: IncidentsFile | null;
 }) {
+  const x = useI18n();
   const view = shown(result, now);
   const { open, resolved } = visibleNotes(notes, now);
-  const written = notes ? (
-    <p>
-      Written by the people who run the services. Last updated <When unix={notes.updatedAt} />.
-    </p>
-  ) : null;
+  const written = notes ? <p>{withWhen(x, "status.incidents.written", notes.updatedAt)}</p> : null;
   return (
     <Page
       path="/status"
-      lede="The state of each public service, from a probe that checks them once a minute."
+      lede={x.t("status.lede")}
       aside={<Overall view={view} />}
       contents={false}
     >
@@ -224,7 +224,7 @@ export function StatusView({
       </div>
 
       {open.length > 0 && (
-        <Section id="incidents" title="Current incidents">
+        <Section id="incidents" title={x.t("status.incidents.title")}>
           {written}
           <div className="stacked incident-list">
             {open.map((n) => (
@@ -235,15 +235,15 @@ export function StatusView({
       )}
 
       {(view.kind === "current" || view.kind === "stale") && (
-        <Section id="services" title="Services">
+        <Section id="services" title={x.t("status.services.title")}>
           <div className="stacked">
             <Table
               caption={
                 view.kind === "stale"
-                  ? `The last known state, from ${formatDate(view.file.generatedAt)}`
-                  : `Services at the last check, ${formatDate(view.file.generatedAt)}`
+                  ? x.t("status.services.caption.stale", { date: x.date(view.file.generatedAt) })
+                  : x.t("status.services.caption", { date: x.date(view.file.generatedAt) })
               }
-              columns={columns(view.kind === "stale")}
+              columns={columns(view.kind === "stale", x)}
               rows={view.file.services}
               rowKey={(s) => s.key}
             />
@@ -252,7 +252,7 @@ export function StatusView({
       )}
 
       {resolved.length > 0 && (
-        <Section id="resolved" title="Recently resolved">
+        <Section id="resolved" title={x.t("status.resolved.title")}>
           {open.length === 0 && written}
           <div className="stacked incident-list">
             {resolved.map((n) => (
@@ -262,16 +262,9 @@ export function StatusView({
         </Section>
       )}
 
-      <Section id="checks" title="What is checked">
-        <p>
-          A probe asks each public service once a minute and publishes the answers, with the time each took to respond.
-          The seed nodes are checked by opening a connection to their peer-to-peer port.
-        </p>
-        <p>
-          Degraded means a service answers but reports a problem, such as a node without peers or an explorer still
-          catching up. A service that does not answer within a few seconds is shown as down. Results older than five
-          minutes are never shown as current.
-        </p>
+      <Section id="checks" title={x.t("status.checks.title")}>
+        <p>{x.t("status.checks.p1")}</p>
+        <p>{x.t("status.checks.p2")}</p>
       </Section>
     </Page>
   );
@@ -280,6 +273,7 @@ export function StatusView({
 /** The status page: fetches status.json at once and every minute while the page is visible (and again on
  * coming back to it), and announces a change of the overall state, not every refresh. */
 export function StatusPage() {
+  const x = useI18n();
   const [result, setResult] = useState<StatusResult>({ kind: "loading" });
   const [now, setNow] = useState(() => Date.now() / 1000);
   const [notes, setNotes] = useState<IncidentsFile | null>(null);
@@ -331,7 +325,7 @@ export function StatusPage() {
 
   const view = shown(result, now);
   const key = announceKey(view);
-  const line = summary(view);
+  const line = summary(view, x);
   useEffect(() => {
     if (key === null || key === said.current) return;
     said.current = key;

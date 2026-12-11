@@ -1,100 +1,70 @@
 import { More, Page, Section, Side, Terms } from "../components";
+import { useI18n } from "../i18n/use";
 import { REPORT_VULNERABILITY_URL } from "../links";
 
 export function SecurityPage() {
+  const x = useI18n();
   return (
     <Page
       path="/security"
-      lede="Security in Lataris rests on open, numbered rules and standardised post-quantum cryptography. Here is what they protect, what they do not, and how to report a problem."
+      lede={x.t("security.lede")}
       aside={
         <>
-          <p className="side-label">Reporting a vulnerability</p>
+          <p className="side-label">{x.t("security.terms.title")}</p>
           <Terms
-            label="Reporting a vulnerability"
+            label={x.t("security.terms.title")}
             items={[
-              { label: "How", value: "Privately, through GitHub. Never in a public issue" },
-              { label: "Acknowledged", value: "Within 48 hours" },
-              { label: "First assessment", value: "Within 7 days" },
-              { label: "Disclosure", value: "After a fix, normally within 90 days" },
+              { label: x.t("security.terms.how"), value: x.t("security.terms.how.value") },
+              { label: x.t("security.terms.ack"), value: x.t("security.terms.ack.value") },
+              { label: x.t("security.terms.assessment"), value: x.t("security.terms.assessment.value") },
+              { label: x.t("security.terms.disclosure"), value: x.t("security.terms.disclosure.value") },
             ]}
           />
         </>
       }
     >
-      <Section id="audit" title="Audit">
-        <p>
-          The main network launches after an independent security audit, with its findings fixed or published.
-        </p>
-        <p>
-          The audit covers, in order of priority, consensus, the cryptography and its use, the wallet, denial of service
-          between peers, and the local interfaces.
-        </p>
-        <More doc="audit">The audit package</More>
+      <Section id="audit" title={x.t("security.audit.title")}>
+        <p>{x.t("security.audit.p1")}</p>
+        <p>{x.t("security.audit.p2")}</p>
+        <More doc="audit">{x.t("security.audit.more")}</More>
       </Section>
 
-      <Section id="protects" title="What the cryptography protects">
+      <Section id="protects" title={x.t("security.protects.title")}>
         <ul>
-          <li>
-            <strong>Spending.</strong> Every spend is signed with ML-DSA-65, designed to resist known quantum attacks on
-            signatures.
-          </li>
-          <li>
-            <strong>Coins not yet spent.</strong> An output holds only a hash of its public key, so the key is not on the
-            chain until the coin moves.
-          </li>
-          <li>
-            <strong>Peer traffic.</strong> Connections are encrypted with ML-KEM-768 and X25519 together, so recorded
-            traffic stays secret while either holds.
-          </li>
-          <li>
-            <strong>Your wallet file.</strong> It is encrypted with Argon2id and XChaCha20-Poly1305 under your password.
-          </li>
+          <li>{x.rich("security.protects.spending")}</li>
+          <li>{x.rich("security.protects.unspent")}</li>
+          <li>{x.rich("security.protects.peers")}</li>
+          <li>{x.rich("security.protects.wallet")}</li>
         </ul>
       </Section>
 
-      <Section id="limits" title="What it does not protect">
+      <Section id="limits" title={x.t("security.limits.title")}>
         <ul className="gaps">
-          <li>
-            A coin whose key is already visible: one at a reused address, or one being spent while it waits to be mined.
-          </li>
-          <li>
-            Coins against a break of ML-DSA itself. The hash-based fallbacks are active on regtest only, and the rescue
-            rule is a draft.
-          </li>
-          <li>
-            An ordinary peer connection against an attacker in its path from the start. It is encrypted but not
-            authenticated, unless the operator pins the peer.
-          </li>
-          <li>Recovery words that are lost or stolen.</li>
-          <li>
-            The web wallet’s sign-in link. Until it is used, it works for whoever opens it first, within 10 minutes.
-          </li>
-          <li>Copies of keys left in memory or swap. Secrets are wiped after use, but not every copy.</li>
+          <li>{x.t("security.limits.visible")}</li>
+          <li>{x.t("security.limits.break")}</li>
+          <li>{x.t("security.limits.path")}</li>
+          <li>{x.t("security.limits.words")}</li>
+          <li>{x.t("security.limits.signin")}</li>
+          <li>{x.t("security.limits.memory")}</li>
         </ul>
-        <More doc="threatModel">The threat model</More>
+        <More doc="threatModel">{x.t("security.limits.more")}</More>
       </Section>
 
-      <Section id="report" title="Report a vulnerability">
-        <p>
-          Report a vulnerability privately, through GitHub’s private vulnerability reporting. Do not open a public
-          issue, pull request or discussion.
-        </p>
+      <Section id="report" title={x.t("security.report.title")}>
+        <p>{x.t("security.report.p1")}</p>
         <ul>
-          <li>
-            Include the affected component and its version or commit, the specification rule involved, what an attacker
-            can do, and a reproduction: a test, a vector or a script, preferably on regtest.
-          </li>
-          <li>Test only against nodes and services you run yourself, and never in a way that degrades the testnet.</li>
+          <li>{x.t("security.report.include")}</li>
+          <li>{x.t("security.report.test")}</li>
         </ul>
         <Side>
           <p className="captioned">
             <a className="button button-secondary" href={REPORT_VULNERABILITY_URL}>
-              Open a private report
+              {x.t("security.report.button")}
             </a>
-            <span className="caption">On GitHub, read only by the maintainers.</span>
+            <span className="caption">{x.t("security.report.caption")}</span>
           </p>
         </Side>
-        <More doc="security">The security policy</More>
+        <More doc="security">{x.t("security.report.more")}</More>
       </Section>
     </Page>
   );

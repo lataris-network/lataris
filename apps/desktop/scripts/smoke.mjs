@@ -20,8 +20,9 @@
 //    RPC (its cookie), unlock, send 12.5 LTR, mine one more block, see it confirmed.
 // 5. Windows: Playwright connects over the debugging port (connectOverCDP): the wallet window shows the
 //    Overview of the new wallet on regtest with a balance; screenshots go to DIR.
-// 6. The app is closed as a user closes it (Windows: a close message to its windows; macOS: Quit), and the
-//    app, latarisd and ltr-walletd are gone within two minutes.
+// 6. The app is closed as a user closes it (Windows: WM_CLOSE to its main window, which is what the close
+//    button sends; macOS: Quit), and the app, latarisd and ltr-walletd are gone within a minute. When they
+//    are not, the log prints the process tree, the app's windows and the app's own log.
 // 7. Windows: the uninstaller runs silently and leaves neither the files, the uninstall entry nor the lataris:
 //    link handler.
 //
@@ -129,6 +130,48 @@ function clearBrowserPolicy() {
 const powershell = (command) => spawnSync("powershell", ["-NoProfile", "-Command", command], { encoding: "utf8" }).stdout?.trim() ?? "";
 const elevated = () => powershell("([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)") === "True";
 
+/** The app's data folder: its log is in logs/ there. */
+const dataFolder = windows
+  ? path.join(process.env.LOCALAPPDATA, "Lataris Desktop")
+  : path.join(os.homedir(), "Library", "Application Support", "Lataris Desktop");
+
+/** The processes whose image name starts with one of `names`, each under its parent (Windows: CIM; macOS: ps). */
+function processTree(names) {
+  const rows = windows
+    ? [JSON.parse(powershell("Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Json -Compress") || "[]")]
+        .flat()
+        .map((r) => ({ pid: r.ProcessId, ppid: r.ParentProcessId, name: r.Name }))
+    : execFileSync("ps", ["-axo", "pid=,ppid=,comm="], { encoding: "utf8" })
+        .split("\n")
+        .map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/))
+        .filter(Boolean)
+        .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), name: path.basename(m[3]) }));
+  const mine = rows.filter((r) => names.some((x) => r.name.toLowerCase().startsWith(x)));
+  const ids = new Set(mine.map((r) => r.pid));
+  const byPid = new Map(rows.map((r) => [r.pid, r]));
+  const children = (pid) => mine.filter((r) => r.ppid === pid);
+  const lines = [];
+  const walk = (r, depth) => {
+    lines.push(`${"  ".repeat(depth)}${r.name} (${r.pid})`);
+    for (const c of children(r.pid)) walk(c, depth + 1);
+  };
+  // Roots: those whose parent is not one of them; the parent's name says who started them.
+  for (const r of mine.filter((x) => !ids.has(x.ppid))) {
+    const parent = byPid.get(r.ppid);
+    lines.push(`started by ${parent ? `${parent.name} (${parent.pid})` : `a process that has ended (${r.ppid})`}:`);
+    walk(r, 1);
+  }
+  return lines.join("\n");
+}
+
+/** The windows of process `pid` (Windows), and with `close`, WM_CLOSE to the visible one with that title. */
+function appWindows(pid, close) {
+  const argv = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(here, "windows.ps1"), "-ProcessId", String(pid)];
+  if (close) argv.push("-Close", close);
+  const r = spawnSync("powershell", argv, { encoding: "utf8" });
+  return { status: r.status, output: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() };
+}
+
 /** What a failed start needs to be read from the job's log: the app's own log, the processes, how WebView2 was started. */
 function diagnose() {
   try {
@@ -141,7 +184,14 @@ function diagnose() {
     const names = ["lataris-desktop", "latarisd", "ltr-walletd", "msedgewebview2"];
     const list = processes().filter(([, n]) => names.some((x) => n.toLowerCase().startsWith(x)));
     console.log(`processes: ${list.map(([pid, n]) => `${n}(${pid})`).join(", ") || "none"}`);
+    console.log(`process tree:\n${processTree(names) || "(none of them runs)"}`);
+    const appLog = path.join(dataFolder, "logs", "lataris-desktop.log");
+    if (fs.existsSync(appLog)) {
+      const text = fs.readFileSync(appLog, "utf8");
+      console.log(`the app's own log ${appLog} (${text.length} bytes, the last 80 lines):\n${text.split("\n").slice(-80).join("\n")}`);
+    } else console.log(`the app's own log ${appLog} does not exist`);
     if (windows) {
+      for (const [pid] of running("lataris-desktop")) console.log(`windows of lataris-desktop.exe (${pid}):\n${appWindows(pid).output || "(none)"}`);
       console.log(`this process is elevated: ${elevated()} (the app inherits that; WebView2 then ignores WEBVIEW2_* variables)`);
       console.log(`policy key: ${spawnSync("reg", ["query", policyKey], { encoding: "utf8" }).stdout?.trim() || "absent"}`);
       console.log(`WebView2 browser command lines:\n${powershell("Get-CimInstance Win32_Process -Filter \"name='msedgewebview2.exe'\" | Where-Object { $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.CommandLine }") || "(no browser process)"}`);
@@ -303,17 +353,19 @@ try {
   }
 
   // ---- 6. close the app as a user does ------------------------------------------------------------------
-  // Windows: taskkill without /F sends WM_CLOSE to the app's windows, as the window's close button does.
-  // Not with /T: that walks the app's whole tree, children first, and gives up on the app itself ("one or
-  // more child processes were still running") because WebView2's helper processes have no window to close:
-  // the app then never gets the message. The helpers end with the app.
+  // Windows: WM_CLOSE to the app's main window, which is what the close button sends. Not `taskkill /PID`:
+  // that posts WM_CLOSE to every top-level window of the process, the hidden ones its libraries keep for
+  // their own use (the event loop's message target, the single-instance and tray windows) too, and a
+  // default close destroys those; and not with /T, which gives up on the app itself because WebView2's
+  // helpers have no window to close.
   if (windows) {
-    const k = spawnSync("taskkill", ["/PID", String(appPid)], { stdio: "inherit" });
-    if (k.status !== 0) console.log(`taskkill /PID ${appPid} exited with ${k.status}`);
+    const closed = appWindows(appPid, "Lataris");
+    console.log(`the app's windows, and the close:\n${closed.output}`);
+    if (closed.status !== 0) throw new Error(`the app's main window could not be closed (${closed.status})`);
   } else spawnSync("osascript", ["-e", 'tell application "Lataris" to quit'], { stdio: "inherit" });
   const gone = () => ["lataris-desktop", "latarisd", "ltr-walletd"].every((n) => running(n).length === 0);
   try {
-    await waitFor("the app, latarisd and ltr-walletd to exit", 120_000, gone);
+    await waitFor("the app, latarisd and ltr-walletd to exit", 60_000, gone);
     pass("after closing, no app, latarisd or ltr-walletd process remains");
   } catch (e) {
     fail(e.message);

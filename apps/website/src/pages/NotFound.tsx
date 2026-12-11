@@ -1,35 +1,35 @@
 import { EmptyState } from "@ltr/ui-kit";
-import { Link } from "react-router";
 import { DocLink, Masthead, usePageTitle } from "../components";
-import { NOT_FOUND } from "../routes";
+import { LLink, useI18n } from "../i18n/use";
 
 /** The site's 404: an empty box door, what happened, the way back as the view's one key tag, then where the
  * answers are. */
 export function NotFoundPage() {
-  usePageTitle(NOT_FOUND.title);
+  const x = useI18n();
+  usePageTitle(x.t("route.notfound.title"));
   return (
     <article className="article not-found">
-      <Masthead h1={NOT_FOUND.h1} />
+      <Masthead h1={x.t("route.notfound.h1")} />
       <div className="door not-found-door">
         <div className="not-found-body">
           <EmptyState
             action={
-              <Link className="button button-primary" to="/">
-                The home page
-              </Link>
+              <LLink className="button button-primary" to="/">
+                {x.t("notfound.home")}
+              </LLink>
             }
           >
-            There is no page at this address.
+            {x.t("notfound.text")}
           </EmptyState>
-          <ul className="not-found-links" aria-label="Where to go instead">
+          <ul className="not-found-links" aria-label={x.t("notfound.links.label")}>
             <li>
-              <Link to="/how-it-works">How it works</Link>
+              <LLink to="/how-it-works">{x.t("notfound.links.how")}</LLink>
             </li>
             <li>
-              <Link to="/faq">Frequently asked questions</Link>
+              <LLink to="/faq">{x.t("notfound.links.faq")}</LLink>
             </li>
             <li>
-              <DocLink doc="spec">The specification</DocLink>
+              <DocLink doc="spec">{x.t("notfound.links.spec")}</DocLink>
             </li>
           </ul>
         </div>

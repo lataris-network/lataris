@@ -1603,8 +1603,10 @@ impl Worker {
     fn stop_miner(&mut self) {
         if let Some(mut p) = self.miner.take() {
             let policy = self.env.miner_stop;
-            p.terminate();
-            if p.wait_for(policy.after_term).is_none() {
+            if p.terminate() {
+                p.wait_for(policy.after_term);
+            }
+            if p.exited().is_none() {
                 self.log("ltr-miner did not stop in time: killing it");
                 p.kill();
             }

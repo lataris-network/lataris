@@ -10,9 +10,12 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link, NavLink, useLocation } from "react-router";
+import { useLocation } from "react-router";
 import { DocLink } from "./components";
-import { type Group, GROUPS, NAV_SECTIONS, ROUTES, route } from "./routes";
+import { SiteLanguageMenu, SiteLanguageOffer } from "./i18n/Offer";
+import { splitLocale } from "./i18n/paths";
+import { LLink, LNavLink, useI18n } from "./i18n/use";
+import { type Group, GROUPS, NAV_SECTIONS, ROUTES } from "./routes";
 import { COMMUNITY_URL, EXPLORER_URL, REPO_URL, RELEASES_URL, REPORT_VULNERABILITY_URL } from "./links";
 
 /** The pages of a group, in the order of the route table. */
@@ -30,6 +33,7 @@ function pagesOf(g: Group) {
 function Nav({ sheetOpen, setSheetOpen }: { sheetOpen: boolean; setSheetOpen: (open: boolean) => void }) {
   const [openGroup, setOpenGroup] = useState<Group | null>(null);
   const { pathname, hash } = useLocation();
+  const x = useI18n();
   const id = useId();
   const menuButton = useRef<HTMLButtonElement>(null);
   const nav = useRef<HTMLElement>(null);
@@ -68,10 +72,10 @@ function Nav({ sheetOpen, setSheetOpen }: { sheetOpen: boolean; setSheetOpen: (o
   };
 
   // The home page, Status and the FAQ belong to no group of the navigation.
-  const currentGroup = ROUTES.find((r) => r.path === pathname)?.group ?? undefined;
+  const currentGroup = ROUTES.find((r) => r.path === splitLocale(pathname).path)?.group ?? undefined;
 
   return (
-    <nav className="site-nav" aria-label="Main" onKeyDown={onKeyDown} onBlur={onBlur} ref={nav}>
+    <nav className="site-nav" aria-label={x.t("nav.main")} onKeyDown={onKeyDown} onBlur={onBlur} ref={nav}>
       <button
         ref={menuButton}
         type="button"
@@ -81,7 +85,7 @@ function Nav({ sheetOpen, setSheetOpen }: { sheetOpen: boolean; setSheetOpen: (o
         onClick={() => setSheetOpen(!sheetOpen)}
       >
         <Icon name={sheetOpen ? "close" : "menu"} size={18} />
-        Menu
+        {x.t("nav.menu")}
       </button>
       <div id={`${id}-sheet`} className={sheetOpen ? "nav-sheet open" : "nav-sheet"}>
         <ul className="nav-groups">
@@ -101,27 +105,27 @@ function Nav({ sheetOpen, setSheetOpen }: { sheetOpen: boolean; setSheetOpen: (o
                   aria-controls={panel}
                   onClick={() => setOpenGroup(open ? null : g)}
                 >
-                  {g}
+                  {x.t(`group.${g}`)}
                   <Icon name="disclosure" size={16} className="group-mark" />
                 </button>
                 <span className="group-name" id={`${panel}-name`}>
-                  {g}
+                  {x.t(`group.${g}`)}
                 </span>
                 <ul id={panel} className={open ? "group-panel open" : "group-panel"} aria-labelledby={`${panel}-name`}>
                   {pagesOf(g).map((r) => (
                     <li key={r.path}>
-                      <NavLink to={r.path} end>
-                        <span className="nav-label">{r.label}</span>
-                        <span className="nav-desc">{r.description}</span>
-                      </NavLink>
+                      <LNavLink to={r.path} end>
+                        <span className="nav-label">{x.route(r.path).label}</span>
+                        <span className="nav-desc">{x.route(r.path).description}</span>
+                      </LNavLink>
                     </li>
                   ))}
                   {sections.length > 0 && (
                     <li className="nav-sections">
                       {sections.map((s) => (
-                        <Link key={s.to} to={s.to}>
-                          {s.label}
-                        </Link>
+                        <LLink key={s.to} to={s.to}>
+                          {x.t(s.key)}
+                        </LLink>
                       ))}
                     </li>
                   )}
@@ -131,14 +135,17 @@ function Nav({ sheetOpen, setSheetOpen }: { sheetOpen: boolean; setSheetOpen: (o
           })}
           <li className="nav-group nav-explorer">
             {EXPLORER_URL.startsWith("/") ? (
-              <Link to={EXPLORER_URL} className="nav-link">
-                Explorer
-              </Link>
+              <LLink to={EXPLORER_URL} className="nav-link">
+                {x.t("nav.explorer")}
+              </LLink>
             ) : (
               <a href={EXPLORER_URL} className="nav-link">
-                Explorer
+                {x.t("nav.explorer")}
               </a>
             )}
+          </li>
+          <li className="nav-group nav-language">
+            <SiteLanguageMenu />
           </li>
         </ul>
       </div>
@@ -147,7 +154,11 @@ function Nav({ sheetOpen, setSheetOpen }: { sheetOpen: boolean; setSheetOpen: (o
 }
 
 export function Layout({ children }: { children: ReactNode }) {
-  const { pathname, hash } = useLocation();
+  const { pathname: located, hash } = useLocation();
+  const x = useI18n();
+  // The page without its language prefix: "/es/why" is "/why".
+  const pathname = located;
+  const page = splitLocale(located).path;
   const main = useRef<HTMLElement>(null);
   const first = useRef(true);
   const [sheetOpen, setSheet] = useState(false);
@@ -162,7 +173,7 @@ export function Layout({ children }: { children: ReactNode }) {
     }
     setSheet(open);
   }, []);
-  const home = pathname === "/";
+  const home = page === "/";
 
   // After client-side navigation, move focus to the new content as a page load would, and scroll to the
   // fragment if the link named one. A link in the open sheet closes it in the same navigation, and until
@@ -195,6 +206,7 @@ export function Layout({ children }: { children: ReactNode }) {
   return (
     <div className={home ? "shell shell-home" : "shell"}>
       <SkipLink />
+      <SiteLanguageOffer />
       {(
         <header
           className={["site-header", home ? "home-phone-header" : "", sheetOpen && sheetTop === null ? "bar-pinned" : ""]
@@ -204,10 +216,13 @@ export function Layout({ children }: { children: ReactNode }) {
         >
           <div className="site-header-inner">
             <div className="site-bar" ref={bar}>
-              <Link to="/" className="brand" aria-label="Lataris, home">
+              <LLink to="/" className="brand" aria-label={x.t("nav.home")}>
                 <Logo size={26} />
-              </Link>
+              </LLink>
               <Nav sheetOpen={sheetOpen} setSheetOpen={setSheetOpen} />
+              <div className="site-language">
+                <SiteLanguageMenu compact />
+              </div>
             </div>
           </div>
         </header>
@@ -217,50 +232,53 @@ export function Layout({ children }: { children: ReactNode }) {
       </main>
       <footer className="site-footer" inert={sheetOpen}>
         <div className="footer-inner">
-          <Link to="/" className="footer-mark" aria-label="Lataris, home">
+          <LLink to="/" className="footer-mark" aria-label={x.t("nav.home")}>
             <Logo size={32} />
-          </Link>
-          <nav className="footer-nav" aria-label="Pages">
+          </LLink>
+          <nav className="footer-nav" aria-label={x.t("nav.pages")}>
             {GROUPS.map((g) => (
               <div key={g} className="footer-group">
-                <h2>{g}</h2>
+                <h2>{x.t(`group.${g}`)}</h2>
                 <ul>
                   {pagesOf(g).map((r) => (
                     <li key={r.path}>
-                      <Link to={r.path}>{r.label}</Link>
+                      <LLink to={r.path}>{x.route(r.path).label}</LLink>
                     </li>
                   ))}
                   {(NAV_SECTIONS[g] ?? []).map((s) => (
                     <li key={s.to}>
-                      <Link to={s.to}>{s.label}</Link>
+                      <LLink to={s.to}>{x.t(s.key)}</LLink>
                     </li>
                   ))}
                 </ul>
               </div>
             ))}
           </nav>
-          <nav className="footer-links" aria-label="Project">
+          <nav className="footer-links" aria-label={x.t("nav.project")}>
             <ul>
               <li>
-                <a href={REPO_URL}>GitHub</a>
+                <a href={REPO_URL}>{x.t("footer.github")}</a>
               </li>
               <li>
-                <a href={RELEASES_URL}>Releases</a>
+                <a href={RELEASES_URL}>{x.t("footer.releases")}</a>
               </li>
               <li>
                 <DocLink doc="docs" />
               </li>
               <li>
-                <a href={COMMUNITY_URL}>Community</a>
+                <a href={COMMUNITY_URL}>{x.t("footer.community")}</a>
               </li>
               <li>
-                <a href={REPORT_VULNERABILITY_URL}>Report a vulnerability</a>
+                <a href={REPORT_VULNERABILITY_URL}>{x.t("footer.report")}</a>
               </li>
               <li>
-                <Link to="/status">{route("/status").label}</Link>
+                <LLink to="/status">{x.route("/status").label}</LLink>
               </li>
               <li>
-                <Link to="/faq">{route("/faq").label}</Link>
+                <LLink to="/faq">{x.route("/faq").label}</LLink>
+              </li>
+              <li className="footer-language">
+                <SiteLanguageMenu />
               </li>
             </ul>
           </nav>

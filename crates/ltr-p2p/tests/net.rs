@@ -87,6 +87,14 @@ impl Drop for TestNode {
     }
 }
 
+/// A node that mines or syncs thousands of blocks: its UTXO set goes to disk every 1,000 blocks, not
+/// after each. Every write waits for the disk to confirm it, which costs milliseconds on a CI
+/// runner's Windows disk, and a test of several thousand blocks spent minutes on it. What the test
+/// is about (the headers, the blocks a peer is asked for) does not depend on it.
+fn bulk_node() -> TestNode {
+    TestNode::start_with(|nc| nc.chain.flush_every_blocks = 1_000, |_| {})
+}
+
 async fn wait_for(what: &str, secs: u64, mut cond: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(secs);
     while !cond() {
@@ -243,12 +251,13 @@ fn spend_coinbase(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn headers_first_sync_then_announcements_both_ways() {
     // covers: [P2P-2] [P2P-4] [P2P-5] [P2P-6]
-    let a = TestNode::start(|_| {});
+    let a = bulk_node();
     // More than one `headers` message (2,000) is needed to catch up.
     a.mine(2_050);
-    let b = TestNode::start(|_| {});
+    let b = bulk_node();
     b.connect(&a);
-    wait_for("b to sync 2,050 blocks", 120, || b.tip() == a.tip()).await;
+    // The time for 2,050 blocks written to disk one by one, on a slow disk (a CI runner's).
+    wait_for("b to sync 2,050 blocks", 300, || b.tip() == a.tip()).await;
 
     let peers = b.p2p.peers().unwrap();
     assert_eq!(peers.len(), 1);
@@ -612,18 +621,54 @@ async fn a_peer_that_requests_faster_than_it_reads_is_stopped_at_the_read_budget
             1_000
         ]),
     );
-    // 64 MiB of requests: far beyond the 8 MiB budget plus what the kernel buffers hold.
+    // 72 MB of requests, written on a task of its own. How much the kernel takes before a write
+    // blocks depends on the system (on Windows' loopback it is many MiB, and tens of MiB with
+    // auto-tuning), so what the node has read is looked at, not whether the write blocks.
     let flood: Vec<u8> = one
         .iter()
         .copied()
         .cycle()
         .take(one.len() * 2_000)
         .collect();
-    let wrote = tokio::time::timeout(Duration::from_secs(10), raw.stream.write_all(&flood)).await;
+    let flooded = flood.len();
+    let (_read, mut write) = raw.stream.into_split();
+    let writer = tokio::spawn(async move {
+        let _ = write.write_all(&flood).await;
+        write
+    });
+    // The node reads up to its budget and stops: `bytes_recv` stops growing, well short of the flood.
+    let mut last = (0, Instant::now());
+    let end = Instant::now() + Duration::from_secs(90);
+    loop {
+        let peer = peer_from(&n, [127, 0, 0, 3]).expect("the node dropped the peer");
+        if peer.bytes_recv != last.0 {
+            last = (peer.bytes_recv, Instant::now());
+        }
+        if last.0 > 0 && last.1.elapsed() >= Duration::from_secs(3) {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "the node was still reading at {} of {flooded} bytes",
+            peer.bytes_recv
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let read = usize::try_from(last.0).unwrap();
+    // The 8 MiB budget, and the one frame that was being read when it ran out.
     assert!(
-        wrote.is_err(),
-        "the node kept reading requests it could not serve"
+        read < (8 << 20) + 2 * one.len(),
+        "the node read {read} bytes of requests it could not serve"
     );
+    assert!(
+        read < flooded / 2,
+        "it stopped reading: {read} of {flooded}"
+    );
+    assert!(
+        peer_from(&n, [127, 0, 0, 3]).is_some(),
+        "and it kept the peer"
+    );
+    writer.abort();
 }
 
 /// Read until the `pong` for `nonce`, returning everything before it: the node handles a peer's
@@ -1508,7 +1553,7 @@ async fn a_presynced_chain_is_stored_only_if_served_again_unchanged() {
     // covers: [P2P-19]
     let n = TestNode::start(|c| c.presync_period = 1); // a commitment on every header
     n.mine(2_050);
-    let x = mined_headers(&TestNode::start(|_| {}), 2_100, 3);
+    let x = mined_headers(&bulk_node(), 2_100, 3);
     // The other chain. Its redownload is caught by the commitments, which are one random bit per
     // header here (a random salt per node): 5 headers all matched with probability 1/32, and the
     // pre-sync was then abandoned (a short batch) with no disconnect and no score. 64 headers
@@ -2261,7 +2306,7 @@ async fn a_peer_serving_recent_blocks_only_is_not_asked_for_old_ones() {
         NETWORK_LIMITED_MARGIN, NETWORK_LIMITED_MIN_BLOCKS, SERVICE_NETWORK,
         SERVICE_NETWORK_LIMITED,
     };
-    let headers = mined_headers(&TestNode::start(|_| {}), 2_900, 5);
+    let headers = mined_headers(&bulk_node(), 2_900, 5);
     let height_of =
         |hash: ltr_crypto::Hash256| headers.iter().position(|h| h.hash().0 == hash).unwrap() + 1;
     // The peer's tip may have moved on since it told us: the oldest blocks of its window are not

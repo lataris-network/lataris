@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { REPO } from "./repo.test-helpers";
 import { documentTitle, NOT_FOUND, route, ROUTES } from "./routes";
+import { LOCALES, localePath } from "./i18n/paths";
 import { CARD, DEFAULT_SITE_URL, NOT_FOUND_HEAD, pageHead, pageUrl, robotsTxt, siteUrl, sitemapXml } from "./seo";
 
 const SITE = "https://lataris.com/";
@@ -30,13 +31,19 @@ describe("the site's address", () => {
 describe("sitemap.xml and robots.txt", () => {
   const xml = sitemapXml(SITE);
   const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
+  const all = ROUTES.flatMap((r) => LOCALES.map((l) => pageUrl(SITE, localePath(l, r.path))));
 
-  it("lists every page of the route table once, by its absolute https address, the status page included", () => {
-    expect(locs).toEqual(ROUTES.map((r) => pageUrl(SITE, r.path)));
-    expect(new Set(locs).size).toBe(ROUTES.length);
+  it("lists every page of the route table in every language once, by its absolute https address, the status page included", () => {
+    expect(locs).toEqual(all);
+    expect(new Set(locs).size).toBe(ROUTES.length * LOCALES.length);
     expect(locs).toContain("https://lataris.com/status");
-    for (const l of locs) expect(l).toMatch(/^https:\/\/lataris\.com\/([a-z]+(-[a-z]+)*)?$/);
-    expect(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">')).toBe(true);
+    expect(locs).toContain("https://lataris.com/ar/status");
+    expect(locs).toContain("https://lataris.com/pt-BR");
+    for (const l of locs) expect(l).toMatch(/^https:\/\/lataris\.com\/([A-Za-z]{2}(-[A-Z]{2})?(\/)?)?([a-z]+(-[a-z]+)*)?$/);
+    expect(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">')).toBe(true);
+    // Every page names itself and the others in all languages, and x-default (English).
+    expect(xml.match(/<xhtml:link /g)).toHaveLength(ROUTES.length * LOCALES.length * (LOCALES.length + 1));
+    expect(xml).toContain('hreflang="x-default" href="https://lataris.com/why"');
     // No dates the build cannot know (it is reproducible).
     expect(xml).not.toContain("lastmod");
   });
@@ -74,7 +81,7 @@ describe("each page's head", () => {
 
   it("is added by the build to each page, never written once into the shared index.html", () => {
     const config = readFileSync(new URL("apps/website/vite.config.ts", REPO), "utf8");
-    expect(config).toContain("pageHead(site, r)");
+    expect(config).toContain("pageHead(site, { path: r.path, ...words }");
     expect(config).toContain('fileName: "robots.txt", source: robotsTxt(site)');
     expect(config).toContain('fileName: "sitemap.xml", source: sitemapXml(site)');
     expect(config).toContain("NOT_FOUND_HEAD");

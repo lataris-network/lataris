@@ -340,6 +340,10 @@ export const DESKTOP_INSTALLERS = {
   appImage: { file: "Lataris_0.1.0_amd64.AppImage", glibc: "2.35" },
 } as const;
 
-/** What the download block states the desktop app needs: the newer of the two installers' glibc, and the
+/** The versions the download block states, as numbers: each language writes the sentence around them
+ * (catalogue key `dd.linux.caption`). */
+export const DESKTOP_MIN = { glibc: "2.35", ubuntu: "22.04", debian: "12" } as const;
+
+/** What the download block states the desktop app needs (English): the newer of the two installers' glibc, and the
  * systems docs/DESKTOP.md names for it. */
 export const DESKTOP_REQUIREMENTS = "64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04 or newer, Debian 12 or newer)";

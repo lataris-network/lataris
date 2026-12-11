@@ -48,8 +48,12 @@ export default async function setup() {
   const server = createServer((req, res) => {
     const file = resolve(req.url ?? "/");
     if (!file) {
+      // A missing address gets the not-found page of its language: /es/… the Spanish one, as the deployed
+      // site's error page does by the address's language prefix.
+      const prefix = /^\/([A-Za-z]{2}(?:-[A-Za-z]{2})?)(?:\/|$)/.exec(decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/"))?.[1];
+      const own = prefix ? path.join(DIST, prefix, "404.html") : null;
       res.writeHead(404, { "content-type": TYPES[".html"] });
-      res.end(readFileSync(path.join(DIST, "404.html")));
+      res.end(readFileSync(own && existsSync(own) ? own : path.join(DIST, "404.html")));
       return;
     }
     res.writeHead(200, { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream" });

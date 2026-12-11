@@ -141,6 +141,35 @@ Notes:
 - Items this pass could not settle, for the native-speaker review the plan recommends: Albanian "clipboard" (kept as the English loan word), Japanese and Korean "POS" as the app's word for point of sale, Albanian "kuotim" and "gjendja e portofolit", Korean "잔돈".
 - Product name "Point of Sale" is translated as a descriptor next to the untouched name Lataris (for example "Lataris Kasse", "Lataris 销售点"). If the owner treats "Point of Sale" as a product name, `shell.app` and `shell.title` are the only strings to change.
 
+## The website (`apps/website`)
+
+English is at `/`, each other language under its code (`/es/why`, `/pt-BR/download`, `/ar`), as one prerendered file per page and language (`vite.config.ts`, `src/seo.ts`): `<html lang dir>`, the page's own title and description, a canonical address, `hreflang` alternates for all thirteen languages and `x-default`, `og:locale`, a 404 per language (`/<lang>/404.html`) and a sitemap listing every page in every language. The deployed server must answer a missing address under `/<lang>/` with that language's `404.html`.
+
+- **Catalogues:** `src/i18n/en.ts` is the source; `src/i18n/<code>.ts` is one file per language, loaded on demand (the page's own language only). A text may carry inline markup: `**bold**`, `*emphasis*`, `` `code` ``, `[words](target)`; a target is a page (`/why#fees`, the language is added), `doc:<key>` (sources.ts), `url:<name>` (links.ts) or an https address, and is the same in every language (`i18n.test.ts` compares them). Numbers, amounts and dates come from the kit's formatters through `useI18n()`.
+- **Language offer:** the kit's rules (stored choice, then the browser's languages, then `/api/region` from the explorer only when the browser named nothing but English; never for RS, ME, MK). One line in the offered language, its own name or ×, never returns after either; no link is rewritten. A visitor who chose another language is taken from an English address to that language's page. The language menu is in the header from 1024 px, in the navigation sheet below it, and in the footer.
+- **Tests:** `languages.test.ts` runs the honesty rules on every language's rendered pages (no hedge, no marketing superlative, no other cryptocurrency in the language's own script, "final" only to deny it, pinned sentences on the same pages as in English); `i18n.test.ts` the catalogues and addresses; `e2e/i18n.spec.ts` every page in every language, the offer, the menu, right-to-left, axe.
+- **Drafts:** the first half was translated by Claude, the second half (developers, status, FAQ, not-found, offline) drafted by the Codex CLI on `gpt-6-luna` and validated mechanically (keys, placeholders, link targets, code spans, names).
+
+### Check record: the website
+
+Checked 2026-12-11. Each language's safety-critical strings (security, download and verification, wallets: recovery words, passwords, signing and sending, recovery rule, testnet warning, the FAQ's security answers; 154 per language) went to the Codex CLI on `gpt-6-luna` in a fresh call per language, with the English, for a back-translation and any change of meaning. Flagged items were corrected from the reviewer's proposal, except where the English itself was right (the French macOS button "OK").
+
+| Language | Items checked | Flagged |
+|---|---|---|
+| es | 154 | 1 |
+| pt-BR | 154 | 4 |
+| fr | 154 | 4 |
+| de | 154 | 2 |
+| zh-CN | 154 | 1 |
+| ja | 154 | 2 |
+| it | 154 | 3 |
+| tr | 154 | 1 |
+| ko | 154 | 3 |
+| ru | 154 | 1 |
+| ar | 154 | 3 |
+| sq | 154 | 2 |
+
+Terms that need native review: Albanian "çip", "kërkesë pagese" and portofol/portofoli; Japanese and Korean UI names of Windows and macOS dialogs and the web wallet's button names ("Move a payment", "Choose coins", "Test a restore") against the wallet's own catalogue; Arabic "نبذة عن هذا الـ Mac"; Turkish phrasing that avoids a suffix on the name (Lataris projesi / uygulaması / ağı); the sentence order of the Russian plural forms of the launch notes.
 
 ### Explorer and faucet (2026-12-11)
 

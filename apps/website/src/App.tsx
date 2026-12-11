@@ -16,6 +16,7 @@ import { StatusPage } from "./pages/Status";
 import { TestnetPage } from "./pages/Testnet";
 import { WalletsPage } from "./pages/Wallets";
 import { WhyPage } from "./pages/Why";
+import { LOCALES, localePath } from "./i18n/paths";
 import { ROUTES } from "./routes";
 
 /** Each route's page; a route without one fails the unit tests. */
@@ -40,10 +41,13 @@ export function App() {
   return (
     <Layout>
       <Routes>
-        {ROUTES.map((r) => {
-          const Page = PAGES[r.path] ?? NotFoundPage;
-          return <Route key={r.path} path={r.path} element={<Page />} />;
-        })}
+        {/* Every page in every language: English at its own address, the others under their code. */}
+        {LOCALES.flatMap((l) =>
+          ROUTES.map((r) => {
+            const Page = PAGES[r.path] ?? NotFoundPage;
+            return <Route key={`${l}${r.path}`} path={localePath(l, r.path)} element={<Page />} />;
+          }),
+        )}
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
     </Layout>

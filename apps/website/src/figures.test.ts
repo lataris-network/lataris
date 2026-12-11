@@ -135,8 +135,6 @@ describe("the prose matches the parameters", () => {
       maxBlockWeight: 4_000_000,
     };
     const flagged = stale(fallback);
-    expect(flagged.some((f) => f.startsWith("pages/HowItWorks.tsx"))).toBe(true);
-    expect(flagged.some((f) => f.startsWith("pages/RunANode.tsx"))).toBe(true);
-    expect(flagged.some((f) => f.startsWith("pages/Home.tsx"))).toBe(true);
+    expect(flagged.some((f) => f.startsWith("i18n/en.ts"))).toBe(true);
   });
 });

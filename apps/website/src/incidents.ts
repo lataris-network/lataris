@@ -3,7 +3,8 @@
 // file, a file of another schema and a file a day old with no open note all mean "no notes", never an error.
 // The text is data: it is drawn as text, never as markup.
 
-import { DEFAULT_STATUS_URL, FETCH_TIMEOUT_MS, STATUS_URL } from "./status";
+import { DEFAULT_STATUS_URL, FETCH_TIMEOUT_MS, STATUS_URL, type StatusWords } from "./status";
+import { textsFor } from "./i18n/texts";
 
 /** The only schema read. */
 export const INCIDENTS_SCHEMA = 1;
@@ -53,13 +54,11 @@ export interface IncidentsFile {
  * network, a server error), after which the page keeps what it had. */
 export type IncidentsOutcome = { kind: "file"; file: IncidentsFile } | { kind: "none" } | { kind: "failed" };
 
-/** The words for each state; never colour alone. */
-export const NOTE_STATE_WORD: Readonly<Record<NoteState, string>> = {
-  investigating: "Investigating",
-  identified: "Identified",
-  monitoring: "Monitoring",
-  resolved: "Resolved",
-};
+/** The word for a note's state; never colour alone. `w` is the page's language (English without it). The
+ * operator's own title and text are data and stay as written. */
+export function noteStateWord(state: NoteState, w: Pick<StatusWords, "t"> = textsFor("en")): string {
+  return w.t(`status.note.state.${state}`);
+}
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);

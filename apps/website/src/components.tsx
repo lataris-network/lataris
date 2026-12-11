@@ -21,12 +21,12 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link } from "react-router";
-import { documentTitle, route } from "./routes";
-import { DESKTOP_REQUIREMENTS } from "./facts";
+import { useI18n } from "./i18n/use";
+import { documentTitle } from "./routes";
+import { DESKTOP_MIN } from "./facts";
 import { type Detected, useVisitorOs } from "./os";
 import { downloadUrl, type FileId, MACOS_MINIMUM, type Os, VERSION } from "./release";
-import { DOCS, type DocKey, docUrl } from "./sources";
+import { type DocKey, docUrl } from "./sources";
 
 /** Sets the document title. */
 export function usePageTitle(title: string) {
@@ -138,7 +138,8 @@ export function Page({
   className?: string;
   children: ReactNode;
 }) {
-  const r = route(path);
+  const x = useI18n();
+  const r = x.route(path);
   usePageTitle(r.title);
   const article = useRef<HTMLElement>(null);
   const sections = useSections(article, path);
@@ -149,7 +150,7 @@ export function Page({
         {directory ? (
           <Directory label={directory.label} items={directory.items} />
         ) : (
-          toc && <Directory label="On this page" items={sections} />
+          toc && <Directory label={x.t("page.on_this_page")} items={sections} />
         )}
       </Masthead>
       {children}
@@ -239,9 +240,10 @@ export function Section({
 
 /** A link to one of the documents in DOCS, in words ("Read the specification"), never as a path. */
 export function DocLink({ doc, children }: { doc: DocKey; children?: ReactNode }) {
+  const x = useI18n();
   return (
     <a className="doc-link" data-doc={doc} href={docUrl(doc)}>
-      {children ?? DOCS[doc].title}
+      {children ?? x.t(`doc.${doc}`)}
     </a>
   );
 }
@@ -261,8 +263,10 @@ export function More({ doc, children }: { doc: DocKey; children: ReactNode }) {
  */
 export function Block({ children, wide = false }: { children: string; wide?: boolean }) {
   const lines = children.split("\n");
+  // Commands and code read left to right in every language, Arabic included.
+  const rtl = useI18n().dir === "rtl";
   return (
-    <pre className={wide ? "block block-wide" : "block"}>
+    <pre className={wide ? "block block-wide" : "block"} dir={rtl ? "ltr" : undefined}>
       <code>
         {lines.map((line, i) => {
           const at = line.search(/\s{2,}# /);
@@ -284,12 +288,13 @@ export function Block({ children, wide = false }: { children: string; wide?: boo
 /** A note set apart from the text: the kit's notice, a small lighter plate with a full seam (the waiting
  * hue on the whole edge for a warning), its kind engraved over the words. */
 export function Note({ tone = "info", children }: { tone?: "info" | "warn"; children: ReactNode }) {
+  const x = useI18n();
   return (
     <div className={tone === "warn" ? "notice notice-warn note note-warn" : "notice note"} role="note">
       <p className="note-label">
         <span className="note-kind">
           {tone === "warn" ? <Icon name="warning" size={16} /> : <NodeGlyph kind="pending" />}
-          {tone === "warn" ? "Warning" : "Note"}
+          {tone === "warn" ? x.t("note.warning") : x.t("note.note")}
         </span>
       </p>
       <div className="note-body">{children}</div>
@@ -358,62 +363,54 @@ function Choice({
  */
 export function DesktopDownload({ id = "desktop", title }: { id?: string; title: string }) {
   const visitor = useVisitorOs();
+  const x = useI18n();
   return (
     <Section id={id} title={title} className="download">
-      <p>
-        The Lataris desktop app runs a node and a wallet on your computer. It joins the public testnet by default,
-        and your keys never leave your computer.
-      </p>
+      <p>{x.t("dd.intro")}</p>
       <ul>
-        <li>The first run asks for a data folder and a full or a pruned node, then finds testnet peers by itself.</li>
-        <li>The wallet opens in its own window and signs in by itself. Nothing but your computer can reach it.</li>
-        <li>Quitting stops the wallet and the node. The Developer menu also starts a private Regtest network.</li>
+        <li>{x.t("dd.first_run")}</li>
+        <li>{x.t("dd.wallet")}</li>
+        <li>{x.t("dd.quit")}</li>
       </ul>
       <Side>
         <div className="nameplate download-plate" role="group" aria-labelledby={`${id}-files`}>
           <p className="side-label" id={`${id}-files`}>
-            Version {VERSION}
+            {x.t("dd.version", { version: VERSION })}
           </p>
           <Choice
             os="windows"
             title="Windows"
-            caption="Windows 10 or 11, 64-bit"
-            files={[{ id: "windowsInstaller", label: "Download for Windows" }]}
+            caption={x.t("dd.windows.caption")}
+            files={[{ id: "windowsInstaller", label: x.t("dd.windows.download") }]}
             visitor={visitor}
           />
           <Choice
             os="mac"
             title="macOS"
-            caption={`macOS ${MACOS_MINIMUM} or newer`}
+            caption={x.t("dd.mac.caption", { version: MACOS_MINIMUM })}
             files={[
-              { id: "macArm", label: "Apple silicon" },
-              { id: "macIntel", label: "Intel" },
+              { id: "macArm", label: x.t("dd.mac.arm") },
+              { id: "macIntel", label: x.t("dd.mac.intel") },
             ]}
             visitor={visitor}
           />
           <Choice
             os="linux"
             title="Linux"
-            caption={DESKTOP_REQUIREMENTS}
+            caption={x.t("dd.linux.caption", DESKTOP_MIN)}
             files={[
-              { id: "linuxDeb", label: "Download the .deb" },
-              { id: "linuxAppImage", label: "Download the AppImage" },
+              { id: "linuxDeb", label: x.t("dd.linux.deb") },
+              { id: "linuxAppImage", label: x.t("dd.linux.appimage") },
             ]}
             visitor={visitor}
           />
-          <p className="download-all">
-            <Link to="/download">All downloads, and how to check them</Link>
-          </p>
+          <p className="download-all">{x.rich("dd.all")}</p>
         </div>
       </Side>
       <div className="download-check">
-        <h3>Check a download</h3>
-        <p>
-          Each release lists the SHA-256 of every file in SHA256SUMS, signed by the maintainers. The{" "}
-          <Link to="/download#check">Download page</Link> has the command for each system. A match shows that you
-          have the file the maintainers built.
-        </p>
-        <More doc="release">How to verify a release’s signatures</More>
+        <h3>{x.t("dd.check.title")}</h3>
+        <p>{x.rich("dd.check.text")}</p>
+        <More doc="release">{x.t("dd.check.more")}</More>
       </div>
     </Section>
   );

@@ -2,18 +2,28 @@
 // only: a bar is a slot cut into the plate, filled in ink (what is on the chain, what varies) or outlined in
 // ink (the rest). Its text carries every value, so the bars themselves are decorative.
 
-import { Digits, NBSP } from "@ltr/ui-kit";
-import { ENCODING, formatPctX10000, ratioX10000 } from "./economics";
+import { Digits } from "@ltr/ui-kit";
+import type { ReactNode } from "react";
+import { ENCODING, ratioX10000 } from "./economics";
+import { type SiteKey, useI18n } from "./i18n/use";
 import type { Era } from "./monetary";
+
+/** A catalogue sentence with `node` drawn where its `{n}` placeholder stands (a number the kit draws). */
+function around(text: (n: string) => string, node: ReactNode): ReactNode {
+  const [before = "", after = ""] = text("\u0000").split("\u0000");
+  return (
+    <>
+      {before}
+      {node}
+      {after}
+    </>
+  );
+}
 
 /** A size in bytes, its digits grouped by the kit. */
 export function Bytes({ n }: { n: number }) {
-  return (
-    <>
-      <Digits value={n} />
-      {NBSP}bytes
-    </>
-  );
+  const x = useI18n();
+  return around((v) => x.t("draw.bytes", { n: v }), <Digits value={n} />);
 }
 
 /**
@@ -22,6 +32,7 @@ export function Bytes({ n }: { n: number }) {
  * outlined). The text carries every value, so the bars are decorative.
  */
 export function LocksDrawing() {
+  const x = useI18n();
   const max = ENCODING.mldsaSignatureBytes;
   const bar = (n: number, solid = false) => (
     <span className="bytes-bar" aria-hidden="true">
@@ -31,12 +42,12 @@ export function LocksDrawing() {
   return (
     <figure className="bytes" aria-labelledby="bytes-cap">
       <figcaption id="bytes-cap" className="label">
-        Two locks, in bytes, to scale
+        {x.t("draw.locks.caption")}
       </figcaption>
-      <p className="bytes-head bytes-r2">Until the coin is spent</p>
+      <p className="bytes-head bytes-r2">{x.t("draw.locks.until")}</p>
       <p className="bytes-row bytes-r3">
         {bar(ENCODING.p2pqhProgramBytes, true)}
-        <span className="bytes-name">The output: a hash of the public key</span>
+        <span className="bytes-name">{x.t("draw.locks.output")}</span>
         <span className="bytes-n">
           <Bytes n={ENCODING.p2pqhProgramBytes} />
         </span>
@@ -46,17 +57,17 @@ export function LocksDrawing() {
       <p className="bytes-link bytes-r4">
         <code>TaggedHash("LTR/p2pqh", public key)</code>
       </p>
-      <p className="bytes-head bytes-r5">To spend it, the owner reveals</p>
+      <p className="bytes-head bytes-r5">{x.t("draw.locks.reveals")}</p>
       <p className="bytes-row bytes-r6">
         {bar(ENCODING.mldsaPublicKeyBytes)}
-        <span className="bytes-name">The ML-DSA-65 public key</span>
+        <span className="bytes-name">{x.t("draw.locks.key")}</span>
         <span className="bytes-n">
           <Bytes n={ENCODING.mldsaPublicKeyBytes} />
         </span>
       </p>
       <p className="bytes-row bytes-r7">
         {bar(ENCODING.mldsaSignatureBytes)}
-        <span className="bytes-name">A signature over the transaction</span>
+        <span className="bytes-name">{x.t("draw.locks.signature")}</span>
         <span className="bytes-n">
           <Bytes n={ENCODING.mldsaSignatureBytes} />
         </span>
@@ -67,14 +78,14 @@ export function LocksDrawing() {
 
 
 /** The block header's fields in order, with their sizes in bytes (SPEC §6, "BlockHeader (120 bytes)"). */
-export const HEADER_FIELDS: readonly { name: string; bytes: number; what: string; varies?: boolean }[] = [
-  { name: "version", bytes: 4, what: "the header’s version" },
-  { name: "prev_hash", bytes: 32, what: "the previous block’s hash" },
-  { name: "merkle_root", bytes: 32, what: "the merkle root of the transaction ids" },
-  { name: "witness_root", bytes: 32, what: "the merkle root of the witness ids" },
-  { name: "time", bytes: 8, what: "the block’s time, 64-bit", varies: true },
-  { name: "bits", bytes: 4, what: "the target, in compact form" },
-  { name: "nonce", bytes: 8, what: "the 64-bit nonce a miner varies", varies: true },
+export const HEADER_FIELDS: readonly { name: string; bytes: number; what: SiteKey; varies?: boolean }[] = [
+  { name: "version", bytes: 4, what: "draw.header.version" },
+  { name: "prev_hash", bytes: 32, what: "draw.header.prev_hash" },
+  { name: "merkle_root", bytes: 32, what: "draw.header.merkle_root" },
+  { name: "witness_root", bytes: 32, what: "draw.header.witness_root" },
+  { name: "time", bytes: 8, what: "draw.header.time", varies: true },
+  { name: "bits", bytes: 4, what: "draw.header.bits" },
+  { name: "nonce", bytes: 8, what: "draw.header.nonce", varies: true },
 ];
 
 /**
@@ -83,6 +94,7 @@ export const HEADER_FIELDS: readonly { name: string; bytes: number; what: string
  * ruled list, each by the number its cell carries, which is what a reader and a screen reader read.
  */
 export function HeaderDrawing() {
+  const x = useI18n();
   const total = HEADER_FIELDS.reduce((n, f) => n + f.bytes, 0);
   let offset = 0;
   const rows = HEADER_FIELDS.map((f) => {
@@ -93,8 +105,7 @@ export function HeaderDrawing() {
   return (
     <figure className="header-drawing wide" aria-labelledby="header-cap">
       <figcaption id="header-cap" className="label">
-        The block header, <Digits value={total} />
-        {NBSP}bytes, to scale
+        {around((v) => x.t("draw.header.caption", { n: v }), <Digits value={total} />)}
       </figcaption>
       <div className="header-bar" aria-hidden="true">
         {rows.map((f, i) => (
@@ -113,7 +124,7 @@ export function HeaderDrawing() {
               {i + 1}
             </span>
             <code>{f.name}</code>
-            <span className="header-what">{f.what}</span>
+            <span className="header-what">{x.t(f.what)}</span>
             <span className="header-bytes">
               <Bytes n={f.bytes} />
             </span>
@@ -121,7 +132,7 @@ export function HeaderDrawing() {
         ))}
       </ol>
       <p className="header-source">
-        A miner varies the filled cells until the header’s double SHA-256 is at or below the target.
+        {x.t("draw.header.source")}
       </p>
     </figure>
   );
@@ -134,6 +145,7 @@ export function HeaderDrawing() {
  * carries the values; the era table on the page carries every one.
  */
 export function SupplyDrawing({ eras, total, free, yearsPerEra }: { eras: Era[]; total: bigint; free: bigint; yearsPerEra: number }) {
+  const t = useI18n();
   const W = 640;
   const H = 200;
   const pad = { l: 52, r: 12, t: 12, b: 30 };
@@ -154,15 +166,20 @@ export function SupplyDrawing({ eras, total, free, yearsPerEra }: { eras: Era[];
   const area = `${d}L${x(n)} ${y(0n)}Z`;
   const half = cum[0] ?? 0n;
   // As the Economics page gives them: hundredths of a per cent, rounded half up.
-  const pct = (v: bigint) => formatPctX10000(ratioX10000(v, total));
+  const pct = (v: bigint) => t.dec(Number(ratioX10000(v, total)) / 100, 2);
   const ticks = [0, 4, 8, 16, n].filter((t, i, a) => t <= n && a.indexOf(t) === i);
   return (
     <figure className="supply-drawing wide" aria-labelledby="supply-cap">
       <figcaption id="supply-cap">
-        <span className="label">The supply issued by the end of each era, to scale</span>
+        <span className="label">{t.t("draw.supply.label")}</span>
         <span className="supply-sentence">
-          {pct(half)} is issued in the first era (about {Math.round(yearsPerEra)} years), {pct(cum[1] ?? 0n)} by the end
-          of the second and {pct(cum[3] ?? 0n)} by the end of the fourth. The last {n - 4} eras add the rest.
+          {t.t("draw.supply.sentence", {
+            first: pct(half),
+            years: t.n(Math.round(yearsPerEra)),
+            second: pct(cum[1] ?? 0n),
+            fourth: pct(cum[3] ?? 0n),
+            rest: t.n(n - 4),
+          })}
         </span>
       </figcaption>
       <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="presentation" aria-hidden="true" focusable="false" preserveAspectRatio="xMinYMin meet">
@@ -172,12 +189,12 @@ export function SupplyDrawing({ eras, total, free, yearsPerEra }: { eras: Era[];
         <line className="supply-axis" x1={pad.l} x2={W - pad.r} y1={y(0n)} y2={y(0n)} />
         {[0, 50, 100].map((p) => (
           <text key={p} className="supply-tick" x={pad.l - 8} y={y((total * BigInt(p)) / 100n) + 4} textAnchor="end">
-            {p}%
+            {t.t("draw.supply.tick.pct", { p: t.n(p) })}
           </text>
         ))}
-        {ticks.map((t) => (
-          <text key={t} className="supply-tick" x={x(t)} y={H - 8} textAnchor={t === n ? "end" : "middle"}>
-            {t === 0 ? "launch" : `${Math.round(t * yearsPerEra)} y`}
+        {ticks.map((tick) => (
+          <text key={tick} className="supply-tick" x={x(tick)} y={H - 8} textAnchor={tick === n ? "end" : "middle"}>
+            {tick === 0 ? t.t("draw.supply.tick.launch") : t.t("draw.supply.tick.years", { years: t.n(Math.round(tick * yearsPerEra)) })}
           </text>
         ))}
       </svg>
@@ -191,25 +208,26 @@ export function SupplyDrawing({ eras, total, free, yearsPerEra }: { eras: Era[];
  * largest, SLH-DSA's signature, is the full width), so the difference reads at a glance.
  */
 export function SizesDrawing({ slhSignatureBytes }: { slhSignatureBytes: number }) {
+  const x = useI18n();
   const max = slhSignatureBytes;
-  const rows: { name: string; n: number; solid?: boolean }[] = [
-    { name: "The output: a hash of the public key", n: ENCODING.p2pqhProgramBytes, solid: true },
-    { name: "ML-DSA-65 public key", n: ENCODING.mldsaPublicKeyBytes },
-    { name: "ML-DSA-65 signature", n: ENCODING.mldsaSignatureBytes },
-    { name: "SLH-DSA-SHA2-128s public key", n: 32 },
-    { name: "SLH-DSA-SHA2-128s signature", n: slhSignatureBytes },
+  const rows: { name: SiteKey; n: number; solid?: boolean }[] = [
+    { name: "draw.locks.output", n: ENCODING.p2pqhProgramBytes, solid: true },
+    { name: "draw.sizes.mldsa_key", n: ENCODING.mldsaPublicKeyBytes },
+    { name: "draw.sizes.mldsa_sig", n: ENCODING.mldsaSignatureBytes },
+    { name: "draw.sizes.slh_key", n: 32 },
+    { name: "draw.sizes.slh_sig", n: slhSignatureBytes },
   ];
   return (
     <figure className="bytes sizes" aria-labelledby="sizes-cap">
       <figcaption id="sizes-cap" className="label">
-        Keys and signatures, in bytes, to scale
+        {x.t("draw.sizes.caption")}
       </figcaption>
       {rows.map((r) => (
         <p className="bytes-row" key={r.name}>
           <span className="bytes-bar" aria-hidden="true">
             <span className={r.solid ? "bytes-fill solid" : "bytes-fill"} style={{ width: `${(r.n / max) * 100}%` }} />
           </span>
-          <span className="bytes-name">{r.name}</span>
+          <span className="bytes-name">{x.t(r.name)}</span>
           <span className="bytes-n">
             <Bytes n={r.n} />
           </span>
@@ -230,11 +248,12 @@ function leadingFigure(rate: string): number {
  * the GPUs filled. Every rate is the table's own text; the bars are decorative.
  */
 export function RatesDrawing({ rates }: { rates: readonly { device: string; rate: string; command: string }[] }) {
+  const x = useI18n();
   const max = Math.max(...rates.map((r) => leadingFigure(r.rate)));
   return (
     <figure className="bytes sizes" aria-labelledby="rates-cap">
       <figcaption id="rates-cap" className="label">
-        Measured hash rates, to scale
+        {x.t("draw.rates.caption")}
       </figcaption>
       {rates.map((r) => (
         <p className="bytes-row" key={r.device}>

@@ -123,7 +123,7 @@ html {
   position: absolute;
   z-index: 20;
   top: calc(100% + 0.6875rem);
-  left: 0;
+  inset-inline-start: 0;
   width: 24rem;
   padding: var(--s-1) var(--s-6);
   background: var(--c-plate);
@@ -136,8 +136,8 @@ html {
 }
 /* The groups before the explorer but the first open leftwards, so their plates stay on the screen. */
 .nav-group:nth-last-child(-n + 3) > .group-panel {
-  left: auto;
-  right: 0;
+  inset-inline-start: auto;
+  inset-inline-end: 0;
 }
 .group-panel li + li {
   border-top: 1px solid var(--c-seam);
@@ -457,8 +457,8 @@ html {
   content: "";
   position: absolute;
   top: -1px;
-  left: 0;
-  right: -100vw;
+  inset-inline-start: 0;
+  inset-inline-end: -100vw;
   height: 1px;
   background: var(--c-seam);
 }
@@ -541,7 +541,7 @@ html {
 }
 .section-main ul,
 .section-main ol {
-  padding-left: 1.25em;
+  padding-inline-start: 1.25em;
 }
 .section-main li + li {
   margin-top: var(--s-2);
@@ -943,16 +943,16 @@ details[open] > summary {
 /* Security: each known gap led by an unlit lamp, the kit's sign for "not done". */
 .section-main ul.gaps {
   list-style: none;
-  padding-left: 0;
+  padding-inline-start: 0;
 }
 .gaps li {
   position: relative;
-  padding-left: 1.5rem;
+  padding-inline-start: 1.5rem;
 }
 .gaps li::before {
   content: "";
   position: absolute;
-  left: 0.125rem;
+  inset-inline-start: 0.125rem;
   top: 0.45em;
   width: 0.5rem;
   height: 0.5rem;
@@ -1050,14 +1050,14 @@ details[open] > summary {
   position: relative;
   margin: calc(var(--s-2) + 0.4375rem) 0 calc(-1 * (var(--s-2) + 0.4375rem)) 0.5rem;
   border: 1px solid var(--c-text);
-  border-right: 0;
+  border-inline-end: 0;
 }
 .bytes-connector::after {
   content: "";
   position: absolute;
   top: -4.5px;
-  right: 0;
-  border-left: 7px solid var(--c-text);
+  inset-inline-end: 0;
+  border-inline-start: 7px solid var(--c-text);
   border-block: 4px solid transparent;
 }
 .bytes-link {
@@ -1096,7 +1096,7 @@ details[open] > summary {
   min-width: 2px;
 }
 .header-cell + .header-cell {
-  border-left: 1px solid var(--c-text);
+  border-inline-start: 1px solid var(--c-text);
 }
 .header-cell.solid {
   background: var(--c-text);
@@ -1106,7 +1106,7 @@ details[open] > summary {
   content: attr(data-n);
   position: absolute;
   top: calc(100% + var(--s-1));
-  left: 0;
+  inset-inline-start: 0;
   font-stretch: var(--wide);
   font-size: var(--t-label);
   line-height: var(--lh-label);
@@ -1530,7 +1530,7 @@ details[open] > summary {
 }
 .firstrun-steps {
   margin: 0;
-  padding-left: 1.25em;
+  padding-inline-start: 1.25em;
 }
 .firstrun-steps li + li {
   margin-top: var(--s-2);
@@ -1593,4 +1593,51 @@ details[open] > summary {
 .incident-body {
   max-width: var(--read-measure);
   white-space: pre-line;
+}
+
+/* =====================================================================================================
+   The language menu (the kit's, i18n.css): in the header rail from 1024 px, in the navigation sheet below
+   it, and always in the footer. A native select, so it works with every keyboard and screen reader.
+   ===================================================================================================== */
+.site-language {
+  display: none;
+}
+/* The offer's two buttons are touch targets of at least 44 px (WCAG 2.2 target size). */
+.lang-offer .button-secondary,
+.lang-offer .button-quiet {
+  min-block-size: 2.75rem;
+  min-inline-size: 2.75rem;
+}
+.nav-language {
+  display: block;
+}
+.footer-links .footer-language {
+  margin-inline-start: auto;
+  display: flex;
+  align-items: center;
+}
+.footer-language .lang-menu-label {
+  color: var(--c-text-2);
+}
+@media (min-width: 64rem) {
+  .site-language {
+    display: block;
+  }
+  .nav-language {
+    display: none;
+  }
+}
+@media (max-width: 63.99rem) {
+  .nav-language {
+    grid-column: 1 / -1;
+  }
+}
+
+/* The language offer on the home page's wall: the header lies over the wall at the top of the page (home-wall.css),
+   so while the offer's one line is there (61 px: 44 px buttons, two 8 px paddings, the seam) the header and the
+   wall's rail start under it, and neither covers the offer's buttons. */
+@media (width > 53.75rem) {
+  .shell-home:has(> .lang-offer) .home-phone-header {
+    inset-block-start: 3.8125rem;
+  }
 }

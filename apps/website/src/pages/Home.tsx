@@ -1,11 +1,10 @@
-import { type Column, formatCoins, formatNumber, Table } from "@ltr/ui-kit";
+import { type Column, Table } from "@ltr/ui-kit";
 import type { CSSProperties, ReactNode } from "react";
-import { Link } from "react-router";
 import { LocksDrawing } from "../drawings";
 import { usePageTitle } from "../components";
+import { type I18n, LLink, useI18n } from "../i18n/use";
 import { EXPLORER_URL } from "../links";
 import { MAIN, totalSupply, yearsFor } from "../monetary";
-import { route } from "../routes";
 import { HomeWall } from "./HomeWall";
 import boxPlateUrl from "../../assets/plates/box-plate.webp";
 import doorsLowerUrl from "../../assets/plates/doors-lower.webp";
@@ -19,28 +18,29 @@ interface RuleRow {
   lataris: ReactNode;
 }
 
-const RULES: RuleRow[] = [
-  { what: "Ledger", lataris: "Unspent transaction outputs (UTXO)" },
-  { what: "Proof of work", lataris: "Double SHA-256 of a 120-byte block header" },
-  { what: "Which chain wins", lataris: "The valid chain with the most work. A tie goes to the chain seen first." },
-  {
-    what: "Supply",
-    lataris: `At most ${formatCoins(totalSupply())} LTR, halving about every ${Math.round(yearsFor(MAIN.halvingInterval))} years`,
-  },
-  { what: "Signatures", lataris: "ML-DSA-65 (NIST FIPS 204)" },
-  {
-    what: "Spending conditions",
-    lataris: "Typed, versioned outputs for a single key, M-of-N multisig or data. Time locks are fields of the transaction.",
-  },
-  { what: "Difficulty", lataris: "ASERT, adjusted at every block" },
-  { what: "Block interval", lataris: "1 minute (target)" },
-  { what: "Peer connections", lataris: "Encrypted with ML-KEM-768 and X25519 together" },
-];
+function rules(x: I18n): RuleRow[] {
+  return [
+    { what: x.t("home.rules.ledger"), lataris: x.t("home.rules.ledger.value") },
+    { what: x.t("home.rules.pow"), lataris: x.t("home.rules.pow.value") },
+    { what: x.t("home.rules.chain"), lataris: x.t("home.rules.chain.value") },
+    {
+      what: x.t("home.rules.supply"),
+      lataris: x.t("home.rules.supply.value", { supply: x.coins(totalSupply()), years: x.n(Math.round(yearsFor(MAIN.halvingInterval))) }),
+    },
+    { what: x.t("home.rules.signatures"), lataris: x.t("home.rules.signatures.value") },
+    { what: x.t("home.rules.spending"), lataris: x.t("home.rules.spending.value") },
+    { what: x.t("home.rules.difficulty"), lataris: x.t("home.rules.difficulty.value") },
+    { what: x.t("home.rules.interval"), lataris: x.t("home.rules.interval.value") },
+    { what: x.t("home.rules.peers"), lataris: x.t("home.rules.peers.value") },
+  ];
+}
 
-const RULE_COLUMNS: Column<RuleRow>[] = [
-  { header: "What", cell: (r) => r.what, rowHeader: true },
-  { header: "Lataris", cell: (r) => r.lataris },
-];
+function ruleColumns(x: I18n): Column<RuleRow>[] {
+  return [
+    { header: x.t("home.rules.col.what"), cell: (r) => r.what, rowHeader: true },
+    { header: x.t("home.rules.col.lataris"), cell: (r) => r.lataris },
+  ];
+}
 
 /** A box of the wall below the first screen, cut like the doors above it: its number engraved on the door
  * frame at the top left (as the first screen's doors carry theirs), the hinge strip down its right edge
@@ -65,63 +65,38 @@ function Box({ id, n, title, children, className }: { id: string; n: number; tit
 
 /** A link to a page of the site, or to an address outside it (the explorer). */
 function To({ to, children }: { to: string; children: ReactNode }) {
-  return to.startsWith("/") ? <Link to={to}>{children}</Link> : <a href={to}>{children}</a>;
+  return to.startsWith("/") ? <LLink to={to}>{children}</LLink> : <a href={to}>{children}</a>;
+}
+
+/** A catalogue sentence with `node` drawn where its `{link}` placeholder stands. */
+function around(text: (link: string) => string, node: ReactNode): ReactNode {
+  const [before = "", after = ""] = text("\u0000").split("\u0000");
+  return (
+    <>
+      {before}
+      {node}
+      {after}
+    </>
+  );
 }
 
 /** The programs, one closed door each: its name plate and one line, linked to its page where it has one. */
-const BUILT: { name: string; text: ReactNode }[] = [
-  {
-    name: "Node",
-    text: (
-      <>
-        A full node that checks every rule and relays blocks over encrypted connections. See{" "}
-        <Link to="/run-a-node">Run a node</Link>.
-      </>
-    ),
-  },
-  {
-    name: "Wallet",
-    text: (
-      <>
-        A wallet service on your own computer, with a web wallet and a command line. See{" "}
-        <Link to="/wallets">Wallets</Link>.
-      </>
-    ),
-  },
-  {
-    name: "Desktop app",
-    text: (
-      <>
-        Runs a node and the wallet together on Windows, macOS and Linux. <Link to="/download">Download it</Link>.
-      </>
-    ),
-  },
-  {
-    name: "Explorer",
-    text: (
-      <>
-        Blocks, payments, addresses, the mempool and the supply. <To to={EXPLORER_URL}>Open the explorer</To>.
-      </>
-    ),
-  },
-  {
-    name: "Miner",
-    text: (
-      <>
-        Mines on CPUs and GPUs, solo or through a pool. See <Link to="/mining">Mining</Link>.
-      </>
-    ),
-  },
-  {
-    name: "Point of sale",
-    text: (
-      <>
-        A till for a shop counter: it asks for a payment and shows when it is paid. Built on the{" "}
-        <Link to="/developers#sdks">TypeScript SDK</Link>.
-      </>
-    ),
-  },
-];
+function built(x: I18n): { name: string; text: ReactNode }[] {
+  return [
+    { name: x.t("home.built.node"), text: x.rich("home.built.node.text") },
+    { name: x.t("home.built.wallet"), text: x.rich("home.built.wallet.text") },
+    { name: x.t("home.built.desktop"), text: x.rich("home.built.desktop.text") },
+    {
+      name: x.t("home.built.explorer"),
+      text: around(
+        (link) => x.t("home.built.explorer.text", { link }),
+        <To to={EXPLORER_URL}>{x.t("home.built.explorer.link")}</To>,
+      ),
+    },
+    { name: x.t("home.built.miner"), text: x.rich("home.built.miner.text") },
+    { name: x.t("home.built.pos"), text: x.rich("home.built.pos.text") },
+  ];
+}
 
 /** The wall below the first screen: its plates as custom properties for home.css. */
 const BELOW_PLATES = {
@@ -133,7 +108,8 @@ const BELOW_PLATES = {
 } as CSSProperties;
 
 export function HomePage() {
-  const r = route("/");
+  const x = useI18n();
+  const r = x.route("/");
   usePageTitle(r.title);
   return (
     <article className="home">
@@ -143,46 +119,32 @@ export function HomePage() {
         {/* The rest of doors 1035 to 1038, whose tops close the first screen. */}
         <div className="hb-rest" aria-hidden="true" />
 
-        <Box id="two-locks" n={1039} title="Two locks on every coin">
-          <p className="hb-lead">
-            A coin is not guarded by a signature alone. A standard output stores a 32-byte hash of its owner’s public
-            key, never the key itself.
-          </p>
+        <Box id="two-locks" n={1039} title={x.t("home.locks.title")}>
+          <p className="hb-lead">{x.t("home.locks.lead")}</p>
           <div className="hb-locks">
             <LocksDrawing />
             <ol className="hb-lock-list">
               <li className="hb-lock">
-                <h3>A hash</h3>
-                <p>
-                  The output holds a hash of the public key. Until the coin is spent, the key is not on the chain. A
-                  quantum attack on signatures needs the public key, so an attacker has only a 256-bit hash to work from.
-                </p>
+                <h3>{x.t("home.locks.hash.title")}</h3>
+                <p>{x.t("home.locks.hash.text")}</p>
               </li>
               <li className="hb-lock">
-                <h3>A post-quantum signature</h3>
-                <p>
-                  To spend it, the owner reveals the {formatNumber(1952)}-byte ML-DSA-65 public key behind the hash and
-                  signs the transaction. The {formatNumber(3309)}-byte signature covers the network and every amount
-                  spent.
-                </p>
+                <h3>{x.t("home.locks.sig.title")}</h3>
+                <p>{x.t("home.locks.sig.text", { key: x.n(1952), signature: x.n(3309) })}</p>
               </li>
             </ol>
           </div>
-          <p className="hb-after">
-            Spending reveals the key, so wallets use a fresh address for every payment. If ML-DSA itself ever fails,
-            the drafted <Link to="/cryptography#rescue">rescue rule</Link> would let owners prove ownership a third
-            way, through the secret behind their key.
-          </p>
+          <p className="hb-after">{x.rich("home.locks.after")}</p>
         </Box>
 
-        <Box id="kept" n={1040} title="The rules">
-          <Table caption="Lataris, rule by rule" captionHidden columns={RULE_COLUMNS} rows={RULES} rowKey={(x) => x.what} />
+        <Box id="kept" n={1040} title={x.t("home.rules.title")}>
+          <Table caption={x.t("home.rules.caption")} captionHidden columns={ruleColumns(x)} rows={rules(x)} rowKey={(row) => row.what} />
         </Box>
 
-        <Box id="built" n={1041} title="The software">
-          <p className="hb-lead">Every program follows the same numbered specification.</p>
+        <Box id="built" n={1041} title={x.t("home.built.title")}>
+          <p className="hb-lead">{x.t("home.built.lead")}</p>
           <dl className="hb-built">
-            {BUILT.map((b) => (
+            {built(x).map((b) => (
               <div key={b.name} className="hb-built-row">
                 <dt>{b.name}</dt>
                 <dd>{b.text}</dd>
@@ -191,15 +153,12 @@ export function HomePage() {
           </dl>
         </Box>
 
-        <Box id="join" n={1042} title="Join the testnet" className="hb-close">
-          <p className="hb-close-text">
-            The public testnet runs the same software. Download the desktop app, get test coins from the faucet, and
-            mine on your own computer.
-          </p>
+        <Box id="join" n={1042} title={x.t("home.join.title")} className="hb-close">
+          <p className="hb-close-text">{x.t("home.join.text")}</p>
           <p className="hb-close-link-p">
-            <Link className="hb-close-link" to="/testnet">
-              Join the testnet
-            </Link>
+            <LLink className="hb-close-link" to="/testnet">
+              {x.t("home.join.link")}
+            </LLink>
           </p>
         </Box>
       </div>

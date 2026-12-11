@@ -4,6 +4,7 @@
 use ltr_consensus::ConsensusError;
 use ltr_consensus::pow::{block_work, target_from_compact};
 use ltr_consensus::validation::{HeaderContext, check_header_contextual, check_pow};
+use ltr_primitives::encode::Encode;
 use ltr_primitives::{BlockHash, BlockHeader};
 
 use super::{Chainstate, Result};
@@ -26,7 +27,41 @@ impl Chainstate {
     /// Validate and store `headers` ahead of their blocks. They must form a chain: each one's
     /// parent is the one before it, or (for the first) already known. Stops at the first
     /// failure; headers before it stay stored.
+    ///
+    /// The new headers of a batch are written to disk in one transaction, not one each: a
+    /// transaction waits for the disk to confirm it, and a `headers` message holds up to 2,000.
     pub fn process_headers(&mut self, headers: &[BlockHeader], now: u64) -> Result<HeadersOutcome> {
+        let mut pending = Vec::new();
+        let result = self.process_headers_into(headers, now, &mut pending);
+        // Whatever stopped the batch, the headers before it are stored.
+        self.persist_batch(&mut pending)?;
+        result
+    }
+
+    /// Write the entries in `pending` in one transaction, and empty it.
+    fn persist_batch(&self, pending: &mut Vec<BlockEntry>) -> Result<()> {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let encoded: Vec<_> = pending.iter().map(Encode::encode).collect();
+        let records: Vec<(&[u8], &[u8])> = pending
+            .iter()
+            .zip(&encoded)
+            .map(|(e, bytes)| (e.hash.as_bytes().as_slice(), bytes.as_slice()))
+            .collect();
+        self.write_index(&records)?;
+        pending.clear();
+        Ok(())
+    }
+
+    /// [`Chainstate::process_headers`]: the entries of the new headers are left in `pending`, not
+    /// yet written.
+    fn process_headers_into(
+        &mut self,
+        headers: &[BlockHeader],
+        now: u64,
+        pending: &mut Vec<BlockEntry>,
+    ) -> Result<HeadersOutcome> {
         let mut out = HeadersOutcome::default();
         let mut prev: Option<BlockHash> = None;
         // A known-invalid header does not end the batch: the header after it is stored as its
@@ -58,6 +93,7 @@ impl Chainstate {
             // Proof of work first: a header without it is not worth storing, even as invalid.
             check_pow(h, self.params).map_err(ChainError::Invalid)?;
             if parent.is_failed() {
+                self.persist_batch(pending)?;
                 self.store_failed(h, &parent, FAILED_CHILD)?;
                 return Err(ChainError::InvalidAncestor(hash));
             }
@@ -68,6 +104,7 @@ impl Chainstate {
             };
             if let Err(e) = check_header_contextual(h, &ctx, now) {
                 if e.is_permanent() {
+                    self.persist_batch(pending)?;
                     self.store_failed(h, &parent, FAILED)?;
                 }
                 return Err(ChainError::Invalid(e));
@@ -85,7 +122,7 @@ impl Chainstate {
                 data_pos: None,
                 undo_pos: None,
             };
-            self.persist(&entry)?;
+            pending.push(entry.clone());
             self.children.entry(parent.hash).or_default().push(hash);
             self.note_header(&entry);
             self.insert_entry(entry);

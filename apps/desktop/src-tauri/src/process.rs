@@ -307,14 +307,22 @@ impl Proc {
         }
     }
 
-    /// Send SIGTERM to the child (on Windows, Ctrl-Break to its process group).
-    pub fn terminate(&mut self) {
-        if self.exited().is_none() {
-            #[cfg(unix)]
+    /// Send SIGTERM to the child (on Windows, Ctrl-Break to its process group). Whether the signal
+    /// was sent: on Windows it cannot be when the child has no console this process can reach, and
+    /// then waiting for it to act on it is pointless.
+    pub fn terminate(&mut self) -> bool {
+        if self.exited().is_some() {
+            return true;
+        }
+        #[cfg(unix)]
+        {
             signal(self.pid(), libc::SIGTERM, false);
-            // Best effort, as a signal is: if it cannot be sent, the stop goes on to the kill.
-            #[cfg(windows)]
-            let _ = ltr_windows::process::send_ctrl_break(self.pid());
+            true
+        }
+        // Best effort, as a signal is: if it cannot be sent, the stop goes on to the kill.
+        #[cfg(windows)]
+        {
+            ltr_windows::process::send_ctrl_break(self.pid()).is_ok()
         }
     }
 
@@ -529,6 +537,18 @@ pub fn stop(
     policy: StopPolicy,
     logs: &Logs,
 ) -> Stopped {
+    stop_with(p, rpc_stop, Proc::terminate, policy, logs)
+}
+
+/// [`stop`], with `terminate` as the SIGTERM (Ctrl-Break) step: it says whether the signal was
+/// sent. A signal that could not be sent is not waited for.
+fn stop_with(
+    p: &mut Proc,
+    rpc_stop: impl FnOnce() -> Result<(), String>,
+    terminate: impl FnOnce(&mut Proc) -> bool,
+    policy: StopPolicy,
+    logs: &Logs,
+) -> Stopped {
     if p.exited().is_some() {
         return Stopped::AlreadyExited;
     }
@@ -555,9 +575,15 @@ pub fn stop(
             &format!("{} did not take the RPC stop ({e}): sending {TERM}", p.name),
         ),
     }
-    p.terminate();
-    if p.wait_for(policy.after_term).is_some() {
-        return Stopped::ByTerm;
+    if terminate(p) {
+        if p.wait_for(policy.after_term).is_some() {
+            return Stopped::ByTerm;
+        }
+    } else {
+        logs.push(
+            Source::App,
+            &format!("{TERM} could not be sent to {} (PID {pid})", p.name),
+        );
     }
     logs.push(
         Source::App,
@@ -692,6 +718,31 @@ mod tests {
         let how = stop(&mut p, || Err("connection refused".into()), FAST, &logs);
         assert_eq!(how, Stopped::ByTerm);
         assert!(!pid_alive(pid));
+    }
+
+    #[test]
+    fn a_signal_that_cannot_be_sent_is_not_waited_for() {
+        let dir = TempDir::new("stop-nosignal");
+        let logs = Logs::new();
+        let (mut p, _flag) = obedient(dir.path(), &logs);
+        let pid = p.pid();
+        let slow = StopPolicy {
+            after_rpc: Duration::from_millis(100),
+            after_term: Duration::from_secs(30),
+        };
+        let started = Instant::now();
+        let how = stop_with(&mut p, || Ok(()), |_| false, slow, &logs);
+        assert_eq!(how, Stopped::Killed);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the kill did not wait out the time for the signal"
+        );
+        assert!(!pid_alive(pid));
+        assert!(
+            logs.tail(Source::App, 5)
+                .iter()
+                .any(|l| l.contains("could not be sent"))
+        );
     }
 
     #[test]

@@ -233,7 +233,9 @@ test("robots.txt and sitemap.xml list every page; each page names its canonical 
   expect(sitemap.status()).toBe(200);
   const locs = [...(await sitemap.text()).matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
   const address = (path: string) => (path === "/" ? "https://lataris.com/" : `https://lataris.com${path}`);
-  expect(locs).toEqual(ROUTES.map((r) => address(r.path)));
+  // Every page in every language (the English first of each page), the English ones as the site always listed them.
+  expect(locs.filter((l) => !/^https:\/\/lataris\.com\/(es|pt-BR|fr|de|zh-CN|ja|it|tr|ko|ru|ar|sq)(\/|$)/.test(l ?? ""))).toEqual(ROUTES.map((r) => address(r.path)));
+  expect(locs).toHaveLength(ROUTES.length * 13);
   for (const r of ROUTES) {
     const html = await (await page.request.get(r.path)).text();
     expect(html, r.path).toContain(`<link rel="canonical" href="${address(r.path)}" />`);

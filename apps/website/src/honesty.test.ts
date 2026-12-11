@@ -9,7 +9,8 @@ import { siteSources } from "./repo.test-helpers";
 // The sources, and every page as rendered inside the site's frame (the footer included): the words a reader
 // sees, whatever code built them.
 const texts = [
-  ...siteSources(),
+  // The other languages' catalogues are checked by languages.test.ts, with each language's own words.
+  ...siteSources().filter((s) => !/\/i18n\/(es|pt-BR|fr|de|zh-CN|ja|it|tr|ko|ru|ar|sq)\.ts$/.test(s.file)),
   { file: "index.html", text: readFileSync(new URL("../index.html", import.meta.url), "utf8") },
   { file: "offline.html", text: readFileSync(new URL("../offline.html", import.meta.url), "utf8") },
   ...allSiteTexts().map((p) => ({ file: `rendered ${p.path}`, text: p.text })),

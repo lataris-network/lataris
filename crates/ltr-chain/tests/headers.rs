@@ -54,6 +54,32 @@ fn hashes(blocks: &[Block]) -> Vec<BlockHash> {
 }
 
 #[test]
+fn a_batch_of_headers_is_stored_even_when_it_ends_in_a_failure() {
+    // covers: [P2P-4]
+    // The headers of a batch are written in one transaction; the ones before a failure stay.
+    let dir = tempfile::tempdir().unwrap();
+    let blocks = chain_on(&p().genesis, 0, 12, 1, 0);
+    let mut batch = headers(&blocks);
+    // The 9th header is not on the 8th: the batch stops there.
+    batch[8] = blocks[3].header;
+    {
+        let mut cs = open(dir.path());
+        assert!(matches!(
+            cs.process_headers(&batch, NOW),
+            Err(ChainError::NotAChain(_))
+        ));
+        assert_eq!(cs.best_header().height, 8);
+    }
+    let cs = open(dir.path());
+    assert_eq!(
+        cs.best_header().height,
+        8,
+        "the eight before it are on disk"
+    );
+    assert_eq!(cs.best_header().hash, blocks[7].hash());
+}
+
+#[test]
 fn headers_first_then_blocks_in_any_order() {
     // covers: [P2P-4] [P2P-5]
     let dir = tempfile::tempdir().unwrap();

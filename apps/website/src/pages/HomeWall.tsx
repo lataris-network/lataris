@@ -1,6 +1,4 @@
-import { formatCoins, formatNumber } from "@ltr/ui-kit";
 import type { CSSProperties } from "react";
-import { Link } from "react-router";
 import boxPlateUrl from "../../assets/plates/box-plate.webp";
 import doorUrl from "../../assets/plates/door.webp";
 import doorsLowerUrl from "../../assets/plates/doors-lower.webp";
@@ -18,17 +16,25 @@ import steelTexturePngUrl from "../../assets/plates/steel-texture.png";
 import topRailUrl from "../../assets/plates/top-rail.webp";
 import topRailPngUrl from "../../assets/plates/top-rail.png";
 import { ENCODING } from "../economics";
+import { type I18n, LLink, useI18n } from "../i18n/use";
 import { WEB_WALLET_URL } from "../links";
 import { MAIN, totalSupply } from "../monetary";
 import "./home-wall.css";
 
 /** The four closed doors beside the open box, and the figure engraved on each one's name plate. */
-const FIGURES: readonly { door: number; id: string; term: string; value: string }[] = [
-  { door: 1027, id: "supply", term: "Supply · at most", value: `${formatCoins(totalSupply())} LTR` },
-  { door: 1028, id: "signature", term: "ML-DSA-65 signature", value: `${formatNumber(ENCODING.mldsaSignatureBytes)} bytes` },
-  { door: 1029, id: "blocktime", term: "Block time", value: `${MAIN.targetSpacing / 60} minute target` },
-  { door: 1030, id: "block", term: "Public key", value: `${formatNumber(ENCODING.mldsaPublicKeyBytes)} bytes` },
-];
+function figures(x: I18n): readonly { door: number; id: string; term: string; value: string }[] {
+  return [
+    { door: 1027, id: "supply", term: x.t("home.wall.supply.term"), value: x.t("home.wall.supply.value", { supply: x.coins(totalSupply()) }) },
+    {
+      door: 1028,
+      id: "signature",
+      term: x.t("home.wall.signature.term"),
+      value: x.t("home.wall.signature.value", { bytes: x.n(ENCODING.mldsaSignatureBytes) }),
+    },
+    { door: 1029, id: "blocktime", term: x.t("home.wall.blocktime.term"), value: x.t("home.wall.blocktime.value", { minutes: MAIN.targetSpacing / 60 }) },
+    { door: 1030, id: "block", term: x.t("home.wall.key.term"), value: x.t("home.wall.key.value", { bytes: x.n(ENCODING.mldsaPublicKeyBytes) }) },
+  ];
+}
 
 const LOWER_DOORS = [1031, 1032, 1033, 1034, 1035, 1036, 1037, 1038] as const;
 
@@ -42,6 +48,7 @@ const LOWER_DOORS = [1031, 1032, 1033, 1034, 1035, 1036, 1037, 1038] as const;
  * Menu), and the wall reflows: the open door beside its inner plate, then the four doors one by one.
  */
 export function HomeWall({ h1 }: { h1: string }) {
+  const x = useI18n();
   // Plates as custom properties: each layout loads only the plates it draws (the phone never fetches the
   // wide wall, the wide screen never fetches the phone's door and plate frame).
   const plates = {
@@ -77,7 +84,7 @@ export function HomeWall({ h1 }: { h1: string }) {
           <h1 id="wall-h" className="wall-headline">
             {h1}
           </h1>
-          <p className="wall-subline">Signatures built on lattice mathematics, designed to resist quantum computers.</p>
+          <p className="wall-subline">{x.t("home.wall.subline")}</p>
           <div className="wall-actions">
             {/* The key in its lock, the ring through the tag's grommet: the tag is the control. */}
             <a href={WEB_WALLET_URL} className="wall-cta">
@@ -85,16 +92,16 @@ export function HomeWall({ h1 }: { h1: string }) {
                 <source srcSet={keyAndTagUrl} type="image/webp" />
                 <img className="wall-cta-key" src={keyAndTagPngUrl} alt="" />
               </picture>
-              <span className="wall-cta-label">Open your wallet</span>
+              <span className="wall-cta-label">{x.t("home.wall.cta")}</span>
             </a>
-            <Link to="/how-it-works" className="wall-how">
-              How it works
-            </Link>
+            <LLink to="/how-it-works" className="wall-how">
+              {x.t("home.wall.how")}
+            </LLink>
           </div>
         </div>
 
         <div className="wall-doors">
-          {FIGURES.map((f) => (
+          {figures(x).map((f) => (
             <div key={f.door} className={`wall-door w-fig-${f.id}`}>
               <span className={`wall-door-number w-door-${f.door}`} aria-hidden="true">
                 {f.door}

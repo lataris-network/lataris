@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { TESTNET } from "./facts";
+import { en } from "./i18n/en";
 import { detectOs } from "./os";
 import { siteHtml, pageText } from "./render.test-helpers";
 import {
@@ -154,7 +155,8 @@ describe("the page", () => {
     expect(WEB_WALLET_URL).toBe("https://wallet.lataris.com");
     // The static rendering knows no visitor: the phone's plate appears once the browser says it is a phone.
     expect(hrefs).not.toContain(WEB_WALLET_URL);
-    expect(readFileSync(new URL("pages/Download.tsx", import.meta.url), "utf8")).toContain("On a phone, use the wallet in your browser.");
+    expect(en["download.phone.text"]).toContain("On a phone, use the wallet in your browser.");
+    expect(readFileSync(new URL("pages/Download.tsx", import.meta.url), "utf8")).toContain("download.phone.text");
   });
 
   it("is a page of the Use group, first in it, and in the footer's Use column", () => {

@@ -1,154 +1,81 @@
-import { Link } from "react-router";
 import { Block, More, Page, Section } from "../components";
-import { REPO_URL } from "../links";
+import { useI18n } from "../i18n/use";
 import { net } from "../networks";
 
 export function DevelopersPage() {
+  const x = useI18n();
   const testnet = net("devnet");
   return (
-    <Page
-      path="/developers"
-      lede="Lataris is open source, under the MIT licence. The specification comes first: every rule is numbered, and the code cites the rules it enforces."
-    >
-      <Section id="code" title="The code">
-        <p>
-          The repository holds the node, the wallet, the miner, the pool, the explorer, the faucet, the web apps, the
-          desktop app and the SDKs, with their tests and documentation. Lataris is written in Rust, with the web apps
-          in React and TypeScript. Every Rust crate of the node, the wallet, the tools and the Rust SDK forbids unsafe
-          code, except one small Windows-only crate that calls the operating system.
-        </p>
+    <Page path="/developers" lede={x.t("developers.lede")}>
+      <Section id="code" title={x.t("developers.code.title")}>
+        <p>{x.t("developers.code.p1")}</p>
         <ul>
-          <li>
-            <strong>Consensus:</strong> encodings, validation, the chain state and storage.
-          </li>
-          <li>
-            <strong>Cryptography:</strong> ML-DSA and ML-KEM wrappers, tagged hashes, merkle trees.
-          </li>
-          <li>
-            <strong>The node:</strong> peer-to-peer, the mempool and the APIs.
-          </li>
-          <li>
-            <strong>The wallet:</strong> the wallet library, the wallet service and the web wallet.
-          </li>
-          <li>
-            <strong>Independent references:</strong> Python checkers written from the specification alone.
-          </li>
+          <li>{x.rich("developers.code.consensus")}</li>
+          <li>{x.rich("developers.code.crypto")}</li>
+          <li>{x.rich("developers.code.node")}</li>
+          <li>{x.rich("developers.code.wallet")}</li>
+          <li>{x.rich("developers.code.references")}</li>
         </ul>
-        <p className="more">
-          <a href={REPO_URL}>The repository on GitHub</a>
-        </p>
+        <p className="more">{x.rich("developers.code.repo")}</p>
       </Section>
 
-      <Section id="spec" title="The specification">
-        <p>
-          In Specification v0.1, sections 1–6 (hashing, encodings, transactions, outputs, the signature hash, blocks
-          and consensus) are normative, and sections 7–9 (peer to peer, policy, wallet) describe node behaviour
-          outside consensus. Each rule has an identifier, such as BLK-10, and Rust tests that name it. Every rule of sections
-          3–6 also has test vectors, most of them both a valid and an invalid case. Sections 1–2 and 7–9 have
-          known-answer vectors for some parts.
-        </p>
+      <Section id="spec" title={x.t("developers.spec.title")}>
+        <p>{x.t("developers.spec.p1")}</p>
         <ul>
-          <li>
-            <strong>Consensus vectors:</strong> the rules that are pure functions, and a block for each rule of §3–§6
-            with its expected verdict, for a second implementation to use.
-          </li>
-          <li>
-            <strong>Cryptographic vectors:</strong> NIST’s test vectors for ML-DSA-65 and ML-KEM-768.
-          </li>
-          <li>
-            <strong>Wallet and peer-to-peer vectors:</strong> BIP39, key derivation, the rescue vectors, the v2
-            handshake, compact blocks and block filters.
-          </li>
+          <li>{x.rich("developers.spec.consensus")}</li>
+          <li>{x.rich("developers.spec.crypto")}</li>
+          <li>{x.rich("developers.spec.wallet")}</li>
         </ul>
-        <p>The specification changes first, then the code, in the same commit.</p>
-        <More doc="spec">Read the specification</More>
+        <p>{x.t("developers.spec.p2")}</p>
+        <More doc="spec">{x.t("developers.spec.more")}</More>
       </Section>
 
-      <Section id="apis" title="APIs">
+      <Section id="apis" title={x.t("developers.apis.title")}>
         <ul>
-          <li>
-            <strong>The node’s API:</strong> JSON-RPC 2.0, read-only REST, server-sent events and Prometheus metrics, on
-            loopback, with a cookie or users with roles (read, mining, wallet, admin).
-          </li>
-          <li>
-            <strong>Transaction inclusion proofs:</strong> <code>gettxoutproof</code> proves that transactions are in a
-            block (the header and a partial merkle tree), and <code>verifytxoutproof</code> checks one with only the
-            header, so a pruned node can verify proofs of blocks it no longer keeps.
-          </li>
-          <li>
-            <strong>The wallet service’s API</strong>, including payment requests and PSLT creation, signing and
-            combination.
-          </li>
-          <li>
-            <strong>The explorer’s API:</strong> blocks, transactions, addresses and the mempool as JSON.
-          </li>
+          <li>{x.rich("developers.apis.node")}</li>
+          <li>{x.rich("developers.apis.proofs")}</li>
+          <li>{x.rich("developers.apis.wallet")}</li>
+          <li>{x.rich("developers.apis.explorer")}</li>
         </ul>
         <Block>{`curl --user "$(cat ~/.lataris/devnet/.cookie)" -H 'Content-Type: application/json' \\
   --data '{"jsonrpc":"2.0","id":1,"method":"getblockchaininfo","params":[]}' \\
   http://127.0.0.1:${testnet.rpcPort}/`}</Block>
-        <More doc="rpc">The node API reference</More>
+        <More doc="rpc">{x.t("developers.apis.more")}</More>
       </Section>
 
-      <Section id="sdks" title="SDKs">
-        <p>
-          Three SDKs give the same checks in the same order, tested against the same vectors: exact amounts, addresses
-          and payment links checked as the wallet checks them, and clients for the node’s and the wallet service’s
-          APIs. Each is used from a copy of the repository.
-        </p>
+      <Section id="sdks" title={x.t("developers.sdks.title")}>
+        <p>{x.t("developers.sdks.p1")}</p>
         <ul>
-          <li>
-            <strong>TypeScript:</strong> <code>@ltr/sdk</code>, with no runtime dependencies, for Node 22 or later and
-            browsers. In a page it signs in with a one-time token, as the web wallet does, so credentials never reach
-            the browser. The point-of-sale app is built on it.
-          </li>
-          <li>
-            <strong>Rust:</strong> <code>lataris-sdk</code>, with a blocking JSON-RPC client.
-          </li>
-          <li>
-            <strong>Python:</strong> <code>lataris_sdk</code>, for Python 3.10 or newer, on the standard library alone.
-          </li>
+          <li>{x.rich("developers.sdks.ts")}</li>
+          <li>{x.rich("developers.sdks.rust")}</li>
+          <li>{x.rich("developers.sdks.python")}</li>
         </ul>
         <Block>{`import { NodeClient } from "@ltr/sdk";
 import { cookieAuth, nodeCookiePath } from "@ltr/sdk/node";
 
 const node = new NodeClient({ url: "http://127.0.0.1:${testnet.rpcPort}/", auth: cookieAuth(nodeCookiePath("devnet")) });
 console.log(await node.getBlockCount());`}</Block>
-        <More doc="sdk">The SDK guide</More>
+        <More doc="sdk">{x.t("developers.sdks.more")}</More>
       </Section>
 
-      <Section id="building" title="Building">
-        <p>
-          Every program builds on Linux, macOS and Windows with one command. The Rust toolchain is pinned, and rustup
-          installs it. The web apps and the desktop app need Node.js 22 and pnpm.
-        </p>
+      <Section id="building" title={x.t("developers.building.title")}>
+        <p>{x.t("developers.building.p1")}</p>
         <Block>{`cargo build --release --locked --bins
 pnpm install --frozen-lockfile
 pnpm build`}</Block>
-        <More doc="docs">The build guide for each system</More>
+        <More doc="docs">{x.t("developers.building.more")}</More>
       </Section>
 
-      <Section id="contributing" title="Contributing">
-        <p>
-          Bug fixes go straight to a pull request; features and larger changes start with an issue, so the approach is
-          agreed first. A pull request does one thing, with its tests, and passes the check script, the gate CI runs
-          on every push: formatting, lints, every test, the independent vector check and the web apps. Security
-          problems are never reported in public: see <Link to="/security#report">Security</Link>.
-        </p>
-        <Block>{`scripts/check.sh --quick     # formatting and lints, before every push
-scripts/check.sh             # the full gate`}</Block>
-        <More doc="contributing">How to contribute</More>
+      <Section id="contributing" title={x.t("developers.contributing.title")}>
+        <p>{x.rich("developers.contributing.p1")}</p>
+        <Block>{`scripts/check.sh --quick     # ${x.t("developers.contributing.cmd.quick")}
+scripts/check.sh             # ${x.t("developers.contributing.cmd.full")}`}</Block>
+        <More doc="contributing">{x.t("developers.contributing.more")}</More>
       </Section>
 
-      <Section id="proposals" title="Improvement proposals">
-        <p>
-          Rules change through a Lataris Improvement Proposal (LIP): any change to consensus, the peer protocol,
-          address or wallet formats or PSLT needs one. A LIP gives the exact specification text, the alternatives,
-          compatibility, valid and invalid test vectors checked by the independent references, security
-          considerations, a reference implementation and, for consensus, how it activates. Soft forks use the reserved
-          output versions and activate by height once node software that enforces them is released and adopted; hard
-          forks are avoided.
-        </p>
-        <More doc="lip">The LIP process</More>
+      <Section id="proposals" title={x.t("developers.proposals.title")}>
+        <p>{x.t("developers.proposals.p1")}</p>
+        <More doc="lip">{x.t("developers.proposals.more")}</More>
       </Section>
     </Page>
   );

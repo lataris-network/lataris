@@ -1,6 +1,7 @@
 import { type Column, Table } from "@ltr/ui-kit";
 import { Block, DocLink, Page } from "../components";
-import { DESKTOP_REQUIREMENTS, TESTNET } from "../facts";
+import { DESKTOP_MIN, TESTNET } from "../facts";
+import { type I18n, useI18n } from "../i18n/use";
 import { WEB_WALLET_URL } from "../links";
 import { type Detected, useVisitorOs } from "../os";
 import {
@@ -15,17 +16,6 @@ import {
   SHA256SUMS_URL,
   VERSION,
 } from "../release";
-
-/** What each file is for, in the table of the release's files. */
-const FILE_FOR: Record<FileId, string> = {
-  windowsInstaller: "Windows installer",
-  windowsPrograms: "Windows command-line programs",
-  macArm: "macOS, Apple silicon",
-  macIntel: "macOS, Intel",
-  linuxDeb: "Debian and Ubuntu",
-  linuxAppImage: "Other Linux distributions",
-  linuxPrograms: "Linux command-line programs",
-};
 
 /** One download link: the file's name beside it, as a caption. The visitor's own system's first file is the
  * page's one key tag. */
@@ -61,11 +51,12 @@ function Locker({
   files: { id: FileId; label: string }[];
   more?: { id: FileId; label: string };
 }) {
+  const x = useI18n();
   return (
     <section className={here ? "section locker locker-here" : "section locker"} id={id} data-os={os} aria-labelledby={`${id}-h`}>
       <div className="locker-top">
         <span className="box-number section-number" aria-hidden="true" />
-        {here && <span className="badge here-badge">This computer</span>}
+        {here && <span className="badge here-badge">{x.t("download.here")}</span>}
       </div>
       <h2 id={`${id}-h`}>{title}</h2>
       <p className="locker-req">{req}</p>
@@ -87,9 +78,10 @@ interface Row {
   id: FileId;
 }
 
-const FILE_COLUMNS: Column<Row>[] = [
+/** The table of the release's files: each file's name, and what it is for. */
+const fileColumns = (x: I18n): Column<Row>[] => [
   {
-    header: "File",
+    header: x.t("download.check.col.file"),
     rowHeader: true,
     cell: (r) => (
       <a href={downloadUrl(r.id)}>
@@ -97,42 +89,36 @@ const FILE_COLUMNS: Column<Row>[] = [
       </a>
     ),
   },
-  { header: "For", cell: (r) => FILE_FOR[r.id], hideNarrow: true },
+  { header: x.t("download.check.col.for"), cell: (r) => x.t(`download.file.${r.id}`), hideNarrow: true },
 ];
 
-const CHECK_COMMANDS: { os: Os; label: string; command: string }[] = [
+const checkCommands = (x: I18n): { os: Os; label: string; command: string }[] => [
   {
     os: "windows",
-    label: "Windows, in PowerShell",
+    label: x.t("download.check.windows"),
     command: `Get-FileHash .\\${file("windowsInstaller").name}\nSelect-String ${file("windowsInstaller").name} ${SHA256SUMS_FILE}`,
   },
   {
     os: "mac",
-    label: "macOS, in Terminal",
+    label: x.t("download.check.mac"),
     command: `shasum -a 256 Lataris_${VERSION}_*.dmg\ngrep .dmg ${SHA256SUMS_FILE}`,
   },
-  { os: "linux", label: "Linux", command: `sha256sum -c --ignore-missing ${SHA256SUMS_FILE}` },
+  { os: "linux", label: x.t("download.check.linux"), command: `sha256sum -c --ignore-missing ${SHA256SUMS_FILE}` },
 ];
 
 function Check({ visitor }: { visitor: Detected | undefined }) {
+  const x = useI18n();
   return (
     <section className="section" id="check" aria-labelledby="check-h">
       <span className="box-number section-number" aria-hidden="true" />
       <div className="grid-12 section-grid">
-        <h2 id="check-h">Check your download</h2>
+        <h2 id="check-h">{x.t("download.check.title")}</h2>
         <div className="section-main">
-          <p>
-            Each release lists the SHA-256 of every file in <a href={SHA256SUMS_URL}>{SHA256SUMS_FILE}</a>, signed by the
-            maintainers. Download it into the folder that holds your file, work out the hash of the file, and compare it
-            with the file’s line in {SHA256SUMS_FILE}. If they match, you have the file the maintainers built.
-          </p>
-          <p>
-            The command for your computer is beside this text. It prints a long line of letters and figures; the first
-            and last eight are enough to compare by eye.
-          </p>
+          <p>{x.rich("download.check.p1", { file: SHA256SUMS_FILE, url: SHA256SUMS_URL })}</p>
+          <p>{x.t("download.check.p2")}</p>
         </div>
         <div className="section-side commands">
-          {CHECK_COMMANDS.map((c) => (
+          {checkCommands(x).map((c) => (
             <div key={c.os} className={visitor === c.os ? "cmd is-here" : "cmd"} data-os={c.os}>
               <p className="side-label">{c.label}</p>
               <Block>{c.command}</Block>
@@ -141,13 +127,13 @@ function Check({ visitor }: { visitor: Detected | undefined }) {
         </div>
         <div className="section-wide">
           <Table
-            caption={`Files of version ${VERSION}`}
-            columns={FILE_COLUMNS}
+            caption={x.t("download.check.caption", { version: VERSION })}
+            columns={fileColumns(x)}
             rows={FILES.map((f) => ({ id: f.id }))}
             rowKey={(r) => r.id}
           />
           <p className="more">
-            <DocLink doc="release">How to check the maintainers’ signatures</DocLink>
+            <DocLink doc="release">{x.t("download.check.signatures")}</DocLink>
           </p>
         </div>
       </div>
@@ -156,15 +142,16 @@ function Check({ visitor }: { visitor: Detected | undefined }) {
 }
 
 function FirstRun({ visitor }: { visitor: Detected | undefined }) {
+  const x = useI18n();
   const cls = (os: Os) => (visitor === os ? "firstrun-os is-here" : "firstrun-os");
-  const here = (os: Os) => visitor === os && <span className="badge here-badge">This computer</span>;
+  const here = (os: Os) => visitor === os && <span className="badge here-badge">{x.t("download.here")}</span>;
   return (
     <section className="section" id="first-run" aria-labelledby="first-h">
       <span className="box-number section-number" aria-hidden="true" />
       <div className="grid-12 section-grid">
-        <h2 id="first-h">The first run</h2>
+        <h2 id="first-h">{x.t("download.first.title")}</h2>
         <div className="section-main section-main-only">
-          <p>Your computer meets Lataris for the first time and asks once before it opens it. These are the steps.</p>
+          <p>{x.t("download.first.intro")}</p>
         </div>
         <div className="section-wide">
           <div className="firstrun">
@@ -173,17 +160,11 @@ function FirstRun({ visitor }: { visitor: Detected | undefined }) {
                 Windows
                 {here("windows")}
               </h3>
-              <p>Windows SmartScreen shows “Windows protected your PC”.</p>
+              <p>{x.t("download.first.windows.intro")}</p>
               <ol className="firstrun-steps">
-                <li>
-                  Select <strong>More info</strong>.
-                </li>
-                <li>
-                  Check that the app is <code>{file("windowsInstaller").name}</code>.
-                </li>
-                <li>
-                  Select <strong>Run anyway</strong>.
-                </li>
+                <li>{x.rich("download.first.windows.1")}</li>
+                <li>{x.rich("download.first.windows.2", { file: file("windowsInstaller").name })}</li>
+                <li>{x.rich("download.first.windows.3")}</li>
               </ol>
             </div>
             <div className={cls("mac")} data-os="mac">
@@ -191,18 +172,12 @@ function FirstRun({ visitor }: { visitor: Detected | undefined }) {
                 macOS
                 {here("mac")}
               </h3>
-              <p>Gatekeeper stops Lataris the first time, because it was downloaded from the web.</p>
+              <p>{x.t("download.first.mac.intro")}</p>
               <ol className="firstrun-steps">
-                <li>Drag Lataris from the disk image to Applications, and open it.</li>
-                <li>
-                  When macOS stops it, choose <strong>Done</strong>.
-                </li>
-                <li>
-                  Open <strong>System Settings</strong>, then <strong>Privacy &amp; Security</strong>.
-                </li>
-                <li>
-                  Next to “Lataris was blocked”, choose <strong>Open Anyway</strong> and confirm.
-                </li>
+                <li>{x.t("download.first.mac.1")}</li>
+                <li>{x.rich("download.first.mac.2")}</li>
+                <li>{x.rich("download.first.mac.3")}</li>
+                <li>{x.rich("download.first.mac.4")}</li>
               </ol>
             </div>
             <div className={cls("linux")} data-os="linux">
@@ -210,16 +185,12 @@ function FirstRun({ visitor }: { visitor: Detected | undefined }) {
                 Linux
                 {here("linux")}
               </h3>
-              <p>Install the .deb with apt, or make the AppImage executable.</p>
+              <p>{x.t("download.first.linux.intro")}</p>
               <Block>{`sudo apt install ./${file("linuxDeb").name}`}</Block>
               <Block>{`chmod +x ${file("linuxAppImage").name}`}</Block>
             </div>
           </div>
-          <p className="after-run">
-            Then the app asks for a data folder and a full or a pruned node, and finds testnet peers by itself. In its
-            wallet, <strong>Get test coins</strong> sends you {TESTNET.faucet.amountLtr} LTR; they arrive in about a
-            minute.
-          </p>
+          <p className="after-run">{x.rich("download.first.after", { amount: TESTNET.faucet.amountLtr })}</p>
         </div>
       </div>
     </section>
@@ -234,26 +205,20 @@ function FirstRun({ visitor }: { visitor: Detected | undefined }) {
  */
 export function DownloadPage() {
   const visitor = useVisitorOs();
+  const x = useI18n();
   return (
     <Page
       path="/download"
       contents={false}
       className="download-page"
-      lede="The desktop app runs a Lataris node and wallet on your computer. It joins the testnet by itself, and your keys never leave the machine."
-      note={
-        <p className="release-line">
-          Version {VERSION}. <a href={RELEASE_PAGE_URL}>Release notes</a>
-        </p>
-      }
+      lede={x.t("download.lede")}
+      note={<p className="release-line">{x.rich("download.version", { version: VERSION, url: RELEASE_PAGE_URL })}</p>}
     >
       {visitor === "phone" && (
         <div className="notice phone-offer">
-          <p className="phone-offer-text">
-            <strong>On a phone, use the wallet in your browser.</strong> The app on this page is for Windows, macOS and
-            Linux computers.
-          </p>
+          <p className="phone-offer-text">{x.rich("download.phone.text")}</p>
           <a className="button button-primary" href={WEB_WALLET_URL}>
-            Open the web wallet
+            {x.t("download.phone.button")}
           </a>
         </div>
       )}
@@ -264,19 +229,19 @@ export function DownloadPage() {
           os="windows"
           title="Windows"
           here={visitor === "windows"}
-          req="Windows 10 or 11, 64-bit. Installs for your user account, with no administrator rights."
-          files={[{ id: "windowsInstaller", label: "Download for Windows" }]}
-          more={{ id: "windowsPrograms", label: "Command-line programs (.zip)" }}
+          req={x.t("download.windows.req")}
+          files={[{ id: "windowsInstaller", label: x.t("dd.windows.download") }]}
+          more={{ id: "windowsPrograms", label: x.t("download.windows.programs") }}
         />
         <Locker
           id="macos"
           os="mac"
           title="macOS"
           here={visitor === "mac"}
-          req={`macOS ${MACOS_MINIMUM} or newer. In the Apple menu, About This Mac names a Chip for Apple silicon, a Processor for Intel.`}
+          req={x.t("download.mac.req", { version: MACOS_MINIMUM })}
           files={[
-            { id: "macArm", label: "Download for Apple silicon" },
-            { id: "macIntel", label: "Download for Intel" },
+            { id: "macArm", label: x.t("download.mac.arm") },
+            { id: "macIntel", label: x.t("download.mac.intel") },
           ]}
         />
         <Locker
@@ -284,12 +249,12 @@ export function DownloadPage() {
           os="linux"
           title="Linux"
           here={visitor === "linux"}
-          req={DESKTOP_REQUIREMENTS}
+          req={x.t("dd.linux.caption", DESKTOP_MIN)}
           files={[
-            { id: "linuxDeb", label: "Download the .deb" },
-            { id: "linuxAppImage", label: "Download the AppImage" },
+            { id: "linuxDeb", label: x.t("dd.linux.deb") },
+            { id: "linuxAppImage", label: x.t("dd.linux.appimage") },
           ]}
-          more={{ id: "linuxPrograms", label: "Command-line programs (.tar.gz)" }}
+          more={{ id: "linuxPrograms", label: x.t("download.linux.programs") }}
         />
       </div>
 

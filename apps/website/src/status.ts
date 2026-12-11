@@ -3,7 +3,13 @@
 // Nothing here ever turns missing or doubtful data into "working": no file, a bad file or an old file each
 // have their own state.
 
-import { formatDate, formatNumber, NBSP } from "@ltr/ui-kit";
+import { textsFor, type Texts } from "./i18n/texts";
+
+/** The words the status logic puts its states in: a language's translator, number and date formats
+ * (`useI18n()` gives them). Each function takes them last and is English without them. */
+export type StatusWords = Pick<Texts, "t" | "n" | "date">;
+
+const english = (): StatusWords => textsFor("en");
 
 /** The only schema read. A file of another schema is no data, never a guess. */
 export const STATUS_SCHEMA = 1;
@@ -156,32 +162,34 @@ export function nextResult(old: StatusResult, file: StatusFile | null): StatusRe
 }
 
 /** A service's state in words; never colour alone. */
-export const STATE_WORD: Readonly<Record<ServiceState, string>> = { up: "Working", degraded: "Degraded", down: "Down" };
+export function stateWord(state: ServiceState, w: StatusWords = english()): string {
+  return w.t(`status.state.${state}`);
+}
 
 /** The overall state of a file in words. */
-export function overallText(file: StatusFile): string {
-  const n = file.services.filter((s) => s.status === file.overall).length;
+export function overallText(file: StatusFile, w: StatusWords = english()): string {
+  const count = file.services.filter((s) => s.status === file.overall).length;
   switch (file.overall) {
     case "up":
-      return "All services are working";
+      return w.t("status.overall.up");
     case "degraded":
-      return n === 1 ? "A service is degraded" : "Some services are degraded";
+      return w.t("status.overall.degraded", { count });
     case "down":
-      return n === 1 ? "A service is down" : "Some services are down";
+      return w.t("status.overall.down", { count });
   }
 }
 
 /** The one line that sums up what is shown, as the live region says it; empty while loading. */
-export function summary(s: StatusShown): string {
+export function summary(s: StatusShown, w: StatusWords = english()): string {
   switch (s.kind) {
     case "loading":
       return "";
     case "nodata":
-      return "No status data is available right now.";
+      return w.t("status.nodata");
     case "stale":
-      return `Status unknown: the last check is from ${formatDate(s.file.generatedAt)}.`;
+      return w.t("status.summary.stale", { date: w.date(s.file.generatedAt) });
     case "current":
-      return `${overallText(s.file)}.`;
+      return w.t("status.summary.current", { state: overallText(s.file, w) });
   }
 }
 
@@ -199,17 +207,18 @@ export function announceKey(s: StatusShown): string | null {
 
 /** How long ago, in words: "less than a minute ago", "1 minute ago", "3 minutes ago", "2 hours ago", "4 days
  * ago"; "ahead of your clock" for a time more than a minute in the future. */
-export function formatAgo(ageSecs: number): string {
-  if (ageSecs < -MINUTE) return "ahead of your clock";
+export function formatAgo(ageSecs: number, w: StatusWords = english()): string {
+  if (ageSecs < -MINUTE) return w.t("status.ago.future");
   const s = Math.max(0, Math.floor(ageSecs));
-  if (s < MINUTE) return "less than a minute ago";
-  const ago = (n: number, unit: string) => `${formatNumber(n)}${NBSP}${unit}${n === 1 ? "" : "s"} ago`;
-  if (s < HOUR) return ago(Math.floor(s / MINUTE), "minute");
-  if (s < DAY) return ago(Math.floor(s / HOUR), "hour");
-  return ago(Math.floor(s / DAY), "day");
+  if (s < MINUTE) return w.t("status.ago.now");
+  const ago = (count: number, unit: "minutes" | "hours" | "days") => w.t(`status.ago.${unit}`, { count, n: w.n(count) });
+  if (s < HOUR) return ago(Math.floor(s / MINUTE), "minutes");
+  if (s < DAY) return ago(Math.floor(s / HOUR), "hours");
+  return ago(Math.floor(s / DAY), "days");
 }
 
-/** The probe's message as the page shows it: nothing for "ok", otherwise its sentence with a capital. */
+/** The probe's message as the page shows it: nothing for "ok", otherwise its sentence with a capital. The
+ * message is the probe's own (data, in English), never translated. */
 export function messageText(s: Service): string {
   const m = s.message.trim();
   if (m === "" || m.toLowerCase() === "ok") return "";
@@ -218,37 +227,37 @@ export function messageText(s: Service): string {
 
 /** A few facts from a service's details, by kind: a node's height and peers, an explorer's height, a pool's
  * height and workers. A value that is absent or not a count is left out; other kinds show none. */
-export function detailFacts(s: Service): string[] {
+export function detailFacts(s: Service, w: StatusWords = english()): string[] {
   const d = s.details;
   if (!d) return [];
   const out: string[] = [];
   const height = (key: string) => {
     const h = count(d[key]);
-    if (h !== null) out.push(`Height ${formatNumber(h)}`);
+    if (h !== null) out.push(w.t("status.detail.height", { n: w.n(h) }));
   };
-  const several = (key: string, one: string, many: string) => {
+  const several = (key: string, what: "peers" | "workers") => {
     const n = count(d[key]);
-    if (n !== null) out.push(`${formatNumber(n)}${NBSP}${n === 1 ? one : many}`);
+    if (n !== null) out.push(w.t(`status.detail.${what}`, { count: n, n: w.n(n) }));
   };
   switch (s.kind) {
     case "latarisd":
       height("blocks");
-      several("peers", "peer", "peers");
+      several("peers", "peers");
       break;
     case "explorer":
       height("height");
       break;
     case "pool":
       height("height");
-      several("workers", "worker", "workers");
+      several("workers", "workers");
       break;
   }
   return out;
 }
 
 /** A response time: "42 ms". */
-export function latencyText(ms: number): string {
-  return `${formatNumber(ms)}${NBSP}ms`;
+export function latencyText(ms: number, w: StatusWords = english()): string {
+  return w.t("status.latency", { n: w.n(ms) });
 }
 
 export interface FetchStatusOptions {
