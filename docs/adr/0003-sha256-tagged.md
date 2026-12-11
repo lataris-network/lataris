@@ -12,3 +12,8 @@ known weaknesses of merkle trees over transactions: a mutated block that repeats
 the same merkle root (odd nodes are never duplicated), and a 64-byte transaction read as an inner merkle node
 (leaves and inner nodes use different tags). SHA-384 was considered and rejected: larger IDs everywhere, and
 no meaningful gain at this security level.
+
+**Amendment (2026-12-11, ADR 0019).** One exception: a policy-tree hash lock ([PT-HASH]) is plain
+`SHA256(preimage)` of a 32-byte preimage, so the same secret opens a Bitcoin `OP_SHA256` lock and the
+Ethereum precompile 0x02 in a cross-chain swap. It hashes only a secret, never chain data, so tagging would
+protect nothing here. Every other hash stays tagged.

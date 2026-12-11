@@ -179,3 +179,17 @@ path = "fuzz_targets/pslt_frames.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "ptree_leaf"
+path = "fuzz_targets/ptree_leaf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ptree_witness"
+path = "fuzz_targets/ptree_witness.rs"
+test = false
+doc = false
+bench = false

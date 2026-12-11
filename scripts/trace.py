@@ -20,7 +20,8 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-CONSENSUS = {"SER", "CONV", "HASH", "TX", "LOCK", "SIG", "ADDR", "BLK", "DIFF", "SUBSIDY", "GEN", "CHAIN"}
+CONSENSUS = {"SER", "CONV", "HASH", "TX", "LOCK", "SIG", "ADDR", "BLK", "DIFF", "SUBSIDY", "GEN", "CHAIN",
+             "PT"}
 # Rules in a consensus family that are local policy, not consensus: no Python check is expected.
 LOCAL_POLICY = {
     "CHAIN-5": "pruning: which block files a node keeps is its own choice",
@@ -31,8 +32,10 @@ LOCAL_POLICY = {
 KNOWN_GAPS = {
     "SER-6": "canonical re-encoding is checked by Rust round-trip tests only",
 }
-RULE = re.compile(r"\*\*\[([A-Z0-9]+-\d+)\]\*\*")
-ID = r"[A-Z0-9]+-\d+"
+# A rule id is a family and a number ([TX-3]) or, for the policy-tree rules, a family and a name
+# ([PT-LEAF]).
+ID = r"[A-Z0-9]+-(?:\d+|[A-Z]+)"
+RULE = re.compile(rf"\*\*\[({ID})\]\*\*")
 
 
 def spec_rules() -> list:

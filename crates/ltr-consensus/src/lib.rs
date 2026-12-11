@@ -18,6 +18,9 @@ mod validation_tests;
 #[cfg(test)]
 mod slh_validation_tests;
 
+#[cfg(test)]
+mod ptree_validation_tests;
+
 #[cfg(kani)]
 mod kani_proofs;
 

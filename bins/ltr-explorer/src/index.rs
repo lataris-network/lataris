@@ -8,7 +8,7 @@ use ltr_consensus::pow::{U256, block_work, target_from_compact};
 use ltr_consensus::{Params, WitnessRules};
 use ltr_crypto::sha256;
 use ltr_primitives::encode::{Decode, Encode, Reader};
-use ltr_primitives::lock::{VERSION_P2HYB, VERSION_P2SLH};
+use ltr_primitives::lock::{VERSION_P2HYB, VERSION_P2SLH, VERSION_POLICY_TREE};
 use ltr_primitives::{
     Block, BlockHash, BlockHeader, LockKind, OutPoint, OutputLock, Transaction, Txid,
 };
@@ -112,6 +112,21 @@ pub fn signatures(
         }
         LockKind::Reserved if rules.slh_dsa && spent.version == VERSION_P2SLH => 1,
         LockKind::Reserved if rules.slh_dsa && spent.version == VERSION_P2HYB => 2,
+        // [PT-TREE]: the filled slots after the leaf, the path and (version 1) the preimage.
+        LockKind::Reserved
+            if rules.policy_tree
+                && spent.version == VERSION_POLICY_TREE
+                && spent.program.len() == 32 =>
+        {
+            let items = witness.items();
+            let from = if items.first().and_then(|l| l.first()) == Some(&1) {
+                3
+            } else {
+                2
+            };
+            let n = items.iter().skip(from).filter(|s| !s.is_empty()).count();
+            u64::try_from(n).unwrap_or(u64::MAX)
+        }
         LockKind::DataCarrier(_) | LockKind::Reserved | LockKind::Malformed => 0,
     }
 }
@@ -1803,7 +1818,10 @@ mod tests {
             program: vec![7; 32],
         };
         let w = Witness(vec![vec![1], vec![2]]);
-        let active = WitnessRules { slh_dsa: true };
+        let active = WitnessRules {
+            slh_dsa: true,
+            ..WitnessRules::BASE
+        };
         let base = WitnessRules::BASE;
         assert_eq!(signatures(&lock(VERSION_P2SLH), &w, active), 1);
         assert_eq!(signatures(&lock(VERSION_P2HYB), &w, active), 2);
@@ -1811,5 +1829,34 @@ mod tests {
         assert_eq!(signatures(&lock(VERSION_P2HYB), &w, base), 0);
         assert_eq!(signatures(&lock(0x05), &w, active), 0);
         assert_eq!(signatures(&lock(0x01), &w, base), 1);
+    }
+
+    #[test]
+    fn policy_tree_signatures_are_the_filled_slots() {
+        // covers: [PT-TREE] [PT-SIG]
+        // Where [PT-TREE] is active: the filled slots after the leaf and path, and after the
+        // preimage for a version 1 leaf. Elsewhere version 0x05 is reserved: none.
+        let tree = OutputLock {
+            version: VERSION_POLICY_TREE,
+            program: vec![7; 32],
+        };
+        let rules = WitnessRules {
+            policy_tree: true,
+            ..WitnessRules::BASE
+        };
+        let v0 = Witness(vec![vec![0], vec![], vec![1], vec![], vec![2]]);
+        let v1 = Witness(vec![vec![1], vec![], vec![9; 32], vec![1], vec![]]);
+        assert_eq!(signatures(&tree, &v0, rules), 2);
+        assert_eq!(
+            signatures(&tree, &v1, rules),
+            1,
+            "the preimage is no signature"
+        );
+        assert_eq!(signatures(&tree, &v0, WitnessRules::BASE), 0);
+        let short = OutputLock {
+            version: VERSION_POLICY_TREE,
+            program: vec![7; 31],
+        };
+        assert_eq!(signatures(&short, &v0, rules), 0, "[LOCK-5]: not a tree");
     }
 }

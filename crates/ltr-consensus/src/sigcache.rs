@@ -7,8 +7,8 @@ use std::sync::{Mutex, PoisonError};
 use ltr_crypto::hash::{Hash256, Tag, TaggedHasher};
 use ltr_primitives::{BlockHash, Encode, Transaction, TxOut};
 
-use crate::ConsensusError;
-use crate::validation::verify_tx_witnesses;
+use crate::validation::verify_tx_witnesses_with;
+use crate::{ConsensusError, WitnessRules};
 
 type Result = std::result::Result<(), ConsensusError>;
 
@@ -49,10 +49,17 @@ impl SigCache {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The key of [POL-10]: everything the result of [`verify_tx_witnesses`] depends on.
-    pub fn key(tx: &Transaction, spent: &[TxOut], genesis: BlockHash) -> Hash256 {
+    /// The key of [POL-10]: everything the result of [`verify_tx_witnesses_with`] depends on,
+    /// the witness rules of the block's height included (one byte, [`WitnessRules::bits`]).
+    pub fn key(
+        tx: &Transaction,
+        spent: &[TxOut],
+        genesis: BlockHash,
+        rules: WitnessRules,
+    ) -> Hash256 {
         let mut h = TaggedHasher::new(Tag::SigCache);
         h.update(genesis.as_hash().as_bytes());
+        h.update(&[rules.bits()]);
         h.update(tx.wtxid().as_hash().as_bytes());
         for out in spent {
             h.update(&out.encode());
@@ -100,29 +107,33 @@ impl SigCache {
         found
     }
 
-    /// Verify for the mempool: always verifies, and remembers a success.
+    /// Verify for the mempool under the next block's `rules`: always verifies, and remembers a
+    /// success.
     pub fn verify_and_store(
         &self,
         tx: &Transaction,
         spent: &[TxOut],
         genesis: BlockHash,
+        rules: WitnessRules,
     ) -> Result {
-        verify_tx_witnesses(tx, spent, genesis)?;
-        self.insert(Self::key(tx, spent, genesis));
+        verify_tx_witnesses_with(tx, spent, genesis, rules)?;
+        self.insert(Self::key(tx, spent, genesis, rules));
         Ok(())
     }
 
-    /// Verify for a block: a remembered success is used (and forgotten); anything else is verified.
+    /// Verify for a block under its height's `rules`: a success remembered under the same rules is
+    /// used (and forgotten); anything else is verified.
     pub fn verify_for_block(
         &self,
         tx: &Transaction,
         spent: &[TxOut],
         genesis: BlockHash,
+        rules: WitnessRules,
     ) -> Result {
-        if self.capacity > 0 && self.take(&Self::key(tx, spent, genesis)) {
+        if self.capacity > 0 && self.take(&Self::key(tx, spent, genesis, rules)) {
             return Ok(());
         }
-        verify_tx_witnesses(tx, spent, genesis)
+        verify_tx_witnesses_with(tx, spent, genesis, rules)
     }
 }
 
@@ -130,9 +141,12 @@ impl SigCache {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
-    use crate::params;
     use crate::testkit::{TestKey, sign_p2pqh, spend};
+    use crate::{WitnessRules, params};
     use ltr_primitives::{Network, OutPoint, Txid};
+
+    /// The rules of these tests' P2PQH spends (any rules give the same answer for them).
+    const R: WitnessRules = WitnessRules::BASE;
 
     fn signed() -> (Transaction, Vec<TxOut>, BlockHash) {
         let p = params(Network::Regtest);
@@ -155,17 +169,17 @@ mod tests {
         let (tx, spent, g) = signed();
         let cache = SigCache::default();
         assert!(cache.is_empty());
-        cache.verify_and_store(&tx, &spent, g).unwrap();
+        cache.verify_and_store(&tx, &spent, g, R).unwrap();
         assert_eq!(cache.len(), 1);
         assert!(!cache.is_empty());
-        cache.verify_for_block(&tx, &spent, g).unwrap();
+        cache.verify_for_block(&tx, &spent, g, R).unwrap();
         assert_eq!(
             (cache.hits(), cache.len()),
             (1, 0),
             "used once, then dropped"
         );
         // Not cached any more: verified again, still valid.
-        cache.verify_for_block(&tx, &spent, g).unwrap();
+        cache.verify_for_block(&tx, &spent, g, R).unwrap();
         assert_eq!(cache.hits(), 1);
     }
 
@@ -174,7 +188,7 @@ mod tests {
         // covers: [POL-10]
         let (tx, spent, g) = signed();
         let cache = SigCache::default();
-        cache.verify_and_store(&tx, &spent, g).unwrap();
+        cache.verify_and_store(&tx, &spent, g, R).unwrap();
 
         // Same txid, different witness: the wtxid differs, so it misses and fails verification.
         let mut forged = tx.clone();
@@ -182,18 +196,59 @@ mod tests {
         items[1][0] ^= 1;
         forged.inputs[0].witness = ltr_primitives::Witness(items);
         assert_eq!(forged.txid(), tx.txid());
-        assert!(cache.verify_for_block(&forged, &spent, g).is_err());
+        assert!(cache.verify_for_block(&forged, &spent, g, R).is_err());
 
         // Different amount spent: misses, and the signature (which commits to it) fails.
         let mut more = spent.clone();
         more[0].value = ltr_primitives::Amount::from_units(100_001);
-        assert!(cache.verify_for_block(&tx, &more, g).is_err());
+        assert!(cache.verify_for_block(&tx, &more, g, R).is_err());
 
         // Another network: misses and fails.
         let other = params(Network::Devnet).genesis_hash;
-        assert!(cache.verify_for_block(&tx, &spent, other).is_err());
+        assert!(cache.verify_for_block(&tx, &spent, other, R).is_err());
         assert_eq!(cache.hits(), 0);
         assert_eq!(cache.len(), 1, "the real entry is untouched");
+    }
+
+    #[test]
+    fn the_key_covers_the_witness_rules() {
+        // covers: [POL-10]
+        // A spend of a version 0x03 output with an empty witness: anyone-can-spend where
+        // [LOCK-6] is not active ([LOCK-5]), invalid where it is. A success remembered under the
+        // first rules must never answer for the second (a reorg across an activation height).
+        // `ptree_validation_tests` does the same for version 0x05.
+        let p = params(Network::Regtest);
+        let g = p.genesis_hash;
+        let spent = vec![TxOut {
+            value: ltr_primitives::Amount::from_units(10_000),
+            lock: ltr_primitives::OutputLock {
+                version: 3,
+                program: vec![7; 32],
+            },
+        }];
+        let tx = spend(
+            &[OutPoint {
+                txid: Txid::default(),
+                vout: 0,
+            }],
+            vec![TestKey::new(1).out(9_000)],
+        );
+        let before = WitnessRules::BASE;
+        let after = WitnessRules {
+            slh_dsa: true,
+            ..WitnessRules::BASE
+        };
+        assert_ne!(
+            SigCache::key(&tx, &spent, g, before),
+            SigCache::key(&tx, &spent, g, after)
+        );
+        let cache = SigCache::default();
+        cache.verify_and_store(&tx, &spent, g, before).unwrap();
+        assert_eq!(cache.len(), 1);
+        assert!(cache.verify_for_block(&tx, &spent, g, after).is_err());
+        assert_eq!(cache.hits(), 0, "a different rule set misses");
+        cache.verify_for_block(&tx, &spent, g, before).unwrap();
+        assert_eq!(cache.hits(), 1);
     }
 
     #[test]
@@ -202,7 +257,7 @@ mod tests {
         let (tx, spent, g) = signed();
         let cache = SigCache::new(2);
         let other = params(Network::Devnet).genesis_hash;
-        assert!(cache.verify_and_store(&tx, &spent, other).is_err());
+        assert!(cache.verify_and_store(&tx, &spent, other, R).is_err());
         assert!(cache.is_empty());
         for i in 0..5u8 {
             cache.insert(ltr_crypto::hash::sha256(&[i]));
@@ -217,7 +272,7 @@ mod tests {
             "the oldest went first"
         );
         let off = SigCache::new(0);
-        off.verify_and_store(&tx, &spent, g).unwrap();
+        off.verify_and_store(&tx, &spent, g, R).unwrap();
         assert!(off.is_empty());
     }
 }

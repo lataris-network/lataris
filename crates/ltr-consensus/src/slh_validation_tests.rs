@@ -39,7 +39,10 @@ fn lock6_p2slh_spend_on_regtest() {
     // Another network's genesis: the sighash differs ([SIG-1]); there it is anyone-can-spend.
     assert_eq!(
         verify_tx_witnesses_with(&tx, &spent, params(Network::Devnet).genesis_hash, {
-            WitnessRules { slh_dsa: true }
+            WitnessRules {
+                slh_dsa: true,
+                ..WitnessRules::BASE
+            }
         }),
         Err(E::BadSlhSignature { input: 0 })
     );
@@ -217,15 +220,16 @@ fn lock5_versions_3_and_4_stay_anyone_can_spend_on_main_and_devnet() {
         verify_tx_witnesses(&tx, &[out(k.hybrid_lock(&ml), 100)], g),
         Err(E::BadHybridWitness { .. })
     ));
-    // Versions 5 and above stay anyone-can-spend on regtest too.
-    let v5 = vec![out(
+    // Versions 6 and above stay anyone-can-spend on regtest too (version 5 is a policy tree
+    // there, [PT-TREE]: `ptree_validation_tests`).
+    let v6 = vec![out(
         OutputLock {
-            version: 5,
+            version: 6,
             program: vec![0; 32],
         },
         100,
     )];
-    assert_eq!(verify_tx_witnesses(&tx, &v5, g), Ok(()));
+    assert_eq!(verify_tx_witnesses(&tx, &v6, g), Ok(()));
     // Explicit rules: BASE treats 0x03 as reserved even with regtest's genesis.
     assert_eq!(
         verify_tx_witnesses_with(&tx, &[out(k.lock(), 100)], g, WitnessRules::BASE),
@@ -336,22 +340,44 @@ fn the_signature_cache_applies_the_networks_rules() {
     let mut tx = spend(&[op(1)], vec![pay.out(90)]);
     sign_p2slh(&mut tx, 0, &k, &spent, g);
     let cache = SigCache::default();
-    cache.verify_and_store(&tx, &spent, g).expect("valid");
-    cache.verify_for_block(&tx, &spent, g).expect("hit");
+    cache
+        .verify_and_store(&tx, &spent, g, params(Network::Regtest).witness_rules(1))
+        .expect("valid");
+    cache
+        .verify_for_block(&tx, &spent, g, params(Network::Regtest).witness_rules(1))
+        .expect("hit");
     // A forged SLH-DSA signature is caught on regtest, with or without the cache.
     let mut forged = tx.clone();
     forged.inputs[0].witness.0[1][9] ^= 1;
     assert_eq!(
-        cache.verify_for_block(&forged, &spent, g),
+        cache.verify_for_block(
+            &forged,
+            &spent,
+            g,
+            params(Network::Regtest).witness_rules(1)
+        ),
         Err(E::BadSlhSignature { input: 0 })
     );
     assert_eq!(
-        cache.verify_and_store(&forged, &spent, g),
+        cache.verify_and_store(
+            &forged,
+            &spent,
+            g,
+            params(Network::Regtest).witness_rules(1)
+        ),
         Err(E::BadSlhSignature { input: 0 })
     );
     // The same forged spend is valid on main, where version 0x03 is still reserved.
     let main = params(Network::Main).genesis_hash;
-    assert_eq!(cache.verify_and_store(&forged, &spent, main), Ok(()));
+    assert_eq!(
+        cache.verify_and_store(
+            &forged,
+            &spent,
+            main,
+            params(Network::Main).witness_rules(1)
+        ),
+        Ok(())
+    );
 }
 
 #[test]

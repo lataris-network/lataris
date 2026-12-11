@@ -56,6 +56,12 @@ The keywords MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
   | `LTR/cfheader` | a compact block filter header ([P2P-20], not consensus) |
   | `LTR/p2slh` | SLH-DSA output program ([LOCK-6]) |
   | `LTR/p2hyb` | hybrid output program ([LOCK-7]) |
+  | `LTR/ptleaf` | a policy-tree leaf ([PT-TREE]) |
+  | `LTR/ptbranch` | a policy-tree inner node ([PT-TREE]) |
+  | `LTR/ptsig` | a policy-tree signature message ([PT-SIG]) |
+  | `LTR/swappre` | a swap secret from its wallet key (wallet, not consensus) |
+  | `LTR/swapmemo` | a swap memo's keystream (wallet, not consensus) |
+  | `LTR/swapterms` | a swap maker's signed terms (wallet, not consensus) |
 
 - **[HASH-3]** Block hash: `SHA256d(header_bytes)` over the 120-byte header encoding of §6. Proof of work
   uses exactly this hash.
@@ -129,7 +135,8 @@ Transaction (wire) =
 | 0x02 | P2PQMS (M-of-N) | 32 bytes: `TaggedHash("LTR/p2pqms", policy)` | `[policy, s_1 … s_N]` |
 | 0x03 | P2SLH, where active ([LOCK-6]) | 32 bytes: `TaggedHash("LTR/p2slh", pk)` | `[pk (32 B), sig (7856 B)]` |
 | 0x04 | hybrid, where active ([LOCK-7]) | 32 bytes: `TaggedHash("LTR/p2hyb", pk_ml ‖ pk_slh)` | `[pk_ml (1952 B), pk_slh (32 B), sig_ml (3309 B), sig_slh (7856 B)]` |
-| 0x05–0xFF (and 0x03, 0x04 where not active) | reserved | 0–80 bytes | any (see [LOCK-5]) |
+| 0x05 | policy tree, where active ([PT-TREE]) | 32 bytes: the root of a tree of leaves | `[leaf, path, s_1 … s_n]`, or `[leaf, path, preimage, s_1 … s_n]` for a version 1 leaf |
+| 0x06–0xFF (and 0x03, 0x04, 0x05 where not active) | reserved | 0–80 bytes | any (see [LOCK-5]) |
 
 - **[LOCK-1]** Data-carrier outputs are provably unspendable; they MUST have `value = 0` and are never
   added to the UTXO set.
@@ -147,11 +154,14 @@ Transaction (wire) =
 - **[LOCK-4]** A version 0x01 or 0x02 program MUST be exactly 32 bytes, otherwise the output is invalid.
 - **[LOCK-5]** Reserved versions are **valid and anyone-can-spend by consensus** (with any witness),
   and **non-standard**: nodes do not relay transactions that create or spend them. This is the soft-fork path
-  for new signature schemes. Wallets MUST NOT create them. The reserved versions are 0x05–0xFF, and 0x03 and
+  for new signature schemes. Wallets MUST NOT create them. The reserved versions are 0x06–0xFF; 0x03 and
   0x04 in every block below the network's `slh_dsa_activation` height (§6.1): on main and devnet that is
   every block (no activation height is set: genesis or a later soft fork is not decided, ADR 0016),
-  on regtest none. No proposal may give 0x03 or 0x04 another meaning than [LOCK-6] and [LOCK-7], and 0x05 stays
-  reserved for a policy tree (timelocked recovery paths), if one is ever specified.
+  on regtest none; and 0x05 in every block below the network's `policy_tree_activation` height (§6.1), and
+  at every height when its program is not 32 bytes: on main and devnet that is every block today (main is
+  decided with the audit, ADR 0019; devnet gets a height in a later release), on regtest only the programs
+  that are not 32 bytes. No proposal may give 0x03, 0x04 or 0x05 another meaning than [LOCK-6], [LOCK-7] and
+  [PT-TREE].
 - **[LOCK-6]** P2SLH spend, in a block at or above `slh_dsa_activation`: the spent output has version 0x03, and
   the witness has exactly two items: `pk` of exactly 32 bytes (an SLH-DSA-SHA2-128s public key,
   `PK.seed ‖ PK.root`, FIPS 205) and `sig` of exactly 7,856 bytes. `TaggedHash("LTR/p2slh", pk)` MUST equal the
@@ -169,15 +179,71 @@ Transaction (wire) =
   not 32 bytes is valid to create at every height (non-standard, [POL-2]) and unspendable while this rule is
   active.
   Implementations check the ML-DSA signature first; when both fail, the failure is reported as [SIG-2].
+- **[PT-TREE]** Policy-tree spend (ADR 0019), in a block at or above the network's `policy_tree_activation`
+  (§6.1): the spent output has version 0x05 and a 32-byte program, the root of a tree of *leaves*
+  ([PT-LEAF]). The witness is `[leaf, path, s_1, …, s_n]` for a leaf of version 0, and
+  `[leaf, path, preimage, s_1, …, s_n]` for a leaf of version 1. With
+  `leaf_hash = TaggedHash("LTR/ptleaf", leaf)` and an inner node of children `a`, `b` written
+  `B(a, b) = TaggedHash("LTR/ptbranch", min(a, b) ‖ max(a, b))` (the two 32-byte strings compared byte by
+  byte, so a path needs no left or right bits): `path` is 0 to 8 sibling hashes, from the leaf up, so its
+  length is a multiple of 32 and at most 256 bytes; starting from `h = leaf_hash`, `h ← B(h, s)` for each
+  32-byte `s` of `path` in order MUST end at the program. A tree of one leaf has the leaf hash as its root.
+  A version 0x05 output whose program is not 32 bytes, and every version 0x05 output in a block below the
+  activation, stays [LOCK-5]: valid to create and anyone-can-spend. This is a soft fork: every spend valid
+  under [PT-TREE]–[PT-SIG] is valid under [LOCK-5].
+  A spend is checked in this order, and fails with the rule of the first check that fails: (1) the witness
+  has an item 0 that is a valid leaf ([PT-LEAF]); (2) it has an item 1, the path, which folds to the program
+  as above ([PT-TREE]); (3) the leaf's locks ([PT-TIME]); (4) for a version 1 leaf, item 2 ([PT-HASH]);
+  (5) the remaining items are the signature slots ([PT-LEAF]); (6) every filled slot verifies ([PT-SIG]).
+- **[PT-LEAF]** A leaf is, with all integers little-endian:
+  ```
+  leaf_v0 = 0x00 ‖ m u8 ‖ n u8 ‖ n × (key_type u8 = 0x01 ‖ pk (1,952 bytes, ML-DSA-65)) ‖ relative u32 ‖ absolute u64
+  leaf_v1 = 0x01 ‖ m u8 ‖ n u8 ‖ n × (0x01 ‖ pk) ‖ relative u32 ‖ absolute u64 ‖ hash_lock (32 bytes)
+  ```
+  so a version 0 leaf is exactly `15 + 1,953·n` bytes and a version 1 leaf `47 + 1,953·n` (at most 31,295).
+  A leaf is invalid when: its first byte (the leaf version) is not 0 or 1; `1 ≤ m ≤ n ≤ 16` does not hold;
+  its length is not exactly the one its version and `n` give; a `key_type` is not 0x01; two of its keys are
+  equal (byte for byte, as in [LOCK-3]); or `relative` has a bit set outside bits 0–15 and bit 22, or has
+  bit 22 set and its low 16 bits zero. **Zero means no lock:** `relative = 0` and `absolute = 0` impose
+  nothing (never "wait zero"). A time-based `relative` is written `0x0040_0000 | v` with `1 ≤ v ≤ 0xFFFF`,
+  units of 512 s as in [TX-9]; a height-based one is `v` with `1 ≤ v ≤ 0xFFFF`. An `absolute` below
+  500,000,000 is a height, one at or above it a Unix time, as in [TX-8]. The signature slots are the
+  witness items after the path (version 0) or after the preimage (version 1): there MUST be exactly `n` of
+  them, each empty or exactly 3,309 bytes, and exactly `m` non-empty; slot `j` belongs to the leaf's key `j`.
+- **[PT-HASH]** For a version 1 leaf, item 2 of the witness, the preimage, MUST exist, be exactly 32 bytes,
+  and satisfy `SHA256(preimage) = hash_lock`: plain SHA-256, not a tagged hash (an explicit exception to
+  ADR 0003, so that the same secret opens a Bitcoin `OP_SHA256` lock and the Ethereum precompile 0x02).
+  A version 0 leaf has no preimage item.
+- **[PT-TIME]** The leaf's locks are checked against the spending transaction `tx` and this input; with
+  `lt = tx.lock_time`:
+  - if `relative ≠ 0`: `tx.version ≥ 2`; the input's `sequence` has bit 31 clear, bit 22 equal to bit 22 of
+    `relative`, and low 16 bits at least those of `relative`. [TX-9] then enforces the wait.
+  - if `absolute ≠ 0`: `lt` is of the same kind as `absolute` (both below 500,000,000 or both at or above
+    it), `lt ≥ absolute`, and the input's `sequence` is not `0xFFFF_FFFF`. [TX-8] then enforces it.
+
+  A transaction has one `lock_time`, so every policy-tree input is checked against the same `lt`: the
+  largest `absolute` among the inputs decides how late the transaction can be mined; leaves whose
+  absolutes are of different kinds can never be spent in one transaction (each is valid, they are only
+  unspendable together); a leaf with `absolute = 0` constrains nothing. A wallet spends one swap input per
+  transaction (policy, not consensus).
+- **[PT-SIG]** Every filled slot `s_j` MUST satisfy `ML-DSA-65.Verify(pk_j, m_tree(i), s_j, ctx)` (pure mode,
+  [SIG-4]'s strict decoding) with `m_tree(i) = TaggedHash("LTR/ptsig", sighash(i) ‖ leaf_hash)` (§5's
+  `sighash`) and the context `ctx = "LATARIS/tree/v1"` (15 bytes). The leaf hash binds a signature to its
+  branch, so a key that sits in two leaves cannot have a signature made for one used in the other; the
+  context keeps tree signatures apart from transaction signatures ([SIG-2]) and message signatures
+  ([WAL-11]). A spend verifies at most 16 signatures and computes at most 9 tagged hashes for its path.
 - **[ADDR-1]** Addresses are Bech32m (the checksummed base-32 address format of BIP350). Human-readable part: `lt` (main), `tlt` (devnet), `rlt` (regtest).
   Data = `[version as one 5-bit value] ‖ convertbits(program, 8→5, pad)`. Versions 0x01 (P2PQH, `lt1p…`) and
   0x02 (P2PQMS, `lt1z…`) have addresses on every network. Versions 0x03 (P2SLH, `lt1r…`) and 0x04 (hybrid,
   `lt1y…`) have addresses, under the same HRPs, only on a network whose `slh_dsa_activation` is set and reached
   by the next block ([LOCK-6], [LOCK-7]; ADR 0020, option A). A decoder that has no chain state takes that
   state from its caller and rejects versions 0x03 and 0x04 unless the caller says they are active; a static
-  per-network table is allowed only for an activation at genesis (regtest today). Decoders MUST reject: every
-  other version (0x00 and 0x05 to 0x10, which generic Bech32m address decoders accept by default), versions
-  0x03 and 0x04 where they are not active, the wrong checksum constant (plain Bech32), mixed case, the wrong
+  per-network table is allowed only for an activation at genesis (regtest today). Version 0x05 (policy tree,
+  `lt19…`) has an address in the same way, only on a network whose `policy_tree_activation` is set and
+  reached by the next block, and only when the caller says so; a decoder that has not been told rejects it
+  as an unsupported version, as before. Decoders MUST reject: every
+  other version (0x00 and 0x06 to 0x10, which generic Bech32m address decoders accept by default), versions
+  0x03, 0x04 and 0x05 where they are not active, the wrong checksum constant (plain Bech32), mixed case, the wrong
   HRP for the network, a program length other than 32, and non-zero padding. Vectors:
   `packages/sdk/vectors/wal8.json` (`address_vectors`; each case's `active_versions` names the savings
   versions its caller says are active), checked by `scripts/vectors/bech32m_ref.py --check`.
@@ -249,7 +315,8 @@ Block = header ‖ txs: Vec<Transaction>   (count ≤ 100_000, a decoding cap th
   `≥ c + coinbase_maturity` (the network's, §6.1).
 - **[BLK-11]** For each non-coinbase transaction, sum(inputs) ≥ sum(outputs); fee = difference.
   The coinbase output sum ≤ `subsidy(height) + Σ fees`.
-- **[BLK-12]** All witnesses are valid ([LOCK-2], [LOCK-3], and where active [LOCK-6], [LOCK-7]).
+- **[BLK-12]** All witnesses are valid ([LOCK-2], [LOCK-3], and where active [LOCK-6], [LOCK-7] and
+  [PT-TREE]–[PT-SIG]).
 - **[BLK-13]** No transaction creates an outpoint that already exists unspent in the UTXO set.
 - **[SUBSIDY-1]** `subsidy(h) = 0` for `1 ≤ h ≤ launch_free_blocks` (the launch's free period, ADR 0013);
   otherwise `subsidy(h) = initial_subsidy >> (h / halving_interval)`, and 0 once the shift reaches 64, with all
@@ -310,6 +377,7 @@ The public test network, named testnet in every user interface, has the identifi
 | coinbase maturity | 1,000 (about 16.7 h) | 100 | 100 |
 | max block weight | 800,000 | 800,000 | 16,000,000 |
 | `slh_dsa_activation` ([LOCK-6], [LOCK-7]) | none (not decided, ADR 0016) | none | 0 (from genesis) |
+| `policy_tree_activation` ([PT-TREE]) | none (decided with the audit, ADR 0019) | none (a later release sets a height at least 20,160 blocks ahead) | 0 (from genesis) |
 
 Shared: MTP window 11. Main's maturity (1,000 blocks, about 16.7 hours) and halving interval (2,100,000
 blocks, about four years) were chosen for the time they take (ADR 0011). Its weight per hour is 48,000,000
@@ -883,7 +951,10 @@ Identifiers are `[POL-n]`; they are tested like consensus rules.
   data carrier; at most one data carrier; every input spends a P2PQH or P2PQMS output. Where [LOCK-6] and
   [LOCK-7] are active for the next block (regtest only, §6.1), P2SLH and hybrid outputs with a 32-byte program
   are standard too, as outputs and as inputs; everywhere else versions 0x03 and 0x04 stay non-standard
-  ([LOCK-5]). No separate limit on SLH-DSA verifications is set: the weight limits bound them. Per weight unit
+  ([LOCK-5]). Where [PT-TREE] is active for the next block (regtest only today, §6.1), policy-tree outputs
+  (version 0x05) with a 32-byte program are standard too, as outputs and as inputs; elsewhere, and with any
+  other program length, version 0x05 stays non-standard.
+  No separate limit on SLH-DSA verifications is set: the weight limits bound them. Per weight unit
   a P2SLH input costs less verification time than a P2PQH input on a CPU with SHA-256 instructions, and about
   1.4× as much with software SHA-256 (one machine, an AMD Ryzen 5 5600H, ADR 0016): there an 800,000-WU block
   full of P2SLH inputs took about 47 ms to verify against 34 ms for one full of P2PQH inputs. Before activation
@@ -893,6 +964,9 @@ Identifiers are `[POL-n]`; they are tested like consensus rules.
   cost of spending a single-key output of that kind at the minimum relay fee rate (P2PQH 1,357 vB, P2SLH
   2,014 vB, hybrid 3,330 vB). A P2PQMS spend is at least as large as a P2PQH one and its size is not known
   when the output is created, so for multisig outputs 5,000 units can be less than 3× the spend cost.
+  Where they are standard, a policy-tree output carries at least **6,000** units (provisional): at least 3×
+  the cost of a one-key version 1 claim through a path of one hash, the cheapest spend a swap makes (a
+  test measures it, `crates/ltr-mempool/src/policy.rs`); a spend by a leaf of more keys costs more.
 - **[POL-4]** Mempool transactions must be valid in the next block: final at height `tip + 1` against
   `MTP(tip)`, sequence locks satisfied, and coinbase outputs mature at `tip + 1`. Outputs of unconfirmed
   transactions count as created at height `tip + 1`.
@@ -912,9 +986,11 @@ Identifiers are `[POL-n]`; they are tested like consensus rules.
 - **[POL-9]** After a reorg, transactions from disconnected blocks are offered back to the mempool, and every
   mempool transaction is re-checked against the new tip.
 - **[POL-10]** Signature cache. A node may remember transactions whose witnesses verified ([BLK-12]),
-  keyed by `TaggedHash("LTR/sigcache", genesis_hash ‖ wtxid ‖ the spent outputs as TxOut encodings, in input
-  order)`, and skip verifying them again when they arrive in a block. The key covers every input of the
-  verification (the wtxid commits to the witnesses), so a hit gives the same answer as verifying, and only
+  keyed by `TaggedHash("LTR/sigcache", genesis_hash ‖ rules ‖ wtxid ‖ the spent outputs as TxOut encodings,
+  in input order)`, where `rules` is one byte saying which witness rules applied (bit 0: [LOCK-6] and
+  [LOCK-7]; bit 1: [PT-TREE]), from the height of the block (or of the next block, for the mempool). A
+  node skips verifying them again when they arrive in a block. The key covers every input of the
+  verification (the wtxid commits to the witnesses, `rules` to which meanings the spent versions had), so a hit gives the same answer as verifying, and only
   successes are stored. The cache is bounded (100,000 entries by default, oldest evicted first) and an entry is
   dropped once its block connects.
 - **[POL-11]** Expiry: a transaction that has waited in the mempool for more than **14 days** by default
@@ -1086,7 +1162,16 @@ Identifiers are `[WAL-n]`; they are tested like consensus rules.
   that spends a P2SLH (`0x03`) or hybrid (`0x04`) lock of the account's kind (3 or 2), and any other value
   makes the PSLT malformed. Like a key hint it only says where to look: a signer derives the keys at that
   path, signs only if the lock they make equals the spent lock, and signs such an input only where
-  [LOCK-5]'s `slh_dsa_activation` is set and reached. Records of a type a reader does not know are kept, combined and written back unchanged, so a later
+  [LOCK-5]'s `slh_dsa_activation` is set and reached. Input record type **3** is the [PT-LEAF] leaf the
+  input spends, and type **4** its [PT-TREE] path (0 to 8 hashes, possibly empty); they are allowed only
+  together, only on an input that spends a version 0x05 output with a 32-byte program, and the leaf folded
+  with the path MUST give that program; anything else makes the PSLT malformed. A policy-tree input's partial
+  signatures travel in its witness, `[leaf, path, s_1, …, s_n]` or, for a version 1 leaf,
+  `[leaf, path, empty, s_1, …, s_n]`: **a preimage never travels in a PSLT** (a non-empty item 2 of a
+  version 1 leaf's witness makes it malformed); the signer that holds it adds it when finalizing. A signer
+  rebuilds the root from the records, signs only a leaf that holds one of its keys, only where
+  `policy_tree_activation` is set and reached, and only when the transaction meets the leaf's [PT-TIME]
+  conditions. Records of a type a reader does not know are kept, combined and written back unchanged, so a later
   revision can add fields without breaking earlier signers. A multisig input's partial signatures travel in
   its witness, `[policy, s_1, …, s_n]` with empty items for the keys that have not signed; combining two copies
   of one PSLT fills each empty slot from the other, and finalizing keeps the first `m` signatures.

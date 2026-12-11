@@ -1439,12 +1439,14 @@ impl Chainstate {
                 allowed: allowed.units(),
             }));
         }
-        // [BLK-12] witnesses, verified in parallel.
+        // [BLK-12] witnesses, verified in parallel, under the rules of this block's height
+        // ([LOCK-6], [LOCK-7], [PT-TREE] activate by height; the cache key commits to them).
         let genesis = self.params.genesis_hash;
+        let rules = self.params.witness_rules(height);
         to_verify
             .par_iter()
             .try_for_each(|(i, spent)| match block.txs.get(*i) {
-                Some(tx) => self.sig_cache.verify_for_block(tx, spent, genesis),
+                Some(tx) => self.sig_cache.verify_for_block(tx, spent, genesis, rules),
                 None => Ok(()),
             })
             .map_err(ChainError::Invalid)?;

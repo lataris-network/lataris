@@ -120,7 +120,12 @@ fn connect(c: &mut Criterion) {
                         if cached {
                             for tx in &block.txs[1..] {
                                 cs.sig_cache()
-                                    .verify_and_store(tx, &spent, p.genesis_hash)
+                                    .verify_and_store(
+                                        tx,
+                                        &spent,
+                                        p.genesis_hash,
+                                        p.witness_rules(1),
+                                    )
                                     .expect("valid");
                             }
                         }

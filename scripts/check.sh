@@ -23,6 +23,7 @@ HEAVY_LABEL=ltr-test "$HEAVY" cargo test --workspace --locked
 
 step "consensus vectors: the independent Python check of testdata/consensus/rules.json (with ML-DSA)"
 python3 -I scripts/vectors/rules_check.py
+python3 -I scripts/vectors/ptree_ref.py --check  # [PT-*] reference vectors
 python3 -I scripts/vectors/rescue_ref.py --check  # ADR 0015 draft vectors (xi -> pk -> program)
 python3 -I scripts/vectors/message_ref.py --check  # [WAL-11] message-signature vector
 python3 -I scripts/vectors/slh_wallet_ref.py --check  # [WAL-12] SLH-DSA wallet keys

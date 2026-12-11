@@ -115,7 +115,10 @@ pub fn parse_address_with(
     };
     // `ltr-primitives` says which versions have addresses at all, and which of those need the
     // caller's word that they are active.
-    if AddressKind::from_version(version).is_none() {
+    // Version 5 (a policy tree) is not a savings version: where the caller has not enabled it,
+    // it stays an unsupported version, as the shared vectors say.
+    let known = AddressKind::from_version(version);
+    if known.is_none() || (known.is_some_and(|k| !k.is_savings()) && !active.contains(version)) {
         return Err(AddressError::new(
             Reason::Version,
             format!("unsupported address version {version}"),

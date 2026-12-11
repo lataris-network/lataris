@@ -9,6 +9,7 @@ pub mod filter;
 pub mod ids;
 pub mod lock;
 pub mod network;
+pub mod ptree;
 pub mod sighash;
 pub mod transaction;
 
@@ -25,5 +26,6 @@ pub use encode::{Decode, DecodeError, Encode, Reader, decode};
 pub use ids::{BlockHash, Txid, Wtxid};
 pub use lock::{LockKind, MultisigPolicy, OutputLock};
 pub use network::Network;
+pub use ptree::{LeafError, PolicyLeaf};
 pub use sighash::{SIGHASH_ALL, SighashCache, SighashError};
 pub use transaction::{OutPoint, SEQUENCE_FINAL, Transaction, TxIn, TxOut, Witness};

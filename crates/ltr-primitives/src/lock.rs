@@ -21,6 +21,10 @@ pub const VERSION_P2SLH: u8 = 0x03;
 /// Pay to hybrid (ML-DSA-65 and SLH-DSA) public-key hash ([LOCK-7], ADR 0016). Reserved until
 /// activated, like [`VERSION_P2SLH`].
 pub const VERSION_P2HYB: u8 = 0x04;
+/// Pay to a policy tree ([PT-TREE], ADR 0019): the program is the root of a tree of leaves
+/// ([`crate::ptree`]). A reserved version ([LOCK-5]) until the network activates it, like
+/// [`VERSION_P2SLH`].
+pub const VERSION_POLICY_TREE: u8 = 0x05;
 /// Maximum number of keys in a multisig policy ([LOCK-3]).
 pub const MAX_MULTISIG_KEYS: usize = 16;
 
@@ -43,8 +47,8 @@ pub enum LockKind<'a> {
     /// M-of-N ML-DSA-65 policy ([LOCK-3]).
     P2pqms(&'a [u8; 32]),
     /// Reserved version 0x03–0xFF: anyone-can-spend by consensus, non-standard ([LOCK-5]).
-    /// Versions 0x03 and 0x04 are here too: their meanings ([LOCK-6], [LOCK-7]) apply only on a
-    /// network that has activated them, which this crate does not know.
+    /// Versions 0x03, 0x04 and 0x05 are here too: their meanings ([LOCK-6], [LOCK-7],
+    /// [PT-TREE]) apply only on a network that has activated them, which this crate does not know.
     Reserved,
     /// Version 0x01/0x02 with a program that is not 32 bytes ([LOCK-4]): makes the output invalid.
     Malformed,
@@ -80,6 +84,16 @@ impl OutputLock {
         Self {
             version: VERSION_P2HYB,
             program: p2hyb_program(pk_ml, pk_slh).as_bytes().to_vec(),
+        }
+    }
+
+    /// Policy-tree lock: version 0x05, program the tree's root ([PT-TREE]). Anyone can spend it
+    /// on a network that has not activated [PT-TREE] ([LOCK-5]): wallets build it only where the
+    /// rule is active for the next block.
+    pub fn policy_tree(root: &Hash256) -> Self {
+        Self {
+            version: VERSION_POLICY_TREE,
+            program: root.as_bytes().to_vec(),
         }
     }
 

@@ -136,6 +136,46 @@ pub fn sign_p2pqh(
     tx.inputs[index].witness = Witness(vec![key.pk.as_bytes().to_vec(), sig.as_bytes().to_vec()]);
 }
 
+/// A deterministic policy-tree signature ([PT-SIG]) by `key` of input `index`, for the leaf
+/// whose hash is `leaf_hash`: over `TaggedHash("LTR/ptsig", sighash(index) ‖ leaf_hash)` under
+/// `context` (the tree context; tests pass another one to build invalid signatures).
+pub fn tree_signature(
+    tx: &Transaction,
+    index: usize,
+    key: &TestKey,
+    leaf_hash: &ltr_crypto::Hash256,
+    spent: &[TxOut],
+    genesis: BlockHash,
+    context: &[u8],
+) -> Vec<u8> {
+    let cache = SighashCache::new(tx, spent, genesis).expect("spent matches inputs");
+    let msg = ltr_primitives::ptree::tree_message(&cache.sighash(index).expect("index"), leaf_hash);
+    key.sk
+        .sign_deterministic(msg.as_bytes(), context)
+        .expect("sign")
+        .as_bytes()
+        .to_vec()
+}
+
+/// A policy-tree witness ([PT-TREE]): `[leaf, path, preimage, slots…]`, the preimage item only
+/// when one is given.
+pub fn tree_witness(
+    leaf: &ltr_primitives::ptree::PolicyLeaf,
+    path: &[ltr_crypto::Hash256],
+    preimage: Option<&[u8]>,
+    slots: Vec<Vec<u8>>,
+) -> Witness {
+    let mut items = vec![
+        leaf.to_bytes(),
+        path.iter().flat_map(|h| h.to_bytes()).collect(),
+    ];
+    if let Some(p) = preimage {
+        items.push(p.to_vec());
+    }
+    items.extend(slots);
+    Witness(items)
+}
+
 /// An unsigned spend of `prevouts` to `outputs` (version 2, final sequences).
 pub fn spend(prevouts: &[OutPoint], outputs: Vec<TxOut>) -> Transaction {
     Transaction {

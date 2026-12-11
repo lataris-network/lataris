@@ -1,7 +1,7 @@
 //! Relay policy (SPEC §8): configuration and standardness.
 
 use ltr_consensus::{Coin, WitnessRules};
-use ltr_primitives::lock::{PolicyError, VERSION_P2HYB, VERSION_P2SLH};
+use ltr_primitives::lock::{PolicyError, VERSION_P2HYB, VERSION_P2SLH, VERSION_POLICY_TREE};
 use ltr_primitives::{LockKind, MultisigPolicy, OutputLock, Transaction};
 
 use crate::{MempoolError, policy};
@@ -17,6 +17,11 @@ pub const DUST_LIMIT_P2SLH: u64 = 6_000;
 /// Smallest standard value of a hybrid output where it is standard ([POL-3]): about 3x the cost
 /// of spending it (13,320 WU, 3,330 vB) at the minimum relay fee rate.
 pub const DUST_LIMIT_P2HYB: u64 = 10_000;
+/// Smallest standard value of a policy-tree output where it is standard ([POL-3]), provisional:
+/// at least 3x the cost of a one-key version 1 claim through a path of one hash (about 1,440 vB,
+/// measured by `ptree_tests::tree_dust_is_at_least_three_times_a_claim`) at the minimum relay
+/// fee rate.
+pub const DUST_LIMIT_PTREE: u64 = 6_000;
 
 /// Mempool limits and fees.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,13 +69,19 @@ fn is_standard_slh_lock(lock: &OutputLock, rules: WitnessRules) -> bool {
         && lock.program.len() == 32
 }
 
-/// The [POL-3] dust limit of a standard P2SLH or hybrid output: each kind's own, from the size of
-/// its spend.
-fn slh_dust_limit(lock: &OutputLock) -> u64 {
-    if lock.version == VERSION_P2HYB {
-        DUST_LIMIT_P2HYB
-    } else {
-        DUST_LIMIT_P2SLH
+/// Whether `lock` is a policy-tree lock with a 32-byte program and `rules` make it a tree
+/// ([PT-TREE]): then it is standard ([POL-2]).
+fn is_standard_tree_lock(lock: &OutputLock, rules: WitnessRules) -> bool {
+    rules.policy_tree && lock.version == VERSION_POLICY_TREE && lock.program.len() == 32
+}
+
+/// The [POL-3] dust limit of a standard P2SLH, hybrid or policy-tree output: each kind's own,
+/// from the size of its spend.
+fn reserved_dust_limit(lock: &OutputLock) -> u64 {
+    match lock.version {
+        VERSION_P2HYB => DUST_LIMIT_P2HYB,
+        VERSION_POLICY_TREE => DUST_LIMIT_PTREE,
+        _ => DUST_LIMIT_P2SLH,
     }
 }
 
@@ -108,8 +119,11 @@ pub fn check_standard_tx_with(tx: &Transaction, rules: WitnessRules) -> Result<(
                     ));
                 }
             }
-            LockKind::Reserved if is_standard_slh_lock(&out.lock, rules) => {
-                let limit = slh_dust_limit(&out.lock);
+            LockKind::Reserved
+                if is_standard_slh_lock(&out.lock, rules)
+                    || is_standard_tree_lock(&out.lock, rules) =>
+            {
+                let limit = reserved_dust_limit(&out.lock);
                 if out.value.units() < limit {
                     return Err(policy(
                         "POL-3",
@@ -170,6 +184,7 @@ pub fn check_standard_inputs_with(
             coin.output.lock.kind(),
             LockKind::P2pqh(_) | LockKind::P2pqms(_)
         ) && !is_standard_slh_lock(&coin.output.lock, rules)
+            && !is_standard_tree_lock(&coin.output.lock, rules)
         {
             return Err(policy(
                 "POL-2",
@@ -311,12 +326,13 @@ mod slh_tests {
                 "POL-2"
             );
         }
-        // Other reserved versions stay non-standard even where SLH-DSA is active.
-        let v5 = OutputLock {
-            version: 5,
+        // Other reserved versions stay non-standard even where SLH-DSA is active (version 5 is
+        // a policy tree there: `ptree_tests`).
+        let v6 = OutputLock {
+            version: 6,
             program: vec![0; 32],
         };
-        let tx = spend(&[OutPoint::NULL], vec![out(v5, 10_000)]);
+        let tx = spend(&[OutPoint::NULL], vec![out(v6, 10_000)]);
         assert_eq!(rule(check_standard_tx_with(&tx, active)), "POL-2");
     }
 
@@ -431,5 +447,224 @@ mod slh_tests {
 
         // Both confirm in a block.
         mine(&mut cs, &mut tip, vec![fund, both]);
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod ptree_tests {
+    //! [POL-2], [POL-3] and [POL-9] for policy-tree outputs (ADR 0019): standard on regtest,
+    //! where [PT-TREE] is active, and still non-standard on main and devnet.
+
+    use super::*;
+    use crate::Mempool;
+    use ltr_chain::{ChainConfig, Chainstate};
+    use ltr_consensus::params;
+    use ltr_consensus::testkit::{
+        TestKey, build_block, sign_p2pqh, spend, tree_signature, tree_witness,
+    };
+    use ltr_crypto::TREE_SIGNING_CONTEXT;
+    use ltr_crypto::hash::{Hash256, sha256};
+    use ltr_primitives::ptree::{PolicyLeaf, branch_hash};
+    use ltr_primitives::{Amount, Block, Network, OutPoint, SEQUENCE_FINAL, TxOut};
+
+    const NOW: u64 = 4_000_000_000;
+    const X: [u8; 32] = [0x42; 32];
+
+    fn out(lock: OutputLock, units: u64) -> TxOut {
+        TxOut {
+            value: Amount::from_units(units),
+            lock,
+        }
+    }
+
+    fn rule(r: Result<(), MempoolError>) -> &'static str {
+        match r {
+            Err(MempoolError::Policy { rule, .. }) => rule,
+            other => panic!("expected a policy error, got {other:?}"),
+        }
+    }
+
+    fn coin(output: TxOut) -> Coin {
+        Coin {
+            output,
+            height: 1,
+            is_coinbase: false,
+        }
+    }
+
+    /// A two-leaf tree: a claim leaf (key 2, hash lock) and a refund leaf (key 3, `absolute`).
+    fn tree(absolute: u64) -> (PolicyLeaf, PolicyLeaf, Hash256) {
+        let claim = PolicyLeaf::new(1, vec![TestKey::new(2).pk], 0, 0, Some(sha256(&X))).unwrap();
+        let refund = PolicyLeaf::new(1, vec![TestKey::new(3).pk], 0, absolute, None).unwrap();
+        let root = branch_hash(&claim.hash(), &refund.hash());
+        (claim, refund, root)
+    }
+
+    #[test]
+    fn tree_outputs_are_standard_only_where_active() {
+        // covers: [POL-2] [PT-TREE]
+        let active = params(Network::Regtest).witness_rules(1);
+        assert!(active.policy_tree);
+        let (_, _, root) = tree(0);
+        let lock = OutputLock::policy_tree(&root);
+        let pay = spend(&[OutPoint::NULL], vec![out(lock.clone(), 10_000)]);
+        assert_eq!(check_standard_tx_with(&pay, active), Ok(()));
+        let coins = [coin(out(lock, 20_000))];
+        assert_eq!(check_standard_inputs_with(&pay, &coins, active), Ok(()));
+        // Main and devnet, and the base rules: version 5 is reserved and non-standard.
+        for n in [Network::Main, Network::Devnet] {
+            let rules = params(n).witness_rules(u32::MAX);
+            assert_eq!(rule(check_standard_tx_with(&pay, rules)), "POL-2", "{n}");
+            assert_eq!(
+                rule(check_standard_inputs_with(&pay, &coins, rules)),
+                "POL-2",
+                "{n}"
+            );
+        }
+        assert_eq!(rule(check_standard_tx(&pay)), "POL-2");
+        // A program that is not 32 bytes is not a tree ([LOCK-5]): non-standard where active too.
+        for len in [0usize, 31, 33] {
+            let odd = OutputLock {
+                version: VERSION_POLICY_TREE,
+                program: vec![7; len],
+            };
+            let tx = spend(&[OutPoint::NULL], vec![out(odd.clone(), 10_000)]);
+            assert_eq!(rule(check_standard_tx_with(&tx, active)), "POL-2", "{len}");
+            let coins = [coin(out(odd, 20_000))];
+            assert_eq!(
+                rule(check_standard_inputs_with(&tx, &coins, active)),
+                "POL-2"
+            );
+        }
+    }
+
+    #[test]
+    fn tree_dust_is_at_least_three_times_a_claim() {
+        // covers: [POL-3] [PT-HASH]
+        let active = params(Network::Regtest).witness_rules(1);
+        let g = params(Network::Regtest).genesis_hash;
+        let (claim, refund, root) = tree(0);
+        let lock = OutputLock::policy_tree(&root);
+        let at = |units: u64| {
+            check_standard_tx_with(
+                &spend(&[OutPoint::NULL], vec![out(lock.clone(), units)]),
+                active,
+            )
+        };
+        assert_eq!(rule(at(DUST_LIMIT_PTREE - 1)), "POL-3");
+        assert_eq!(at(DUST_LIMIT_PTREE), Ok(()));
+        // The cheapest spend a swap makes: a one-key version 1 claim through a path of one hash,
+        // one input and one P2PQH output, measured on a signed transaction.
+        let spent = vec![out(lock, 100_000)];
+        let mut tx = spend(&[OutPoint::NULL], vec![TestKey::new(9).out(90_000)]);
+        let sig = tree_signature(
+            &tx,
+            0,
+            &TestKey::new(2),
+            &claim.hash(),
+            &spent,
+            g,
+            TREE_SIGNING_CONTEXT,
+        );
+        tx.inputs[0].witness = tree_witness(&claim, &[refund.hash()], Some(&X), vec![sig]);
+        assert_eq!(
+            ltr_consensus::validation::verify_tx_witnesses_with(&tx, &spent, g, active),
+            Ok(())
+        );
+        let vsize = tx.vsize();
+        assert!((1_400..=1_500).contains(&vsize), "{vsize} vB");
+        assert!(3 * vsize <= DUST_LIMIT_PTREE, "{vsize} vB");
+    }
+
+    #[test]
+    fn a_reorg_lowering_mtp_drops_a_refund() {
+        // covers: [POL-9] [PT-TIME] [TX-8]
+        let dir = tempfile::tempdir().expect("tmp");
+        let p = params(Network::Regtest);
+        let mut cs = Chainstate::open(dir.path(), p, ChainConfig::default()).expect("open");
+        let key = TestKey::new(1);
+        let add = |cs: &mut Chainstate, parent: &Block, dt: u64, txs: Vec<Transaction>| {
+            let height = cs.entry(&parent.hash()).expect("known parent").height + 1;
+            let b = build_block(
+                p,
+                &parent.header,
+                height,
+                parent.header.time + dt,
+                &key.lock(),
+                Amount::ZERO,
+                txs,
+            );
+            cs.process_block(&b, NOW).expect("block");
+            b
+        };
+        let mut tip = p.genesis.clone();
+        let mut coinbases = Vec::new();
+        for _ in 0..101 {
+            tip = add(&mut cs, &tip, 1, vec![]);
+            coinbases.push(tip.txs[0].clone());
+        }
+        // Fund a tree whose refund leaf opens at T, 50 s after the tip's median time past.
+        let t = cs.median_time_past(&cs.tip().hash) + 50;
+        let (claim, refund, root) = tree(t);
+        let cb = &coinbases[0];
+        let cb_spent = vec![cb.outputs[0].clone()];
+        let mut fund = spend(
+            &[OutPoint::new(cb.txid(), 0)],
+            vec![
+                out(OutputLock::policy_tree(&root), 1_000_000),
+                key.out(cb_spent[0].value.units() - 1_000_000 - 20_000),
+            ],
+        );
+        sign_p2pqh(&mut fund, 0, &key, &cb_spent, p.genesis_hash);
+        let funded = add(&mut cs, &tip, 1, vec![fund.clone()]);
+        // The active chain moves 100 s a block: after 11 blocks its median time past is past T.
+        let mut main = funded.clone();
+        for _ in 0..11 {
+            main = add(&mut cs, &main, 100, vec![]);
+        }
+        assert!(cs.median_time_past(&cs.tip().hash) > t);
+        let spent = vec![fund.outputs[0].clone()];
+        let mut refund_tx = spend(
+            &[OutPoint::new(fund.txid(), 0)],
+            vec![key.out(1_000_000 - 20_000)],
+        );
+        refund_tx.lock_time = t;
+        refund_tx.inputs[0].sequence = SEQUENCE_FINAL - 1;
+        let sig = tree_signature(
+            &refund_tx,
+            0,
+            &TestKey::new(3),
+            &refund.hash(),
+            &spent,
+            p.genesis_hash,
+            TREE_SIGNING_CONTEXT,
+        );
+        refund_tx.inputs[0].witness = tree_witness(&refund, &[claim.hash()], None, vec![sig]);
+        let mut pool = Mempool::new(MempoolConfig::default());
+        pool.accept(refund_tx.clone(), &cs, NOW)
+            .expect("the refund, once the median time past exceeds T");
+        // A longer branch from the funding block whose blocks are 1 s apart wins: its median
+        // time past stays below T, so the refund is not final any more and leaves the mempool.
+        let mut side = funded;
+        for _ in 0..12 {
+            side = add(&mut cs, &side, 1, vec![]);
+        }
+        assert_eq!(cs.tip().hash, side.hash(), "the longer branch is active");
+        assert!(cs.median_time_past(&cs.tip().hash) <= t);
+        let kept = pool.resubmit_after_reorg(Vec::new(), &cs, NOW);
+        assert_eq!(kept.kept, 0);
+        assert!(pool.get(&refund_tx.txid()).is_none());
+        assert!(matches!(
+            pool.accept(refund_tx, &cs, NOW),
+            Err(MempoolError::Consensus(
+                ltr_consensus::ConsensusError::NonFinal(_)
+            ))
+        ));
     }
 }

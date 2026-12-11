@@ -6,11 +6,11 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 
 | Rule | Rust test files | Python reference | Negative vectors (rules.json) |
 |---|---|---|---|
-| CONV-1 | 1 | rules_check.py |  |
-| CONV-2 | 1 | rules_check.py |  |
+| CONV-1 | 1 | ptree_ref.py, rules_check.py |  |
+| CONV-2 | 1 | ptree_ref.py, rules_check.py |  |
 | CONV-3 | 1 | rules_check.py |  |
 | HASH-1 | 1 | spec_ref.py |  |
-| HASH-2 | 1 | spec_ref.py |  |
+| HASH-2 | 1 | ptree_ref.py, spec_ref.py |  |
 | HASH-3 | 1 | rules_check.py |  |
 | HASH-4 | 2 | spec_ref.py |  |
 | HASH-5 | 1 | rules_check.py |  |
@@ -27,20 +27,25 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | TX-5 | 1 | rules_check.py | 1 |
 | TX-6 | 1 | rules_check.py | 5 |
 | TX-7 | 1 | rules_check.py | 2 |
-| TX-8 | 2 | rules_check.py | 2 |
-| TX-9 | 2 | rules_check.py | 4 |
+| TX-8 | 4 | ptree_ref.py, rules_check.py | 4 |
+| TX-9 | 3 | ptree_ref.py, rules_check.py | 6 |
 | TX-10 | 1 | rules_check.py |  |
 | LOCK-1 | 1 | rules_check.py | 1 |
-| LOCK-2 | 2 | rescue_ref.py, rules_check.py | 5 |
-| LOCK-3 | 3 | rules_check.py | 7 |
+| LOCK-2 | 2 | ptree_ref.py, rescue_ref.py, rules_check.py | 5 |
+| LOCK-3 | 3 | ptree_ref.py, rules_check.py | 7 |
 | LOCK-4 | 2 | rules_check.py | 2 |
-| LOCK-5 | 4 | rules_check.py |  |
+| LOCK-5 | 7 | rules_check.py |  |
 | LOCK-6 | 6 | rules_check.py, slhdsa_ref.py | 6 |
 | LOCK-7 | 6 | rules_check.py, slhdsa_ref.py | 4 |
+| PT-TREE | 9 | ptree_ref.py, rules_check.py | 7 |
+| PT-LEAF | 3 | ptree_ref.py, rules_check.py | 16 |
+| PT-HASH | 4 | ptree_ref.py, rules_check.py | 5 |
+| PT-TIME | 4 | ptree_ref.py, rules_check.py | 9 |
+| PT-SIG | 5 | ptree_ref.py, rules_check.py | 5 |
 | ADDR-1 | 5 | bech32m_ref.py, message_ref.py, rules_check.py |  |
 | SIG-1 | 2 | rules_check.py |  |
 | SIG-2 | 2 | mldsa_ref.py, rules_check.py | 6 |
-| SIG-3 | 1 | rules_check.py |  |
+| SIG-3 | 1 | ptree_ref.py, rules_check.py |  |
 | SIG-4 | 1 | mldsa_ref.py, rules_check.py |  |
 | SIG-5 | 2 | rules_check.py, slhdsa_ref.py | 2 |
 | BLK-1 | 2 | cmpct_ref.py, rules_check.py | 4 |
@@ -54,7 +59,7 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | BLK-9 | 2 | rules_check.py |  |
 | BLK-10 | 2 | rules_check.py | 7 |
 | BLK-11 | 2 | rules_check.py | 2 |
-| BLK-12 | 2 | rules_check.py |  |
+| BLK-12 | 3 | rules_check.py |  |
 | BLK-13 | 1 | rules_check.py |  |
 | SUBSIDY-1 | 2 | consensus_ref.py, rules_check.py |  |
 | CHAIN-1 | 1 | rules_check.py |  |
@@ -98,8 +103,8 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | POL-6 | 3 | n/a (not consensus) |  |
 | POL-7 | 1 | n/a (not consensus) |  |
 | POL-8 | 2 | n/a (not consensus) |  |
-| POL-9 | 1 | n/a (not consensus) |  |
-| POL-10 | 3 | n/a (not consensus) |  |
+| POL-9 | 2 | n/a (not consensus) |  |
+| POL-10 | 5 | n/a (not consensus) |  |
 | POL-11 | 2 | n/a (not consensus) |  |
 | POL-12 | 3 | n/a (not consensus) |  |
 | POL-13 | 2 | n/a (not consensus) |  |

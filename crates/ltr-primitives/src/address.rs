@@ -3,8 +3,10 @@
 //! Versions 0x01 (P2PQH) and 0x02 (P2PQMS) have addresses everywhere. Versions 0x03 (P2SLH,
 //! `lt1r…`) and 0x04 (hybrid, `lt1y…`) have addresses only where savings outputs are active
 //! (ADR 0020, option A): this crate knows no chain state, so the caller says which of them are
-//! active ([`ActiveVersions`]). [`Address::from_str`], [`Address::parse_for`] and
-//! [`Address::from_lock`] take none of them as active. Every other version is refused.
+//! active ([`ActiveVersions`]). Version 0x05 (policy tree, `lt19…`, [PT-TREE]) likewise, only
+//! where the caller says [PT-TREE] is active; otherwise it is refused as an unsupported version.
+//! [`Address::from_str`], [`Address::parse_for`] and [`Address::from_lock`] take none of them as
+//! active. Every other version is refused.
 
 use std::fmt;
 use std::str::FromStr;
@@ -13,6 +15,7 @@ use bech32::{Fe32, Hrp, segwit};
 
 use crate::lock::{
     LockKind, OutputLock, VERSION_P2HYB, VERSION_P2PQH, VERSION_P2PQMS, VERSION_P2SLH,
+    VERSION_POLICY_TREE,
 };
 use crate::network::Network;
 
@@ -28,11 +31,19 @@ pub enum AddressKind {
     /// ML-DSA-65 and SLH-DSA-SHA2-128s keys, both required (version 4, [LOCK-7]); only where
     /// savings outputs are active.
     P2hyb,
+    /// The root of a policy tree (version 5, [PT-TREE]); only where policy trees are active.
+    PolicyTree,
 }
 
 impl AddressKind {
     /// Every kind, in version order.
-    pub const ALL: [Self; 4] = [Self::P2pqh, Self::P2pqms, Self::P2slh, Self::P2hyb];
+    pub const ALL: [Self; 5] = [
+        Self::P2pqh,
+        Self::P2pqms,
+        Self::P2slh,
+        Self::P2hyb,
+        Self::PolicyTree,
+    ];
 
     /// The output version.
     pub const fn version(self) -> u8 {
@@ -41,6 +52,7 @@ impl AddressKind {
             Self::P2pqms => VERSION_P2PQMS,
             Self::P2slh => VERSION_P2SLH,
             Self::P2hyb => VERSION_P2HYB,
+            Self::PolicyTree => VERSION_POLICY_TREE,
         }
     }
 
@@ -51,23 +63,31 @@ impl AddressKind {
             VERSION_P2PQMS => Some(Self::P2pqms),
             VERSION_P2SLH => Some(Self::P2slh),
             VERSION_P2HYB => Some(Self::P2hyb),
+            VERSION_POLICY_TREE => Some(Self::PolicyTree),
             _ => None,
         }
     }
 
-    /// The name the APIs and the SDKs use: `p2pqh`, `p2pqms`, `p2slh` or `p2hyb`.
+    /// The name the APIs and the SDKs use: `p2pqh`, `p2pqms`, `p2slh`, `p2hyb` or `p2pt`.
     pub const fn name(self) -> &'static str {
         match self {
             Self::P2pqh => "p2pqh",
             Self::P2pqms => "p2pqms",
             Self::P2slh => "p2slh",
             Self::P2hyb => "p2hyb",
+            Self::PolicyTree => "p2pt",
         }
     }
 
     /// A savings kind (version 3 or 4), whose address exists only where it is active.
     pub const fn is_savings(self) -> bool {
         matches!(self, Self::P2slh | Self::P2hyb)
+    }
+
+    /// A kind whose address exists only where the caller says it is active: the savings kinds
+    /// and the policy tree.
+    pub const fn needs_activation(self) -> bool {
+        matches!(self, Self::P2slh | Self::P2hyb | Self::PolicyTree)
     }
 }
 
@@ -79,23 +99,36 @@ impl AddressKind {
 pub struct ActiveVersions {
     p2slh: bool,
     p2hyb: bool,
+    policy_tree: bool,
 }
 
 impl ActiveVersions {
-    /// Versions 1 and 2 only: savings addresses are refused.
+    /// Versions 1 and 2 only: savings and policy-tree addresses are refused.
     pub const NONE: Self = Self {
         p2slh: false,
         p2hyb: false,
+        policy_tree: false,
     };
-    /// Versions 1 to 4: savings outputs are active.
+    /// Versions 1 to 4: savings outputs are active (policy trees are not).
     pub const SAVINGS: Self = Self {
         p2slh: true,
         p2hyb: true,
+        policy_tree: false,
     };
 
     /// [`Self::SAVINGS`] when `active`, else [`Self::NONE`].
     pub const fn savings(active: bool) -> Self {
         if active { Self::SAVINGS } else { Self::NONE }
+    }
+
+    /// These versions, with version 5 (policy tree, [PT-TREE]) accepted or not: a caller with
+    /// chain state passes whether [PT-TREE] is active for the next block.
+    #[must_use]
+    pub const fn with_policy_tree(self, active: bool) -> Self {
+        Self {
+            policy_tree: active,
+            ..self
+        }
     }
 
     /// From a list of versions: 3 and 4 make those active; 1 and 2 (always active) are allowed;
@@ -119,6 +152,7 @@ impl ActiveVersions {
             VERSION_P2PQH | VERSION_P2PQMS => true,
             VERSION_P2SLH => self.p2slh,
             VERSION_P2HYB => self.p2hyb,
+            VERSION_POLICY_TREE => self.policy_tree,
             _ => false,
         }
     }
@@ -193,7 +227,8 @@ impl Address {
             LockKind::P2pqh(p) => (AddressKind::P2pqh, *p),
             LockKind::P2pqms(p) => (AddressKind::P2pqms, *p),
             LockKind::Reserved => {
-                let kind = AddressKind::from_version(lock.version).filter(|k| k.is_savings())?;
+                let kind =
+                    AddressKind::from_version(lock.version).filter(|k| k.needs_activation())?;
                 (kind, <[u8; 32]>::try_from(lock.program.as_slice()).ok()?)
             }
             _ => return None,
@@ -261,6 +296,10 @@ impl Address {
     fn gate(self, active: ActiveVersions) -> Result<Self, AddressError> {
         if active.allows(self.kind) {
             Ok(self)
+        } else if !self.kind.is_savings() {
+            // Version 5 where the caller did not say policy trees are active: refused as
+            // before [PT-TREE], an unsupported version.
+            Err(AddressError::UnsupportedVersion(self.kind.version()))
         } else {
             Err(AddressError::NotActive {
                 version: self.kind.version(),
@@ -327,7 +366,7 @@ mod tests {
                 let a = sample(kind, network);
                 let s = a.to_string();
                 assert!(s.starts_with(&format!("{}1", network.hrp())), "{s}");
-                let active = ActiveVersions::SAVINGS;
+                let active = ActiveVersions::SAVINGS.with_policy_tree(true);
                 assert_eq!(Address::parse_active(&s, active), Ok(a));
                 assert_eq!(
                     Address::parse_active(&s.to_uppercase(), active),
@@ -340,10 +379,14 @@ mod tests {
                 );
                 assert_eq!(AddressKind::from_version(kind.version()), Some(kind));
                 // Without the caller's word, only versions 1 and 2 have addresses.
-                assert_eq!(s.parse::<Address>().is_ok(), !kind.is_savings(), "{s}");
+                assert_eq!(
+                    s.parse::<Address>().is_ok(),
+                    !kind.needs_activation(),
+                    "{s}"
+                );
                 assert_eq!(
                     Address::from_lock(&a.lock(), network).is_some(),
-                    !kind.is_savings()
+                    !kind.needs_activation()
                 );
             }
         }
@@ -532,6 +575,62 @@ mod tests {
                 "{s}"
             );
         }
+    }
+
+    #[test]
+    fn policy_tree_addresses_only_where_the_caller_says_they_are_active() {
+        // covers: [ADDR-1] [PT-TREE]
+        let a = sample(AddressKind::PolicyTree, Network::Regtest);
+        let s = a.to_string();
+        assert!(s.starts_with("rlt19"), "{s}");
+        assert_eq!(AddressKind::from_version(5), Some(AddressKind::PolicyTree));
+        assert_eq!(AddressKind::PolicyTree.name(), "p2pt");
+        assert!(!AddressKind::PolicyTree.is_savings());
+        let on = ActiveVersions::NONE.with_policy_tree(true);
+        assert!(on.contains(5) && !on.contains(3) && !on.contains(4));
+        assert_eq!(Address::parse_for_active(&s, Network::Regtest, on), Ok(a));
+        assert_eq!(a.lock().version, 5);
+        let lock = OutputLock::policy_tree(&ltr_crypto::Hash256::from_bytes(*a.program()));
+        assert_eq!(
+            Address::from_lock_active(&lock, Network::Regtest, on),
+            Some(a)
+        );
+        // Not told: refused as an unsupported version, as before (the vectors of
+        // packages/sdk/vectors/wal8.json keep their reason), even with savings active.
+        for active in [ActiveVersions::NONE, ActiveVersions::SAVINGS] {
+            assert_eq!(
+                Address::parse_for_active(&s, Network::Regtest, active),
+                Err(AddressError::UnsupportedVersion(5))
+            );
+            assert_eq!(
+                Address::from_lock_active(&lock, Network::Regtest, active),
+                None
+            );
+        }
+        assert_eq!(
+            s.parse::<Address>(),
+            Err(AddressError::UnsupportedVersion(5))
+        );
+        // A version 5 lock that is not 32 bytes has no address, active or not.
+        let short = OutputLock {
+            version: 5,
+            program: vec![0; 31],
+        };
+        assert_eq!(
+            Address::from_lock_active(&short, Network::Regtest, on),
+            None
+        );
+        // The savings switch does not turn the tree on, nor the reverse.
+        assert_eq!(
+            ActiveVersions::SAVINGS.with_policy_tree(false),
+            ActiveVersions::SAVINGS
+        );
+        assert!(!ActiveVersions::SAVINGS.contains(5));
+        // `from_versions` names savings versions only: 5 is turned on by `with_policy_tree`.
+        assert_eq!(
+            ActiveVersions::from_versions(&[5]),
+            Err(AddressError::UnsupportedVersion(5))
+        );
     }
 
     #[test]

@@ -13,8 +13,8 @@
     "Replaced"
   ],
   "counts": {
-    "Draft": 2,
-    "Proposed": 0,
+    "Draft": 1,
+    "Proposed": 1,
     "Final": 0,
     "Rejected": 0,
     "Withdrawn": 0,
@@ -27,14 +27,14 @@
       "path": "docs/lips/draft-policy-tree.md",
       "number": null,
       "number_note": "none yet (LIP numbers start at mainnet, docs/LIP.md)",
-      "title": "Policy-tree outputs: several spending branches, each keys and timelocks, one revealed per spend",
-      "status": "Draft",
-      "status_note": "Draft only (ADR 0019): nothing here is decided, in SPEC, or implemented, and no network activates it. Every number is a proposal. Not reviewed by anyone outside the project.",
+      "title": "Policy-tree outputs: several spending branches, each keys, timelocks and an optional hash lock, one revealed per spend",
+      "status": "Proposed",
+      "status_note": "Complete, with vectors and a reference implementation (ADR 0019, accepted for regtest and the public testnet). Main is decided with the independent audit. Not reviewed by anyone outside the project.",
       "type": "consensus (soft fork), with policy, address, PSLT and signer parts",
       "created": "2026-12-07",
-      "created_note": "ADR 0019",
-      "activation": null,
-      "deployment": "By height, after enforcing software has been released and adopted (docs/LIP.md). Open: the height, and the order relative to ADR 0016's activation decision."
+      "created_note": "ADR 0019; leaf version 1 and the rule text of SPEC §4 on 2026-12-11",
+      "activation": "regtest at genesis; the public testnet at a height set by a later release; main not decided",
+      "deployment": "By height. Regtest activates at genesis. The public testnet gets a height in a later release, at least 20,160 blocks (7 days) after it, set only after an end-to-end swap per pair has passed on regtest. Main is decided with the independent audit, after swaps have run on the testnet; until then 0x05 stays reserved there."
     },
     {
       "path": "docs/lips/draft-rescue.md",

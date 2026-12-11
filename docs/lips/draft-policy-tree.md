@@ -1,132 +1,115 @@
 # LIP draft: policy-tree outputs (version 0x05)
 - **Number:** none yet (LIP numbers start at mainnet, `docs/LIP.md`)
-- **Title:** Policy-tree outputs: several spending branches, each keys and timelocks, one revealed per spend
+- **Title:** Policy-tree outputs: several spending branches, each keys, timelocks and an optional hash lock, one revealed per spend
 - **Type:** consensus (soft fork), with policy, address, PSLT and signer parts
-- **Status:** `Draft`. **Draft only** (ADR 0019): nothing here is decided, in SPEC, or
-  implemented, and no network activates it. Every number is a proposal. Not reviewed by anyone outside the
-  project.
-- **Created:** 2026-12-07 (ADR 0019)
+- **Status:** `Proposed`. Complete, with vectors and a reference implementation (ADR 0019, accepted for
+  regtest and the public testnet). Main is decided with the independent audit. Not reviewed by anyone
+  outside the project.
+- **Created:** 2026-12-07 (ADR 0019; leaf version 1 and the rule text of SPEC §4 on 2026-12-11)
+- **Activation:** regtest at genesis; the public testnet at a height set by a later release; main not decided
 
 ## Motivation
-Inheritance (the holder spends at any time; an heir only after the coins have not moved for a long time) and a
-simple vault (a day-to-day key only after a delay; a cancel key at once) need "this key, but only after a
-while". Lataris outputs today are one ML-DSA-65 key (P2PQH, 0x01) or an M-of-N policy (P2PQMS, 0x02), with no
-timelock of their own. [LOCK-5] reserves version 0x05 for "a policy tree (timelocked recovery paths), if one
-is ever specified". ADR 0019 sets out the design, its consensus risks and the alternatives; this draft is the
-rule text.
+Three uses need "these keys, but only after a while, or only with a secret":
+- **Inheritance**: the holder spends at any time, an heir only after the coins have not moved for a long time.
+- **A simple vault**: a day-to-day key only after a delay, a cancel key at once.
+- **Cross-chain swaps** (hash time-locked contracts with Bitcoin and Ethereum): the buyer claims with a
+  secret whose SHA-256 hash is in the lock; the seller takes the coins back after a time if the buyer
+  never claims; both can agree to end early.
 
-## Specification (draft text for SPEC §4; not active)
-Let `H` be the activation height (not chosen). Identifiers `[TREE-n]` are provisional.
+Lataris outputs today are one ML-DSA-65 key (P2PQH, 0x01) or an M-of-N policy (P2PQMS, 0x02), with no
+timelock or hash lock of their own. [LOCK-5] reserved version 0x05 for a policy tree. ADR 0019 sets out
+the design, its consensus risks and the alternatives; this LIP is the rule text.
 
-- **[TREE-1] Program.** From height `H`, an output of version 0x05 with a 32-byte program is a *policy-tree
-  output*; the program is the root of a Merkle tree of *leaves*. (Before `H`, and for any other program
-  length, version 0x05 stays as [LOCK-5] says: valid, anyone-can-spend, non-standard.)
-- **[TREE-2] Leaf.** All integers little-endian:
-  ```
-  leaf = leaf_version u8 (0x00)
-       ‖ m u8 ‖ n u8                         1 ≤ m ≤ n ≤ 16
-       ‖ n × (key_type u8 ‖ key)              0x01: ML-DSA-65 pk, 1,952 bytes
-                                              0x03: SLH-DSA-SHA2-128s pk, 32 bytes   (only where [LOCK-6] is active)
-                                              0x04: pk_ml ‖ pk_slh, 1,984 bytes      (only where [LOCK-7] is active)
-       ‖ relative u32                         0, or a [TX-9] value: bit 22 = time (512 s units), low 16 bits = value
-       ‖ absolute u64                         0, or a height (< 500,000,000) or a time (≥ 500,000,000), as [TX-8]
-  ```
-  A leaf is invalid if: it has trailing bytes or is cut short; `leaf_version` is not 0; `m` or `n` is out of
-  range; a `key_type` is unknown or not active at the block's height; two keys are equal (byte for byte, as in
-  [LOCK-3]); `relative` has any bit set other than bit 22 and bits 0–15, or has bit 22 set with a zero value
-  (a zero value is written as `relative = 0`).
-- **[TREE-3] Hashes.** `leaf_hash = TaggedHash("LTR/ptleaf", leaf)`. An inner node of children `a` and `b` is
-  `TaggedHash("LTR/ptbranch", min(a, b) ‖ max(a, b))`, comparing the 32-byte strings byte by byte. The
-  program is the root; a tree of one leaf has the leaf hash as its root. The two tags join [HASH-2].
-- **[TREE-4] Witness.** `[leaf, path, s_1, …, s_n]`: `path` is 0 to 8 sibling hashes (0 to 256 bytes, a
-  multiple of 32), from the leaf up; folding `leaf_hash` with each sibling by [TREE-3] MUST give the program.
-  Each `s_j` is empty or a signature under `key_j` (3,309 bytes for type 0x01, 7,856 for 0x03,
-  `sig_ml ‖ sig_slh` of 11,165 for 0x04); exactly `m` are non-empty and each MUST verify (below). The witness
-  has `2 + n` items (at most 18, within §3's 20) and each item is within §3's 40,000 bytes: a leaf of 16
-  type-0x01 keys is 31,263 bytes, of 16 type-0x04 keys 31,775.
-- **[TREE-5] Signature message.** For input `i`, every key of the leaf signs
-  `m_tree(i) = TaggedHash("LTR/ptsig", sighash(i) ‖ leaf_hash)` (§5's `sighash`), in pure mode, with the
-  context `"LATARIS/tree/v1"`: ML-DSA-65 ([SIG-2], [SIG-4]) for type 0x01, SLH-DSA-SHA2-128s ([SIG-5]) for
-  0x03, and both, over the same message, for 0x04. The leaf hash binds a signature to its branch; the
-  context keeps tree signatures apart from transaction ([SIG-2]) and message ([WAL-11]) signatures.
-- **[TREE-6] Relative lock.** If `relative ≠ 0`: the transaction's version is at least 2; the input's
-  `sequence` has bit 31 clear, bit 22 equal to `relative`'s bit 22, and a low 16-bit value at least
-  `relative`'s. [TX-9] then enforces the wait.
-- **[TREE-7] Absolute lock.** If `absolute ≠ 0`: the transaction's `lock_time` is of the same kind (both
-  below 500,000,000, or both at or above it) and at least `absolute`, and the input's `sequence` is not
-  `0xFFFFFFFF`. [TX-8] then enforces it.
-- **[TREE-8] Soft fork.** Every spend valid under [TREE-1]–[TREE-7] is valid under [LOCK-5] (any witness),
-  so nodes without these rules accept every block that nodes with them accept.
+## Specification
+The normative text is SPEC §4, rules [PT-TREE], [PT-LEAF], [PT-HASH], [PT-TIME] and [PT-SIG], with the
+edits to [LOCK-5], [HASH-2], [BLK-12], §6.1 (`policy_tree_activation`), [ADDR-1], [POL-2], [POL-3],
+[POL-10] and [WAL-4]. In short (all integers little-endian):
+```
+leaf_v0   = 0x00 ‖ m u8 ‖ n u8 ‖ n × (0x01 ‖ pk[1952]) ‖ relative u32 ‖ absolute u64
+leaf_v1   = 0x01 ‖ (the same body) ‖ hash_lock[32]
+leaf_hash = TaggedHash("LTR/ptleaf", leaf)     B(a, b) = TaggedHash("LTR/ptbranch", min(a,b) ‖ max(a,b))
+witness   v0: [leaf, path, s_1 … s_n]          v1: [leaf, path, preimage, s_1 … s_n]
+m_tree(i) = TaggedHash("LTR/ptsig", sighash(i) ‖ leaf_hash), ML-DSA-65, context "LATARIS/tree/v1"
+```
+- **[PT-TREE]** From `policy_tree_activation`, a 0x05 output with a 32-byte program is a tree: folding
+  `h ← B(h, s)` from the leaf hash over the path (0 to 8 hashes) MUST give the program. Other program
+  lengths, and every 0x05 output below the activation, stay [LOCK-5]. The checks run in the order decode,
+  fold, time, hash, slots, signatures, and a spend fails with the rule of the first that fails.
+- **[PT-LEAF]** A leaf is invalid when its length is not exact, its version is not 0 or 1, a key type is
+  not 0x01, `1 ≤ m ≤ n ≤ 16` fails, a key repeats, or `relative` has a bit outside 0–15 and 22 or bit 22
+  with a zero value. Zero means no lock. A witness has `n` slots, exactly `m` filled, each 3,309 bytes.
+- **[PT-HASH]** Version 1: the preimage is exactly 32 bytes and `SHA256(preimage) = hash_lock` (plain
+  SHA-256, as `OP_SHA256` and the Ethereum precompile 0x02; an exception to ADR 0003).
+- **[PT-TIME]** With `relative ≠ 0`: version ≥ 2, the input's sequence with bit 31 clear, the same bit 22,
+  and low 16 bits at least the lock's ([TX-9] enforces it). With `absolute ≠ 0`: `lock_time` of the same
+  kind and at least `absolute`, and the input's sequence not `0xFFFF_FFFF` ([TX-8] enforces it). One
+  `lock_time` serves every input: the largest absolute wins, and leaves with absolutes of different kinds
+  cannot be spent together.
+- **[PT-SIG]** Every filled slot verifies under its key over `m_tree(i)`.
 
-### Policy (draft text for SPEC §8)
-- From `H`, outputs of version 0x05 with a 32-byte program, and spends of them that meet [TREE-1]–[TREE-7],
-  are standard ([POL-2]); before `H` they stay non-standard. Dust ([POL-3]): proposal 10,000 units, at least
-  3× the cost of a one-key spend at 1 unit/vB, to be fixed with the measured sizes.
-- [POL-10] (signature cache) needs no change: the wtxid commits to the witness.
-
-### Addresses (draft text for [ADDR-1])
-Version 5 gets an address with the same encoding as versions 1 and 2 (proposal). Decoders keep refusing
-every other version.
-
-### Wallet and PSLT (draft text for SPEC §9)
-- Tree keys are [WAL-2] keys in their own account (proposal: account 2), so that the rescue rule can cover
-  them (ADR 0015). The draft rescue (`docs/lips/draft-rescue.md`) must be extended to tree leaves before any
-  activation.
-- PSLT input records (proposal, numbers to be assigned): the leaf being spent, and its path. Today's readers
-  keep unknown records ([WAL-4]).
-- A signer shows the branch: its keys (which are its own), `m`-of-`n`, and its locks as a date or height;
-  it signs only a branch that contains one of its keys, and judges change as [WAL-4] does
-  (`docs/SIGNER.md`).
-- Backup: the 24 words are not enough. A tree record (every leaf, or at least each holder's leaf and path)
-  joins the recovery card ([WAL-9]).
+Policy: standard where active, dust 6,000 units (provisional, at least 3× a one-key version 1 claim).
+Address: version 5 (`lt19…`) only where active and only when the caller says so. PSLT: input record 3 is
+the leaf, 4 the path; a signer rebuilds the root, signs only a leaf holding its key, and a preimage never
+travels in a PSLT.
 
 ## Rationale
 See ADR 0019 for the alternatives: (A) 2-of-3 with the heir as a cosigner, (B) pre-signed timelocked
-transactions, which need no consensus change, (D) one timelock on P2PQMS, (E) a script language, rejected by
-ADR 0004, and (F) covenants for real vaults, which this draft leaves out. Specific choices here:
+transactions, (D) one timelock on P2PQMS, (E) a script language, rejected by ADR 0004, and (F) covenants
+for real vaults, left out. Specific choices:
 - *Sorted branch hashing* needs no left/right bits in the path.
-- *One leaf version, refused if unknown* keeps the first version small. The alternative, letting unknown leaf
-  versions succeed as an upgrade path, is an open question (below).
 - *The leaf hash in the signed message* stops a signature made for one branch from being replayed in another
   branch that contains the same key with a different lock.
-- *Depth 8* (256 leaves) bounds the path to 9 hashes per spend.
+- *Plain SHA-256 for the hash lock* lets one secret open the same swap on Bitcoin and Ethereum.
+- *One `lock_time` per transaction* rather than per input: per-input lock times would change [TX-8] for every
+  transaction. The hazard (a claim and a refund in one transaction) is handled by "largest wins", vectors,
+  and wallets spending one swap input per transaction.
+- *ML-DSA-only leaves* keep the first version small; SLH-DSA or hybrid keys can come in a later leaf version.
+- *Unknown leaf versions are refused*, not anyone-can-spend: a later leaf version is a new soft fork with its
+  own activation.
+- *A fixed check order* makes two implementations name the same rule for the same failure.
 
 ## Compatibility
-A soft fork. Before `H`, version 0x05 outputs are anyone-can-spend, so **wallets MUST NOT create them
-before activation** ([LOCK-5]); after `H`, nodes that do not enforce the rules accept spends that enforcing
-nodes refuse, and follow the enforcing majority's chain only while it has the most work.
+A soft fork. Before the activation height, version 0x05 outputs are anyone-can-spend, so **wallets MUST NOT
+create them before activation** ([LOCK-5]): a wallet builds one only when its node reports the rule active
+for the next block. After the height, nodes that do not enforce the rules accept spends that enforcing nodes
+refuse, and follow the enforcing majority's chain while it has the most work. The signature-cache key
+([POL-10]) commits to the rules of the block's height, so a cache entry made under one rule set never
+answers under another.
 
 ## Test vectors
-None yet. Needed, each produced by the reference implementation and decided again by an independent
-Python reference (`scripts/vectors/`):
-- valid: one leaf; deepest tree (8 levels); each key type where active; `m < n` with empty slots; relative
-  height and time locks exactly at their thresholds; absolute height and time locks at their thresholds;
-- invalid: every leaf malformation of [TREE-2]; a wrong path (one bit flipped, one hash missing, 9 hashes);
-  a signature over `sighash(i)` alone, under `"LATARIS/tx/v1"`, or under another leaf's hash; one block or
-  one 512-second unit too early; a sequence with bit 31 set; a version 1 transaction with a relative lock;
-  a `lock_time` of the other kind; `sequence = 0xFFFFFFFF` with an absolute lock; a key type not yet active;
-- [SER-6]-style canonical re-encoding of leaves, with a fuzz target.
+- `testdata/consensus/rules.json` (scenario `main`, policy-tree steps): valid claim, refund (parent MTP =
+  T + 1), joint, one-leaf tree, depth 8, `m < n`, every lock at its threshold, a 16-key leaf, two swap inputs
+  with different leaves at one `lock_time`, two refunds with different absolutes at the larger one, two
+  inputs one of which has no absolute; invalid: every [PT-LEAF] malformation, bad paths, preimages of 31 and
+  33 bytes, wrong or absent, `m ± 1` signatures, a signature over the bare sighash, under the transaction
+  context or with another leaf's hash, parent MTP = T, the wrong lock kind, a final sequence, a lock time
+  below the larger absolute, mixed height and time absolutes; and a 0x05 output with a 31-byte program
+  spent with no witness ([LOCK-5]). Generated by `crates/ltr-chain/examples/rule_vectors.rs`, replayed by
+  `crates/ltr-chain/tests/rule_vectors.rs`, decided again by `scripts/vectors/rules_check.py`.
+- `testdata/consensus/ptree.json`: leaf encodings and verdicts, branch and path hashes, signature messages,
+  [PT-TIME] and [PT-HASH] cases, written by `scripts/vectors/ptree_ref.py` from the SPEC alone and replayed
+  by `crates/ltr-consensus/tests/ptree_vectors.rs`.
+- Unit tests: inactive networks (main, devnet, the base rules) treat every 0x05 spend as anyone-can-spend;
+  a reorganisation that lowers the median time past drops a refund from the mempool ([POL-9]).
+- Fuzzing: `fuzz/fuzz_targets/ptree_leaf.rs` (canonical re-encoding, [SER-6]) and `ptree_witness.rs`.
 
 ## Security considerations
 ADR 0019, "Consensus risks", in full. In short: new verification code that two implementations must agree on
 bit for bit; outputs created before activation are anyone-can-spend; timestamps within [BLK-7] and [BLK-8]
-let a miner move a time-based lock's opening by about two hours; and the delay of a vault leaf counts from
-the coin's confirmation, so it protects a coin only for the delay after each deposit unless the coin can
-leave only through a waiting output (ADR 0019 describes the deleted-key construction and its limits).
-Verification cost per weight unit is to be measured as ADR 0016 measured SLH-DSA, with software SHA-256
-too.
+let a miner move a time-based lock's opening by about two hours (a swap's margins carry one hour of it); a
+refund at `T` mines once the parent block's median time past exceeds `T`, about 5 blocks behind the tip;
+and the delay of a vault leaf counts from the coin's confirmation. A spend costs at most 16 ML-DSA
+verifications and 9 tagged hashes, paid for by witness weight like a 16-key P2PQMS spend; the ADR 0016-style
+benchmark is still to be run. The rescue rule (ADR 0015) does not cover tree keys yet: it must, before 0x05
+holds value on main.
 
 ## Reference implementation
-None.
+`crates/ltr-primitives/src/ptree.rs` (leaves, hashes, the path fold), `crates/ltr-consensus/src/validation.rs`
+(the rules) and `params.rs` (activation, height-aware witness rules), `crates/ltr-mempool/src/policy.rs`
+(standardness and dust), `crates/ltr-wallet/src/pslt.rs` (records 3 and 4, signing and finalizing).
 
 ## Deployment
-By height, after enforcing software has been released and adopted (`docs/LIP.md`). Open: the height, and
-the order relative to ADR 0016's activation decision.
-
-## Open questions
-1. Whether to pursue this at all, or alternative B for inheritance only (ADR 0019).
-2. Limits: depth 8, `n ≤ 16`, key types.
-3. Whether time-based relative locks are allowed (needed for waits beyond about 45 days of one-minute
-   blocks) or long waits use only absolute locks.
-4. Unknown leaf versions: refused (this draft) or anyone-can-spend as an upgrade path.
-5. Activation: at genesis or a later soft fork.
+By height. Regtest activates at genesis. The public testnet gets a height in a later release, at least
+20,160 blocks (7 days) after it, set only after an end-to-end swap per pair has passed on regtest. Main is
+decided with the independent audit, after swaps have run on the testnet; until then 0x05 stays reserved
+there.

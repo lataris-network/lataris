@@ -7,7 +7,9 @@ resulting tip with the file. It checks the address vectors ([ADDR-1]) with its o
 
 Signatures are verified with mldsa_ref.py, a plain-Python ML-DSA-65 verifier written from FIPS 204
 (review finding R-09), and slhdsa_ref.py, a plain-Python SLH-DSA-SHA2-128s verifier written from
-FIPS 205 (ADR 0016), over a sighash computed here from SPEC §4.
+FIPS 205 (ADR 0016), over a sighash computed here from SPEC §4. Policy-tree spends (output version
+0x05, [PT-TREE]–[PT-SIG]) use the leaf, path, lock and message functions of ptree_ref.py, which is
+written from the SPEC too and checks them against its own vectors.
 
 Run with: python3 -I scripts/vectors/rules_check.py [rules.json]   (exit status 1 on any disagreement)
 """
@@ -28,6 +30,9 @@ _spec.loader.exec_module(mldsa)
 _spec = importlib.util.spec_from_file_location("slhdsa_ref", HERE / "slhdsa_ref.py")
 slhdsa = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(slhdsa)
+_spec = importlib.util.spec_from_file_location("ptree_ref", HERE / "ptree_ref.py")
+ptree = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ptree)
 TX_CONTEXT = b"LATARIS/tx/v1"                                                # [SIG-2], [SIG-5]
 
 MAX_MONEY = 21_000_000 * 10 ** 8
@@ -39,6 +44,8 @@ PK_LEN, SIG_LEN = 1952, 3309                                                 # [
 SLH_PK_LEN, SLH_SIG_LEN = 32, 7856                                           # [SIG-5]
 SLH_DSA_ACTIVATION = 0                # regtest's slh_dsa_activation (§6.1): [LOCK-6], [LOCK-7]
 SLH_VERIFIED = [0]                    # SLH-DSA signatures checked, for the report
+POLICY_TREE_ACTIVATION = 0            # regtest's policy_tree_activation (§6.1): [PT-TREE]
+TREE_VERIFIED = [0]                   # policy-tree (ML-DSA) signatures checked, for the report
 MAX_FUTURE = 7200
 
 
@@ -220,9 +227,54 @@ def slh_verify(pk, digest, sig):
     return slhdsa.verify(pk, digest, TX_CONTEXT, sig)
 
 
-def check_spend(coin, witness, digest, height):
-    """[LOCK-2], [LOCK-3], [LOCK-5]–[LOCK-7], [SIG-2], [SIG-5]: (rules broken, signatures verified)."""
+def check_tree_spend(program, witness, digest, tx, index):
+    """[PT-TREE]–[PT-SIG]: the checks in the SPEC's order; a failure names the rule of the first check
+    that fails. (rules broken, signatures verified)."""
+    # (1) [PT-LEAF]: item 0 exists and is a valid leaf.
+    leaf = ptree.parse_leaf(witness[0]) if witness else None
+    if leaf is None:
+        return {"PT-LEAF"}, 0
+    # (2) [PT-TREE]: item 1, the path (0 to 8 hashes), folds from the leaf hash to the program.
+    leaf_hash = ptree.leaf_hash(witness[0])
+    if len(witness) < 2 or ptree.fold(leaf_hash, witness[1]) != program:
+        return {"PT-TREE"}, 0
+    # (3) [PT-TIME]: the leaf's locks against this transaction and this input ([TX-8], [TX-9] wait).
+    if not ptree.time_ok(tx.version, tx.lock_time, tx.inputs[index]["sequence"],
+                         leaf["relative"], leaf["absolute"]):
+        return {"PT-TIME"}, 0
+    # (4) [PT-HASH]: a version 1 leaf's item 2 is a 32-byte preimage of its hash lock (plain SHA-256).
+    first_slot = 2
+    if leaf["version"] == 1:
+        if len(witness) < 3 or not ptree.hash_lock_ok(witness[2], leaf["hash_lock"]):
+            return {"PT-HASH"}, 0
+        first_slot = 3
+    # (5) [PT-LEAF]: exactly n signature slots, each empty or 3,309 bytes, exactly m of them filled.
+    slots = witness[first_slot:]
+    if (len(slots) != leaf["n"] or any(len(s) not in (0, SIG_LEN) for s in slots)
+            or sum(1 for s in slots if s) != leaf["m"]):
+        return {"PT-LEAF"}, 0
+    # (6) [PT-SIG]: slot j verifies under key j, ML-DSA-65 pure mode ([SIG-4] strict decoding), over
+    # TaggedHash("LTR/ptsig", sighash(i) || leaf_hash) with the context "LATARIS/tree/v1".
+    message, verified = ptree.tree_message(digest, leaf_hash), 0
+    for pk, s in zip(leaf["keys"], slots):
+        if s:
+            verified += 1
+            TREE_VERIFIED[0] += 1
+            if not mldsa.verify(pk, message, ptree.TREE_CONTEXT, s):
+                return {"PT-SIG"}, verified
+    return set(), verified
+
+
+def check_spend(coin, witness, digest, height, tx=None, index=None):
+    """[LOCK-2], [LOCK-3], [LOCK-5]–[LOCK-7], [PT-TREE]–[PT-SIG], [SIG-2], [SIG-5]: (rules broken,
+    signatures verified). `tx` and `index`, the spending transaction and the input's position in it,
+    are needed only for a policy-tree spend ([PT-TIME])."""
     v, prog = coin["version"], coin["program"]
+    if v == 5 and len(prog) == 32 and height >= POLICY_TREE_ACTIVATION:     # [PT-TREE]
+        if tx is None or index is None:
+            raise ValueError("[PT-TIME] needs the spending transaction and the input index")
+        return check_tree_spend(prog, witness, digest, tx, index)
+    # Version 0x05 with a program that is not 32 bytes (or below the activation) stays [LOCK-5] below.
     if v == 3 and height >= SLH_DSA_ACTIVATION:                              # [LOCK-6]
         # A program that is not 32 bytes never equals the 32-byte hash: unspendable once active.
         if (len(witness) != 2 or len(witness[0]) != SLH_PK_LEN or len(witness[1]) != SLH_SIG_LEN
@@ -299,7 +351,7 @@ def connect(index, entry, utxo, genesis):
                 return None, f, unverified
             for n, (i, coin) in enumerate(zip(tx.inputs, spent)):
                 broken, sigs = check_spend(coin, i["witness"], sighash(tx, spent, genesis, n),
-                                           height)                          # [BLK-12]
+                                           height, tx, n)                   # [BLK-12]
                 f |= broken
                 unverified += sigs
             if f:
@@ -484,6 +536,7 @@ def main():
         addresses += 1
     print(f"rules.json: {agreed} block steps agree; {addresses} addresses checked")
     print(f"{signatures} signatures checked with the Python verifiers, {SLH_VERIFIED[0]} of them SLH-DSA")
+    print(f"{TREE_VERIFIED[0]} of them policy-tree signatures ([PT-SIG], ML-DSA-65)")
     if mldsa.check_acvp(ROOT / "testdata/acvp/ml-dsa-65.json"):
         problems.append("mldsa_ref.py disagrees with the ACVP vectors")
     if mldsa.check_keygen(ROOT / "testdata/acvp/ml-dsa-65.json"):

@@ -356,7 +356,7 @@ fn time_connect(pre: &Prepared, warm: bool) -> Vec<Duration> {
             if warm {
                 for (tx, spent) in pre.block.txs[1..].iter().zip(&pre.spent) {
                     cs.sig_cache()
-                        .verify_and_store(tx, spent, p.genesis_hash)
+                        .verify_and_store(tx, spent, p.genesis_hash, p.witness_rules(1))
                         .expect("valid");
                 }
             }
@@ -573,7 +573,7 @@ fn main() {
         let cache = SigCache::default();
         let s = per_op(n, || {
             cache
-                .verify_for_block(black_box(tx), spent, p.genesis_hash)
+                .verify_for_block(black_box(tx), spent, p.genesis_hash, p.witness_rules(1))
                 .expect("valid");
         });
         row_us(&format!("{label}: cache miss, then verify"), &s);
@@ -582,11 +582,11 @@ fn main() {
         for _ in 0..n + 3 {
             let cache = SigCache::default();
             cache
-                .verify_and_store(tx, spent, p.genesis_hash)
+                .verify_and_store(tx, spent, p.genesis_hash, p.witness_rules(1))
                 .expect("valid");
             let t = Instant::now();
             cache
-                .verify_for_block(black_box(tx), spent, p.genesis_hash)
+                .verify_for_block(black_box(tx), spent, p.genesis_hash, p.witness_rules(1))
                 .expect("valid");
             samples.push(t.elapsed());
             assert_eq!(cache.hits(), 1);

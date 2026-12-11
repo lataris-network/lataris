@@ -154,7 +154,9 @@ def main():
         "tagged_hash": {tag: tagged(tag, b"abc").hex() for tag in  # [HASH-2]: every tag in use
                         ["LTR/txid", "LTR/wtxid", "LTR/merkle", "LTR/sighash", "LTR/p2pqh", "LTR/p2pqms",
                          "LTR/addrman", "LTR/sigcache", "LTR/p2pid", "LTR/p2pauth", "LTR/cmpct",
-                         "LTR/presync", "LTR/cfilter", "LTR/cfheader", "LTR/p2slh", "LTR/p2hyb"]},
+                         "LTR/presync", "LTR/cfilter", "LTR/cfheader", "LTR/p2slh", "LTR/p2hyb",
+                         "LTR/ptleaf", "LTR/ptbranch", "LTR/ptsig", "LTR/swappre", "LTR/swapmemo",
+                         "LTR/swapterms"]},
         "transactions": [
             {"name": "coinbase", "tx": coinbase, "expect": describe(coinbase)},
             {"name": "two-input spend", "tx": spend, "spent": spent_for_spend,

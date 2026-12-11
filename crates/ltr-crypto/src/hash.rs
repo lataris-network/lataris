@@ -143,11 +143,26 @@ pub enum Tag {
     P2slh,
     /// Hybrid output program (hash of an ML-DSA-65 and a SLH-DSA public key, [LOCK-7]).
     P2hyb,
+    /// A policy-tree leaf ([PT-TREE]).
+    PtLeaf,
+    /// A policy-tree inner node, over its two children in sorted order ([PT-TREE]).
+    PtBranch,
+    /// The message a policy-tree signature signs: the sighash and the leaf hash ([PT-SIG]).
+    PtSig,
+    /// A swap secret from its wallet key (wallet, not consensus).
+    SwapPre,
+    /// A swap memo's keystream (wallet, not consensus).
+    SwapMemo,
+    /// A swap maker's signed terms (wallet, not consensus).
+    SwapTerms,
 }
+
+/// How many tags [HASH-2] lists.
+const TAG_COUNT: usize = 22;
 
 impl Tag {
     /// Every tag, in a fixed order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; TAG_COUNT] = [
         Self::Txid,
         Self::Wtxid,
         Self::Merkle,
@@ -164,6 +179,12 @@ impl Tag {
         Self::CFHeader,
         Self::P2slh,
         Self::P2hyb,
+        Self::PtLeaf,
+        Self::PtBranch,
+        Self::PtSig,
+        Self::SwapPre,
+        Self::SwapMemo,
+        Self::SwapTerms,
     ];
 
     /// The tag name hashed into the prefix.
@@ -185,6 +206,12 @@ impl Tag {
             Self::CFHeader => "LTR/cfheader",
             Self::P2slh => "LTR/p2slh",
             Self::P2hyb => "LTR/p2hyb",
+            Self::PtLeaf => "LTR/ptleaf",
+            Self::PtBranch => "LTR/ptbranch",
+            Self::PtSig => "LTR/ptsig",
+            Self::SwapPre => "LTR/swappre",
+            Self::SwapMemo => "LTR/swapmemo",
+            Self::SwapTerms => "LTR/swapterms",
         }
     }
 
@@ -206,14 +233,20 @@ impl Tag {
             Self::CFHeader => 13,
             Self::P2slh => 14,
             Self::P2hyb => 15,
+            Self::PtLeaf => 16,
+            Self::PtBranch => 17,
+            Self::PtSig => 18,
+            Self::SwapPre => 19,
+            Self::SwapMemo => 20,
+            Self::SwapTerms => 21,
         }
     }
 
     /// The hasher state after absorbing `SHA256(tag) ‖ SHA256(tag)`, computed once per tag.
     fn midstate(self) -> &'static Sha256 {
-        static MIDSTATES: [OnceLock<Sha256>; 16] = [const { OnceLock::new() }; 16];
+        static MIDSTATES: [OnceLock<Sha256>; TAG_COUNT] = [const { OnceLock::new() }; TAG_COUNT];
         let Some(slot) = MIDSTATES.get(self.index()) else {
-            unreachable!("Tag::index is always below 16")
+            unreachable!("Tag::index is always below TAG_COUNT")
         };
         slot.get_or_init(|| {
             let tag_hash = sha256(self.name().as_bytes());
@@ -295,6 +328,36 @@ mod tests {
             assert!(seen.insert(tagged_hash(tag, b"x")), "{tag:?} collides");
             assert_eq!(Tag::ALL[tag.index()], tag);
         }
+    }
+
+    #[test]
+    fn policy_tree_and_swap_tags() {
+        // covers: [HASH-2] [PT-TREE] [PT-SIG]
+        let names: Vec<&str> = [
+            Tag::PtLeaf,
+            Tag::PtBranch,
+            Tag::PtSig,
+            Tag::SwapPre,
+            Tag::SwapMemo,
+            Tag::SwapTerms,
+        ]
+        .iter()
+        .map(|t| t.name())
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "LTR/ptleaf",
+                "LTR/ptbranch",
+                "LTR/ptsig",
+                "LTR/swappre",
+                "LTR/swapmemo",
+                "LTR/swapterms"
+            ]
+        );
+        assert_eq!(Tag::ALL.len(), 22);
+        let unique: std::collections::HashSet<_> = Tag::ALL.iter().map(|t| t.name()).collect();
+        assert_eq!(unique.len(), Tag::ALL.len(), "a tag name is never reused");
     }
 
     #[test]

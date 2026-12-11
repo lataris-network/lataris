@@ -16,8 +16,8 @@ pub mod slhdsa;
 pub use hash::{Hash256, Sha256Writer, Tag, TaggedHasher, sha256, sha256d, tagged_hash};
 pub use merkle::{merkle_node, merkle_root};
 pub use mldsa::{
-    MlDsaError, PUBLIC_KEY_LEN, PublicKey, SIGNATURE_LEN, SecretKey, Signature, TX_SIGNING_CONTEXT,
-    verify,
+    MlDsaError, PUBLIC_KEY_LEN, PublicKey, SIGNATURE_LEN, SecretKey, Signature,
+    TREE_SIGNING_CONTEXT, TX_SIGNING_CONTEXT, verify,
 };
 pub use siphash::siphash24;
 pub use slhdsa::{

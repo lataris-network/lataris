@@ -29,10 +29,12 @@ use ltr_chain::{BlockOutcome, ChainConfig, Chainstate};
 use ltr_consensus::pow::{hash_meets_target, target_from_compact};
 use ltr_consensus::testkit::{
     TestKey, TestSlhKey, build_block, finalize, mine, sign_p2hyb, sign_p2slh, spend,
+    tree_signature, tree_witness,
 };
 use ltr_consensus::{ConsensusError, Params, params};
-use ltr_crypto::hash::{Tag, tagged_hash};
-use ltr_crypto::{Hash256, TX_SIGNING_CONTEXT};
+use ltr_crypto::hash::{Tag, sha256, tagged_hash};
+use ltr_crypto::{Hash256, TREE_SIGNING_CONTEXT, TX_SIGNING_CONTEXT};
+use ltr_primitives::ptree::{PolicyLeaf, branch_hash, leaf_hash};
 use ltr_primitives::{
     Address, Amount, Block, BlockHash, Encode, MAX_MONEY, MultisigPolicy, Network, OutPoint,
     OutputLock, SEQUENCE_FINAL, SighashCache, Transaction, TxIn, TxOut, Witness,
@@ -198,6 +200,23 @@ impl Scenario {
     /// The median time past of the tip ([BLK-7]).
     fn tip_mtp(&self) -> u64 {
         self.cs.median_time_past(&self.cs.tip().hash)
+    }
+
+    /// The median time past the tip will have after `k` more blocks built by [`Self::build`]
+    /// (each `SPACING` after its parent).
+    fn mtp_after(&self, k: u64) -> u64 {
+        let h = self.cs.height();
+        let mut times: Vec<u64> = (h.saturating_sub(10)..=h)
+            .map(|x| {
+                let hash = self.cs.block_hash(x).unwrap();
+                self.cs.entry(&hash).unwrap().header.time
+            })
+            .collect();
+        let last = *times.last().unwrap();
+        times.extend((1..=k).map(|j| last + SPACING * j));
+        let mut window = times[times.len().saturating_sub(11)..].to_vec();
+        window.sort_unstable();
+        window[window.len() / 2]
     }
 
     /// A block on the tip paying key 1, with `txs`; the coinbase claims the subsidy plus `fees`.
@@ -534,6 +553,702 @@ fn slh_dsa_vectors(s: &mut Scenario) {
         Tip,
         &["LOCK-6", "LOCK-7", "SIG-1", "SIG-2", "SIG-5", "BLK-12"],
         "valid: spending the P2SLH output and the hybrid output in one transaction, both signatures of the hybrid input over the same sighash",
+    );
+}
+
+// ---- [PT-TREE]–[PT-SIG]: policy-tree outputs (ADR 0019), active on regtest from genesis -------
+
+/// The swap secret of the policy-tree vectors; claim leaves lock to its SHA-256.
+const PT_SECRET: [u8; 32] = [0x42; 32];
+
+/// A refund time far ahead of every block of the vectors.
+const FAR: u64 = 1_900_000_000;
+/// A sequence that is not final ([TX-8]) and has no relative lock ([TX-9]).
+const NOT_FINAL: u32 = SEQUENCE_FINAL - 1;
+
+/// A policy-tree coin: its outpoint and output.
+type PtCoin = (OutPoint, TxOut);
+
+/// A policy tree of the vectors: each leaf with its path, and the root.
+struct PtTree {
+    leaves: Vec<(PolicyLeaf, Vec<Hash256>)>,
+    root: Hash256,
+}
+
+impl PtTree {
+    /// `B(refund[absolute], B(claim[SHA256(secret)], joint))`: key 2 claims, key 3 refunds, and
+    /// the joint leaf is 2-of-2 with no lock. Leaves in the order claim, refund, joint.
+    fn swap(absolute: u64) -> Self {
+        let claim = PolicyLeaf::new(1, vec![key(2).pk], 0, 0, Some(sha256(&PT_SECRET))).unwrap();
+        let refund = PolicyLeaf::new(1, vec![key(3).pk], 0, absolute, None).unwrap();
+        let joint = PolicyLeaf::new(2, vec![key(2).pk, key(3).pk], 0, 0, None).unwrap();
+        let inner = branch_hash(&claim.hash(), &joint.hash());
+        let root = branch_hash(&refund.hash(), &inner);
+        let (ch, rh) = (claim.hash(), refund.hash());
+        Self {
+            leaves: vec![
+                (claim, vec![joint.hash(), rh]),
+                (refund, vec![inner]),
+                (joint, vec![ch, rh]),
+            ],
+            root,
+        }
+    }
+
+    /// One leaf along `path` (siblings need not be leaves).
+    fn one(leaf: PolicyLeaf, path: Vec<Hash256>) -> Self {
+        let root = path.iter().fold(leaf.hash(), |h, s| branch_hash(&h, s));
+        Self {
+            leaves: vec![(leaf, path)],
+            root,
+        }
+    }
+
+    fn lock(&self) -> OutputLock {
+        OutputLock::policy_tree(&self.root)
+    }
+
+    fn leaf(&self, i: usize) -> (&PolicyLeaf, &[Hash256]) {
+        let (l, p) = &self.leaves[i];
+        (l, p.as_slice())
+    }
+}
+
+fn pt_spent(coins: &[PtCoin]) -> Vec<TxOut> {
+    coins.iter().map(|c| c.1.clone()).collect()
+}
+
+/// An unsigned spend of `coins` to key 1 (their total less `FEE`), version 2, with `lock_time`
+/// and every input's sequence `sequence`.
+fn pt_tx(coins: &[PtCoin], lock_time: u64, sequence: u32) -> Transaction {
+    let total: u64 = coins.iter().map(|c| c.1.value.units()).sum();
+    let ops: Vec<OutPoint> = coins.iter().map(|c| c.0).collect();
+    let mut tx = spend(&ops, vec![key(1).out(total - FEE)]);
+    tx.lock_time = lock_time;
+    for input in &mut tx.inputs {
+        input.sequence = sequence;
+    }
+    tx
+}
+
+/// Fill input `i` of `tx` with `leaf` along `path`, `preimage`, and a tree signature by each
+/// `(slot, key)` of `signers`.
+#[allow(clippy::too_many_arguments)] // a vector builder: every part of the witness is a parameter
+fn pt_fill(
+    tx: &mut Transaction,
+    i: usize,
+    coins: &[PtCoin],
+    g: BlockHash,
+    leaf: &PolicyLeaf,
+    path: &[Hash256],
+    preimage: Option<&[u8]>,
+    signers: &[(usize, u8)],
+) {
+    let spent = pt_spent(coins);
+    let mut slots = vec![Vec::new(); leaf.keys().len()];
+    for &(slot, k) in signers {
+        slots[slot] = tree_signature(
+            tx,
+            i,
+            &key(k),
+            &leaf.hash(),
+            &spent,
+            g,
+            TREE_SIGNING_CONTEXT,
+        );
+    }
+    tx.inputs[i].witness = tree_witness(leaf, path, preimage, slots);
+}
+
+/// Fund `locks` (10,000 units each) from the oldest mature coin, as one valid block; the coins.
+fn pt_fund(
+    s: &mut Scenario,
+    locks: Vec<OutputLock>,
+    covers: &[&str],
+    comment: &str,
+) -> Vec<PtCoin> {
+    const VALUE: u64 = 10_000;
+    let c = s.coin(0);
+    let n = u64::try_from(locks.len()).unwrap();
+    let mut outs: Vec<TxOut> = locks
+        .into_iter()
+        .map(|lock| TxOut {
+            value: units(VALUE),
+            lock,
+        })
+        .collect();
+    outs.push(key(1).out(c.out.value.units() - n * VALUE - FEE));
+    let fund = s.pay(&[c], outs);
+    s.add(vec![fund.clone()], Expect::Tip, covers, comment);
+    (0..fund.outputs.len() - 1)
+        .map(|v| {
+            (
+                OutPoint::new(fund.txid(), u32::try_from(v).unwrap()),
+                fund.outputs[v].clone(),
+            )
+        })
+        .collect()
+}
+
+/// [PT-TREE], [PT-LEAF], [PT-HASH], [PT-TIME], [PT-SIG]: policy-tree outputs, which regtest
+/// activates at genesis (ADR 0019). Every invalid spend breaks one check only, so the rule it
+/// names does not depend on the order of the checks; the order is still the SPEC's.
+#[allow(clippy::similar_names)] // rh, rt, rl and their coins: one name per lock kind
+fn policy_tree_vectors(s: &mut Scenario) {
+    use Expect::{Invalid, Tip};
+    let g = s.genesis();
+    let x = PT_SECRET;
+
+    // ---- Part 1: claims, joint spends, leaves, paths and signatures (no clock involved) -----
+    let s1 = PtTree::swap(FAR);
+    let s2 = PtTree::swap(FAR);
+    let l23 = PtTree::one(
+        PolicyLeaf::new(2, vec![key(4).pk, key(5).pk, key(6).pk], 0, 0, None).unwrap(),
+        vec![],
+    );
+    let d8 = PtTree::one(
+        PolicyLeaf::new(1, vec![key(4).pk], 0, 0, None).unwrap(),
+        (0..8u8).map(|i| sha256(&[0x80 | i])).collect(),
+    );
+    let k16 = PtTree::one(
+        PolicyLeaf::new(
+            16,
+            (10..26u8).map(|i| key(i).pk).collect(),
+            0,
+            0,
+            Some(sha256(&x)),
+        )
+        .unwrap(),
+        vec![],
+    );
+    let good = PolicyLeaf::new(1, vec![key(4).pk, key(5).pk], 0, 0, None)
+        .unwrap()
+        .to_bytes();
+    let edit = |at: usize, v: u8| {
+        let mut b = good.clone();
+        b[at] = v;
+        b
+    };
+    let rel = |r: u32| {
+        let mut b = good.clone();
+        let at = b.len() - 12;
+        b[at..at + 4].copy_from_slice(&r.to_le_bytes());
+        b
+    };
+    let dup = {
+        let mut b = good.clone();
+        let first = good[3..3 + 1_953].to_vec();
+        b[3 + 1_953..3 + 2 * 1_953].copy_from_slice(&first);
+        b
+    };
+    let bad_leaves: Vec<(&str, Vec<u8>)> = vec![
+        ("leaf version 2", edit(0, 2)),
+        ("m = 0", edit(1, 0)),
+        ("m = 3 of n = 2", edit(1, 3)),
+        ("n = 17", edit(2, 17)),
+        ("n = 3 with the bytes of two keys", edit(2, 3)),
+        ("key type 0x02", edit(3, 2)),
+        ("one trailing byte", [good.clone(), vec![0]].concat()),
+        ("one byte short", good[..good.len() - 1].to_vec()),
+        ("the same key twice", dup),
+        (
+            "a relative lock of bit 22 with a zero value",
+            rel(0x0040_0000),
+        ),
+        ("a relative lock with bit 16 set", rel(1 << 16)),
+    ];
+    let mut locks = vec![s1.lock(), s2.lock(), l23.lock(), d8.lock(), k16.lock()];
+    locks.extend(
+        bad_leaves
+            .iter()
+            .map(|(_, b)| OutputLock::policy_tree(&leaf_hash(b))),
+    );
+    locks.push(OutputLock {
+        version: 5,
+        program: vec![0x55; 31],
+    });
+    let coins = pt_fund(
+        s,
+        locks,
+        &["PT-TREE", "LOCK-5"],
+        "valid: creating policy-tree outputs (version 0x05, 32-byte roots), some committing to malformed leaves, and a version 0x05 output with a 31-byte program",
+    );
+
+    // Claims of s1 (a version 1 leaf at depth 2).
+    let sc = [coins[0].clone()];
+    let (claim, cpath) = s1.leaf(0);
+    let claim_tx = |preimage: &[u8]| {
+        let mut t = pt_tx(&sc, 0, SEQUENCE_FINAL);
+        pt_fill(&mut t, 0, &sc, g, claim, cpath, Some(preimage), &[(0, 2)]);
+        t
+    };
+    for (pre, why) in [
+        ([0x43u8; 32].to_vec(), "a wrong 32-byte preimage"),
+        (
+            x[..31].to_vec(),
+            "a 31-byte preimage (a prefix of the secret)",
+        ),
+        (
+            [x.as_slice(), &[0]].concat(),
+            "a 33-byte preimage (the secret and a zero)",
+        ),
+        (Vec::new(), "an empty preimage"),
+    ] {
+        s.add(
+            vec![claim_tx(&pre)],
+            Invalid("PT-HASH"),
+            &["PT-HASH"],
+            &format!("a swap claim with {why}"),
+        );
+    }
+    let mut absent = claim_tx(&x);
+    absent.inputs[0].witness.0.remove(2);
+    s.add(
+        vec![absent],
+        Invalid("PT-HASH"),
+        &["PT-HASH"],
+        "a swap claim with no preimage: the signature sits where the preimage goes",
+    );
+    let spent_sc = pt_spent(&sc);
+    let with_sig = |sig: Vec<u8>| {
+        let mut t = claim_tx(&x);
+        t.inputs[0].witness.0[3] = sig;
+        t
+    };
+    let base = claim_tx(&x);
+    let sighash = SighashCache::new(&base, &spent_sc, g)
+        .unwrap()
+        .sighash(0)
+        .unwrap();
+    let sig_cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "a swap claim signed by the refund key",
+            tree_signature(
+                &base,
+                0,
+                &key(3),
+                &claim.hash(),
+                &spent_sc,
+                g,
+                TREE_SIGNING_CONTEXT,
+            ),
+        ),
+        (
+            "a swap claim whose signature is over the bare sighash (tree context)",
+            key(2)
+                .sk
+                .sign_deterministic(sighash.as_bytes(), TREE_SIGNING_CONTEXT)
+                .unwrap()
+                .as_bytes()
+                .to_vec(),
+        ),
+        (
+            "a swap claim whose signature is over the tree message under \"LATARIS/tx/v1\"",
+            tree_signature(
+                &base,
+                0,
+                &key(2),
+                &claim.hash(),
+                &spent_sc,
+                g,
+                TX_SIGNING_CONTEXT,
+            ),
+        ),
+        (
+            "a swap claim with the signature key 2 made for the joint leaf",
+            tree_signature(
+                &base,
+                0,
+                &key(2),
+                &s1.leaf(2).0.hash(),
+                &spent_sc,
+                g,
+                TREE_SIGNING_CONTEXT,
+            ),
+        ),
+    ];
+    for (why, sig) in sig_cases {
+        s.add(
+            vec![with_sig(sig)],
+            Invalid("PT-SIG"),
+            &["PT-SIG", "BLK-12"],
+            why,
+        );
+    }
+    let full: Vec<u8> = cpath.iter().flat_map(|h| h.to_bytes()).collect();
+    let mut flipped = full.clone();
+    flipped[40] ^= 1;
+    let nine: Vec<u8> = (0..9u8).flat_map(|i| sha256(&[i]).to_bytes()).collect();
+    for (path, why) in [
+        (flipped, "one bit of the path flipped"),
+        (full[..32].to_vec(), "one hash of the path missing"),
+        (full[..31].to_vec(), "a 31-byte path"),
+        (Vec::new(), "an empty path (the claim leaf is not the root)"),
+        (nine, "a path of 9 hashes"),
+    ] {
+        let mut t = claim_tx(&x);
+        t.inputs[0].witness.0[1] = path;
+        s.add(
+            vec![t],
+            Invalid("PT-TREE"),
+            &["PT-TREE"],
+            &format!("a swap claim with {why}"),
+        );
+    }
+    let mut other_leaf = claim_tx(&x);
+    other_leaf.inputs[0].witness.0[0] = s1.leaf(2).0.to_bytes();
+    s.add(
+        vec![other_leaf],
+        Invalid("PT-TREE"),
+        &["PT-TREE"],
+        "the joint leaf presented with the claim leaf's path: the fold misses the root",
+    );
+    s.add(
+        vec![claim_tx(&x)],
+        Tip,
+        &[
+            "PT-TREE", "PT-LEAF", "PT-HASH", "PT-TIME", "PT-SIG", "BLK-12",
+        ],
+        "valid: a swap claim by the 32-byte preimage (a version 1 leaf at depth 2, one key)",
+    );
+
+    // The joint leaf of s2: 2-of-2.
+    let jc = [coins[1].clone()];
+    let (joint, jpath) = s2.leaf(2);
+    let joint_tx = |signers: &[(usize, u8)]| {
+        let mut t = pt_tx(&jc, 0, SEQUENCE_FINAL);
+        pt_fill(&mut t, 0, &jc, g, joint, jpath, None, signers);
+        t
+    };
+    let mut reuse = joint_tx(&[(0, 2), (1, 3)]);
+    reuse.inputs[0].witness.0[2] = tree_signature(
+        &reuse,
+        0,
+        &key(2),
+        &s2.leaf(0).0.hash(),
+        &pt_spent(&jc),
+        g,
+        TREE_SIGNING_CONTEXT,
+    );
+    s.add(
+        vec![reuse],
+        Invalid("PT-SIG"),
+        &["PT-SIG"],
+        "a joint spend whose key 2 signature was made for the claim leaf (another leaf's hash)",
+    );
+    s.add(
+        vec![joint_tx(&[(1, 3)])],
+        Invalid("PT-LEAF"),
+        &["PT-LEAF"],
+        "a 2-of-2 joint spend with one signature",
+    );
+    s.add(
+        vec![joint_tx(&[(0, 2), (1, 3)])],
+        Tip,
+        &["PT-TREE", "PT-LEAF", "PT-SIG", "BLK-12"],
+        "valid: a 2-of-2 joint spend with no lock",
+    );
+
+    // A one-leaf tree, 2-of-3.
+    let lc = [coins[2].clone()];
+    let (l, lpath) = l23.leaf(0);
+    let l_tx = |signers: &[(usize, u8)]| {
+        let mut t = pt_tx(&lc, 0, SEQUENCE_FINAL);
+        pt_fill(&mut t, 0, &lc, g, l, lpath, None, signers);
+        t
+    };
+    s.add(
+        vec![l_tx(&[(0, 4)])],
+        Invalid("PT-LEAF"),
+        &["PT-LEAF"],
+        "a 2-of-3 spend with m - 1 = 1 signature",
+    );
+    s.add(
+        vec![l_tx(&[(0, 4), (1, 5), (2, 6)])],
+        Invalid("PT-LEAF"),
+        &["PT-LEAF"],
+        "a 2-of-3 spend with m + 1 = 3 signatures",
+    );
+    let mut long = l_tx(&[(0, 4), (2, 6)]);
+    long.inputs[0].witness.0[2].push(0);
+    s.add(
+        vec![long],
+        Invalid("PT-LEAF"),
+        &["PT-LEAF"],
+        "a 2-of-3 spend with a 3,310-byte signature",
+    );
+    let mut extra = l_tx(&[(0, 4), (2, 6)]);
+    extra.inputs[0].witness.0.push(Vec::new());
+    s.add(
+        vec![extra],
+        Invalid("PT-LEAF"),
+        &["PT-LEAF"],
+        "a 2-of-3 spend with four signature slots",
+    );
+    s.add(
+        vec![l_tx(&[(0, 4), (2, 6)])],
+        Tip,
+        &["PT-TREE", "PT-LEAF", "PT-SIG"],
+        "valid: a one-leaf tree (empty path), 2-of-3 with the middle slot empty",
+    );
+
+    // Depth 8.
+    let dc = [coins[3].clone()];
+    let (dl, dpath) = d8.leaf(0);
+    let mut deep9 = pt_tx(&dc, 0, SEQUENCE_FINAL);
+    let nine_path: Vec<Hash256> = dpath.iter().copied().chain([sha256(b"ninth")]).collect();
+    pt_fill(&mut deep9, 0, &dc, g, dl, &nine_path, None, &[(0, 4)]);
+    s.add(
+        vec![deep9],
+        Invalid("PT-TREE"),
+        &["PT-TREE"],
+        "a path of 9 hashes (the 8 of a depth-8 leaf and one more)",
+    );
+    let mut deep = pt_tx(&dc, 0, SEQUENCE_FINAL);
+    pt_fill(&mut deep, 0, &dc, g, dl, dpath, None, &[(0, 4)]);
+    s.add(
+        vec![deep],
+        Tip,
+        &["PT-TREE"],
+        "valid: a leaf at depth 8 (a path of 8 hashes, 256 bytes)",
+    );
+
+    // Sixteen keys with a hash lock: 19 witness items, a 31,295-byte leaf.
+    let kc = [coins[4].clone()];
+    let (kl, kpath) = k16.leaf(0);
+    let mut big = pt_tx(&kc, 0, SEQUENCE_FINAL);
+    let signers: Vec<(usize, u8)> = (0..16u8).map(|j| (usize::from(j), 10 + j)).collect();
+    pt_fill(&mut big, 0, &kc, g, kl, kpath, Some(&x), &signers);
+    s.add(
+        vec![big],
+        Tip,
+        &["PT-LEAF", "PT-HASH", "PT-SIG"],
+        "valid: a 16-of-16 version 1 leaf (31,295 bytes, 19 witness items)",
+    );
+
+    // Malformed leaves, each committed by its own one-leaf tree.
+    for (i, (why, leaf)) in bad_leaves.iter().enumerate() {
+        let bc = [coins[5 + i].clone()];
+        let mut t = pt_tx(&bc, 0, SEQUENCE_FINAL);
+        t.inputs[0].witness = Witness(vec![leaf.clone(), Vec::new(), Vec::new(), Vec::new()]);
+        s.add(
+            vec![t],
+            Invalid("PT-LEAF"),
+            &["PT-LEAF"],
+            &format!("a spend through a leaf with {why}"),
+        );
+    }
+    // A version 0x05 output with a 31-byte program is not a tree: [LOCK-5].
+    let oc = [coins[5 + bad_leaves.len()].clone()];
+    s.add(
+        vec![pt_tx(&oc, 0, SEQUENCE_FINAL)],
+        Tip,
+        &["LOCK-5", "PT-TREE"],
+        "valid: a version 0x05 output with a 31-byte program spent with no witness (anyone can spend it, [LOCK-5])",
+    );
+
+    // ---- Part 2: locks, at their thresholds and around them ----------------------------------
+    for _ in 0..11 {
+        s.add(
+            vec![],
+            Tip,
+            &[],
+            "setup: an empty block (every median time past below moves 600 s a block)",
+        );
+    }
+    let c = s.next_height(); // the funding block's height
+    let t1 = s.mtp_after(1); // the tip's median time past once the funding block is in
+    let open = t1 - 100_000; // a time long past
+    let k4 = |relative: u32, absolute: u64| {
+        PtTree::one(
+            PolicyLeaf::new(1, vec![key(4).pk], relative, absolute, None).unwrap(),
+            vec![],
+        )
+    };
+    let r1 = PtTree::swap(t1);
+    let r2 = PtTree::swap(t1 - 1);
+    let rh = k4(2, 0);
+    let rt = k4(0x0040_0002, 0);
+    let ha = k4(0, u64::from(c) + 1);
+    let rl = k4(2, 0);
+    let ra = PtTree::swap(open - 50_000);
+    let rb = PtTree::swap(open);
+    let habs = k4(0, 1);
+    let trees = [&r1, &r2, &rh, &rt, &ha, &rl, &ra, &rb, &rb, &rb, &habs];
+    let coins = pt_fund(
+        s,
+        trees.iter().map(|t| t.lock()).collect(),
+        &["PT-TREE"],
+        "valid: creating policy-tree outputs with timelocks",
+    );
+    let one = |i: usize| [coins[i].clone()];
+    let (r1c, r2c, rhc, rtc, hac, rlc) = (one(0), one(1), one(2), one(3), one(4), one(5));
+    let (rac, rbc, clc, jnc, habc) = (
+        coins[6].clone(),
+        coins[7].clone(),
+        coins[8].clone(),
+        coins[9].clone(),
+        coins[10].clone(),
+    );
+    let single = |cs: &[PtCoin],
+                  tree: &PtTree,
+                  leaf: usize,
+                  lock_time: u64,
+                  seq: u32,
+                  version: u32,
+                  signer: u8| {
+        let mut t = pt_tx(cs, lock_time, seq);
+        t.version = version;
+        let (l, p) = tree.leaf(leaf);
+        pt_fill(&mut t, 0, cs, g, l, p, None, &[(0, signer)]);
+        t
+    };
+    // In the block after the funding block (height c + 1).
+    s.add(
+        vec![single(&r1c, &r1, 1, t1, NOT_FINAL, 2, 3)],
+        Invalid("TX-8"),
+        &["TX-8", "PT-TIME"],
+        "a swap refund whose lock time is T, in a block whose parent's median time past is T: not final yet",
+    );
+    s.add(
+        vec![single(&rhc, &rh, 0, 0, 2, 2, 4)],
+        Invalid("TX-9"),
+        &["TX-9", "PT-TIME"],
+        "a relative height lock of 2 blocks, one block early",
+    );
+    s.add(
+        vec![single(&rtc, &rt, 0, 0, 0x0040_0002, 2, 4)],
+        Invalid("TX-9"),
+        &["TX-9", "PT-TIME"],
+        "a relative time lock of 2 × 512 s, one 512-second unit early",
+    );
+    s.add(
+        vec![single(&hac, &ha, 0, u64::from(c) + 1, NOT_FINAL, 2, 4)],
+        Invalid("TX-8"),
+        &["TX-8", "PT-TIME"],
+        "an absolute height lock, spent in the block at that height: not final yet",
+    );
+    s.add(
+        vec![single(&r2c, &r2, 1, t1 - 1, NOT_FINAL, 2, 3)],
+        Tip,
+        &["PT-TIME", "TX-8"],
+        "valid: a swap refund whose lock time is T, in a block whose parent's median time past is T + 1",
+    );
+    // Height c + 2: each lock exactly at its threshold.
+    s.add(
+        vec![
+            single(&rhc, &rh, 0, 0, 2, 2, 4),
+            single(&rtc, &rt, 0, 0, 0x0040_0002, 2, 4),
+            single(&hac, &ha, 0, u64::from(c) + 1, NOT_FINAL, 2, 4),
+        ],
+        Tip,
+        &["PT-TIME", "TX-8", "TX-9"],
+        "valid: a relative height lock, a relative time lock and an absolute height lock, each at its threshold",
+    );
+    // Conditions the transaction itself breaks, whatever the height.
+    for (t, why) in [
+        (
+            single(&rlc, &rl, 0, 0, 2, 1, 4),
+            "a relative lock in a version 1 transaction",
+        ),
+        (
+            single(&rlc, &rl, 0, 0, 2 | (1 << 31), 2, 4),
+            "a relative lock with sequence bit 31 set",
+        ),
+        (
+            single(&rlc, &rl, 0, 0, 0x0040_0002, 2, 4),
+            "a relative height lock with a time-based sequence",
+        ),
+        (
+            single(&rlc, &rl, 0, 0, 1, 2, 4),
+            "a relative lock of 2 with a sequence of 1",
+        ),
+        (
+            single(&[rbc.clone()], &rb, 1, 5, NOT_FINAL, 2, 3),
+            "a time-based refund with a height as lock time",
+        ),
+        (
+            single(&[rbc.clone()], &rb, 1, open, SEQUENCE_FINAL, 2, 3),
+            "a refund whose input has the final sequence",
+        ),
+        (
+            single(&[rbc.clone()], &rb, 1, open - 1, NOT_FINAL, 2, 3),
+            "a refund whose lock time is one second below its lock",
+        ),
+    ] {
+        s.add(vec![t], Invalid("PT-TIME"), &["PT-TIME"], why);
+    }
+    let two = |a: (&PtCoin, &PtTree, usize, &[(usize, u8)], Option<&[u8]>),
+               b: (&PtCoin, &PtTree, usize, &[(usize, u8)], Option<&[u8]>),
+               lock_time: u64| {
+        let cs = [a.0.clone(), b.0.clone()];
+        let mut t = pt_tx(&cs, lock_time, NOT_FINAL);
+        for (i, (_, tree, leaf, signers, pre)) in [a, b].into_iter().enumerate() {
+            let (l, p) = tree.leaf(leaf);
+            pt_fill(&mut t, i, &cs, g, l, p, pre, signers);
+        }
+        t
+    };
+    let k3: &[(usize, u8)] = &[(0, 3)];
+    let k4s: &[(usize, u8)] = &[(0, 4)];
+    let k2: &[(usize, u8)] = &[(0, 2)];
+    let k23: &[(usize, u8)] = &[(0, 2), (1, 3)];
+    s.add(
+        vec![two(
+            (&rac, &ra, 1, k3, None),
+            (&rbc, &rb, 1, k3, None),
+            open - 50_000,
+        )],
+        Invalid("PT-TIME"),
+        &["PT-TIME"],
+        "two refunds with different absolutes, with the lock time of the smaller: below the larger",
+    );
+    s.add(
+        vec![two(
+            (&habc, &habs, 0, k4s, None),
+            (&rac, &ra, 1, k3, None),
+            open - 50_000,
+        )],
+        Invalid("PT-TIME"),
+        &["PT-TIME"],
+        "a height absolute and a time absolute in one transaction: no lock time meets both",
+    );
+    s.add(
+        vec![two(
+            (&rac, &ra, 1, k3, None),
+            (&rbc, &rb, 1, k3, None),
+            open,
+        )],
+        Tip,
+        &["PT-TIME"],
+        "valid: two refunds with different absolutes, with the lock time of the larger",
+    );
+    s.add(
+        vec![two(
+            (&clc, &rb, 0, k2, Some(x.as_slice())),
+            (&jnc, &rb, 1, k3, None),
+            open,
+        )],
+        Tip,
+        &["PT-TIME", "PT-HASH"],
+        "valid: two swap inputs with different leaves (a claim and a refund) at one lock time",
+    );
+    // The joint leaf (no absolute) and a refund.
+    let more = pt_fund(
+        s,
+        vec![rb.lock(), rb.lock()],
+        &["PT-TREE"],
+        "valid: creating two more policy-tree outputs",
+    );
+    s.add(
+        vec![two(
+            (&more[0], &rb, 2, k23, None),
+            (&more[1], &rb, 1, k3, None),
+            open,
+        )],
+        Tip,
+        &["PT-TIME"],
+        "valid: two inputs, one through a leaf with no absolute lock (the joint leaf), at the other's lock time",
     );
 }
 
@@ -1063,6 +1778,7 @@ fn main_scenario() -> Value {
     );
 
     slh_dsa_vectors(&mut s);
+    policy_tree_vectors(&mut s);
 
     // ---- [TX-6], [TX-7], coinbases -------------------------------------------------------------
     let b = with_coinbase(&s, |cb| cb.inputs[0].witness = Witness(vec![vec![7; 101]]));

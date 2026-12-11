@@ -4,10 +4,12 @@
 //! committed to by every signature ([SIG-1]), so a lying creator only produces invalid signatures.
 
 use ltr_consensus::WitnessRules;
-use ltr_consensus::validation::{verify_input, verify_tx_witnesses};
-use ltr_crypto::SlhSecretKey;
-use ltr_crypto::mldsa::{SecretKey, Signature, TX_SIGNING_CONTEXT};
+use ltr_consensus::validation::{check_tree_locks, verify_input, verify_tx_witnesses_with};
+use ltr_crypto::mldsa::{SecretKey, Signature, TREE_SIGNING_CONTEXT, TX_SIGNING_CONTEXT};
+use ltr_crypto::{Hash256, SlhSecretKey};
 use ltr_primitives::encode::{Decode, DecodeError, Encode, Reader, write_compact_size};
+use ltr_primitives::lock::VERSION_POLICY_TREE;
+use ltr_primitives::ptree::{MAX_PATH_LEN, PolicyLeaf, branch_hash, tree_message};
 use ltr_primitives::{
     Amount, BlockHash, LockKind, MultisigPolicy, OutputLock, SighashCache, Transaction, TxOut,
     Witness, decode,
@@ -25,8 +27,110 @@ const RECORD_POLICY: u64 = 1;
 /// Input record: the savings key path of a P2SLH or hybrid input ([WAL-12]): the SLH-DSA path
 /// `m/205'/coin'/account'/chain'/index'` as 5 × u32, little-endian.
 const RECORD_SAVINGS_PATH: u64 = 2;
+/// Input record: the policy-tree leaf the input spends ([PT-LEAF]), with record 4.
+const RECORD_TREE_LEAF: u64 = 3;
+/// Input record: that leaf's path to the root ([PT-TREE]): 0 to 8 hashes of 32 bytes.
+const RECORD_TREE_PATH: u64 = 4;
 /// Most records of one kind a PSLT may carry.
 const MAX_RECORDS: usize = 1_000;
+
+/// The branch of a policy tree a PSLT input spends ([WAL-4] input records 3 and 4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeInput {
+    /// The leaf ([PT-LEAF]).
+    pub leaf: PolicyLeaf,
+    /// The sibling hashes from the leaf up to the root ([PT-TREE]), at most 8.
+    pub path: Vec<Hash256>,
+}
+
+impl TreeInput {
+    /// The root the leaf and path give; `None` for a path of more than 8 hashes.
+    pub fn root(&self) -> Option<Hash256> {
+        (self.path.len() <= MAX_PATH_LEN / 32).then(|| {
+            self.path
+                .iter()
+                .fold(self.leaf.hash(), |h, s| branch_hash(&h, s))
+        })
+    }
+
+    /// The path as the witness carries it: the hashes one after the other.
+    pub fn path_bytes(&self) -> Vec<u8> {
+        self.path.iter().flat_map(|h| h.to_bytes()).collect()
+    }
+
+    /// Witness items before the signature slots: the leaf, the path and, for a version 1 leaf,
+    /// the preimage.
+    fn slot_offset(&self) -> usize {
+        if self.leaf.hash_lock().is_some() {
+            3
+        } else {
+            2
+        }
+    }
+
+    /// The witness with no signature and no preimage: `[leaf, path, (empty), n empty slots]`.
+    fn empty_witness(&self) -> Vec<Vec<u8>> {
+        let mut items = vec![self.leaf.to_bytes(), self.path_bytes()];
+        items.resize(self.slot_offset() + self.leaf.keys().len(), Vec::new());
+        items
+    }
+
+    /// Whether `items` is shaped as this branch's witness: its leaf, its path, the right number
+    /// of items.
+    fn shapes(&self, items: &[Vec<u8>]) -> bool {
+        items.len() == self.slot_offset() + self.leaf.keys().len()
+            && items.first().is_some_and(|l| *l == self.leaf.to_bytes())
+            && items.get(1).is_some_and(|p| *p == self.path_bytes())
+    }
+}
+
+/// The 32-byte program of a policy-tree output (version 0x05), the only kind [PT-TREE] gives a
+/// meaning; `None` for anything else.
+fn tree_program(out: &TxOut) -> Option<&[u8; 32]> {
+    (out.lock.version == VERSION_POLICY_TREE)
+        .then(|| <&[u8; 32]>::try_from(out.lock.program.as_slice()).ok())
+        .flatten()
+}
+
+/// The [WAL-4] rules for policy-tree inputs: records only on an input that spends a policy tree,
+/// whose root they rebuild, and never a preimage in a version 1 leaf's witness. The input index
+/// and what is wrong, if anything is.
+fn check_tree_inputs(
+    tx: &Transaction,
+    spent: &[TxOut],
+    trees: &[Option<TreeInput>],
+) -> std::result::Result<(), (usize, &'static str)> {
+    for (i, ((input, out), tree)) in tx.inputs.iter().zip(spent).zip(trees).enumerate() {
+        let program = tree_program(out);
+        if let Some(t) = tree {
+            let Some(program) = program else {
+                return Err((
+                    i,
+                    "a policy-tree record on an input that does not spend a policy tree",
+                ));
+            };
+            if t.root().as_ref().map(Hash256::as_bytes) != Some(program) {
+                return Err((
+                    i,
+                    "the policy-tree leaf and path do not give the output it spends",
+                ));
+            }
+        }
+        if program.is_some() {
+            let items = input.witness.items();
+            let leaf = tree
+                .as_ref()
+                .map(|t| t.leaf.clone())
+                .or_else(|| items.first().and_then(|b| PolicyLeaf::from_bytes(b).ok()));
+            if leaf.is_some_and(|l| l.hash_lock().is_some())
+                && items.get(2).is_some_and(|p| !p.is_empty())
+            {
+                return Err((i, "a PSLT never carries a hash-lock preimage"));
+            }
+        }
+    }
+    Ok(())
+}
 
 /// What an output is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +161,11 @@ pub struct Pslt {
     /// For each input that spends a P2SLH or hybrid output, where its savings key is
     /// ([WAL-12]), if known: a hint like `key_hints`, never believed by a signer.
     pub savings_paths: Vec<Option<SavingsPath>>,
+    /// For each input that spends a policy-tree output, the branch it spends ([WAL-4] records 3
+    /// and 4), if known: the leaf and path must rebuild the spent root. Its partial signatures
+    /// travel in its witness, `[leaf, path, s_1, …, s_n]` (`[leaf, path, empty, s_1, …, s_n]` for
+    /// a version 1 leaf: a preimage never travels in a PSLT).
+    pub tree_inputs: Vec<Option<TreeInput>>,
     /// Records this version does not know (forward compatibility): kept, combined and written
     /// back unchanged.
     pub unknown: UnknownRecords,
@@ -195,6 +304,7 @@ impl Pslt {
             roles,
             policies: vec![None; n],
             savings_paths: vec![None; n],
+            tree_inputs: vec![None; n],
             unknown: UnknownRecords {
                 global: Vec::new(),
                 inputs: vec![Vec::new(); n],
@@ -205,6 +315,23 @@ impl Pslt {
         Ok(f)
     }
 
+    /// Record the policy-tree branch input `i` spends ([WAL-4] records 3 and 4); it must rebuild
+    /// the spent root.
+    pub fn set_tree_input(&mut self, i: usize, tree: TreeInput) -> Result<()> {
+        let slot = self
+            .tree_inputs
+            .get_mut(i)
+            .ok_or_else(|| pslt_err(format!("no input {i}")))?;
+        let old = slot.replace(tree);
+        if let Err(e) = self.check_shape() {
+            if let Some(s) = self.tree_inputs.get_mut(i) {
+                *s = old;
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
     fn check_shape(&self) -> Result<()> {
         let n = self.tx.inputs.len();
         if n == 0
@@ -212,6 +339,7 @@ impl Pslt {
             || self.key_hints.len() != n
             || self.policies.len() != n
             || self.savings_paths.len() != n
+            || self.tree_inputs.len() != n
             || self.unknown.inputs.len() != n
             || self.roles.len() != self.tx.outputs.len()
             || self.unknown.outputs.len() != self.tx.outputs.len()
@@ -240,7 +368,29 @@ impl Pslt {
                 )));
             }
         }
-        Ok(())
+        check_tree_inputs(&self.tx, &self.spent, &self.tree_inputs)
+            .map_err(|(i, why)| pslt_err(format!("input {i}: {why}")))
+    }
+
+    /// The policy-tree branch input `i` spends: its records, or else its witness's leaf and path
+    /// when they rebuild the spent root. `None` for an input that does not spend a policy tree.
+    pub fn tree_input(&self, i: usize) -> Option<TreeInput> {
+        let program = tree_program(self.spent.get(i)?)?;
+        if let Some(t) = self.tree_inputs.get(i).cloned().flatten() {
+            return Some(t);
+        }
+        let items = self.tx.inputs.get(i)?.witness.items();
+        let leaf = PolicyLeaf::from_bytes(items.first()?).ok()?;
+        let path_bytes = items.get(1)?;
+        let (hashes, rest) = path_bytes.as_chunks::<32>();
+        if !rest.is_empty() {
+            return None;
+        }
+        let t = TreeInput {
+            leaf,
+            path: hashes.iter().map(|h| Hash256::from_bytes(*h)).collect(),
+        };
+        (t.root().as_ref().map(Hash256::as_bytes) == Some(program)).then_some(t)
     }
 
     /// Whether this PSLT's network gives versions 0x03 and 0x04 their meanings ([LOCK-6],
@@ -281,11 +431,15 @@ impl Pslt {
                 LockKind::P2pqms(_) => self
                     .policy(i)
                     .map_or_else(|| Witness(Vec::new()), |p| multisig_witness_template(&p)),
-                // A savings lock where active; anything else under a reserved version is spent
-                // with an empty witness ([LOCK-5]), as are locks no witness can spend.
-                LockKind::Reserved => SavingsKind::from_version(spent.lock.version)
-                    .filter(|_| active)
-                    .map_or_else(|| Witness(Vec::new()), witness_template),
+                // A policy-tree input whose branch is known ([PT-TREE]); a savings lock where
+                // active; anything else under a reserved version is spent with an empty witness
+                // ([LOCK-5]), as are locks no witness can spend.
+                LockKind::Reserved => match self.tree_input(i) {
+                    Some(t) => tree_witness_template(&t),
+                    None => SavingsKind::from_version(spent.lock.version)
+                        .filter(|_| active)
+                        .map_or_else(|| Witness(Vec::new()), witness_template),
+                },
                 LockKind::DataCarrier(_) | LockKind::Malformed => Witness(Vec::new()),
             };
         }
@@ -336,6 +490,9 @@ impl Pslt {
         if input.witness.items().is_empty() {
             return Ok(false);
         }
+        if tree_program(&spent).is_some() {
+            return self.strip_invalid_tree_witness(i);
+        }
         if let LockKind::P2pqms(program) = spent.lock.kind() {
             let items = input.witness.items().to_vec();
             let policy = items
@@ -376,11 +533,114 @@ impl Pslt {
         Ok(true)
     }
 
+    /// [`Self::strip_invalid_witness`] for a policy-tree input: each slot against its key of the
+    /// leaf over the tree message ([PT-SIG]); the whole witness when it is not shaped
+    /// `[leaf, path, (empty), s_1, …, s_n]` for the branch the input spends; and a preimage,
+    /// which never belongs in a PSLT.
+    fn strip_invalid_tree_witness(&mut self, i: usize) -> Result<bool> {
+        let items = self
+            .tx
+            .inputs
+            .get(i)
+            .map_or_else(Vec::new, |input| input.witness.items().to_vec());
+        let Some(tree) = self.tree_input(i).filter(|t| t.shapes(&items)) else {
+            self.set_witness(i, Witness(Vec::new()))?;
+            return Ok(true);
+        };
+        let msg = tree_message(&self.sighash(i)?, &tree.leaf.hash());
+        let offset = tree.slot_offset();
+        let mut kept = items;
+        let mut removed = false;
+        if offset == 3
+            && let Some(p) = kept.get_mut(2)
+            && !p.is_empty()
+        {
+            p.clear();
+            removed = true;
+        }
+        for (slot, key) in kept.iter_mut().skip(offset).zip(tree.leaf.keys()) {
+            if slot.is_empty() {
+                continue;
+            }
+            let valid = Signature::from_slice(slot).is_ok_and(|sig| {
+                ltr_crypto::mldsa::verify(key, msg.as_bytes(), TREE_SIGNING_CONTEXT, &sig)
+            });
+            if !valid {
+                slot.clear();
+                removed = true;
+            }
+        }
+        if removed {
+            self.set_witness(i, Witness(kept))?;
+        }
+        Ok(removed)
+    }
+
+    /// Sign policy-tree input `i` with `key`, one of the keys of the leaf its records name
+    /// ([PT-SIG], [WAL-4]), under the witness `rules` of the block the transaction is for (the
+    /// node's next block): only where [PT-TREE] is active, and only when the transaction meets
+    /// the leaf's locks ([PT-TIME]), since a signature for a spend that can never be valid is no
+    /// use to anyone. The witness becomes `[leaf, path, (empty), s_1, …, s_n]`, keeping
+    /// signatures already there. Signing is hedged ([SIG-2]).
+    pub fn sign_tree_input(
+        &mut self,
+        i: usize,
+        key: &SecretKey,
+        rules: WitnessRules,
+    ) -> Result<()> {
+        if !rules.policy_tree {
+            return Err(pslt_err(
+                "policy-tree outputs are not active for the next block on this PSLT's network \
+                 (ADR 0019)",
+            ));
+        }
+        let tree =
+            self.tree_inputs.get(i).cloned().flatten().ok_or_else(|| {
+                pslt_err(format!("input {i}: no policy-tree leaf and path records"))
+            })?;
+        let pk = key.public_key();
+        let slot = tree
+            .leaf
+            .keys()
+            .iter()
+            .position(|k| *k == pk)
+            .ok_or_else(|| pslt_err(format!("input {i}: this key is not in the leaf")))?;
+        check_tree_locks(&self.tx, i, &tree.leaf)
+            .map_err(|why| pslt_err(format!("input {i}: [PT-TIME] {why}")))?;
+        let msg = tree_message(&self.sighash(i)?, &tree.leaf.hash());
+        let sig = key
+            .sign(msg.as_bytes(), TREE_SIGNING_CONTEXT)
+            .map_err(pslt_err)?;
+        let input = self
+            .tx
+            .inputs
+            .get_mut(i)
+            .ok_or_else(|| pslt_err(format!("no input {i}")))?;
+        let mut items = input.witness.items().to_vec();
+        if !tree.shapes(&items) {
+            items = tree.empty_witness();
+        }
+        if let Some(s) = items.get_mut(tree.slot_offset() + slot) {
+            *s = sig.as_bytes().to_vec();
+        }
+        input.witness = Witness(items);
+        Ok(())
+    }
+
     /// Signatures input `i` carries (a single-key input: 0 or 1).
     pub fn signatures(&self, i: usize) -> usize {
         let Some(input) = self.tx.inputs.get(i) else {
             return 0;
         };
+        if let Some(t) = self.tree_input(i) {
+            return input
+                .witness
+                .items()
+                .iter()
+                .skip(t.slot_offset())
+                .filter(|s| !s.is_empty())
+                .count();
+        }
         match self.spent.get(i).map(|o| o.lock.kind()) {
             Some(LockKind::P2pqms(_)) => input
                 .witness
@@ -393,8 +653,12 @@ impl Pslt {
         }
     }
 
-    /// Signatures input `i` needs: a multisig policy's threshold, otherwise 1.
+    /// Signatures input `i` needs: a multisig policy's or a policy-tree leaf's threshold,
+    /// otherwise 1.
     pub fn signatures_needed(&self, i: usize) -> usize {
+        if let Some(t) = self.tree_input(i) {
+            return usize::from(t.leaf.threshold());
+        }
         match self.spent.get(i).map(|o| o.lock.kind()) {
             Some(LockKind::P2pqms(_)) => self.policy(i).map_or(1, |p| usize::from(p.threshold())),
             _ => 1,
@@ -495,7 +759,7 @@ impl Pslt {
         Ok(())
     }
 
-    fn sighash(&self, i: usize) -> Result<ltr_crypto::Hash256> {
+    fn sighash(&self, i: usize) -> Result<Hash256> {
         let cache = SighashCache::new(&self.tx, &self.spent, self.genesis).map_err(pslt_err)?;
         cache.sighash(i).map_err(pslt_err)
     }
@@ -553,24 +817,33 @@ impl Pslt {
         {
             return Err(WalletError::Pslt("not the same transaction".into()));
         }
-        let multisig: Vec<bool> = self
-            .spent
-            .iter()
-            .map(|o| matches!(o.lock.kind(), LockKind::P2pqms(_)))
+        // Where an input's signature slots start: after the policy (multisig), after the leaf,
+        // the path and the empty preimage item (policy tree); `None` for a single signature.
+        let slots_from: Vec<Option<usize>> = (0..self.spent.len())
+            .map(|i| match self.spent.get(i).map(|o| o.lock.kind()) {
+                Some(LockKind::P2pqms(_)) => Some(1),
+                _ => self
+                    .tree_input(i)
+                    .or_else(|| other.tree_input(i))
+                    .map(|t| t.slot_offset()),
+            })
             .collect();
-        for ((mine, theirs), is_multisig) in self
+        for ((mine, theirs), from) in self
             .tx
             .inputs
             .iter_mut()
             .zip(&other.tx.inputs)
-            .zip(multisig)
+            .zip(slots_from)
         {
             if mine.witness.items().is_empty() {
                 mine.witness = theirs.witness.clone();
-            } else if is_multisig && mine.witness.items().len() == theirs.witness.items().len() {
+            } else if let Some(from) = from
+                && mine.witness.items().len() == theirs.witness.items().len()
+                && mine.witness.items().get(..from) == theirs.witness.items().get(..from)
+            {
                 // Each cosigner's signature fills its own slot.
                 let mut items = mine.witness.items().to_vec();
-                for (m, t) in items.iter_mut().zip(theirs.witness.items()).skip(1) {
+                for (m, t) in items.iter_mut().zip(theirs.witness.items()).skip(from) {
                     if m.is_empty() {
                         m.clone_from(t);
                     }
@@ -579,6 +852,11 @@ impl Pslt {
             }
         }
         for (mine, theirs) in self.policies.iter_mut().zip(&other.policies) {
+            if mine.is_none() {
+                mine.clone_from(theirs);
+            }
+        }
+        for (mine, theirs) in self.tree_inputs.iter_mut().zip(&other.tree_inputs) {
             if mine.is_none() {
                 mine.clone_from(theirs);
             }
@@ -598,12 +876,56 @@ impl Pslt {
         Ok(())
     }
 
-    /// The network transaction, once every witness verifies ([LOCK-2], [SIG-2]).
+    /// The network transaction, once every witness verifies ([LOCK-2], [SIG-2]) under the rules
+    /// of the network at genesis ([`WitnessRules::for_genesis`]). A PSLT with policy-tree inputs
+    /// is finalized with [`Self::finalize_with`].
     pub fn finalize(&self) -> Result<Transaction> {
+        self.finalize_with(WitnessRules::for_genesis(self.genesis), &[])
+    }
+
+    /// The network transaction under the witness `rules` of the block it is for (the node's next
+    /// block), once every witness verifies. Each policy-tree input keeps its first `m`
+    /// signatures, and a version 1 leaf's input gets its preimage from `preimages`, `(input,
+    /// preimage)` pairs held by the finalizer: a preimage never travels in a PSLT ([WAL-4]).
+    pub fn finalize_with(
+        &self,
+        rules: WitnessRules,
+        preimages: &[(usize, [u8; 32])],
+    ) -> Result<Transaction> {
         if !self.is_complete() {
             return Err(WalletError::Pslt("not every input is signed".into()));
         }
         let mut tx = self.tx.clone();
+        for (i, input) in tx.inputs.iter_mut().enumerate() {
+            let Some(tree) = self.tree_input(i) else {
+                continue;
+            };
+            let from = tree.slot_offset();
+            let mut left = usize::from(tree.leaf.threshold());
+            let mut items = input.witness.items().to_vec();
+            for s in items.iter_mut().skip(from) {
+                if !s.is_empty() {
+                    if left == 0 {
+                        s.clear();
+                    } else {
+                        left -= 1;
+                    }
+                }
+            }
+            if tree.leaf.hash_lock().is_some() {
+                let preimage = preimages
+                    .iter()
+                    .find(|(at, _)| *at == i)
+                    .map(|(_, p)| p.to_vec())
+                    .ok_or_else(|| {
+                        pslt_err(format!("input {i}: the hash-lock preimage is missing"))
+                    })?;
+                if let Some(slot) = items.get_mut(2) {
+                    *slot = preimage;
+                }
+            }
+            input.witness = Witness(items);
+        }
         // A multisig witness carries exactly m signatures ([LOCK-3]): drop any beyond.
         for (i, input) in tx.inputs.iter_mut().enumerate() {
             if !matches!(
@@ -625,7 +947,7 @@ impl Pslt {
             }
             input.witness = Witness(items);
         }
-        verify_tx_witnesses(&tx, &self.spent, self.genesis).map_err(pslt_err)?;
+        verify_tx_witnesses_with(&tx, &self.spent, self.genesis, rules).map_err(pslt_err)?;
         Ok(tx)
     }
 
@@ -670,10 +992,11 @@ impl Encode for Pslt {
         }
         // Version 2: records, global, then per input, then per output.
         write_records(out, &self.unknown.global);
-        for ((policy, savings), unknown) in self
+        for (((policy, savings), tree), unknown) in self
             .policies
             .iter()
             .zip(&self.savings_paths)
+            .zip(&self.tree_inputs)
             .zip(&self.unknown.inputs)
         {
             let mut records: Vec<(u64, Vec<u8>)> = Vec::new();
@@ -683,6 +1006,10 @@ impl Encode for Pslt {
             if let Some(p) = savings {
                 let value: Vec<u8> = p.elements().iter().flat_map(|e| e.to_le_bytes()).collect();
                 records.push((RECORD_SAVINGS_PATH, value));
+            }
+            if let Some(t) = tree {
+                records.push((RECORD_TREE_LEAF, t.leaf.to_bytes()));
+                records.push((RECORD_TREE_PATH, t.path_bytes()));
             }
             records.extend(unknown.iter().cloned());
             records.sort_by_key(|(k, _)| *k);
@@ -761,7 +1088,7 @@ impl Decode for Pslt {
         if version != 1 && version != VERSION {
             return Err(DecodeError::Invalid("PSLT version"));
         }
-        let genesis = BlockHash(ltr_crypto::Hash256::from_bytes(r.array()?));
+        let genesis = BlockHash(Hash256::from_bytes(r.array()?));
         let tx = Transaction::decode_from(r)?;
         // The same rule as `check_shape`, so every way in (binary or base64) agrees.
         if tx.inputs.is_empty() {
@@ -794,6 +1121,7 @@ impl Decode for Pslt {
         let n = tx.inputs.len();
         let mut policies = vec![None; n];
         let mut savings_paths = vec![None; n];
+        let mut tree_inputs = vec![None; n];
         let mut unknown = UnknownRecords {
             global: Vec::new(),
             inputs: vec![Vec::new(); n],
@@ -801,11 +1129,13 @@ impl Decode for Pslt {
         };
         if version >= 2 {
             unknown.global = read_records(r)?;
-            for ((policy, savings), rest) in policies
+            for (((policy, savings), tree), rest) in policies
                 .iter_mut()
                 .zip(&mut savings_paths)
+                .zip(&mut tree_inputs)
                 .zip(&mut unknown.inputs)
             {
+                let (mut leaf, mut path) = (None, None);
                 for (kind, value) in read_records(r)? {
                     if kind == RECORD_POLICY {
                         *policy = Some(
@@ -814,15 +1144,34 @@ impl Decode for Pslt {
                         );
                     } else if kind == RECORD_SAVINGS_PATH {
                         *savings = Some(decode_savings_path(&value)?);
+                    } else if kind == RECORD_TREE_LEAF {
+                        leaf = Some(
+                            PolicyLeaf::from_bytes(&value)
+                                .map_err(|_| DecodeError::Invalid("PSLT policy-tree leaf"))?,
+                        );
+                    } else if kind == RECORD_TREE_PATH {
+                        path = Some(decode_tree_path(&value)?);
                     } else {
                         rest.push((kind, value));
                     }
                 }
+                *tree = match (leaf, path) {
+                    (Some(leaf), Some(path)) => Some(TreeInput { leaf, path }),
+                    (None, None) => None,
+                    _ => {
+                        return Err(DecodeError::Invalid(
+                            "PSLT policy-tree leaf and path records come together",
+                        ));
+                    }
+                };
             }
             for rest in &mut unknown.outputs {
                 *rest = read_records(r)?;
             }
         }
+        // The same rule as `check_shape`, so every way in (binary or base64) agrees.
+        check_tree_inputs(&tx, &spent, &tree_inputs)
+            .map_err(|(_, why)| DecodeError::Invalid(why))?;
         Ok(Self {
             genesis,
             tx,
@@ -831,9 +1180,37 @@ impl Decode for Pslt {
             roles,
             policies,
             savings_paths,
+            tree_inputs,
             unknown,
         })
     }
+}
+
+/// A policy-tree path record: 0 to 8 hashes of 32 bytes ([PT-TREE]).
+fn decode_tree_path(value: &[u8]) -> std::result::Result<Vec<Hash256>, DecodeError> {
+    let (hashes, rest) = value.as_chunks::<32>();
+    if !rest.is_empty() || value.len() > MAX_PATH_LEN {
+        return Err(DecodeError::Invalid("PSLT policy-tree path"));
+    }
+    Ok(hashes.iter().map(|h| Hash256::from_bytes(*h)).collect())
+}
+
+/// A signed policy-tree input's witness, for sizing: the leaf, the path, a 32-byte preimage for
+/// a version 1 leaf, `m` signatures and `n - m` empty items.
+pub fn tree_witness_template(tree: &TreeInput) -> Witness {
+    let mut items = vec![tree.leaf.to_bytes(), tree.path_bytes()];
+    if tree.leaf.hash_lock().is_some() {
+        items.push(vec![0; ltr_primitives::ptree::HASH_LOCK_LEN]);
+    }
+    let m = usize::from(tree.leaf.threshold());
+    for j in 0..tree.leaf.keys().len() {
+        items.push(if j < m {
+            vec![0; ltr_crypto::mldsa::SIGNATURE_LEN]
+        } else {
+            Vec::new()
+        });
+    }
+    Witness(items)
 }
 
 /// A savings path record: exactly 5 × u32 forming a [WAL-12] path.
@@ -1241,5 +1618,211 @@ mod tests {
         other.genesis = ltr_consensus::params(Network::Main).genesis_hash;
         assert!(f.clone().combine(&other).is_err(), "other network");
         assert!(Pslt::new(f.genesis, f.tx.clone(), vec![], vec![], vec![]).is_err());
+    }
+
+    /// The swap tree `B(refund[T], B(claim[H], joint))` of keys 2 (claimer) and 3 (refunder),
+    /// and a PSLT spending it to key 9 with the given lock time and sequence.
+    struct TreeCase {
+        keys: [SecretKey; 4],
+        claim: TreeInput,
+        refund: TreeInput,
+        joint: TreeInput,
+        pslt: Pslt,
+    }
+
+    const PREIMAGE: [u8; 32] = [0x42; 32];
+    const T: u64 = 1_800_000_000;
+
+    fn tree_case(lock_time: u64, sequence: u32) -> TreeCase {
+        let keys: [SecretKey; 4] =
+            core::array::from_fn(|i| SecretKey::from_seed(&[u8::try_from(i).unwrap() + 1; 32]));
+        let pk = |i: usize| keys[i].public_key();
+        let lock = ltr_crypto::sha256(&PREIMAGE);
+        let claim = PolicyLeaf::new(1, vec![pk(1)], 0, 0, Some(lock)).unwrap();
+        let refund = PolicyLeaf::new(1, vec![pk(2)], 0, T, None).unwrap();
+        let joint = PolicyLeaf::new(2, vec![pk(1), pk(2)], 0, 0, None).unwrap();
+        let inner = branch_hash(&claim.hash(), &joint.hash());
+        let root = branch_hash(&refund.hash(), &inner);
+        let spent = vec![TxOut {
+            value: Amount::from_units(COIN),
+            lock: OutputLock::policy_tree(&root),
+        }];
+        let mut tx = spend(
+            &[OutPoint::new(Txid::ZERO, 0)],
+            vec![TxOut {
+                value: Amount::from_units(COIN - 10_000),
+                lock: OutputLock::p2pqh(&pk(3)),
+            }],
+        );
+        tx.lock_time = lock_time;
+        tx.inputs[0].sequence = sequence;
+        let genesis = ltr_consensus::params(Network::Regtest).genesis_hash;
+        let pslt = Pslt::new(genesis, tx, spent, vec![None], vec![OutputRole::Payment]).unwrap();
+        let (claim_hash, refund_hash, joint_hash) = (claim.hash(), refund.hash(), joint.hash());
+        TreeCase {
+            claim: TreeInput {
+                path: vec![joint_hash, refund_hash],
+                leaf: claim,
+            },
+            refund: TreeInput {
+                path: vec![inner],
+                leaf: refund,
+            },
+            joint: TreeInput {
+                path: vec![claim_hash, refund_hash],
+                leaf: joint,
+            },
+            keys,
+            pslt,
+        }
+    }
+
+    fn regtest_rules() -> WitnessRules {
+        ltr_consensus::params(Network::Regtest).witness_rules(1)
+    }
+
+    #[test]
+    fn tree_records_round_trip_and_must_rebuild_the_spent_root() {
+        // covers: [WAL-4] [PT-TREE]
+        let c = tree_case(0, 0xFFFF_FFFF);
+        let mut f = c.pslt.clone();
+        f.set_tree_input(0, c.claim.clone()).unwrap();
+        assert_eq!(f.tree_input(0), Some(c.claim.clone()));
+        assert_eq!(decode::<Pslt>(&f.encode()), Ok(f.clone()));
+        assert_eq!(Pslt::from_base64(&f.to_base64()).unwrap(), f);
+        // Another leaf's path does not give the root: refused, and the PSLT is unchanged.
+        let wrong = TreeInput {
+            leaf: c.claim.leaf.clone(),
+            path: c.refund.path.clone(),
+        };
+        let mut g = c.pslt.clone();
+        assert!(g.set_tree_input(0, wrong.clone()).is_err());
+        assert_eq!(g.tree_inputs[0], None);
+        g.tree_inputs[0] = Some(wrong);
+        assert!(decode::<Pslt>(&g.encode()).is_err());
+        assert!(Pslt::from_base64(&g.to_base64()).is_err());
+        // A leaf without its path, or a path without its leaf (written as unknown records).
+        for (kind, value) in [(3u64, c.claim.leaf.to_bytes()), (4, c.claim.path_bytes())] {
+            let mut h = c.pslt.clone();
+            h.unknown.inputs[0] = vec![(kind, value)];
+            assert!(decode::<Pslt>(&h.encode()).is_err(), "record {kind} alone");
+        }
+        // A path of 33 bytes, and a malformed leaf.
+        let mut h = c.pslt.clone();
+        h.unknown.inputs[0] = vec![
+            (3, c.claim.leaf.to_bytes()),
+            (4, [c.claim.path_bytes(), vec![0]].concat()),
+        ];
+        assert!(decode::<Pslt>(&h.encode()).is_err());
+        let mut h = c.pslt.clone();
+        h.unknown.inputs[0] = vec![(3, vec![9; 40]), (4, Vec::new())];
+        assert!(decode::<Pslt>(&h.encode()).is_err());
+        // Records on an input that spends a P2PQH output.
+        let (mut p2pqh, _, _) = setup();
+        p2pqh.tree_inputs[0] = Some(c.claim.clone());
+        assert!(decode::<Pslt>(&p2pqh.encode()).is_err());
+        // A preimage never travels in a PSLT: in the witness of a version 1 leaf, refused.
+        let mut pre = f.clone();
+        let mut items = c.claim.empty_witness();
+        items[2] = PREIMAGE.to_vec();
+        pre.tx.inputs[0].witness = Witness(items.clone());
+        assert!(decode::<Pslt>(&pre.encode()).is_err());
+        assert!(Pslt::from_base64(&pre.to_base64()).is_err());
+        // Without the records too: the leaf in the witness says it is version 1.
+        pre.tree_inputs[0] = None;
+        assert!(decode::<Pslt>(&pre.encode()).is_err());
+        // An empty preimage item is how it travels.
+        items[2].clear();
+        pre.tx.inputs[0].witness = Witness(items);
+        assert!(decode::<Pslt>(&pre.encode()).is_ok());
+        assert_eq!(
+            pre.tree_input(0),
+            Some(c.claim),
+            "known from its witness too"
+        );
+    }
+
+    #[test]
+    #[allow(clippy::many_single_char_names)] // c, f, e, r, a, b: one short name per case
+    fn sign_and_finalize_claim_refund_and_joint() {
+        // covers: [WAL-4] [PT-SIG] [PT-HASH] [PT-TIME]
+        let rules = regtest_rules();
+        // The claim: key 2 signs, the finalizer adds the preimage.
+        let c = tree_case(0, 0xFFFF_FFFF);
+        let mut f = c.pslt.clone();
+        f.set_tree_input(0, c.claim.clone()).unwrap();
+        let weight = f.signed_weight();
+        assert!(
+            f.sign_tree_input(0, &c.keys[1], WitnessRules::BASE)
+                .is_err(),
+            "not active"
+        );
+        assert!(
+            f.sign_tree_input(0, &c.keys[2], rules).is_err(),
+            "not in the leaf"
+        );
+        assert_eq!((f.signatures(0), f.signatures_needed(0)), (0, 1));
+        f.sign_tree_input(0, &c.keys[1], rules).unwrap();
+        assert!(f.is_complete());
+        assert_eq!(
+            f.tx.inputs[0].witness.items()[2],
+            Vec::<u8>::new(),
+            "no preimage"
+        );
+        let back = Pslt::from_base64(&f.to_base64()).unwrap();
+        assert!(
+            back.finalize_with(rules, &[]).is_err(),
+            "the preimage is missing"
+        );
+        assert!(
+            back.finalize_with(rules, &[(0, [0x43; 32])]).is_err(),
+            "a wrong one"
+        );
+        let tx = back.finalize_with(rules, &[(0, PREIMAGE)]).unwrap();
+        assert_eq!(tx.weight(), weight, "sized exactly from the records");
+        assert_eq!(
+            verify_tx_witnesses_with(&tx, &f.spent, f.genesis, rules),
+            Ok(())
+        );
+        // A forged slot is stripped; then the input needs its signature again.
+        let mut forged = f.clone();
+        forged.tx.inputs[0].witness.0[3][100] ^= 1;
+        assert!(forged.strip_invalid_witness(0).unwrap());
+        assert_eq!(forged.signatures(0), 0);
+        assert!(!f.clone().strip_invalid_witness(0).unwrap());
+
+        // The refund: refused before its lock time is in the transaction ([PT-TIME]).
+        let early = tree_case(T - 1, 0xFFFF_FFFE);
+        let mut e = early.pslt.clone();
+        e.set_tree_input(0, early.refund.clone()).unwrap();
+        let err = e.sign_tree_input(0, &early.keys[2], rules).unwrap_err();
+        assert!(err.to_string().contains("[PT-TIME]"), "{err}");
+        let on_time = tree_case(T, 0xFFFF_FFFE);
+        let mut r = on_time.pslt.clone();
+        r.set_tree_input(0, on_time.refund.clone()).unwrap();
+        r.sign_tree_input(0, &on_time.keys[2], rules).unwrap();
+        r.finalize_with(rules, &[]).unwrap();
+
+        // The joint leaf: each key signs its own copy; combined, finalized.
+        let c = tree_case(0, 0xFFFF_FFFF);
+        let mut a = c.pslt.clone();
+        a.set_tree_input(0, c.joint.clone()).unwrap();
+        let mut b = a.clone();
+        a.sign_tree_input(0, &c.keys[1], rules).unwrap();
+        b.sign_tree_input(0, &c.keys[2], rules).unwrap();
+        assert!(!a.is_complete() && !b.is_complete());
+        a.combine(&b).unwrap();
+        assert!(a.is_complete());
+        assert_eq!(a.signatures(0), 2);
+        a.finalize_with(rules, &[]).unwrap();
+        // A signature made for the claim leaf does not count for the joint leaf: it is stripped.
+        let mut cross = b.clone();
+        let mut claim_signed = c.pslt.clone();
+        claim_signed.set_tree_input(0, c.claim.clone()).unwrap();
+        claim_signed.sign_tree_input(0, &c.keys[1], rules).unwrap();
+        cross.tx.inputs[0].witness.0[2] = claim_signed.tx.inputs[0].witness.0[3].clone();
+        assert_eq!(cross.signatures(0), 2);
+        assert!(cross.strip_invalid_witness(0).unwrap());
+        assert_eq!(cross.signatures(0), 1);
     }
 }

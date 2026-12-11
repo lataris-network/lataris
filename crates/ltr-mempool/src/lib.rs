@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use ltr_consensus::validation::{
     check_transaction, check_tx_inputs, is_final, sequence_lock, sequence_lock_satisfied,
-    verify_tx_witnesses,
+    verify_tx_witnesses_with,
 };
 use ltr_consensus::{Coin, ConsensusError};
 use ltr_primitives::encode::{Decode, Encode, Reader, write_compact_size};
@@ -368,10 +368,11 @@ impl Mempool {
         self.check_package_limits(&parents, vsize)?;
         // Signatures last: the most expensive check.
         let spent: Vec<TxOut> = coins.iter().map(|c| c.output.clone()).collect();
+        // Under the next block's witness rules, as for standardness above.
         let genesis = chain.params().genesis_hash;
         match chain.sig_cache() {
-            Some(cache) => cache.verify_and_store(&tx, &spent, genesis)?,
-            None => verify_tx_witnesses(&tx, &spent, genesis)?,
+            Some(cache) => cache.verify_and_store(&tx, &spent, genesis, rules)?,
+            None => verify_tx_witnesses_with(&tx, &spent, genesis, rules)?,
         }
 
         self.remove_leaves_first(&evicted);

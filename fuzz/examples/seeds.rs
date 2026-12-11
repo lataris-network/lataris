@@ -11,14 +11,16 @@ use ltr_chain::BlockEntry;
 use ltr_consensus::Coin;
 use ltr_consensus::pow::{block_work, target_from_compact};
 use ltr_consensus::testkit::{
-    TestKey, TestSlhKey, build_block, coinbase, finalize, sign_p2hyb, sign_p2pqh, sign_p2slh, spend,
+    TestKey, TestSlhKey, build_block, coinbase, finalize, sign_p2hyb, sign_p2pqh, sign_p2slh,
+    spend, tree_signature, tree_witness,
 };
-use ltr_crypto::mldsa::TX_SIGNING_CONTEXT;
+use ltr_crypto::mldsa::{TREE_SIGNING_CONTEXT, TX_SIGNING_CONTEXT};
 use ltr_p2p::addrman::AddrMan;
 use ltr_p2p::banlist::BanList;
 use ltr_p2p::wire::{Inv, InvKind, Message, TimedAddr, Version};
 use ltr_primitives::encode::Encode;
-use ltr_primitives::{Address, Amount, Block, Network, OutPoint, Transaction, TxOut};
+use ltr_primitives::ptree::{PolicyLeaf, branch_hash};
+use ltr_primitives::{Address, Amount, Block, Network, OutPoint, OutputLock, Transaction, TxOut};
 use ltr_wallet::file::{KdfParams, Secrets, seal};
 use ltr_wallet::store::KeyEntry;
 use ltr_wallet::{Mnemonic, OutputRole, Pslt, TxRecord, TxStatus};
@@ -358,6 +360,65 @@ fn main() {
     let mut seed = vec![0u8, 2, 0];
     seed.extend_from_slice(&t.encode());
     put("slh_witness", "mixed", &seed);
+
+    // Policy-tree leaves and paths ([PT-LEAF], [PT-TREE]), and signed spends whose spent outputs
+    // fuzz_targets/ptree_witness.rs derives from the witness (value 1,000, version 5, the root);
+    // selector 0.
+    let carol = TestKey::new(3);
+    let secret = [0x42u8; 32];
+    let claim = PolicyLeaf::new(
+        1,
+        vec![bob.pk.clone()],
+        0,
+        0,
+        Some(ltr_crypto::sha256(&secret)),
+    )
+    .expect("leaf");
+    let joint = PolicyLeaf::new(
+        2,
+        vec![bob.pk.clone(), carol.pk.clone()],
+        0x0040_0010,
+        0,
+        None,
+    )
+    .expect("leaf");
+    put("ptree_leaf", "claim-v1", &claim.to_bytes());
+    put("ptree_leaf", "joint-v0", &joint.to_bytes());
+    put("ptree_leaf", "path-2", &[[7u8; 32], [9u8; 32]].concat());
+    let tree_spend = |leaf: &PolicyLeaf,
+                      sibling: &PolicyLeaf,
+                      preimage: Option<&[u8]>,
+                      signers: &[(usize, &TestKey)],
+                      sequence: u32| {
+        let root = branch_hash(&leaf.hash(), &sibling.hash());
+        let spent = vec![value(OutputLock::policy_tree(&root))];
+        let mut t = spend(&[po(5)], vec![bob.out(900)]);
+        t.inputs[0].sequence = sequence;
+        let mut slots = vec![Vec::new(); leaf.keys().len()];
+        for (slot, k) in signers {
+            slots[*slot] = tree_signature(
+                &t,
+                0,
+                k,
+                &leaf.hash(),
+                &spent,
+                gh_regtest(),
+                TREE_SIGNING_CONTEXT,
+            );
+        }
+        t.inputs[0].witness = tree_witness(leaf, &[sibling.hash()], preimage, slots);
+        [&[0u8][..], &t.encode()].concat()
+    };
+    put(
+        "ptree_witness",
+        "claim",
+        &tree_spend(&claim, &joint, Some(&secret), &[(0, &bob)], 0xFFFF_FFFF),
+    );
+    put(
+        "ptree_witness",
+        "joint",
+        &tree_spend(&joint, &claim, None, &[(0, &bob), (1, &carol)], 0x0040_0010),
+    );
     // Exact-size fields from filler bytes: one P2SLH input, and one hybrid.
     put(
         "slh_witness",

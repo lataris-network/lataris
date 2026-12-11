@@ -19,6 +19,9 @@ pub const SEED_LEN: usize = 32;
 pub const MAX_CONTEXT_LEN: usize = 255;
 /// The context string for transaction signatures ([SIG-2]).
 pub const TX_SIGNING_CONTEXT: &[u8] = b"LATARIS/tx/v1";
+/// The context string for policy-tree signatures ([PT-SIG]): never valid as a transaction
+/// ([SIG-2]) or message ([WAL-11]) signature, or the reverse.
+pub const TREE_SIGNING_CONTEXT: &[u8] = b"LATARIS/tree/v1";
 
 /// Errors from key handling and signing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

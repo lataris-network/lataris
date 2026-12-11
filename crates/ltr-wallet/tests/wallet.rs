@@ -359,6 +359,7 @@ fn a_pass_through_input_and_output_do_not_hide_a_high_fee() {
     through.key_hints.push(None);
     through.policies.push(None);
     through.savings_paths.push(None);
+    through.tree_inputs.push(None);
     through.unknown.inputs.push(Vec::new());
     through.tx.outputs.push(them.out(5 * COIN));
     through.roles.push(OutputRole::Payment);

@@ -238,9 +238,10 @@ impl Walk {
     /// An output the walk may receive: mostly test keys, sometimes a reserved lock version.
     fn random_lock(&mut self) -> OutputLock {
         match self.rng.below(10) {
-            // Versions 5..=255: regtest gives 3 and 4 meanings from genesis ([LOCK-6], [LOCK-7]).
+            // Versions 6..=255: regtest gives 3, 4 and 5 meanings from genesis ([LOCK-6], [LOCK-7],
+            // [PT-TREE]).
             0 => OutputLock {
-                version: 5 + self.rng.below(251) as u8,
+                version: 6 + self.rng.below(250) as u8,
                 program: vec![self.rng.below(256) as u8; self.rng.below(40) as usize],
             },
             _ => key(1 + self.rng.below(u64::from(KEYS)) as u8).lock(),

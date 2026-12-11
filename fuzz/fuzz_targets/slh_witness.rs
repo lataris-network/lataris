@@ -199,6 +199,9 @@ fuzz_target!(|data: &[u8]| {
         &tx,
         &spent,
         params(Network::Main).genesis_hash,
-        WitnessRules { slh_dsa: true },
+        WitnessRules {
+            slh_dsa: true,
+            ..WitnessRules::BASE
+        },
     );
 });

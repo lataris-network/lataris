@@ -30,7 +30,9 @@ pub use message::{MessageProof, verify_message};
 pub use mnemonic::Mnemonic;
 pub use multisig::{MULTISIG_ACCOUNT, MultisigSetup};
 pub use payreq::{Invoice, InvoiceState, InvoiceStatus, PaymentUri};
-pub use pslt::{Destination, MAX_FEE_RATE, OutputRole, Pslt, PsltReview, UnknownRecords};
+pub use pslt::{
+    Destination, MAX_FEE_RATE, OutputRole, Pslt, PsltReview, TreeInput, UnknownRecords,
+};
 pub use savings::{SavingsKey, SavingsKind, SavingsPath};
 pub use store::{TxRecord, TxStatus};
 pub use sync::{ChainSource, SyncReport, sync};

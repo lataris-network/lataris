@@ -67,6 +67,11 @@ pub struct Params {
     /// ([LOCK-5]). Whether and when main activates them is not decided (ADR 0016); until then
     /// main and devnet are `None` and regtest activates them at genesis.
     pub slh_dsa_activation: Option<u32>,
+    /// The first height at which version 0x05 outputs with a 32-byte program are policy trees
+    /// ([PT-TREE], ADR 0019); `None`: never, they stay reserved ([LOCK-5]). Regtest activates them
+    /// at genesis; devnet gets a height in a later release, after end-to-end swaps pass; main is
+    /// decided with the audit.
+    pub policy_tree_activation: Option<u32>,
     /// UTXO snapshots this release trusts for `loadtxoutset` ([CHAIN-6], not consensus): a
     /// snapshot file is loaded only if its base block, height, coin count and hash are one of
     /// these. Empty on every network until a release adds a reviewed entry; tests inject their
@@ -89,34 +94,41 @@ pub struct AssumeUtxo {
     pub coin_count: u64,
 }
 
-/// Which output meanings beyond the always-active ones a spend is checked against.
+/// Which output meanings beyond the always-active ones a spend is checked against. They depend
+/// on the height of the block ([`Params::witness_rules`]), which block connection, the mempool
+/// (the next block), PSLT signing and the signature-cache key ([POL-10]) all pass down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WitnessRules {
     /// [LOCK-6], [LOCK-7], [SIG-5]: versions 0x03 and 0x04 are P2SLH and hybrid outputs rather
     /// than anyone-can-spend ([LOCK-5]).
     pub slh_dsa: bool,
+    /// [PT-TREE]–[PT-SIG]: version 0x05 with a 32-byte program is a policy tree rather than
+    /// anyone-can-spend ([LOCK-5]).
+    pub policy_tree: bool,
 }
 
 impl WitnessRules {
     /// The rules every network applies from genesis: reserved versions are anyone-can-spend.
-    pub const BASE: Self = Self { slh_dsa: false };
+    pub const BASE: Self = Self {
+        slh_dsa: false,
+        policy_tree: false,
+    };
 
-    /// The rules of the network whose genesis hash is `genesis`, for any height (an unknown
-    /// genesis gets [`Self::BASE`]).
-    ///
-    /// This is what lets callers that only know the genesis hash (the signature cache, whose key
-    /// commits to it, [POL-10]) apply the right rules. It is sound only while every network's
-    /// activation is `None` or `Some(0)`, which a test enforces: a later activation height must
-    /// first be passed down by height (`Params::witness_rules`) through block connection and
-    /// added to the signature-cache key.
+    /// The rules as one byte, for the signature-cache key ([POL-10]): bit 0 [`Self::slh_dsa`],
+    /// bit 1 [`Self::policy_tree`].
+    pub fn bits(self) -> u8 {
+        u8::from(self.slh_dsa) | (u8::from(self.policy_tree) << 1)
+    }
+
+    /// The rules of the network whose genesis hash is `genesis` **at height 0** (an unknown
+    /// genesis gets [`Self::BASE`]): what an activation at genesis gives. For a block at a later
+    /// height, use [`Params::witness_rules`]; consensus, the mempool and the signature cache do.
     pub fn for_genesis(genesis: BlockHash) -> Self {
         Network::ALL
             .iter()
             .map(|&n| params(n))
             .find(|p| p.genesis_hash == genesis)
-            .map_or(Self::BASE, |p| Self {
-                slh_dsa: p.slh_dsa_activation == Some(0),
-            })
+            .map_or(Self::BASE, |p| p.witness_rules(0))
     }
 }
 
@@ -135,6 +147,7 @@ struct NetDef {
     launch_half_life: u64,
     launch_until: u32,
     slh_dsa_activation: Option<u32>,
+    policy_tree_activation: Option<u32>,
     /// [`Params::minimum_chain_work`] as little-endian 64-bit limbs.
     minimum_chain_work: [u64; 4],
 }
@@ -164,6 +177,8 @@ const fn def(network: Network) -> NetDef {
             launch_until: 43_200,
             // ADR 0016: activation at genesis or by a later soft fork is not decided; not active.
             slh_dsa_activation: None,
+            // ADR 0019: decided with the audit, after swaps have run on the testnet ([LOCK-5]).
+            policy_tree_activation: None,
             // No chain yet: raised in a release to a recent block's work once main has one.
             minimum_chain_work: [0; 4],
         },
@@ -184,6 +199,9 @@ const fn def(network: Network) -> NetDef {
             launch_half_life: 1_800,
             launch_until: 0,
             slh_dsa_activation: None,
+            // ADR 0019: a later release sets a height at least 20,160 blocks (7 days) ahead, once
+            // an end-to-end swap per pair has passed on regtest. Until then 0x05 is reserved.
+            policy_tree_activation: None,
             // The public testnet starts from genesis at launch: raised in a release once its
             // chain has work worth requiring.
             minimum_chain_work: [0; 4],
@@ -206,6 +224,8 @@ const fn def(network: Network) -> NetDef {
             launch_until: 0,
             // ADR 0016's outputs, active from genesis so they can be tested end to end.
             slh_dsa_activation: Some(0),
+            // ADR 0019's policy tree, active from genesis so swaps can be tested end to end.
+            policy_tree_activation: Some(0),
             // Regtest chains are made on demand; tests set their own through the chain config.
             minimum_chain_work: [0; 4],
         },
@@ -274,6 +294,7 @@ fn build(network: Network) -> Params {
         genesis_hash,
         minimum_chain_work: U256::from_limbs(d.minimum_chain_work),
         slh_dsa_activation: d.slh_dsa_activation,
+        policy_tree_activation: d.policy_tree_activation,
         // [CHAIN-6]: no trusted snapshot on any network yet. An entry is added only with a
         // release, from a UTXO set that independent fully validating nodes agree on.
         assume_utxo: Vec::new(),
@@ -339,10 +360,17 @@ impl Params {
         self.slh_dsa_activation.is_some_and(|start| height >= start)
     }
 
+    /// Whether policy-tree outputs ([PT-TREE]) are active in a block at `height`.
+    pub fn policy_tree_active(&self, height: u32) -> bool {
+        self.policy_tree_activation
+            .is_some_and(|start| height >= start)
+    }
+
     /// The witness rules of a block at `height`.
     pub fn witness_rules(&self, height: u32) -> WitnessRules {
         WitnessRules {
             slh_dsa: self.slh_dsa_active(height),
+            policy_tree: self.policy_tree_active(height),
         }
     }
 
@@ -544,7 +572,7 @@ mod tests {
         for n in [Network::Main, Network::Devnet] {
             let p = params(n);
             assert!(!p.slh_dsa_active(0) && !p.slh_dsa_active(u32::MAX), "{n}");
-            assert_eq!(p.witness_rules(1_000), WitnessRules::BASE);
+            assert!(!p.witness_rules(1_000).slh_dsa);
             assert_eq!(
                 WitnessRules::for_genesis(p.genesis_hash),
                 WitnessRules::BASE
@@ -557,19 +585,75 @@ mod tests {
             WitnessRules::for_genesis(BlockHash::ZERO),
             WitnessRules::BASE
         );
-        // A later activation height would need the height threaded through block connection and
-        // the signature-cache key (see `WitnessRules::for_genesis`) before it can be set here.
-        for n in Network::ALL {
-            assert!(
-                matches!(params(n).slh_dsa_activation, None | Some(0)),
-                "{n}: activation after genesis needs height-aware witness rules"
-            );
-        }
         // A height-based activation, as a later soft fork would use.
         let mut later = params(Network::Main).clone();
         later.slh_dsa_activation = Some(500);
         assert!(!later.slh_dsa_active(499));
         assert!(later.slh_dsa_active(500));
+        assert!(!later.witness_rules(499).slh_dsa && later.witness_rules(500).slh_dsa);
+    }
+
+    #[test]
+    fn policy_tree_is_active_on_regtest_only() {
+        // covers: [PT-TREE] [LOCK-5] (ADR 0019: devnet gets a height in a later release, main
+        // with the audit)
+        assert_eq!(params(Network::Main).policy_tree_activation, None);
+        assert_eq!(params(Network::Devnet).policy_tree_activation, None);
+        assert_eq!(params(Network::Regtest).policy_tree_activation, Some(0));
+        for n in [Network::Main, Network::Devnet] {
+            let p = params(n);
+            assert!(
+                !p.policy_tree_active(0) && !p.policy_tree_active(u32::MAX),
+                "{n}"
+            );
+            assert!(!p.witness_rules(u32::MAX).policy_tree, "{n}");
+        }
+        let r = params(Network::Regtest);
+        assert!(r.policy_tree_active(0) && r.policy_tree_active(u32::MAX));
+        assert_eq!(
+            r.witness_rules(1),
+            WitnessRules {
+                slh_dsa: true,
+                policy_tree: true
+            }
+        );
+        // The devnet activation of a later release: a height, not genesis. The rules flip at
+        // exactly that height, and `for_genesis` (the rules at height 0) does not see it.
+        let mut later = params(Network::Devnet).clone();
+        later.policy_tree_activation = Some(20_160);
+        assert!(!later.witness_rules(20_159).policy_tree);
+        assert!(later.witness_rules(20_160).policy_tree);
+        assert_eq!(later.witness_rules(0), WitnessRules::BASE);
+    }
+
+    #[test]
+    fn witness_rules_have_one_byte_each() {
+        // covers: [POL-10]
+        let all = [
+            WitnessRules::BASE,
+            WitnessRules {
+                slh_dsa: true,
+                policy_tree: false,
+            },
+            WitnessRules {
+                slh_dsa: false,
+                policy_tree: true,
+            },
+            WitnessRules {
+                slh_dsa: true,
+                policy_tree: true,
+            },
+        ];
+        let bits: Vec<u8> = all.iter().map(|r| r.bits()).collect();
+        assert_eq!(bits, [0, 1, 2, 3]);
+        // `for_genesis` is the rules at height 0, for every network.
+        for n in Network::ALL {
+            let p = params(n);
+            assert_eq!(
+                WitnessRules::for_genesis(p.genesis_hash),
+                p.witness_rules(0)
+            );
+        }
     }
 
     /// Mines the genesis nonces. Run once with

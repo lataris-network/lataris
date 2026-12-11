@@ -1,8 +1,35 @@
-# ADR 0019: A policy-tree output (version 0x05) for inheritance and delayed spending
-Status: **proposed** (2026-12-07). **Draft only**: nothing here is decided, specified
-in SPEC or implemented, and no network activates it. It writes down a design, its consensus risks and the
-alternatives, so that a later decision starts from them. The rule text in LIP form is
-`docs/lips/draft-policy-tree.md`. Open questions are listed at the end.
+# ADR 0019: A policy-tree output (version 0x05) for inheritance, delayed spending and swaps
+Status: **accepted for regtest and the public testnet** (2026-12-11); proposed 2026-12-07. **Main is
+not decided**: whether main activates 0x05 at genesis is decided with the independent audit, after swaps
+have run on the testnet; until then 0x05 stays reserved on main ([LOCK-5]). The rules are in SPEC §4
+([PT-TREE], [PT-LEAF], [PT-HASH], [PT-TIME], [PT-SIG]), implemented, with vectors; the LIP is
+`docs/lips/draft-policy-tree.md`. Regtest activates them at genesis; the public testnet (`devnet` in code)
+gets an activation height in a later release, set only after an end-to-end swap per pair has passed, at
+least 20,160 blocks (7 days) after that release.
+
+## Decision (2026-12-11)
+The design below is adopted with these changes, made for cross-chain swaps (hash time-locked contracts
+with Bitcoin and Ethereum) as well as inheritance:
+- **Leaf version 1** adds a 32-byte SHA-256 hash lock: `leaf_v1 = 0x01 ‖ (version 0 body) ‖ hash_lock`, and
+  the witness carries the preimage after the path ([PT-HASH]). The hash is plain SHA-256, not a tagged hash,
+  so the same secret opens Bitcoin's `OP_SHA256` and Ethereum's precompile 0x02: an explicit exception to
+  ADR 0003. The preimage is exactly 32 bytes.
+- **ML-DSA-65 keys only** (key type 0x01). The SLH-DSA (0x03) and hybrid (0x04) key types of the proposal
+  are left out; a later leaf version can add them.
+- **Zero means no lock**, and a time-based relative lock with a zero value is invalid.
+- **One `lock_time` per transaction:** every tree input is checked against the same `lock_time`, so the
+  largest absolute lock wins and leaves with height and time absolutes cannot be spent together (each is
+  still valid). Per-input lock times were rejected: they would change [TX-8] for every transaction. A
+  wallet spends one swap input per transaction.
+- **Activation by height**, with the height passed through block connection, the mempool, PSLT signing,
+  the explorer and the signature-cache key ([POL-10]), so a later testnet height is sound.
+- **The checks run in a fixed order** (decode, fold, time, hash, slots, signatures) and a failure names the
+  rule of the first that fails, so two implementations report the same rule.
+- Standardness where active ([POL-2]), dust 6,000 units, provisional ([POL-3]); version 5 addresses only
+  where active ([ADDR-1]); PSLT input records 3 (leaf) and 4 (path), never a preimage ([WAL-4]).
+
+The text below is the proposal of 2026-12-07, kept for its reasoning; where it differs, the SPEC and the
+list above apply.
 
 **Problem.** A Lataris output is one ML-DSA-65 key (P2PQH, 0x01) or an M-of-N policy (P2PQMS, 0x02), and
 since ADR 0016 an SLH-DSA key or a hybrid key on regtest. None of them can say "this key, but only after a
@@ -121,5 +148,13 @@ D after each deposit, not for ever. A real vault needs the spend to go through a
 5. Activation: at genesis, or a later soft fork by height (docs/LIP.md), and the order relative to the
    ADR 0016 decision.
 
-**Consequences now.** None in code or SPEC. [LOCK-5]'s reservation of 0x05 stays as it is; this ADR fills
-in what "a policy tree" would mean if one is ever specified.
+**Answers (2026-12-11).** 1: pursued, for swaps as much as inheritance. 2: depth 8, `n ≤ 16`, ML-DSA-65
+keys only. 3: time-based relative locks are allowed. 4: templates and covenants stay out (a separate ADR
+if ever). 5: by height; regtest at genesis, the testnet later, main with the audit.
+
+**Consequences now.** SPEC §4 has the rules; `ltr-primitives` (`ptree`), `ltr-consensus` (validation,
+height-aware witness rules, the signature-cache key), the mempool policy, PSLT records and the explorer
+implement them; `testdata/consensus/rules.json` and `ptree.json` hold the vectors, decided again by the
+Python reference (`scripts/vectors/rules_check.py`, `ptree_ref.py`), and `fuzz/` has a leaf-decoder target.
+On main and on the testnet 0x05 stays reserved until its activation height ([LOCK-5]). Still to do before
+main: the rescue rule for tree keys (risk 6), the verification benchmark (risk 3) and the audit.

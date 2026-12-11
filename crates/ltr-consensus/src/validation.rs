@@ -9,11 +9,15 @@
 use std::collections::HashSet;
 
 use ltr_crypto::{
-    Hash256, PublicKey, Signature, SlhPublicKey, SlhSignature, TX_SIGNING_CONTEXT, slh_verify,
-    verify,
+    Hash256, PublicKey, SIGNATURE_LEN, Signature, SlhPublicKey, SlhSignature, TREE_SIGNING_CONTEXT,
+    TX_SIGNING_CONTEXT, sha256, slh_verify, verify,
 };
 use ltr_primitives::lock::{
-    PolicyError, VERSION_P2HYB, VERSION_P2SLH, p2hyb_program, p2slh_program,
+    PolicyError, VERSION_P2HYB, VERSION_P2SLH, VERSION_POLICY_TREE, p2hyb_program, p2slh_program,
+};
+use ltr_primitives::ptree::{
+    HASH_LOCK_LEN, LeafError, PolicyLeaf, RELATIVE_TIME_FLAG, RELATIVE_VALUE_MASK, fold_path,
+    leaf_hash, tree_message,
 };
 use ltr_primitives::transaction::{LOCKTIME_THRESHOLD, MAX_COINBASE_DATA_LEN};
 use ltr_primitives::{
@@ -351,6 +355,13 @@ pub fn verify_input(
             VERSION_P2HYB if rules.slh_dsa => {
                 verify_p2hyb(index, &spent.lock.program, items, &message()?)
             }
+            // [PT-TREE]: only a 32-byte program is a tree; other lengths stay [LOCK-5].
+            VERSION_POLICY_TREE if rules.policy_tree => {
+                match <&[u8; 32]>::try_from(spent.lock.program.as_slice()) {
+                    Ok(program) => verify_policy_tree(tx, index, program, items, message),
+                    Err(_) => Ok(()),
+                }
+            }
             _ => Ok(()), // [LOCK-5]: anyone-can-spend by consensus
         },
         LockKind::P2pqh(program) => {
@@ -470,8 +481,156 @@ fn verify_p2hyb(index: usize, program: &[u8], items: &[Vec<u8>], message: &Hash2
     Ok(())
 }
 
+/// [PT-TREE]–[PT-SIG]: a policy-tree spend of the output whose root is `program`, checked in the
+/// SPEC's order (decode, fold, time, hash, slots, signatures); the first check that fails names
+/// the rule. `sighash` is computed only once every cheaper check has passed.
+fn verify_policy_tree(
+    tx: &Transaction,
+    index: usize,
+    program: &[u8; 32],
+    items: &[Vec<u8>],
+    sighash: impl Fn() -> Result<Hash256>,
+) -> Result {
+    let bad_leaf = |reason| ConsensusError::BadTreeLeaf {
+        input: index,
+        reason,
+    };
+    let bad_path = |reason| ConsensusError::BadTreePath {
+        input: index,
+        reason,
+    };
+    let bad_hash = |reason| ConsensusError::BadHashLock {
+        input: index,
+        reason,
+    };
+    // (1) The leaf ([PT-LEAF]).
+    let leaf_bytes = items
+        .first()
+        .ok_or_else(|| bad_leaf("the witness has no leaf"))?;
+    let leaf = PolicyLeaf::from_bytes(leaf_bytes).map_err(|e| bad_leaf(leaf_error(e)))?;
+    // (2) The path, from the leaf to the program ([PT-TREE]).
+    let path = items
+        .get(1)
+        .ok_or_else(|| bad_path("the witness has no path"))?;
+    let lh = leaf_hash(leaf_bytes);
+    let root =
+        fold_path(lh, path).ok_or_else(|| bad_path("the path is not 0 to 8 hashes of 32 bytes"))?;
+    if root.as_bytes() != program {
+        return Err(bad_path("the leaf and path do not give the output's root"));
+    }
+    // (3) The locks ([PT-TIME]).
+    check_tree_locks(tx, index, &leaf).map_err(|reason| ConsensusError::TreeLockNotMet {
+        input: index,
+        reason,
+    })?;
+    // (4) The preimage of a version 1 leaf ([PT-HASH]); the signature slots follow it.
+    let slots = if let Some(lock) = leaf.hash_lock() {
+        let preimage = items
+            .get(2)
+            .ok_or_else(|| bad_hash("the witness has no preimage"))?;
+        if preimage.len() != HASH_LOCK_LEN {
+            return Err(bad_hash("the preimage must be 32 bytes"));
+        }
+        if sha256(preimage) != lock {
+            return Err(bad_hash(
+                "the preimage does not hash to the leaf's hash lock",
+            ));
+        }
+        items.get(3..)
+    } else {
+        items.get(2..)
+    }
+    .unwrap_or_default();
+    // (5) The slots ([PT-LEAF]).
+    if slots.len() != leaf.keys().len() {
+        return Err(bad_leaf("need one signature slot per key of the leaf"));
+    }
+    if slots
+        .iter()
+        .any(|s| !s.is_empty() && s.len() != SIGNATURE_LEN)
+    {
+        return Err(bad_leaf("a signature must be 3,309 bytes"));
+    }
+    if slots.iter().filter(|s| !s.is_empty()).count() != usize::from(leaf.threshold()) {
+        return Err(bad_leaf("exactly m signatures are required"));
+    }
+    // (6) The signatures, over the sighash and the leaf hash ([PT-SIG]).
+    let msg = tree_message(&sighash()?, &lh);
+    for (slot, key) in slots.iter().zip(leaf.keys()) {
+        if slot.is_empty() {
+            continue;
+        }
+        let sig =
+            Signature::from_slice(slot).map_err(|_| bad_leaf("a signature must be 3,309 bytes"))?;
+        if !verify(key, msg.as_bytes(), TREE_SIGNING_CONTEXT, &sig) {
+            return Err(ConsensusError::BadTreeSignature { input: index });
+        }
+    }
+    Ok(())
+}
+
+/// The [PT-LEAF] reason for a leaf that does not decode.
+const fn leaf_error(e: LeafError) -> &'static str {
+    match e {
+        LeafError::Version(_) => "the leaf version is not 0 or 1",
+        LeafError::Threshold => "the leaf does not have 1 ≤ m ≤ n ≤ 16",
+        LeafError::Length => "the leaf is not exactly as long as its version and keys say",
+        LeafError::KeyType(_) => "a key type of the leaf is not 0x01 (ML-DSA-65)",
+        LeafError::DuplicateKey => "the leaf lists the same key twice",
+        LeafError::Relative(_) => "the leaf's relative lock is malformed",
+    }
+}
+
+/// [PT-TIME]: whether input `index` of `tx` meets `leaf`'s locks, and why not. Zero means no
+/// lock. [TX-8] and [TX-9] then enforce the waits themselves; this only makes sure the
+/// transaction asks for them. Every input is checked against the one `lock_time`, so the largest
+/// absolute lock wins and absolutes of different kinds can never be met together.
+pub fn check_tree_locks(
+    tx: &Transaction,
+    index: usize,
+    leaf: &PolicyLeaf,
+) -> std::result::Result<(), &'static str> {
+    let sequence = tx
+        .inputs
+        .get(index)
+        .map(|i| i.sequence)
+        .ok_or("no such input")?;
+    let relative = leaf.relative();
+    if relative != 0 {
+        if tx.version < 2 {
+            return Err("a relative lock needs transaction version 2 or more");
+        }
+        if sequence & SEQUENCE_DISABLE_FLAG != 0 {
+            return Err("a relative lock needs the input's sequence bit 31 clear");
+        }
+        if sequence & SEQUENCE_TYPE_FLAG != relative & RELATIVE_TIME_FLAG {
+            return Err("the sequence's relative lock is not of the leaf's kind (bit 22)");
+        }
+        if sequence & SEQUENCE_MASK < relative & RELATIVE_VALUE_MASK {
+            return Err("the sequence's relative lock is shorter than the leaf's");
+        }
+    }
+    let absolute = leaf.absolute();
+    if absolute != 0 {
+        let lt = tx.lock_time;
+        if (lt < LOCKTIME_THRESHOLD) != (absolute < LOCKTIME_THRESHOLD) {
+            return Err(
+                "lock_time is not of the kind (height or time) of the leaf's absolute lock",
+            );
+        }
+        if lt < absolute {
+            return Err("lock_time is below the leaf's absolute lock");
+        }
+        if sequence == SEQUENCE_FINAL {
+            return Err("an absolute lock needs the input's sequence below 0xFFFFFFFF");
+        }
+    }
+    Ok(())
+}
+
 /// Verify every input of a non-coinbase transaction under the rules of the network whose genesis
-/// hash is `genesis` ([`WitnessRules::for_genesis`]).
+/// hash is `genesis` **at height 0** ([`WitnessRules::for_genesis`]). Block connection and the
+/// mempool use [`verify_tx_witnesses_with`] and the rules of the block's height.
 pub fn verify_tx_witnesses(tx: &Transaction, spent: &[TxOut], genesis: BlockHash) -> Result {
     verify_tx_witnesses_with(tx, spent, genesis, WitnessRules::for_genesis(genesis))
 }

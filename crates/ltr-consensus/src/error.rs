@@ -127,6 +127,44 @@ pub enum ConsensusError {
         /// Input index.
         input: usize,
     },
+    /// [PT-LEAF]: the leaf, or the signature slots
+    #[error("[PT-LEAF] input {input}: {reason}")]
+    BadTreeLeaf {
+        /// Input index.
+        input: usize,
+        /// What was wrong.
+        reason: &'static str,
+    },
+    /// [PT-TREE]: the path does not lead from the leaf to the output's root
+    #[error("[PT-TREE] input {input}: {reason}")]
+    BadTreePath {
+        /// Input index.
+        input: usize,
+        /// What was wrong.
+        reason: &'static str,
+    },
+    /// [PT-TIME]: the transaction does not meet the leaf's locks
+    #[error("[PT-TIME] input {input}: {reason}")]
+    TreeLockNotMet {
+        /// Input index.
+        input: usize,
+        /// What was wrong.
+        reason: &'static str,
+    },
+    /// [PT-HASH]: the preimage of a version 1 leaf
+    #[error("[PT-HASH] input {input}: {reason}")]
+    BadHashLock {
+        /// Input index.
+        input: usize,
+        /// What was wrong.
+        reason: &'static str,
+    },
+    /// [PT-SIG]: a policy-tree signature
+    #[error("[PT-SIG] input {input}: policy-tree signature does not verify")]
+    BadTreeSignature {
+        /// Input index.
+        input: usize,
+    },
 
     // ----- blocks -----
     /// [BLK-1]
@@ -207,6 +245,13 @@ impl ConsensusError {
                 | Self::BadP2slhWitness { .. }
                 | Self::BadHybridWitness { .. }
                 | Self::BadSlhSignature { .. }
+                // A policy-tree spend picks its leaf in the witness, so even a [PT-TIME]
+                // failure is the witness's: another leaf may spend the same txid.
+                | Self::BadTreeLeaf { .. }
+                | Self::BadTreePath { .. }
+                | Self::TreeLockNotMet { .. }
+                | Self::BadHashLock { .. }
+                | Self::BadTreeSignature { .. }
         )
     }
 
@@ -229,6 +274,11 @@ impl ConsensusError {
             E::BadP2slhWitness { .. } => "LOCK-6",
             E::BadHybridWitness { .. } => "LOCK-7",
             E::BadSlhSignature { .. } => "SIG-5",
+            E::BadTreeLeaf { .. } => "PT-LEAF",
+            E::BadTreePath { .. } => "PT-TREE",
+            E::TreeLockNotMet { .. } => "PT-TIME",
+            E::BadHashLock { .. } => "PT-HASH",
+            E::BadTreeSignature { .. } => "PT-SIG",
             E::BadBits(_) | E::TargetAboveLimit | E::InsufficientWork => "BLK-1",
             E::NoTransactions | E::FirstNotCoinbase | E::ExtraCoinbase => "BLK-2",
             E::BadMerkleRoot | E::BadWitnessRoot => "BLK-3",
@@ -273,6 +323,7 @@ mod tests {
 
     /// One value of every variant, with the four classifications it must have, in the order
     /// `(error, depends_on_tip, is_witness_failure, is_mutation, is_permanent)`.
+    #[allow(clippy::too_many_lines)] // one entry per variant, and every variant is listed
     fn every_variant() -> Vec<(E, bool, bool, bool, bool)> {
         let op = OutPoint::new(Txid::ZERO, 0);
         let (t, w, m, p) = (true, true, true, true);
@@ -337,6 +388,68 @@ mod tests {
                 p,
             ),
             (E::BadSignature { input: 0 }, no_t, w, no_m, p),
+            (
+                E::BadP2slhWitness {
+                    input: 0,
+                    reason: "x",
+                },
+                no_t,
+                w,
+                no_m,
+                p,
+            ),
+            (
+                E::BadHybridWitness {
+                    input: 0,
+                    reason: "x",
+                },
+                no_t,
+                w,
+                no_m,
+                p,
+            ),
+            (E::BadSlhSignature { input: 0 }, no_t, w, no_m, p),
+            (
+                E::BadTreeLeaf {
+                    input: 0,
+                    reason: "x",
+                },
+                no_t,
+                w,
+                no_m,
+                p,
+            ),
+            (
+                E::BadTreePath {
+                    input: 0,
+                    reason: "x",
+                },
+                no_t,
+                w,
+                no_m,
+                p,
+            ),
+            (
+                E::TreeLockNotMet {
+                    input: 0,
+                    reason: "x",
+                },
+                no_t,
+                w,
+                no_m,
+                p,
+            ),
+            (
+                E::BadHashLock {
+                    input: 0,
+                    reason: "x",
+                },
+                no_t,
+                w,
+                no_m,
+                p,
+            ),
+            (E::BadTreeSignature { input: 0 }, no_t, w, no_m, p),
             (E::BadBits(CompactError::Zero), no_t, no_w, m, p),
             (E::TargetAboveLimit, no_t, no_w, m, p),
             (E::InsufficientWork, no_t, no_w, m, p),
@@ -365,7 +478,7 @@ mod tests {
     #[test]
     fn every_variant_is_classified_exactly() {
         let all = every_variant();
-        assert_eq!(all.len(), 36, "one entry per ConsensusError variant");
+        assert_eq!(all.len(), 44, "one entry per ConsensusError variant");
         for (e, tip, witness, mutation, permanent) in all {
             assert_eq!(e.depends_on_tip(), tip, "depends_on_tip of {e}");
             assert_eq!(e.is_witness_failure(), witness, "is_witness_failure of {e}");
