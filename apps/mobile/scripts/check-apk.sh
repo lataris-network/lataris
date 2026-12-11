@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Check a built APK against the app's rules (docs/ANDROID.md, "Security"). Usage:
+#   scripts/check-apk.sh <apk> [--smoke]       (--smoke: the emulator test build, which must carry the override)
+# Fails (exit 1) on the first rule broken.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=env.sh
+. "$here/env.sh"
+apk="${1:?apk}"
+smoke="${2:-}"
+fail() { echo "FAIL: $*" >&2; exit 1; }
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+echo "== signature"
+apksigner verify --verbose "$apk" | head -4
+
+echo "== alignment (zip, 16 KB)"
+zipalign -c -P 16 -v 4 "$apk" | tail -2
+
+echo "== manifest"
+aapt2 dump badging "$apk" > "$tmp/badging.txt"
+aapt2 dump xmltree --file AndroidManifest.xml "$apk" > "$tmp/manifest.txt"
+perms="$(grep -o "uses-permission: name='[^']*'" "$tmp/badging.txt" | sed "s/.*name='//;s/'//" | sort | tr '\n' ' ')"
+echo "permissions: $perms"
+for p in $perms; do
+  case "$p" in
+    android.permission.INTERNET|android.permission.ACCESS_NETWORK_STATE) ;;
+    *.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION) ;;  # added by AndroidX for every app
+    android.permission.ACCESS_LOCAL_NETWORK)         # the emulator smoke build's host loopback only
+      [ "$smoke" = "--smoke" ] || fail "a release build asks for the local network" ;;
+    *) fail "unexpected permission $p" ;;
+  esac
+done
+grep -Eq "allowBackup.*=(false|\(type 0x12\)0x0)" "$tmp/manifest.txt" || fail "android:allowBackup is not false"
+grep -q "dataExtractionRules" "$tmp/manifest.txt" || fail "no dataExtractionRules"
+grep -Eq "debuggable.*=(true|\(type 0x12\)0xffffffff)" "$tmp/manifest.txt" && fail "the APK is debuggable"
+echo "backup off, extraction rules set, not debuggable"
+
+echo "== native libraries (ELF segments 16 KB aligned)"
+unzip -q "$apk" 'lib/*' -d "$tmp/x" 2>/dev/null || fail "no native libraries"
+readelf="$(ls "$NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-readelf)"
+for so in "$tmp"/x/lib/*/*.so; do
+  bad="$("$readelf" -lW "$so" | awk '$1=="LOAD" && $NF!="0x4000" && $NF!="0x10000" {print $NF}' | head -1)"
+  [ -z "$bad" ] || fail "$so has a LOAD segment aligned to $bad"
+  echo "$(basename "$(dirname "$so")")/$(basename "$so"): LOAD aligned >= 16 KB"
+done
+
+echo "== smoke override"
+found=0
+for so in "$tmp"/x/lib/*/*.so; do
+  grep -aq "LATARIS-SMOKE-OVERRIDE" "$so" && found=1
+done
+if [ "$smoke" = "--smoke" ]; then
+  [ "$found" = 1 ] || fail "the smoke build has no override"
+  echo "smoke build: override present (test only)"
+else
+  [ "$found" = 0 ] || fail "a release build carries the smoke override"
+  echo "release build: no smoke override"
+fi
+echo OK

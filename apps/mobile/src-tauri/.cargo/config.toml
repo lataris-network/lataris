@@ -1,0 +1,7 @@
+# Android 15+ devices may use 16 KB memory pages: every native library's segments are aligned to
+# 16 KB (the NDK r27 linker aligns to 4 KB unless told). scripts/check-apk.sh verifies it.
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+
+[target.x86_64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]

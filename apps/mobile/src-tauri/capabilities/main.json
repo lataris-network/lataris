@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "main",
+  "description": "The app's own window: the one command `api`, which runs the web wallet's requests through the wallet service's routes. No plugin, no other command.",
+  "local": true,
+  "windows": ["main"],
+  "permissions": ["allow-api"]
+}

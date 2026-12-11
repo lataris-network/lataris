@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Added to the emulator smoke build only (LATARIS_SMOKE=1, see build.gradle.kts): Android 17 keeps an app
+     off the local network (the emulator reaches the host's loopback as 10.0.2.2) unless it holds this
+     permission. A release build has no such permission: its peers are on the internet. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+</manifest>

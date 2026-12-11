@@ -1,0 +1,19 @@
+{
+  "name": "@ltr/mobile",
+  "private": true,
+  "license": "MIT",
+  "homepage": "https://lataris.com",
+  "repository": { "type": "git", "url": "git+https://github.com/lataris-network/lataris.git", "directory": "apps/mobile" },
+  "version": "0.1.0",
+  "description": "Lataris Android app (Tauri 2): the light client and the wallet service in the app, wallet-web on screen",
+  "type": "module",
+  "scripts": {
+    "tauri": "tauri",
+    "mobile:init": "tauri android init --ci",
+    "mobile:build": "bash scripts/build-apk.sh",
+    "mobile:smoke": "bash scripts/smoke.sh"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0"
+  }
+}

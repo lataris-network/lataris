@@ -1,0 +1,44 @@
+// Runs in the app's window before the web wallet's own scripts (Tauri initialization script).
+//
+// The web wallet talks to its wallet service over HTTP (`fetch("/api/...")`). In the app there is no
+// HTTP server (no port is opened): every `/api/` call goes to the app's `api` command, which runs it
+// through the wallet service's routes in the same process. Nothing else is touched: other URLs keep
+// the browser's own fetch (they are the app's own files).
+//
+// The wallet's session (cookie and CSRF token) is kept by the app, never by this page. The page
+// still goes through its sign-in: a link-shaped token in the address makes it call
+// `POST /api/session`, and the app signs in with a real one-time token of its own, whatever the page
+// sent.
+(() => {
+  "use strict";
+  const invoke = (...a) => window.__TAURI_INTERNALS__.invoke(...a);
+  const nativeFetch = window.fetch.bind(window);
+  const API = /^\/api\/(session|rpc)$/;
+
+  window.fetch = async (input, init) => {
+    const req = input instanceof Request ? input : null;
+    const url = new URL(req ? req.url : String(input), window.location.href);
+    if (url.origin !== window.location.origin || !API.test(url.pathname)) {
+      return nativeFetch(input, init);
+    }
+    const method = ((init && init.method) || (req && req.method) || "GET").toUpperCase();
+    const headers = {};
+    new Headers((init && init.headers) || (req && req.headers) || {}).forEach((v, k) => {
+      headers[k] = v;
+    });
+    let body = null;
+    if (init && typeof init.body === "string") body = init.body;
+    else if (req && method !== "GET" && method !== "HEAD") body = await req.text();
+    const reply = await invoke("api", { request: { method, path: url.pathname, headers, body } });
+    return new Response(reply.status === 204 ? null : reply.body, {
+      status: reply.status,
+      headers: reply.headers,
+    });
+  };
+
+  // wallet-web signs in when the address carries `#token=<64 hex>`: that is how the app starts it.
+  // The value is never used (the app signs in itself).
+  if (!/token=[0-9a-f]{64}/i.test(window.location.hash)) {
+    history.replaceState(null, "", window.location.pathname + window.location.search + "#token=" + "0".repeat(64));
+  }
+})();
