@@ -13,7 +13,7 @@
     "Replaced"
   ],
   "counts": {
-    "Draft": 1,
+    "Draft": 2,
     "Proposed": 1,
     "Final": 0,
     "Rejected": 0,
@@ -48,6 +48,19 @@
       "created_note": "review finding R-04; ADR 0015",
       "activation": null,
       "deployment": "Only on public evidence of a break (for example a forgery under a key chosen by someone else), at a height announced with node software released well before, after review by external cryptographers. The draft exists now so that wallets keep every key derivable and the decision is never made under pressure."
+    },
+    {
+      "path": "docs/lips/draft-swaps.md",
+      "number": null,
+      "number_note": "none yet (LIP numbers start at mainnet, docs/LIP.md)",
+      "title": "Atomic swaps between Lataris and Bitcoin: hash time-locked contracts on both chains, signed terms, keys and memos that restore from the recovery words",
+      "status": "Draft",
+      "status_note": "Implemented in crates/ltr-swap and bins/ltr-maker; Ethereum, USDC and USDT follow in a later revision. Not reviewed by anyone outside the project.",
+      "type": "wallet (no consensus change: it uses the policy-tree output of draft-policy-tree.md)",
+      "created": "2026-12-11",
+      "created_note": null,
+      "activation": null,
+      "deployment": "Wallet software only. It runs where the policy tree is active: regtest now, the public testnet at its activation height. Main waits for the legal opinion and the audit."
     }
   ]
 }

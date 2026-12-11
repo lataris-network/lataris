@@ -1,0 +1,8 @@
+{
+  "format": "lataris-makers",
+  "version": 1,
+  "network": "regtest",
+  "issued": 1796947200,
+  "expires": 1830297600,
+  "makers": []
+}

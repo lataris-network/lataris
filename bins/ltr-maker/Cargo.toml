@@ -1,0 +1,41 @@
+[package]
+name = "ltr-maker"
+description = "Lataris swap maker kit: signed quotes over HTTPS (behind Caddy), the maker side of LTR-BTC swaps, risk limits and a kill switch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[features]
+# The Lataris test double, for the end-to-end tests until the node adapter is used.
+sim = ["ltr-swap/sim"]
+
+[dependencies]
+ltr-crypto.workspace = true
+ltr-primitives.workspace = true
+ltr-swap.workspace = true
+ltr-wallet.workspace = true
+axum.workspace = true
+clap.workspace = true
+hex.workspace = true
+redb = "5"
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal", "time", "macros"] }
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zeroize = "1"
+
+[dev-dependencies]
+ltr-functional-tests = { path = "../../tests/functional" }
+ltr-swap = { workspace = true, features = ["sim"] }
+k256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

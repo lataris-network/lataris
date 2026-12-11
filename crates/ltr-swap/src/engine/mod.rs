@@ -1,0 +1,504 @@
+//! The swap engine: one state machine for both roles, driven by [`Engine::step`].
+//!
+//! Every step reads the chains, decides, and if it builds a transaction it stores the record with
+//! the raw transaction **before** broadcasting it; on restart the same transaction is sent again,
+//! never a different one. Secrets are derived from the words each time and never stored.
+//!
+//! - Taker: accept terms → fund C1 (I1) → wait for the maker's lock (K confirmations, exact
+//!   match) → claim C2 revealing `x` (I3) → done; or refund C1 at T1 (never revealing).
+//! - Maker: sign terms → wait for the taker's lock (K confirmations, exact match) → lock C2 (I2)
+//!   → read `x` (mempool or chain) → claim C1 at once (I4) → done; or refund C2 at T2.
+//! - The refund watchdog (both roles, [`watchdog`]) broadcasts the refund once the chain's own
+//!   MTP passes T, then bumps it (RBF, then CPFP) while it stays unconfirmed.
+
+pub mod maker;
+pub mod restore;
+pub mod taker;
+pub mod watchdog;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use ltr_crypto::hash::{Hash256, sha256};
+
+use crate::btc::build::{HtlcSpend, claim_vsize};
+use crate::btc::fees::FeeRate;
+use crate::btc::quorum::BtcQuorum;
+use crate::btc::tx::Tx;
+use crate::chain::{ChainId, TipView, agree_tips};
+use crate::clock::Clock;
+use crate::error::{Result, SwapError};
+use crate::keys::SwapKeys;
+use crate::lataris::{
+    BuiltLeaf, LatarisChain, LeafSpec, LeafSpendPlan, LtrOutPoint, TreeRules, sign_tree,
+};
+use crate::net::SwapNetworks;
+use crate::record::{LockOutPoint, RawTx, Role, State, SwapRecord};
+use crate::store::SwapStore;
+use crate::terms::Terms;
+use crate::timeouts::{Views, freshness};
+
+/// Seconds a quote is valid.
+pub const QUOTE_TTL: u64 = 60;
+/// The taker funds within this many seconds of acceptance.
+pub const FUND_BY_SECS: u64 = 600;
+/// The maker locks within this many seconds of acceptance.
+pub const LOCK_BY_SECS: u64 = 1_800;
+/// Blocks a claim or refund may wait unconfirmed before its fee is bumped.
+pub const BUMP_AFTER_BLOCKS: u64 = 2;
+/// Confirmations after which a claim or refund counts as done.
+pub const DONE_CONFIRMATIONS: u64 = 1;
+
+/// The maker's Bitcoin wallet: builds (never broadcasts) the transaction that funds its HTLC.
+pub trait BtcFunder: Send + Sync {
+    /// A signed transaction paying exactly `amount` to `script_pubkey` at `rate`.
+    fn fund(&self, script_pubkey: &[u8], amount: u64, rate: FeeRate) -> Result<Tx>;
+}
+
+/// What an engine is made of.
+pub struct EngineParts {
+    /// This wallet's swap keys (from its words).
+    pub keys: SwapKeys,
+    /// Where records live.
+    pub store: Arc<dyn SwapStore>,
+    /// Bitcoin, through a quorum of sources.
+    pub btc: Arc<BtcQuorum>,
+    /// The Lataris wallet and node.
+    pub ltr: Arc<dyn LatarisChain>,
+    /// How Lataris locks are built.
+    pub rules: Arc<dyn TreeRules>,
+    /// The wall clock.
+    pub clock: Arc<dyn Clock>,
+}
+
+/// A predicate that is true while the maker's kill switch is on.
+pub type PauseFn = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The swap engine of one wallet.
+pub struct Engine {
+    networks: SwapNetworks,
+    genesis: [u8; 32],
+    keys: SwapKeys,
+    store: Arc<dyn SwapStore>,
+    btc: Arc<BtcQuorum>,
+    ltr: Arc<dyn LatarisChain>,
+    rules: Arc<dyn TreeRules>,
+    clock: Arc<dyn Clock>,
+    funder: Option<Arc<dyn BtcFunder>>,
+    paused: PauseFn,
+    locked: AtomicBool,
+    fund_by_secs: u64,
+    lock_by_secs: u64,
+}
+
+impl Engine {
+    /// An engine; refuses networks the build does not allow, and a Lataris wallet or Bitcoin
+    /// quorum on another network than the keys.
+    pub fn new(parts: EngineParts) -> Result<Self> {
+        let networks = parts.keys.networks();
+        networks.check_allowed()?;
+        if parts.btc.network() != networks.bitcoin {
+            return Err(SwapError::Network(
+                "the Bitcoin sources are on another network".into(),
+            ));
+        }
+        let genesis = *ltr_wallet::genesis_hash(networks.lataris).as_bytes();
+        if parts.ltr.genesis() != genesis {
+            return Err(SwapError::Network(
+                "the Lataris node is on another network".into(),
+            ));
+        }
+        Ok(Self {
+            networks,
+            genesis,
+            keys: parts.keys,
+            store: parts.store,
+            btc: parts.btc,
+            ltr: parts.ltr,
+            rules: parts.rules,
+            clock: parts.clock,
+            funder: None,
+            paused: Arc::new(|| false),
+            locked: AtomicBool::new(false),
+            fund_by_secs: FUND_BY_SECS,
+            lock_by_secs: LOCK_BY_SECS,
+        })
+    }
+
+    /// The maker's Bitcoin wallet.
+    #[must_use]
+    pub fn with_funder(mut self, funder: Arc<dyn BtcFunder>) -> Self {
+        self.funder = Some(funder);
+        self
+    }
+
+    /// The maker's kill switch.
+    #[must_use]
+    pub fn with_pause(mut self, paused: PauseFn) -> Self {
+        self.paused = paused;
+        self
+    }
+
+    /// The maker's `fund_by` and `lock_by`, in seconds after acceptance.
+    #[must_use]
+    pub const fn with_deadlines(mut self, fund_by_secs: u64, lock_by_secs: u64) -> Self {
+        self.fund_by_secs = fund_by_secs;
+        self.lock_by_secs = lock_by_secs;
+        self
+    }
+
+    /// While locked (the wallet's password not given), the watchdog can only send pre-signed
+    /// refunds, and sends the highest rung of the ladder.
+    pub fn set_locked(&self, locked: bool) {
+        self.locked.store(locked, Ordering::SeqCst);
+    }
+
+    fn is_locked(&self) -> bool {
+        self.locked.load(Ordering::SeqCst)
+    }
+
+    /// The networks.
+    pub const fn networks(&self) -> SwapNetworks {
+        self.networks
+    }
+
+    /// The Lataris genesis hash terms are signed for.
+    pub const fn genesis(&self) -> [u8; 32] {
+        self.genesis
+    }
+
+    /// The store.
+    pub fn store(&self) -> &Arc<dyn SwapStore> {
+        &self.store
+    }
+
+    /// The keys.
+    pub const fn keys(&self) -> &SwapKeys {
+        &self.keys
+    }
+
+    /// The agreed tip of `chain`.
+    pub fn view(&self, chain: ChainId) -> Result<TipView> {
+        match chain {
+            ChainId::Bitcoin => self.btc.tip_view(),
+            ChainId::Lataris => agree_tips(ChainId::Lataris, &[self.ltr.tip()?], 1),
+        }
+    }
+
+    fn views(&self, terms: &Terms) -> Result<Views> {
+        let c1 = terms.direction.c1();
+        let c2 = terms.direction.c2();
+        Ok(Views {
+            now: self.clock.now(),
+            c1: self.view(c1)?,
+            c2: self.view(c2)?,
+            fresh_c1: freshness(c1, self.networks),
+            fresh_c2: freshness(c2, self.networks),
+        })
+    }
+
+    /// Advance swap `id` as far as the chains allow now; its state afterwards.
+    pub fn step(&self, id: &[u8; 16]) -> Result<State> {
+        let mut rec = self
+            .store
+            .get(id)?
+            .ok_or_else(|| SwapError::Store(format!("no swap {}", hex::encode(id))))?;
+        if rec.state.is_final() {
+            return Ok(rec.state);
+        }
+        let before = rec.clone();
+        rec.attention.clear();
+        let r = match rec.role {
+            Role::Taker => self.taker_step(&mut rec),
+            Role::Maker => self.maker_step(&mut rec),
+        };
+        if let Err(e) = r {
+            match e {
+                // A source that fails or disagrees, or a refused broadcast, is not the end:
+                // the record says so and the next step tries again.
+                SwapError::Source { .. }
+                | SwapError::Disagree(_)
+                | SwapError::Http(_)
+                | SwapError::Refused(_) => {
+                    rec.attention.push(e.to_string());
+                }
+                other => return Err(other),
+            }
+        }
+        if rec != before {
+            self.store.put(&rec)?;
+        }
+        Ok(rec.state)
+    }
+
+    /// Step every swap that is not finished.
+    pub fn step_all(&self) -> Result<Vec<([u8; 16], Result<State>)>> {
+        Ok(self
+            .store
+            .list()?
+            .into_iter()
+            .filter(|r| !r.state.is_final())
+            .map(|r| (r.id, self.step(&r.id)))
+            .collect())
+    }
+
+    /// Persist `rec` (with the transaction it now holds), then send `raw`. A failed send is
+    /// noted, not fatal: the record has the transaction and the next step sends it again.
+    fn persist_then_send(&self, rec: &mut SwapRecord, raw: &RawTx, what: &str) -> Result<()> {
+        rec.note(
+            self.clock.now(),
+            format!("{what}: {}", hex::encode(raw.txid()?)),
+        );
+        self.store.put(rec)?;
+        if let Err(e) = self.send(raw) {
+            rec.attention.push(format!("{what} not sent yet: {e}"));
+        }
+        Ok(())
+    }
+
+    fn send(&self, raw: &RawTx) -> Result<()> {
+        match raw {
+            RawTx::Bitcoin { .. } => self.btc.broadcast(&raw.as_bitcoin()?),
+            RawTx::Lataris(t) => self.ltr.broadcast(t),
+        }
+    }
+
+    /// Send `raw` again if no source knows it (a restart after persisting, a dropped
+    /// transaction).
+    fn resend_if_unknown(&self, rec: &mut SwapRecord, raw: &RawTx) -> Result<Option<u64>> {
+        let c = self.confirmations(raw)?;
+        if c.is_none()
+            && let Err(e) = self.send(raw)
+        {
+            rec.attention.push(format!("not sent yet: {e}"));
+        }
+        Ok(c)
+    }
+
+    fn confirmations(&self, raw: &RawTx) -> Result<Option<u64>> {
+        match raw {
+            RawTx::Bitcoin { .. } => self.btc.confirmations(&raw.txid()?),
+            RawTx::Lataris(t) => Ok(self.ltr.confirmations(&t.txid)?.map(u64::from)),
+        }
+    }
+
+    /// The lock on `chain` paying exactly `amount` (any amount: `None`) to the swap's lock, with
+    /// its confirmations and value.
+    fn lock_on(
+        &self,
+        terms: &Terms,
+        chain: ChainId,
+        amount: Option<u64>,
+    ) -> Result<Option<(LockOutPoint, u64, u64)>> {
+        match chain {
+            ChainId::Bitcoin => {
+                Ok(self
+                    .btc
+                    .lock_fact(&terms.btc_script_pubkey, amount)?
+                    .map(|f| {
+                        (
+                            LockOutPoint::Bitcoin {
+                                outpoint: f.outpoint,
+                            },
+                            f.confirmations,
+                            f.value,
+                        )
+                    }))
+            }
+            ChainId::Lataris => Ok(self
+                .ltr
+                .find_tree_outputs(&terms.lataris_root)?
+                .into_iter()
+                .filter(|o| amount.is_none_or(|a| a == o.value))
+                .max_by_key(|o| o.confirmations)
+                .map(|o| {
+                    (
+                        LockOutPoint::Lataris {
+                            outpoint: o.outpoint,
+                        },
+                        u64::from(o.confirmations),
+                        o.value,
+                    )
+                })),
+        }
+    }
+
+    /// The lock on `chain` paying exactly `amount` to the swap's lock, with its confirmations.
+    fn find_lock(
+        &self,
+        terms: &Terms,
+        chain: ChainId,
+        amount: u64,
+    ) -> Result<Option<(LockOutPoint, u64)>> {
+        Ok(self
+            .lock_on(terms, chain, Some(amount))?
+            .map(|(l, c, _)| (l, c)))
+    }
+
+    /// Any lock on `chain` paying to the swap's lock, with its value (restore).
+    pub(crate) fn find_any_lock(
+        &self,
+        terms: &Terms,
+        chain: ChainId,
+    ) -> Result<Option<(LockOutPoint, u64)>> {
+        Ok(self.lock_on(terms, chain, None)?.map(|(l, _, v)| (l, v)))
+    }
+
+    /// The taker's leaf of the swap tree (its refund at T1 when it sells LTR, its claim with
+    /// `H` when it buys) with its path: built from its own key and the sibling hash, all a
+    /// restore knows; checked against the root.
+    fn taker_leaf(&self, rec: &SwapRecord, terms: &Terms) -> Result<BuiltLeaf> {
+        let pk = self.keys.lataris_key(rec.n)?.public_key();
+        let spec = match terms.direction {
+            crate::terms::Direction::SellLtrForBtc => LeafSpec {
+                threshold: 1,
+                keys: vec![pk],
+                relative: 0,
+                absolute: terms.t1,
+                hash_lock: None,
+            },
+            crate::terms::Direction::SellBtcForLtr => LeafSpec {
+                threshold: 1,
+                keys: vec![pk],
+                relative: 0,
+                absolute: 0,
+                hash_lock: Some(terms.hash_lock),
+            },
+        };
+        let bytes = self.rules.encode_leaf(&spec)?;
+        let hash = self.rules.leaf_hash(&bytes);
+        let sibling = match rec.sibling {
+            Some(s) => Hash256::from_bytes(s),
+            None => terms.lataris_tree(&*self.rules)?.taker_sibling(),
+        };
+        let leaf = BuiltLeaf {
+            spec,
+            bytes,
+            hash,
+            path: vec![sibling],
+        };
+        if self.rules.fold(hash, &leaf.path).to_bytes() != terms.lataris_root {
+            return Err(SwapError::Refused(
+                "the taker's leaf does not rebuild the Lataris root".into(),
+            ));
+        }
+        Ok(leaf)
+    }
+
+    /// The Lataris output of this wallet's own tree lock, once a source shows it.
+    fn own_ltr_outpoint(&self, terms: &Terms, txid: &[u8; 32]) -> Result<Option<LtrOutPoint>> {
+        Ok(self
+            .ltr
+            .find_tree_outputs(&terms.lataris_root)?
+            .into_iter()
+            .find(|o| &o.outpoint.txid == txid)
+            .map(|o| o.outpoint))
+    }
+
+    /// The preimage revealed by a spend of `lock`, if it has been spent with it.
+    fn find_preimage(&self, terms: &Terms, lock: &LockOutPoint) -> Result<Option<[u8; 32]>> {
+        let x = match lock {
+            LockOutPoint::Bitcoin { outpoint } => {
+                let Some(tx) = self.btc.find_spend(outpoint)? else {
+                    return Ok(None);
+                };
+                tx.inputs
+                    .iter()
+                    .find(|i| i.prevout == *outpoint)
+                    .and_then(|i| i.witness.get(1))
+                    .and_then(|w| <[u8; 32]>::try_from(w.as_slice()).ok())
+            }
+            LockOutPoint::Lataris { outpoint } => {
+                self.ltr.find_spend(outpoint)?.and_then(|s| s.preimage)
+            }
+        };
+        // Self-authenticating: one source showing it is enough to act.
+        Ok(x.filter(|x| sha256(x).to_bytes() == terms.hash_lock))
+    }
+
+    /// Whether `lock` has been spent by a transaction other than `ours`.
+    fn spent_by_other(&self, lock: &LockOutPoint, ours: Option<&RawTx>) -> Result<bool> {
+        let ours = ours.map(RawTx::txid).transpose()?;
+        let spender = match lock {
+            LockOutPoint::Bitcoin { outpoint } => self.btc.find_spend(outpoint)?.map(|t| t.txid()),
+            LockOutPoint::Lataris { outpoint } => self.ltr.find_spend(outpoint)?.map(|s| s.txid),
+        };
+        Ok(spender.is_some_and(|s| Some(s) != ours))
+    }
+
+    /// A signed spend of this wallet's `leaf` of the swap tree.
+    fn ltr_leaf_spend(
+        &self,
+        rec: &SwapRecord,
+        outpoint: LtrOutPoint,
+        value: u64,
+        leaf: &BuiltLeaf,
+        preimage: Option<[u8; 32]>,
+        lock_time: u64,
+    ) -> Result<RawTx> {
+        let key = self.keys.lataris_key(rec.n)?;
+        let fee = self.ltr.leaf_spend_fee(leaf.bytes.len(), 1)?;
+        let plan = LeafSpendPlan {
+            outpoint,
+            value,
+            leaf: leaf.bytes.clone(),
+            path: leaf.path_bytes(),
+            preimage,
+            lock_time,
+            dest: rec.payout.ltr_address.clone(),
+            fee,
+        };
+        let prepared = self.ltr.prepare_leaf_spend(&plan)?;
+        let sig = sign_tree(&key, &prepared.message)?;
+        Ok(RawTx::Lataris(
+            self.ltr.finish_leaf_spend(&prepared, &[Some(sig)])?,
+        ))
+    }
+
+    /// A signed claim of the Bitcoin HTLC at `outpoint` with `x`, at `rate`.
+    fn btc_claim(
+        &self,
+        rec: &SwapRecord,
+        terms: &Terms,
+        outpoint: crate::btc::tx::OutPoint,
+        value: u64,
+        x: &[u8; 32],
+        rate: FeeRate,
+    ) -> Result<RawTx> {
+        let key = self.keys.htlc_key(rec.n)?;
+        let spend = HtlcSpend {
+            outpoint,
+            value,
+            params: terms.htlc_params()?,
+        };
+        let fee = rate
+            .max(FeeRate::MIN_RELAY)
+            .fee_for(claim_vsize(&spend, &rec.payout.btc_script))
+            .ok_or_else(|| SwapError::overflow("fee"))?;
+        let fee = fee.min(crate::btc::fees::fee_cap(value));
+        Ok(RawTx::bitcoin(&crate::btc::build::claim(
+            &spend,
+            &key,
+            x,
+            &rec.payout.btc_script,
+            fee,
+        )?))
+    }
+
+    /// Move the record to `state`, noting why.
+    fn set_state(&self, rec: &mut SwapRecord, state: State, why: &str) {
+        rec.state = state;
+        rec.note(self.clock.now(), format!("{state:?}: {why}"));
+    }
+}
+
+/// The value of the output a Bitcoin claim or refund spends, from the transaction itself.
+fn spent_value(tx: &Tx, fee_paid_to: &[u8]) -> Option<u64> {
+    tx.outputs
+        .iter()
+        .find(|o| o.script_pubkey == fee_paid_to)
+        .map(|o| o.value)
+}
