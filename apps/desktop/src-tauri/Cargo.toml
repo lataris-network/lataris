@@ -40,6 +40,12 @@ serde_json = "1"
 base64 = "0.23"
 # The made-up passwords of the check that a port is the app's own child's (`rpc::Client::check_identity`).
 getrandom = "0.4"
+# The update check (`update.rs`): HTTPS through rustls with ring and the bundled Mozilla roots (no native
+# TLS, no aws-lc, no cookies, no gzip), and the release keys' SSH signatures (SSHSIG, ed25519) checked in
+# pure Rust. The same ureq, rustls and ring as the main workspace.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+ssh-key = { version = "0.7", default-features = false, features = ["std", "ed25519"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

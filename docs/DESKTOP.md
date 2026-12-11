@@ -583,18 +583,41 @@ their `.desktop` file from that configuration; the Windows and macOS installers 
 the bundle configuration (`tauri.windows.conf.json`, `tauri.macos.conf.json`).
 
 ### Updates
-`update::check(now)` asks whether a newer version exists. It never downloads or installs anything: its answer
-is a version number, the notice's text is fixed and so is its link, `https://lataris.com/download`. The
+`update::check` asks whether a newer version exists. It never downloads or installs anything: its answer
+is a version number, the notice's text is fixed and so is its link, `https://lataris.com/download`. No text
+or address from the file reaches the screen or the log: a refusal is described in the app's own words. The
 daily check runs when "Check for updates once a day" is on, which it is by default only in a build with
 release keys (`build.rs` takes them from `contrib/release-signers`); a build without them cannot check, and
 `check` returns `Ok(None)` without touching the network. A check is due a day after the last answer and an
-hour after the last try. **The contract of the fetch** (the one function, `update::fetch_verified`, still to
-be written): one `GET` of `https://lataris.com/latest.json` (`{"date", "version"[, "signers_next":
-[{"key", "name"}]]}`), a generic `User-Agent`, no cookies; the signatures are `latest.json.<name>.sig` beside
-it, made with `ssh-keygen -Y sign -n lataris-update`; the answer counts only with valid signatures of two
-different keys from `contrib/release-signers` (whose lines allow `namespaces="lataris-release,lataris-update"`),
-and `signers_next` is honoured only when the current two signed it. About shows the version, the programs'
-versions, the log folder and a "Check now" button.
+hour after the last try. It runs on a thread of its own, a minute after the start at the earliest, so it
+never holds up the app; a failed check goes to the app log, and About says that the last check failed.
+
+**The fetch** (`update::fetch_verified`): `GET https://lataris.com/latest.json`, then
+`latest.json.<name>.sig` for each release signer in turn until two keys have signed, over HTTPS only
+(rustls with ring and the bundled Mozilla roots; no redirect is followed, no cookie or compression), with
+the `User-Agent` `Lataris` and no other header that could tell users apart, at most 16 KiB per file, 10 s
+per request and 30 s for the whole check.
+
+**What is accepted.** SSH signatures (SSHSIG, made with `ssh-keygen -Y sign -n lataris-update`, checked
+in Rust with the `ssh-key` crate) in the namespace `lataris-update` exactly, over the exact bytes fetched,
+by **at least two distinct ed25519 keys** the app trusts. A key of `contrib/release-signers` counts when its
+line has no `namespaces=` or lists `lataris-update` (exactly; patterns are not expanded); a line with
+another key type, `cert-authority`, `valid-after`, `valid-before` or any other option is not used, and a
+unit test fails on such a line in the file. One key listed under two names, or signing two files, counts
+once. Only then is the file read, strictly: `{"date": "YYYY-MM-DD", "version": "1.2.3"[, "signers_next":
+[{"key": "ssh-ed25519 AAAA…", "name": "…"}]]}`, no other or repeated field; the date is a real day at
+most one day ahead of the clock; the version is three plain numbers, and a notice appears only when it is
+newer than the app's own.
+
+**Key rotation.** When an accepted file names `signers_next` (1 to 16 ed25519 keys, each name and key
+once), the app keeps them in `update-signers.json` in its own directory (beside `ui-state.json`, owner-only,
+written atomically) and from then on trusts them besides the built-in keys. A file still needs two distinct
+keys, so no single key, old or new, can add a key. The keys are taken only from a file whose version is at
+least the app's own, and they replace an earlier set only from a strictly newer version, so an old signed
+file served again cannot bring back keys that were replaced. The file records the fingerprints of the
+built-in keys that vouched for the set; an app built with other keys ignores it.
+
+About shows the version, the programs' versions, the log folder and a "Check now" button.
 
 ### Help, diagnostics, bug reports
 The Help menu opens the FAQ (`https://lataris.com/faq`), the discussions
@@ -708,7 +731,8 @@ timeout and a 4 MiB response limit.
   - modes, arguments: a remote node's exact `ltr-walletd` command line (`--node-url`, `--node-rpcuser` or `--node-cookie`) with the password only in `LTR_NODE_RPCPASSWORD`; `--walletdir` for a watch-only wallet; the offline signer's `ltr-wallet-cli` arguments for each step, with no command or option that reaches a service, an address or a port; a password reaching a child in its environment only; the ports each mode needs (offline signer: none);
   - modes, the supervisor end to end: a remote node runs `ltr-walletd` alone (with the node's two ports held by someone else), the password in its environment and never in its arguments or the log, and quit stops only it; a watch-only wallet runs from its directory, the wallet window stays shut (even when asked) until `createwatchonly` has made the wallet, stays shut while `getwalletinfo` reports a kind other than `watchonly` (a spending wallet in `watch-only/`), then opens; `createwatchonly` and `importwatchkeys` errors come back as the service's message; after quit, nothing answers; the backup state comes from `getwallethealth`, and an `ltr-walletd` without it gives no reminder and a note saying why; a remote-node app never runs `latarisd`, not even `latarisd --help`; the app's own node is asked `--help` once; the offline signer starts with every port of the network held, runs neither `latarisd` (not even `--help`) nor `ltr-walletd` (each fake records every run before reading its arguments), starts and logs no command line, notices a wallet created in a terminal, refuses wallet calls and opens no window;
   - the offline signer with a fake `ltr-wallet-cli`: the PSLT goes in on standard input, `decode`'s review comes back, animated-QR frames are joined first, the password reaches `sign` in its environment only and the next run gets none, a run that hangs is stopped, a signed PSLT is saved 0600 in a 0700 directory and never over another file;
-  - the screen's choice turned into settings (the password kept only for its node, dropped for another mode, `~` in a cookie path), and a bundle that is not a JSON object refused.
+  - the screen's choice turned into settings (the password kept only for its node, dropped for another mode, `~` in a cookie path), and a bundle that is not a JSON object refused;
+  - the update check, with throwaway ed25519 keys made in the test and the website in memory (no network): two signatures give the newer version (and a third signer is not asked); one is not enough; a signature in the `lataris-release` namespace, a key whose line leaves out `lataris-update`, a key not built in, one key signing twice or listed under two names, and changed bytes (another version, a byte less, a byte more) are refused; a signed file with another field (a notice with a link), a repeated `version`, a `null` or empty `signers_next`, an array where an object belongs (the file, or a `signers_next` entry), trailing text, a non-numeric or pre-release version is refused, and the refusal quotes nothing from the file; dates (leap days, a day that does not exist, more than a day ahead); an older or equal version gives no notice; 16 KiB passes and a byte more is refused, for the file and for a signature; two signatures made by OpenSSH's `ssh-keygen -Y sign` are accepted; the allowed-signers lines as `ssh-keygen` reads them (options, quotes, names, key types); every line of `contrib/release-signers` is usable; rotation: `signers_next` signed by one key is refused and its keys stay untrusted, signed by two it is kept (mode 0600) and the next release signed by the new keys alone is accepted, an older file cannot replace the kept keys, a newer one does, a file older than the app is not taken, a build with other built-in keys or a damaged file ignores them; the real fetcher refuses a plain `http://` address before connecting (one ignored test, run by hand, fetches over HTTPS).
 - **Vitest** (`src/model.test.ts`): the first-run form checks (peers included), the network choice (Testnet first and the default, regtest only under Developer, no "devnet" in any name or text a person sees), the Testnet wording, sync wording (not "up to date" before a peer's height is known, or when a peer is ahead), log merging, advice for every problem (a missing program: reinstall an installed app first). For the modes: the form for saved settings (no password), a remote node's host, port, credentials and the ticked warning (unticked again when the host or port no longer names the saved node), the saved password kept only for the same node and user, an offline signer saved even when watch-only was ticked in another mode (sent without watch-only), only a `watchonly` wallet called one that cannot spend, each mode's choice carrying only what it uses, and the warning's wording (addresses, balances, could lie, what is and is not checked, plain HTTP); the plain-HTTP warning shown for a node on another computer (IPv4, IPv6, a host name) and not for this computer (`localhost`, `127.0.0.0/8`, `::1` in any spelling) or an address not valid yet, and its wording (password or cookie, addresses, impersonation, SSH tunnel, a node on this computer). The sync estimate: the sample window and its restart, a steady rate giving "8 to 13 minutes", no estimate before 30 s or without progress, a stall giving no upper end, a changing rate widening the range, the wording of durations, no "100 %" early, and which height is followed in each mode. The backup reminder: shown when due (never checked, or 120 days), not for a watch-only wallet, an older `ltr-walletd` or a check that is not due; hidden for 7 days after "Remind me in a week", and shown again when the saved time is in the future. The offline signer's labels for each output and its reasons not to sign.
 - **Vitest** (`scripts/stage.test.mjs`): the glibc floor from `objdump -T` output and the `libc6` check (the earlier `Depends: libwebkit2gtk-4.1-0, libgtk-3-0` with a `GLIBC_2.39` program fails it); the bundle config (the `.deb` only, no hand-written `Depends`, the programs as `resources/bin`); Cargo dep-info parsing; the installer checks' helpers (package names of a `Depends` field, where an AppImage's image starts from its runtime's ELF header, a squashfs superblock, `tar -tv` and `unsquashfs -lln` listings with entries of the wrong owner or date found); and `stage.mjs` run on scratch directories: a program older than its sources, a program with no dep-info and a web wallet older than its sources are refused (and staged with `--allow-stale`, recorded in `BUILD-INFO.txt`); a release tarball is refused when `SHA256SUMS` disagrees or it is for another target, and otherwise staged byte for byte.
 - **`scripts/release_test.sh`** (repository root): `bundle-linux.sh` stops outside the pinned image (no `SOURCE_DATE_EPOCH`, no tools) instead of building.

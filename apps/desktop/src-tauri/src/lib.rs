@@ -99,6 +99,8 @@ struct AppState {
     /// Whether the tray icon exists (closing the window may hide it only then).
     tray: AtomicBool,
     update: Mutex<UpdateInfo>,
+    /// The next release keys the update check has learned ([`update::SIGNERS_FILE`]).
+    update_store: PathBuf,
     /// Where the log files are.
     log_dir: PathBuf,
     /// When this run began (Unix milliseconds): the log on disk before it is history.
@@ -683,7 +685,10 @@ fn run_update_check(app: &AppHandle) -> UpdateView {
         u.checking = true;
     }
     let now = now_secs();
-    let result = update::check(now);
+    let logs = state.sup.logs();
+    let result = update::check(now, &state.update_store, &mut |line| {
+        logs.push(process::Source::App, line);
+    });
     {
         let mut u = lock(&state.update);
         u.checking = false;
@@ -694,7 +699,12 @@ fn run_update_check(app: &AppHandle) -> UpdateView {
                 u.available = found;
                 u.error = None;
             }
-            Err(e) => u.error = Some(e.to_string()),
+            Err(e) => {
+                // The reason is in the app's own words (`update::UpdateError`): nothing the server
+                // sent is in it.
+                logs.push(process::Source::App, &format!("update check: {e}"));
+                u.error = Some(e.to_string());
+            }
         }
         let mut ui = lock(&state.ui_state);
         ui.update_checked_at = u.schedule.checked_at;
@@ -959,6 +969,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let settings_path = config_dir.join(config::SETTINGS_FILE);
     let ui_state_path = config_dir.join(config::UI_STATE_FILE);
     let prefs_path = config_dir.join(prefs::PREFS_FILE);
+    let update_store = config_dir.join(update::SIGNERS_FILE);
     let ui_state = config::load_ui_state(&ui_state_path);
     let prefs = prefs::load(&prefs_path);
     let (settings, problem) = match config::load(&settings_path) {
@@ -1028,6 +1039,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             available,
             ..UpdateInfo::default()
         }),
+        update_store,
         log_dir,
         started_ms: now_secs().saturating_mul(1_000),
         home,
