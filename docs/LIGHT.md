@@ -1,0 +1,139 @@
+# The light client (`crates/ltr-light`)
+
+The Android wallet does not run a node. It follows the chain through `ltr-light`, which downloads
+every block header, learns from compact block filters ([P2P-20]) which blocks concern the wallet,
+and fetches only those blocks. Nodes started with `--blockfilterindex` serve the filters over the
+ordinary P2P protocol; no new message is needed.
+
+## What it checks and what it trusts
+
+| Data | How it is checked |
+|---|---|
+| Headers | As a full node checks them: proof of work ([BLK-1]), the `bits` ASERT requires ([DIFF-1]), time after the median of the last 11 ([BLK-7]) and at most 2 hours ahead ([BLK-8]). The chain with the most work wins, whichever peer sent it. |
+| Filter headers | Taken only where at least 2 peers that serve filters agree. A disagreement is settled by evidence where possible (below); otherwise by a strict majority of peers; otherwise the client stops at the disputed height until another filter peer joins. |
+| Filters | Each must hash into the verified filter-header chain. A peer that sends one that does not is banned. |
+| Blocks | Fetched by hash; the header must be the one held for that height, and the merkle and witness roots must commit to the transactions ([HASH-4], `check_block`), with the coinbase naming the height ([TX-7]). |
+| Transactions | Not validated: the client has no coins to check them against. It trusts the chain's work, as every light client does. |
+
+**Settling a filter-header disagreement.** At the first height where peers' filter headers differ,
+the client fetches the block and, from one peer of each side, the filter that side claims. A side
+whose filter does not hash to what it claimed is lying about its own data and is banned. A filter
+must hold the lock of every output the block creates (data carriers excepted) and can hold no more
+distinct locks than the block creates plus one per input it spends; a side whose filter fails that
+is banned. If more than one side is left, the one with strictly more peers than all the others
+together wins and the rest are banned. A tie that nothing settles is reported as `Status::conflict`
+and the scan waits there.
+
+**What a lying majority can do.** Filters list what a block spends, which only the spent outputs
+show. A majority of peers that agree on a false filter for a block can hide a spend of one of the
+wallet's coins from it (never a payment to it: a missing created lock is caught by the evidence).
+The wallet would then show that coin as unspent until it tries to spend it. Connecting to peers in
+different networks (the DNS seeds, the fixed seeds, addresses learned from peers) is the defence.
+
+**Privacy.** Filters are downloaded for every block, so peers learn nothing from which ones are
+asked for. A matching block is fetched by itself, which tells the peer that served it that the
+block may concern the wallet (about once in 784,931 non-wallet locks per block, a block matches by
+chance). Transactions are sent to two peers.
+
+## How it works
+
+`Engine` (`src/engine.rs`) holds every decision and does no I/O: it takes `Input`s (a connection
+made, a message, a disconnection, a timer tick, locks to watch, a transaction to send) and returns
+`Output`s (send, disconnect, dial). The driver (`src/driver.rs`) runs it on a thread of its own,
+with one reader thread per connection over blocking sockets; the tests drive the same engine with
+simulated peers.
+
+1. **Peers.** `LightConfig::connect` (only these), else `addnode`, the network's DNS seeds
+   ([P2P-23]), addresses peers announce, and the fixed seeds after a minute without a peer. At most
+   `max_peers` (8). Each connection offers the encrypted transport first and falls back to v1 when
+   the peer closes on the v2 hello ([P2P-14]). The client sends `version` with no services, not
+   listening, and asking for transaction announcements (to hear its broadcasts back).
+2. **Headers.** `getheaders` to every peer on connecting and after every full batch; announcements
+   are taken as they come. A peer's branch with less work is kept (up to 20,000 headers) until it
+   overtakes the active chain. A reorganisation truncates the header and filter-header files at the
+   fork and rescans from there.
+3. **Filter headers.** `getcfcheckpt` to every filter peer; the ranges between agreed checkpoints
+   come from one peer at a time and must land on each checkpoint. Past the last agreed checkpoint
+   every filter peer is asked for the same `getcfheaders` range and the answers compared. A peer
+   whose checkpoint contradicts the verified chain is banned once the chain reaches it.
+4. **Filters.** `getcfilters`, at most 1,000 at a time, from the filter peers in turn, never from a
+   peer without the `FILTERS` service bit (such a node disconnects any filter request). Each filter
+   is matched against the watched locks.
+5. **A growing lock set.** The wallet's address window grows as payments are found. New locks are
+   checked against every height already scanned (from a filter cache, 32 MiB by default, or by
+   downloading the filters again). A match there is *late*: the wallet passed over a payment.
+6. **Blocks.** A matching height's block is fetched at once (`getdata`) and checked.
+7. **Broadcasts.** A transaction goes to two peers, or to one when only two are connected, so that
+   another can confirm it: it counts as confirmed when a peer it was not sent to announces it
+   (`inv`), or, after 10 s without that, serves it when asked (`getdata`).
+
+Bans last 24 hours and apply to the peer's address and port. A peer that does not answer is
+dropped from the step it was part of, never banned; after three missed answers it is disconnected.
+
+## Files
+
+In `LightConfig::dir` (on Android, the app's files directory):
+
+- `headers.dat`: every header from genesis with its chain work (160 bytes a block with its check
+  bytes: about 84 MB a year of one-minute blocks, twice that on the testnet's 30-second blocks).
+- `cfheaders.dat`: each verified filter header with its block's hash (72 bytes a block).
+
+Both are fixed-size records, each followed by 8 check bytes, appended in order and cut off at the
+end only. A record that a crash left partial or garbled is dropped when the file is opened, and the
+filter headers of blocks no longer on the header chain are dropped too, so a reorganisation cut
+short by a crash cannot leave stale data behind.
+
+## Using it
+
+The Android app runs the wallet service itself (`ltr-walletd`'s `Service`, every method of
+`ltr-wallet-api`) in-process, with `LightNode` as its node:
+
+```rust
+let mut cfg = LightConfig::new(Network::Devnet, files_dir.join("light"));
+cfg.scan_start = 0; // or the wallet's birth height
+let light = Arc::new(Light::start(cfg)?);
+let node = LightNode::new(Arc::clone(&light));
+let service = Arc::new(Service::open(service_config, node.clone())?);
+let weak = Arc::downgrade(&service);
+node.follow_wallet(move || weak.upgrade()?.wallet()); // whose locks to watch
+// then the service's sync and event threads, and ltr_wallet_api::call for every method
+```
+
+- **`ChainSource`** (`LightSource`, which `LightNode` wraps): its tip is the last *decided* height
+  (every height up to it checked against every watched lock); a matching height comes as its
+  verified block and any other as its header with no transactions. The locks come from
+  `Wallet::watched_locks()` (every key of the window, multisig P2PQMS and savings locks), asked for
+  again whenever the wallet may have widened its window. When a re-check finds a payment in a block
+  already passed, `rescan_from` reports it and `ltr_wallet::sync` rolls back to just below it.
+  `caught_up` holds when every header has its filter checked, the tip is less than a day old, and
+  at least two filter peers are connected with no conflict.
+- **Mempool:** the client's own broadcasts not yet seen in a block, while a peer they were not
+  sent to has shown it holds them, or for 10 minutes after sending (a light client hears of no
+  refusal). Incoming payments are seen from their first confirmation: the client does not watch
+  the mempool.
+- **`NodeApi`** (`LightNode`): `broadcast` sends to two peers (one when only two are connected)
+  and returns once a peer has it; `fee_rate` is the relay policy minimum, 1 unit/vB, since there is
+  no mempool to estimate from, and a payment that waits too long is sped up with `bumpfee`
+  (replace-by-fee); `mempool_entry` is `None` (a light client never sees the coins a transaction
+  spends, so never its fee: `cpfp` needs a node); `best_block_hash` and `header` come from the
+  header chain (the last 50,000 blocks by hash); `follow_events` sends `block` whenever the tip or
+  the scanned height moves.
+- **Confirmations:** `LightNode::payment_state(height)` (`PaymentState::of`) counts a payment from
+  1 confirmation (about a minute on the testnet's 30 s blocks) and calls it confirmed from
+  `LightConfig::confirmed_at` (3) on.
+
+`ltr-light` depends on `ltr-p2p` without its `node` feature: `cargo tree -p ltr-light -e normal`
+lists no `ltr-node`, `ltr-chain`, `ltr-mempool` or `ltr-storage`.
+
+## Testing
+
+- Unit tests beside each module, and `src/engine_tests.rs`: the engine against simulated peers that
+  serve a synthetic regtest chain, honest or lying (wrong filter headers, an impossible filter, a
+  plausible alternative), silent, or without filters.
+- `tests/regtest.rs` and `tests/service.rs`: against real `latarisd --blockfilterindex` nodes
+  started by the test; `service.rs` runs the wallet service's methods over `LightNode` (create,
+  receive, confirmations, send, events, restore from the words). Build the node first:
+  `cargo build -p latarisd && cargo test -p ltr-light` (or set `LATARISD` to the binary).
+- Every test that opens a socket has a hard deadline (30 s for the unit tests, 300 s for each
+  functional test, which then stops the nodes it started), so a hang fails at once instead of
+  holding the shared build lock.

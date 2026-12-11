@@ -1,0 +1,36 @@
+[package]
+name = "ltr-light"
+description = "Light client: header sync by most work, cross-checked compact block filters, matching blocks, broadcast"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]
+ltr-crypto.workspace = true
+ltr-primitives.workspace = true
+ltr-consensus.workspace = true
+# Wire format, the v2 transport and the seed lists: the protocol alone, without the node (no
+# ltr-chain, ltr-mempool or ltr-node in the light client).
+ltr-p2p = { workspace = true, default-features = false }
+ltr-wallet.workspace = true
+ltr-wallet-api.workspace = true
+ltr-json.workspace = true
+getrandom = "0.4"
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+ltr-consensus = { workspace = true, features = ["testkit"] }
+ltr-functional-tests = { path = "../../tests/functional" }
+# The wallet service itself, run in-process over the light client in the tests.
+ltr-walletd = { path = "../../bins/ltr-walletd" }
+hex.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

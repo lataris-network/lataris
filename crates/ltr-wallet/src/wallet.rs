@@ -52,6 +52,7 @@ mod sealed;
 mod sign;
 mod vault;
 mod verify;
+mod watched;
 mod window;
 
 pub use vault::{VaultChanges, VaultImage};

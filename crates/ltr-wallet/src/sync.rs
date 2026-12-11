@@ -29,6 +29,14 @@ pub trait ChainSource {
     fn caught_up(&self) -> std::result::Result<bool, String> {
         Ok(true)
     }
+    /// A height at or below the wallet's synced tip whose block the source served without the
+    /// wallet's transactions, and has since found to hold some: a light client that checks the
+    /// heights it already served against locks the wallet learned later (its address window
+    /// grew). [`sync`] rolls the wallet back to just below it and applies the blocks again. Each
+    /// height is reported once. The default says there is none.
+    fn rescan_from(&self) -> std::result::Result<Option<u32>, String> {
+        Ok(None)
+    }
 }
 
 /// What one sync did.
@@ -75,6 +83,20 @@ pub fn sync(wallet: &Mutex<Wallet>, src: &(impl ChainSource + ?Sized)) -> Result
             let w = lock(wallet);
             (w.tip(), w.first_synced_height(), w.next_sync_height())
         };
+        // A block the source served without the wallet's transactions holds some: go back to
+        // just below it and apply it again ([`ChainSource::rescan_from`]).
+        if let Some(h) = node(src.rescan_from())?
+            && tip.is_some_and(|(t, _)| h <= t)
+        {
+            let removed = lock(wallet).rollback_to(h.checked_sub(1))?;
+            report.disconnected += u32::try_from(removed).unwrap_or(u32::MAX);
+            tracing::info!(
+                height = h,
+                removed,
+                "the source found wallet transactions below the synced tip"
+            );
+            continue;
+        }
         // Reorg: our tip is no longer on the node's active chain. Walk back to the fork.
         if let Some((height, hash)) = tip
             && node(src.block_hash(height))? != Some(hash)

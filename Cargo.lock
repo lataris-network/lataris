@@ -2143,6 +2143,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ltr-light"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "hex",
+ "ltr-consensus",
+ "ltr-crypto",
+ "ltr-functional-tests",
+ "ltr-json",
+ "ltr-p2p",
+ "ltr-primitives",
+ "ltr-wallet",
+ "ltr-wallet-api",
+ "ltr-walletd",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "ltr-mempool"
 version = "0.1.0"
 dependencies = [

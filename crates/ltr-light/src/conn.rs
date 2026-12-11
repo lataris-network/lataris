@@ -1,0 +1,480 @@
+//! One outbound connection, blocking: the encrypted transport when the peer speaks it, v1 framing
+//! when it closes on the v2 hello ([P2P-14]), and the [P2P-2] handshake. A [`Reader`] and a
+//! [`Writer`] then carry messages on their own threads.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::Duration;
+
+use ltr_p2p::transport::{
+    Initiator, InitiatorSecrets, LEN_BLOCK, PacketCipher, REPLY_LEN, TAG_LEN, TransportError,
+};
+use ltr_p2p::wire::{
+    FrameError, HANDSHAKE_CAP, HEADER_LEN, Limits, MIN_PROTOCOL_VERSION, Message, UNKNOWN_CAP,
+    Version, frame, is_handshake_command, parse_command, parse_header,
+};
+use ltr_primitives::Network;
+
+/// Why a connection failed or ended.
+#[derive(Debug, thiserror::Error)]
+pub enum ConnError {
+    /// The socket failed or closed.
+    #[error("connection: {0}")]
+    Io(#[from] std::io::Error),
+    /// A frame or packet broke [P2P-1] or the transport.
+    #[error("{0}")]
+    Frame(#[from] FrameError),
+    /// The transport failed.
+    #[error("v2 transport: {0}")]
+    Transport(#[from] TransportError),
+    /// The peer broke the handshake ([P2P-2]).
+    #[error("handshake: {0}")]
+    Handshake(String),
+    /// A message did not decode.
+    #[error("malformed {command}: {error}")]
+    Malformed {
+        /// Its command.
+        command: String,
+        /// Why.
+        error: ltr_primitives::DecodeError,
+    },
+}
+
+/// Which transport a connection speaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    /// Plain frames.
+    V1,
+    /// Encrypted, with the session id both ends can compare ([P2P-12]).
+    V2([u8; 32]),
+}
+
+/// The receiving half.
+pub struct Reader {
+    stream: TcpStream,
+    cipher: Option<PacketCipher>,
+    magic: [u8; 4],
+    limits: Limits,
+    handshake_done: bool,
+}
+
+/// The sending half.
+pub struct Writer {
+    stream: TcpStream,
+    cipher: Option<PacketCipher>,
+    magic: [u8; 4],
+}
+
+impl Reader {
+    /// Read `stream` on `network`, decrypting with `cipher` (v2) or reading frames (v1).
+    pub fn new(stream: TcpStream, network: Network, cipher: Option<PacketCipher>) -> Self {
+        Self {
+            stream,
+            cipher,
+            magic: network.magic(),
+            limits: Limits::for_network(network),
+            handshake_done: false,
+        }
+    }
+
+    /// The cap of `command` now ([P2P-1], [P2P-2]).
+    fn cap(&self, command: &str) -> usize {
+        match self.limits.known_cap(command) {
+            Some(cap) if self.handshake_done || is_handshake_command(command) => cap,
+            Some(cap) => cap.min(UNKNOWN_CAP),
+            None => UNKNOWN_CAP,
+        }
+    }
+
+    fn too_large(command: String, len: usize, cap: usize) -> ConnError {
+        ConnError::Frame(FrameError::TooLarge { command, len, cap })
+    }
+
+    /// The next message; `Ok(None)` for one this client skips (an unknown command, or a known one
+    /// before the handshake is done).
+    pub fn read(&mut self) -> Result<Option<Message>, ConnError> {
+        let (command, payload) = match self.cipher.as_mut() {
+            None => {
+                let mut head = [0u8; HEADER_LEN];
+                self.stream.read_exact(&mut head)?;
+                let h = parse_header(&head, self.magic)?;
+                let cap = self.cap(&h.command);
+                if h.len > cap {
+                    return Err(Self::too_large(h.command, h.len, cap));
+                }
+                let mut payload = vec![0u8; h.len];
+                self.stream.read_exact(&mut payload)?;
+                let sum = ltr_crypto::sha256d(&payload);
+                if sum.as_bytes().get(..4) != Some(&h.checksum[..]) {
+                    return Err(ConnError::Frame(FrameError::BadChecksum(h.command)));
+                }
+                (h.command, payload)
+            }
+            Some(cipher) => {
+                let mut block = [0u8; LEN_BLOCK];
+                self.stream.read_exact(&mut block)?;
+                let len = cipher.open_len(&block)?;
+                let allowed = if self.handshake_done {
+                    self.limits.largest()
+                } else {
+                    HANDSHAKE_CAP
+                };
+                if len.saturating_sub(12) > allowed {
+                    return Err(Self::too_large(
+                        "(v2 packet)".into(),
+                        len.saturating_sub(12),
+                        allowed,
+                    ));
+                }
+                let mut body = vec![0u8; len.saturating_add(TAG_LEN)];
+                self.stream.read_exact(&mut body)?;
+                let mut contents = cipher.open_body(&block, &body)?;
+                let mut cmd = [0u8; 12];
+                match contents.get(..12) {
+                    Some(raw) => cmd.copy_from_slice(raw),
+                    None => return Err(TransportError::PacketLength(contents.len()).into()),
+                }
+                let command = parse_command(&cmd)?;
+                contents.drain(..12);
+                let cap = self.cap(&command);
+                if contents.len() > cap {
+                    return Err(Self::too_large(command, contents.len(), cap));
+                }
+                (command, contents)
+            }
+        };
+        if self.limits.known_cap(&command).is_none()
+            || (!self.handshake_done && !is_handshake_command(&command))
+        {
+            return Ok(None);
+        }
+        Message::decode(&command, &payload).map_err(|error| ConnError::Malformed { command, error })
+    }
+
+    /// From now on every known command is decoded.
+    pub fn handshake_done(&mut self) {
+        self.handshake_done = true;
+    }
+}
+
+impl Writer {
+    /// Write to `stream` on `network`, encrypting with `cipher` (v2).
+    pub fn new(stream: TcpStream, network: Network, cipher: Option<PacketCipher>) -> Self {
+        Self {
+            stream,
+            cipher,
+            magic: network.magic(),
+        }
+    }
+
+    /// Send `msg`.
+    pub fn send(&mut self, msg: &Message) -> Result<(), ConnError> {
+        let f = frame(self.magic, msg);
+        let bytes = match self.cipher.as_mut() {
+            None => f,
+            Some(c) => c.seal_frame(&f)?,
+        };
+        self.stream.write_all(&bytes)?;
+        Ok(())
+    }
+
+    /// Close both halves: the reader's thread sees the end.
+    pub fn close(&self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// Connect to `addr`, negotiate the transport (v2 first when `v2`), and exchange `version` and
+/// `verack`, sending `ours`. Every step must finish within `timeout`.
+pub fn dial(
+    addr: SocketAddr,
+    network: Network,
+    ours: &Version,
+    v2: bool,
+    timeout: Duration,
+) -> Result<(Reader, Writer, Version, Transport), ConnError> {
+    let connect = || -> std::io::Result<TcpStream> {
+        let s = TcpStream::connect_timeout(&addr, timeout)?;
+        s.set_nodelay(true)?;
+        s.set_read_timeout(Some(timeout))?;
+        s.set_write_timeout(Some(timeout))?;
+        Ok(s)
+    };
+    let mut stream = connect()?;
+    let mut ciphers = None;
+    let mut transport = Transport::V1;
+    if v2 {
+        let secrets = InitiatorSecrets::random()?;
+        let init = Initiator::new(network.magic(), &secrets);
+        drop(secrets);
+        let mut reply = vec![0u8; REPLY_LEN];
+        let first = stream
+            .write_all(init.hello())
+            .and_then(|()| stream.read(&mut reply));
+        match first {
+            // Closed (or reset) before a byte of the reply: a v1-only peer ([P2P-14]).
+            Ok(0) | Err(_) => {
+                tracing::debug!(%addr, "peer refused the v2 hello; reconnecting with v1");
+                stream = connect()?;
+            }
+            Ok(n) => {
+                stream.read_exact(reply.get_mut(n..).unwrap_or_default())?;
+                let session = init.finish(&reply)?;
+                transport = Transport::V2(session.session_id);
+                ciphers = Some((session.send, session.recv));
+            }
+        }
+    }
+    let (send, recv) = match ciphers {
+        Some((s, r)) => (Some(s), Some(r)),
+        None => (None, None),
+    };
+    let mut writer = Writer::new(stream.try_clone()?, network, send);
+    let mut reader = Reader::new(stream, network, recv);
+    writer.send(&Message::Version(ours.clone()))?;
+    let mut theirs: Option<Version> = None;
+    loop {
+        match reader.read()? {
+            Some(Message::Version(v)) => {
+                if theirs.is_some() {
+                    return Err(ConnError::Handshake("a second version".into()));
+                }
+                if v.protocol < MIN_PROTOCOL_VERSION {
+                    return Err(ConnError::Handshake(format!(
+                        "protocol {} is too old",
+                        v.protocol
+                    )));
+                }
+                theirs = Some(v);
+                writer.send(&Message::Verack)?;
+            }
+            Some(Message::Verack) => break,
+            _ => {}
+        }
+    }
+    let theirs = theirs.ok_or_else(|| ConnError::Handshake("verack before version".into()))?;
+    reader.handshake_done();
+    // From here on a read waits as long as it takes: the engine closes a silent peer.
+    reader.stream.set_read_timeout(None)?;
+    Ok((reader, writer, theirs, transport))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic
+    )]
+    use super::*;
+    use ltr_p2p::transport::{HELLO_LEN, ResponderSecrets, respond};
+    use ltr_p2p::wire::PROTOCOL_VERSION;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    const NET: Network = Network::Regtest;
+    /// No socket test may take longer than this: a hang fails fast instead of holding the
+    /// shared build lock.
+    const DEADLINE: Duration = Duration::from_secs(30);
+    /// A read in a test waits at most this.
+    const READ: Duration = Duration::from_secs(5);
+
+    /// Run `f` on a thread of its own and fail if it takes longer than [`DEADLINE`].
+    fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        match rx.recv_timeout(DEADLINE) {
+            Ok(v) => v,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("timed out after {DEADLINE:?}"),
+            // The body panicked: its message is above.
+            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("the test body panicked"),
+        }
+    }
+
+    /// A simulated node on a thread of its own; its result comes back through a channel.
+    fn node<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> mpsc::Receiver<T> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx
+    }
+
+    /// The node's result, waiting at most [`DEADLINE`].
+    fn node_result<T>(rx: &mpsc::Receiver<T>) -> T {
+        rx.recv_timeout(DEADLINE)
+            .unwrap_or_else(|e| panic!("the simulated node did not finish: {e}"))
+    }
+
+    /// Accept one connection within [`READ`], with read and write timeouts set.
+    fn accept(l: &TcpListener) -> TcpStream {
+        l.set_nonblocking(true).unwrap();
+        let end = Instant::now() + READ;
+        loop {
+            match l.accept() {
+                Ok((s, _)) => {
+                    s.set_nonblocking(false).unwrap();
+                    s.set_read_timeout(Some(READ)).unwrap();
+                    s.set_write_timeout(Some(READ)).unwrap();
+                    return s;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < end, "no connection within {READ:?}");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("accept: {e}"),
+            }
+        }
+    }
+
+    fn version(nonce: u64) -> Version {
+        Version {
+            protocol: PROTOCOL_VERSION,
+            services: 1 | (1 << 6),
+            time: 1,
+            receiver: SocketAddr::from(([127, 0, 0, 1], 1)),
+            listen_port: 0,
+            nonce,
+            user_agent: "/test/".into(),
+            start_height: 7,
+            relay: true,
+        }
+    }
+
+    fn pair() -> (TcpStream, TcpStream) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let a = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        a.set_read_timeout(Some(READ)).unwrap();
+        (a, accept(&l))
+    }
+
+    #[test]
+    fn frames_round_trip_on_v1_and_v2() {
+        within(|| {
+            let (a, b) = pair();
+            let mut w = Writer::new(a.try_clone().unwrap(), NET, None);
+            let mut r = Reader::new(b, NET, None);
+            w.send(&Message::Version(version(1))).unwrap();
+            assert_eq!(r.read().unwrap(), Some(Message::Version(version(1))));
+            // A known command before the handshake is skipped, not decoded ([P2P-2]).
+            w.send(&Message::Ping(5)).unwrap();
+            assert_eq!(r.read().unwrap(), None);
+            r.handshake_done();
+            w.send(&Message::Ping(6)).unwrap();
+            assert_eq!(r.read().unwrap(), Some(Message::Ping(6)));
+
+            let (a, b) = pair();
+            let si = InitiatorSecrets::random().unwrap();
+            let init = Initiator::new(NET.magic(), &si);
+            let (reply, theirs) = respond(
+                NET.magic(),
+                init.hello(),
+                &ResponderSecrets::random().unwrap(),
+            )
+            .unwrap();
+            let ours = init.finish(&reply).unwrap();
+            let mut w = Writer::new(a, NET, Some(ours.send));
+            let mut r = Reader::new(b, NET, Some(theirs.recv));
+            r.handshake_done();
+            for n in 0..300 {
+                w.send(&Message::Ping(n)).unwrap();
+                assert_eq!(r.read().unwrap(), Some(Message::Ping(n)), "packet {n}");
+            }
+        });
+    }
+
+    #[test]
+    fn an_oversized_payload_is_refused_before_it_is_read() {
+        within(|| {
+            let (mut a, b) = pair();
+            let mut r = Reader::new(b, NET, None);
+            r.handshake_done();
+            // A `ping` claiming 9 bytes: its cap is 8 ([P2P-1]).
+            let mut f = frame(NET.magic(), &Message::Ping(1));
+            f[16..20].copy_from_slice(&9u32.to_le_bytes());
+            a.write_all(&f[..HEADER_LEN]).unwrap();
+            assert!(matches!(
+                r.read(),
+                Err(ConnError::Frame(FrameError::TooLarge { .. }))
+            ));
+        });
+    }
+
+    /// A node that speaks v1 only: it closes on a v2 hello, then answers the handshake on the
+    /// next connection.
+    fn v1_node(l: &TcpListener) {
+        let mut s = accept(l);
+        let mut hello = [0u8; 16];
+        s.read_exact(&mut hello).unwrap();
+        drop(s);
+        let s = accept(l);
+        let mut r = Reader::new(s.try_clone().unwrap(), NET, None);
+        let mut w = Writer::new(s, NET, None);
+        assert!(matches!(r.read().unwrap(), Some(Message::Version(_))));
+        w.send(&Message::Version(version(9))).unwrap();
+        w.send(&Message::SendAddrV2).unwrap();
+        w.send(&Message::Verack).unwrap();
+        assert_eq!(r.read().unwrap(), Some(Message::Verack));
+    }
+
+    #[test]
+    fn dial_falls_back_to_v1_when_the_peer_closes_on_the_hello() {
+        within(|| {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap();
+            let done = node(move || v1_node(&l));
+            let (_, _, theirs, t) = dial(addr, NET, &version(1), true, READ).unwrap();
+            assert_eq!(t, Transport::V1);
+            assert_eq!(theirs.nonce, 9);
+            node_result(&done);
+        });
+    }
+
+    #[test]
+    fn dial_speaks_v2_to_a_v2_node() {
+        within(|| {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap();
+            let session = node(move || {
+                let mut s = accept(&l);
+                let mut hello = vec![0u8; HELLO_LEN];
+                s.read_exact(&mut hello).unwrap();
+                let (reply, session) =
+                    respond(NET.magic(), &hello, &ResponderSecrets::random().unwrap()).unwrap();
+                s.write_all(&reply).unwrap();
+                let mut r = Reader::new(s.try_clone().unwrap(), NET, Some(session.recv));
+                let mut w = Writer::new(s, NET, Some(session.send));
+                assert!(matches!(r.read().unwrap(), Some(Message::Version(_))));
+                w.send(&Message::Version(version(9))).unwrap();
+                w.send(&Message::Verack).unwrap();
+                assert_eq!(r.read().unwrap(), Some(Message::Verack));
+                r.handshake_done();
+                w.send(&Message::Ping(3)).unwrap();
+                session.session_id
+            });
+            let (mut r, _, _, t) = dial(addr, NET, &version(1), true, READ).unwrap();
+            r.stream.set_read_timeout(Some(READ)).unwrap();
+            assert_eq!(r.read().unwrap(), Some(Message::Ping(3)));
+            assert_eq!(t, Transport::V2(node_result(&session)));
+        });
+    }
+
+    #[test]
+    fn dial_refuses_a_node_of_another_network() {
+        within(|| {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap();
+            let done = node(move || {
+                let s = accept(&l);
+                let mut r = Reader::new(s.try_clone().unwrap(), Network::Devnet, None);
+                assert!(r.read().is_err(), "another network's magic");
+            });
+            assert!(dial(addr, NET, &version(1), false, READ).is_err());
+            node_result(&done);
+        });
+    }
+}
