@@ -83,8 +83,8 @@ describe("the code", () => {
     );
     const root = repoText("Cargo.toml");
     expect(root).toMatch(/\[workspace\.lints\.rust\][^[]*unsafe_code = "forbid"/);
-    expect(root).toContain('members = ["crates/*", "bins/*", "tests/functional", "benches", "packages/sdk-rust"]');
-    const members = ["tests/functional", "benches", "packages/sdk-rust", ...crateDirs("crates/"), ...crateDirs("bins/")];
+    // The members are read from the workspace table itself, so a crate added later is covered by the loop below.
+    const members = workspaceMembers(root);
     expect(members.length).toBeGreaterThan(10);
     const windows = "crates/ltr-windows";
     expect(members).toContain(windows);
@@ -139,11 +139,22 @@ function tableLines(text: string, header: string): string[] {
     .filter((l) => l !== "" && !l.startsWith("#"));
 }
 
-/** The directories under `dir` (relative to the repository) that hold a Cargo.toml, as repository paths. */
-function crateDirs(dir: string): string[] {
-  return readdirSync(new URL(dir, REPO))
-    .filter((n) => existsSync(new URL(`${dir}${n}/Cargo.toml`, REPO)))
-    .map((n) => `${dir}${n}`);
+// The directories of the root manifest's `[workspace] members`, with a trailing `/*` expanded to the
+// directories under it that hold a Cargo.toml (what cargo does), minus `exclude`.
+function workspaceMembers(root: string): string[] {
+  const list = (key: string): string[] => {
+    const m = root.match(new RegExp(`^${key}\\s*=\\s*\\[([^\\]]*)\\]`, "m"));
+    return m ? [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]) : [];
+  };
+  const excluded = new Set(list("exclude"));
+  const dirs = list("members").flatMap((entry) => {
+    if (!entry.endsWith("/*")) return [entry];
+    const base = entry.slice(0, -1);
+    return readdirSync(new URL(base, REPO))
+      .filter((n) => existsSync(new URL(`${base}${n}/Cargo.toml`, REPO)))
+      .map((n) => `${base}${n}`);
+  });
+  return dirs.filter((d) => !excluded.has(d));
 }
 
 describe("the FAQ's account of what the services keep", () => {

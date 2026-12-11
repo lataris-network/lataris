@@ -2227,6 +2227,7 @@ dependencies = [
  "ltr-p2p",
  "ltr-primitives",
  "ltr-rpc",
+ "ltr-windows",
  "serde_json",
  "tempfile",
  "tokio",

@@ -102,7 +102,7 @@ export const STATUS = {
   publicServices: {
     status: "done",
     doc: "docs/TESTNET.md",
-    quote: "runs the explorer at explorer.lataris.com, the faucet at faucet.lataris.com, a mining pool at pool.lataris.com",
+    quote: "runs the explorer at explorer.lataris.com, the faucet at faucet.lataris.com, the web wallet at wallet.lataris.com, a mining pool at pool.lataris.com",
   },
   joinScript: {
     status: "done",

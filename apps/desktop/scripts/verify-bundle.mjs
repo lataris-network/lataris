@@ -227,7 +227,8 @@ function checkDeb(deb) {
     const libc = checkLibcDepends(depends, floor);
     if (libc) problems.push(libc);
     const names = dependsNames(depends);
-    for (const need of ["libwebkit2gtk-4.1-0", "libgtk-3-0"]) {
+    // libayatana-appindicator3-1: the tray icon loads it at run time, so no ELF file names it.
+    for (const need of ["libwebkit2gtk-4.1-0", "libgtk-3-0", "libayatana-appindicator3-1"]) {
       if (!names.includes(need)) problems.push(`Depends does not name ${need}`);
     }
     const mark = bundleTypeProblem(path.join(tmp, "usr/bin/lataris-desktop"), "DEB");

@@ -593,6 +593,14 @@ for p in gcc-mingw-w64-x86-64-win32 binutils-mingw-w64-x86-64 mingw-w64-x86-64-d
   grep -qE "^ +$p=[^ ]+ ?\\\\?;?$" "$dockerfile" && ok "the image installs $p at a version" || bad "the Dockerfile does not install $p"
 done
 
+# The Tauri CLI needs the appindicator library on the build system for any target (the app has a tray icon),
+# and the .deb names it: the image installs it at a version, bundle-linux.sh and verify-bundle.mjs name it.
+grep -qE "^ +libayatana-appindicator3-dev=[^ ]+ ?\\\\?;?$" "$dockerfile" &&
+  ok "the image installs libayatana-appindicator3-dev at a version" || bad "the Dockerfile does not install libayatana-appindicator3-dev"
+grep -qF 'depends="$depends, libayatana-appindicator3-1"' "$ROOT/apps/desktop/scripts/bundle-linux.sh" &&
+  grep -qF '"libayatana-appindicator3-1"' "$ROOT/apps/desktop/scripts/verify-bundle.mjs" &&
+  ok "the .deb names libayatana-appindicator3-1 and verify-bundle.mjs requires it" || bad "the .deb does not name libayatana-appindicator3-1"
+
 # bundle-linux.sh stops at once outside the image (no SOURCE_DATE_EPOCH, no tools) rather than build.
 printf 'x' >"$tmp/lataris-0.1.0-x86_64-unknown-linux-gnu.tar.gz"
 st=0

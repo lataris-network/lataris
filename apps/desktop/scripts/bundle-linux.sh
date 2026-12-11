@@ -13,7 +13,8 @@
 #    every file with the build time and orders some lists as the file system returns them.
 # 3. The .deb, packed again from Tauri's: every file dated SOURCE_DATE_EPOCH and owned by root, modes 0755
 #    or 0644, Depends worked out by dpkg-shlibdeps from every ELF file in the package (the program, the
-#    four programs it runs, Tauri's GStreamer plugin), Installed-Size counted from the files, md5sums in
+#    four programs it runs, Tauri's GStreamer plugin) and libayatana-appindicator3-1, which the tray icon
+#    loads at run time and no ELF file names, Installed-Size counted from the files, md5sums in
 #    name order, dpkg-deb --root-owner-group with xz on one thread.
 # 4. The AppImage, assembled as the Tauri CLI does (its AppRun, the WebKit helper programs, linuxdeploy
 #    with the GTK plugin Tauri embeds), with two differences. The programs, the web wallet and
@@ -120,6 +121,11 @@ done < <(cd "$root" && find . -type f ! -path './DEBIAN/*' -printf '%P\n' | LC_A
 [ ${#elfs[@]} -ge 5 ] || fail "expected at least 5 ELF files in the .deb (the app and its four programs), found ${#elfs[@]}"
 depends="$(cd "$tmp/deb" && dpkg-shlibdeps -O "${elfs[@]}" | sed -n 's/^shlibs:Depends=//p')"
 [ -n "$depends" ] || fail "dpkg-shlibdeps gave no Depends"
+# The tray icon's library is not linked: tray-icon (libappindicator-sys) loads it with dlopen at run time, so
+# dpkg-shlibdeps cannot see it, and the app stops at start without it. Tauri's own .deb names it (the package
+# of the pkg-config module its CLI finds on the build system: ayatana-appindicator3-0.1, which the pinned
+# image installs); the packing above would drop that, so it is named here.
+depends="$depends, libayatana-appindicator3-1"
 # dpkg's own rule for Installed-Size: KiB of each file rounded up, 1 for every other entry.
 size="$(cd "$root" && find . -mindepth 1 ! -path './DEBIAN' ! -path './DEBIAN/*' -printf '%y %s\n' |
   awk '$1 == "f" { n += int(($2 + 1023) / 1024); next } { n += 1 } END { print n + 0 }')"

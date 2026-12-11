@@ -20,5 +20,9 @@ hex.workspace = true
 tempfile.workspace = true
 ureq.workspace = true
 
+# Windows stops a daemon with Ctrl-Break (the helper the desktop app uses); the crate is empty elsewhere.
+[target.'cfg(windows)'.dependencies]
+ltr-windows.workspace = true
+
 [lints]
 workspace = true

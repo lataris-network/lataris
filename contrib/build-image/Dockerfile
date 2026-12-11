@@ -107,7 +107,10 @@ RUN set -eu; \
 # SIGPIPE on its next printf, and with pipefail (SHELL above) that fails the whole step.
 
 # The desktop app and its installers. WebKitGTK 4.1, GTK 3, libsoup 3 and D-Bus are what
-# the Tauri app links; librsvg, appindicator and libxdo are the rest of Tauri's Linux prerequisites. Then the
+# the Tauri app links; librsvg, appindicator and libxdo are the rest of Tauri's Linux prerequisites. The
+# appindicator headers are needed by every desktop build, the Windows installer's included: the Tauri CLI looks
+# for the library with pkg-config on the build system whenever the app has a tray icon, and stops without it
+# ("Can't detect any appindicator library"); the app loads it at run time, so the .deb names it. Then the
 # tools that pack the installers: dpkg-deb and dpkg-shlibdeps (.deb), mksquashfs (AppImage), and the GTK
 # helper programs linuxdeploy's GTK plugin runs (gdk-pixbuf-query-loaders, gtk-query-immodules-3.0,
 # glib-compile-schemas); and Python 3 for the SBOM merge. Same snapshot as above, versions as its Packages

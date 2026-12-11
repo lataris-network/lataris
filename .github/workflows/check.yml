@@ -394,10 +394,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: MinGW-w64 (win32 threads), NSIS, 7-Zip
+      # libayatana-appindicator3-dev: the Tauri CLI looks for it on the build system (pkg-config) whenever the
+      # app has a tray icon, whatever the target, and stops without it ("Can't detect any appindicator library").
+      - name: MinGW-w64 (win32 threads), NSIS, 7-Zip, appindicator (for the Tauri CLI)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-win32 binutils-mingw-w64-x86-64 nsis p7zip-full
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-win32 binutils-mingw-w64-x86-64 nsis p7zip-full \
+            libayatana-appindicator3-dev pkg-config
       - name: Rust toolchain from rust-toolchain.toml, and the windows-gnu target
         run: rustup toolchain install && rustup target add x86_64-pc-windows-gnu && rustc -vV
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

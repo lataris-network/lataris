@@ -111,7 +111,8 @@ impl Daemon {
             .unwrap_or_else(|e| panic!("log file: {e}"));
         // `LTR_TEST_LOG` (a tracing filter such as `info,ltr_p2p=debug`) to debug a test.
         let level = std::env::var("LTR_TEST_LOG").unwrap_or_else(|_| "info".to_owned());
-        let child = Command::new(&self.bin)
+        let mut command = Command::new(&self.bin);
+        command
             .args(["--network", "regtest", "--log", &level])
             .arg("--datadir")
             .arg(&self.datadir)
@@ -120,7 +121,13 @@ impl Daemon {
             .args(extra_args)
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdout(Stdio::null())
-            .stderr(log)
+            .stderr(log);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(
+            &mut command,
+            windows_creation_flags(),
+        );
+        let child = command
             .spawn()
             .unwrap_or_else(|e| panic!("spawn {}: {e}", self.bin.display()));
         self.child = Some(child);
@@ -264,18 +271,16 @@ impl Daemon {
         self.wait_exit()
     }
 
-    /// SIGTERM (as a service manager or `devnet/down.sh` sends) and wait for the exit.
+    /// The platform's graceful stop, and wait for the exit: SIGTERM (as a service manager or
+    /// `devnet/down.sh` sends) on unix, Ctrl-Break to the daemon's process group on Windows (as the
+    /// desktop app sends; the daemon is started in its own group, see `try_spawn`).
     pub fn terminate(&mut self) -> ExitStatus {
         let pid = self
             .child
             .as_ref()
             .unwrap_or_else(|| panic!("not running"))
             .id();
-        let sent = Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .status()
-            .unwrap_or_else(|e| panic!("kill: {e}"));
-        assert!(sent.success(), "kill -TERM {pid} failed");
+        send_graceful_stop(pid);
         self.wait_exit()
     }
 
@@ -298,6 +303,37 @@ impl Daemon {
 impl Drop for Daemon {
     fn drop(&mut self) {
         self.kill9();
+    }
+}
+
+/// Ask the process `pid` to stop, as a service manager would: SIGTERM.
+#[cfg(unix)]
+fn send_graceful_stop(pid: u32) {
+    let sent = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .unwrap_or_else(|e| panic!("kill: {e}"));
+    assert!(sent.success(), "kill -TERM {pid} failed");
+}
+
+/// Ask the process `pid` to stop, as the desktop app does: Ctrl-Break to its process group (the
+/// daemon is the only member, see [`windows_creation_flags`]).
+#[cfg(windows)]
+fn send_graceful_stop(pid: u32) {
+    ltr_windows::process::send_ctrl_break(pid)
+        .unwrap_or_else(|e| panic!("Ctrl-Break to {pid} failed: {e}"));
+}
+
+/// How a daemon is started on Windows: in a process group of its own, so that Ctrl-Break reaches it
+/// alone, and, when this process has no console to share, with a console of its own that
+/// `send_ctrl_break` attaches to (the desktop app's flags, `process::win::creation_flags`).
+#[cfg(windows)]
+fn windows_creation_flags() -> u32 {
+    use ltr_windows::process::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, has_console};
+    if has_console() {
+        CREATE_NEW_PROCESS_GROUP
+    } else {
+        CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
     }
 }
 

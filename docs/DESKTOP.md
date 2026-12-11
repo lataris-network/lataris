@@ -93,7 +93,8 @@ tools (linuxdeploy, the AppImage runtime, dpkg-shlibdeps, mksquashfs, Tauri's GS
 3. **Pack the `.deb` again.** Every file dated `SOURCE_DATE_EPOCH` (the commit time) and owned by root,
    modes 0755 or 0644. `Depends` is worked out by `dpkg-shlibdeps` from every ELF file in the package (the
    app, the three programs, Tauri's GStreamer plugin), so it names each library package at the version
-   Debian 12's symbol files require, `libc6` included. `Installed-Size` is counted from the files (dpkg's
+   Debian 12's symbol files require, `libc6` included. `libayatana-appindicator3-1`, which the tray icon
+   loads at run time (no ELF file names it), is added by name. `Installed-Size` is counted from the files (dpkg's
    rule), `md5sums` is in name order, and `dpkg-deb --root-owner-group` packs it with xz on one thread.
 4. **Assemble the AppImage** the way the Tauri CLI does: the `.deb`'s files in an AppDir, WebKitGTK's helper
    programs (`WebKitNetworkProcess`, `WebKitWebProcess`, `WebKitGPUProcess`, the injected bundle), Tauri's
@@ -129,7 +130,7 @@ resources and keeps `bundle.active` false, so `cargo test`, `cargo clippy`, `des
 **`verify-bundle.mjs`** (`desktop:verify`; the last step of `bundle-linux.sh` passes `--deb`,
 `--appimage`, `--epoch <commit time>` and `--glibc-max 2.35`) fails when:
 - the `.deb`'s `Depends` has no `libc6 (>= X)` with X at least the newest glibc symbol version (`objdump -T`)
-  any ELF file in it needs, or does not name `libwebkit2gtk-4.1-0` and `libgtk-3-0`;
+  any ELF file in it needs, or does not name `libwebkit2gtk-4.1-0`, `libgtk-3-0` and `libayatana-appindicator3-1`;
 - `/usr/bin` holds anything but `lataris-desktop`;
 - in either installer, `latarisd`, `ltr-walletd` or `ltr-wallet-cli` is missing from `lib/Lataris/bin` or not
   executable, `BUILD-INFO.txt` or `wallet-web/index.html` is missing, or a staged file (`staged.sha256`) is

@@ -10,7 +10,12 @@
 //! host. The block hashes come from the node's RPC. It prints `ready N` once N peers are connected and
 //! have sent their requests, holds the connections for `HOLD_SECS`, then exits.
 
-#![allow(clippy::print_stdout, clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing
+)]
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -24,7 +29,10 @@ use serde_json::json;
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    assert!(a.len() == 7, "seed_load P2P_ADDR RPC_URL RPC_USER RPC_PASSWORD PEERS HOLD_SECS");
+    assert!(
+        a.len() == 7,
+        "seed_load P2P_ADDR RPC_URL RPC_USER RPC_PASSWORD PEERS HOLD_SECS"
+    );
     let addr: SocketAddr = a[1].parse().expect("P2P_ADDR");
     let rpc = Client::with_user(&a[2], &a[3], &a[4], Duration::from_secs(60));
     let peers: usize = a[5].parse().expect("PEERS");
@@ -34,7 +42,10 @@ fn main() {
     let mut hashes = Vec::new();
     for h in 0..=tip {
         let s = rpc.call("getblockhash", &[json!(h)]).unwrap();
-        let bytes: [u8; 32] = hex::decode(s.as_str().unwrap()).unwrap().try_into().unwrap();
+        let bytes: [u8; 32] = hex::decode(s.as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
         hashes.push(Inv {
             kind: InvKind::Block,
             hash: ltr_crypto::Hash256::from_bytes(bytes),
@@ -45,9 +56,15 @@ fn main() {
     let ready = Arc::new(AtomicUsize::new(0));
     let failed = Arc::new(AtomicUsize::new(0));
     for i in 0..peers {
-        let (hashes, ready, failed) = (Arc::clone(&hashes), Arc::clone(&ready), Arc::clone(&failed));
+        let (hashes, ready, failed) =
+            (Arc::clone(&hashes), Arc::clone(&ready), Arc::clone(&failed));
         std::thread::spawn(move || {
-            let from = [127, 1, u8::try_from(i / 250).unwrap(), u8::try_from(i % 250 + 1).unwrap()];
+            let from = [
+                127,
+                1,
+                u8::try_from(i / 250).unwrap(),
+                u8::try_from(i % 250 + 1).unwrap(),
+            ];
             let Some(mut p) = RawPeer::connect(from, addr) else {
                 failed.fetch_add(1, Ordering::SeqCst);
                 return;
@@ -71,9 +88,15 @@ fn main() {
         }
     }
     let end = Instant::now() + Duration::from_secs(300);
-    while ready.load(Ordering::SeqCst) + failed.load(Ordering::SeqCst) < peers && Instant::now() < end {
+    while ready.load(Ordering::SeqCst) + failed.load(Ordering::SeqCst) < peers
+        && Instant::now() < end
+    {
         std::thread::sleep(Duration::from_millis(200));
     }
-    println!("ready {} failed {}", ready.load(Ordering::SeqCst), failed.load(Ordering::SeqCst));
+    println!(
+        "ready {} failed {}",
+        ready.load(Ordering::SeqCst),
+        failed.load(Ordering::SeqCst)
+    );
     std::thread::sleep(Duration::from_secs(hold));
 }
