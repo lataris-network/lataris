@@ -37,12 +37,12 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | LOCK-5 | 7 | rules_check.py |  |
 | LOCK-6 | 6 | rules_check.py, slhdsa_ref.py | 6 |
 | LOCK-7 | 6 | rules_check.py, slhdsa_ref.py | 4 |
-| PT-TREE | 11 | ptree_ref.py, rules_check.py | 7 |
+| PT-TREE | 13 | ptree_ref.py, rules_check.py | 7 |
 | PT-LEAF | 3 | ptree_ref.py, rules_check.py | 16 |
 | PT-HASH | 4 | ptree_ref.py, rules_check.py | 5 |
 | PT-TIME | 4 | ptree_ref.py, rules_check.py | 9 |
 | PT-SIG | 5 | ptree_ref.py, rules_check.py | 5 |
-| ADDR-1 | 5 | bech32m_ref.py, message_ref.py, rules_check.py |  |
+| ADDR-1 | 6 | bech32m_ref.py, message_ref.py, rules_check.py |  |
 | SIG-1 | 2 | rules_check.py |  |
 | SIG-2 | 2 | mldsa_ref.py, rules_check.py | 6 |
 | SIG-3 | 1 | ptree_ref.py, rules_check.py |  |
@@ -97,7 +97,7 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | RPC-1 | 2 | n/a (not consensus) |  |
 | POL-1 | 1 | n/a (not consensus) |  |
 | POL-2 | 2 | n/a (not consensus) |  |
-| POL-3 | 3 | n/a (not consensus) |  |
+| POL-3 | 4 | n/a (not consensus) |  |
 | POL-4 | 1 | n/a (not consensus) |  |
 | POL-5 | 1 | n/a (not consensus) |  |
 | POL-6 | 4 | n/a (not consensus) |  |
@@ -111,10 +111,10 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | CHAIN-5 | 7 | n/a (not consensus) |  |
 | CHAIN-6 | 7 | n/a (not consensus) |  |
 | CHAIN-7 | 8 | n/a (not consensus) |  |
-| WAL-1 | 1 | message_ref.py, wallet_ref.py |  |
+| WAL-1 | 2 | message_ref.py, wallet_ref.py |  |
 | WAL-2 | 4 | message_ref.py, rescue_ref.py, slh_wallet_ref.py, wallet_ref.py |  |
 | WAL-3 | 3 | n/a (not consensus) |  |
-| WAL-4 | 2 | n/a (not consensus) |  |
+| WAL-4 | 3 | n/a (not consensus) |  |
 | WAL-5 | 2 | n/a (not consensus) |  |
 | WAL-6 | 1 | n/a (not consensus) |  |
 | WAL-7 | 2 | rescue_ref.py |  |
@@ -123,7 +123,7 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | WAL-10 | 2 | n/a (not consensus) |  |
 | WAL-11 | 4 | message_ref.py |  |
 | WAL-12 | 5 | slh_wallet_ref.py |  |
-| WAL-13 | 3 | n/a (not consensus) |  |
+| WAL-13 | 4 | n/a (not consensus) |  |
 | WAL-14 | 3 | n/a (not consensus) |  |
 | OPS-1 | 5 | n/a (not consensus) |  |
 | OPS-2 | 2 | n/a (not consensus) |  |
