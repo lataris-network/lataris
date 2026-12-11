@@ -169,6 +169,15 @@ struct Args {
     /// Without it broadcasting is answered 503. Needs --wallet-api.
     #[arg(long, env = "LTR_EXPLORER_WALLET_NODE_COOKIE", requires = "wallet_api")]
     wallet_node_cookie: Option<PathBuf>,
+    /// Address keys one visitor may ask about per 10 minutes (a restore's 5,000-address window on
+    /// both chains is about 10,000). Needs --wallet-api.
+    #[arg(
+        long,
+        env = "LTR_EXPLORER_WALLET_KEY_BUDGET",
+        default_value_t = 20_000,
+        requires = "wallet_api"
+    )]
+    wallet_key_budget: u64,
     /// The DB-IP Lite country file (`.mmdb`) behind `/api/region`, the language hint of the
     /// website and the web wallet. Without it the answer is always `null`. The file is
     /// CC BY 4.0, from <https://db-ip.com>; docs/EXPLORER.md.
@@ -264,8 +273,11 @@ fn with_services(
         if broadcaster.is_none() {
             tracing::warn!("no --wallet-node-cookie: the wallet service cannot broadcast");
         }
-        explorer =
-            explorer.with_wallet_api(WalletService::new(WalletConfig::default(), broadcaster));
+        let cfg = WalletConfig {
+            key_budget: args.wallet_key_budget,
+            ..WalletConfig::default()
+        };
+        explorer = explorer.with_wallet_api(WalletService::new(cfg, broadcaster));
     }
     if let Some(path) = args
         .region_db

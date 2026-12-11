@@ -1,0 +1,435 @@
+/* The browser wallet's screens, lifted as they are from the approved comps (wave1-comps/css/new-wallet.css:
+   onboarding, the recovery words, the overview and its activity). Tokens only: the kit's semantic and
+   component tokens, no raw colour, no radius but --r-1, no shadow but the kit's edge, recess and lift. The
+   few rules after the lifted ones are layout only (the third door, the overview's side column, the scan
+   line). */
+
+
+/* =====================================================================================================
+   Welcome: two box doors, the new one wider. The new door says what comes next: three numbered steps,
+   a real sequence, on seams.
+   ===================================================================================================== */
+.welcome-head {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s-2);
+}
+.welcome-head .lede {
+  max-width: 40rem;
+}
+.welcome-doors-web {
+  max-width: 68rem;
+  align-items: stretch;
+}
+@media (min-width: 48rem) {
+  .welcome-doors-web {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  }
+}
+.welcome-doors-web .welcome-door {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  padding-block: var(--s-6) var(--s-8);
+}
+.welcome-doors-web .welcome-door h2 {
+  margin: 0;
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+}
+.welcome-doors-web .welcome-door p {
+  margin: 0;
+  max-width: var(--measure);
+}
+.welcome-doors-web .welcome-door .actions {
+  margin-top: auto;
+  padding-top: var(--s-2);
+}
+.actions > .hint {
+  margin: 0;
+}
+.preview-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--c-seam);
+}
+.preview-steps li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-4);
+  padding: var(--s-3) 0;
+  border-bottom: 1px solid var(--c-seam);
+}
+.preview-steps .box-number,
+.how .box-number {
+  flex: none;
+  min-width: 1.75rem;
+}
+.preview-steps strong {
+  font-weight: 650;
+}
+
+/* =====================================================================================================
+   Recovery words. The 24 slots in four columns (two on a phone), each the same height; before they are
+   shown, the same space is a closed slot with the brand's keyhole. The check opens three of the slots
+   where they stood: the others are closed, said by form (a dashed edge, no fill), as disabled is.
+   ===================================================================================================== */
+.lead-in {
+  margin: 0;
+  max-width: var(--measure);
+  font-size: var(--t-lead);
+  line-height: var(--lh-lead);
+}
+.words-24 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (min-width: 40rem) {
+  .words-24 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+.words-24 li {
+  min-height: 2.75rem;
+  align-items: center;
+}
+.words-door {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: var(--s-3);
+  min-height: 18.25rem;
+  padding: var(--s-6) var(--s-4);
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+  text-align: center;
+}
+.words-door .keyhole {
+  color: var(--c-text-2);
+}
+.words-door-text {
+  margin: 0;
+  color: var(--c-text-2);
+}
+.words-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s-6);
+}
+.flow-plate > label.check {
+  display: flex;
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--c-seam);
+  font-weight: 600;
+}
+.flow-plate > label.check input {
+  margin-top: 0.1875rem;
+}
+/* The check */
+.words-quiz .word-closed {
+  background: transparent;
+  border-style: dashed;
+  border-color: var(--c-seam);
+  box-shadow: none;
+}
+.words-quiz .word-open {
+  padding: 0 0 0 var(--s-3);
+  border-color: var(--field-rule);
+}
+.words-quiz .word-open input {
+  flex: 1;
+  min-width: 0;
+  min-height: 2.625rem;
+  padding: 0 var(--s-2) 0 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  font-weight: 600;
+}
+.words-quiz .word-open input:focus {
+  outline: none;
+}
+.words-quiz .word-open:focus-within,
+.words-quiz .word-open.is-focus {
+  border-color: var(--field-rule-focus);
+  outline: 2px solid var(--c-focus);
+  outline-offset: 2px;
+}
+.words-quiz .word-open::before {
+  color: var(--c-text);
+  font-weight: 650;
+}
+
+/* Beside the words: the rules, on seams. */
+.paper-rules .rules {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--c-seam);
+}
+.paper-rules .rules li {
+  padding: var(--s-2) 0;
+  border-bottom: 1px solid var(--c-seam);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+.where .ledger-row {
+  display: grid;
+  gap: 0.125rem;
+}
+.where .ledger-row dd {
+  margin: 0;
+  text-align: start;
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+}
+.forgot {
+  max-width: none !important;
+  margin: var(--s-6) 0 0;
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--c-seam);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  color: var(--c-text-2);
+}
+.forgot a {
+  color: var(--c-text);
+  font-weight: 600;
+}
+
+/* =====================================================================================================
+   Overview (browser wallet): the balance on its name plate, what is pending on the plate's own source
+   line, the three actions under it; the address book beside it; the activity by day on a sheet.
+   ===================================================================================================== */
+.dash-top {
+  display: grid;
+  gap: var(--s-8) var(--gutter);
+  align-items: start;
+}
+@media (min-width: 64rem) {
+  .dash-top {
+    grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
+  }
+}
+.dash .activity-block {
+  justify-self: stretch;
+  margin-top: var(--s-8);
+}
+.dash .balance .figure-plate {
+  padding: var(--s-6) var(--s-8) var(--s-4) var(--s-6);
+}
+@media (max-width: 40rem) {
+  .dash .balance .figure-plate {
+    padding: var(--s-4) var(--s-4) var(--s-3);
+  }
+}
+.dash .figure-source {
+  margin-top: var(--s-4);
+}
+.pending-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s-1) var(--s-2);
+}
+.pending-label {
+  font-weight: 650;
+  color: var(--c-text);
+}
+.pending-line .amount {
+  color: var(--c-text);
+  font-weight: 650;
+}
+.ready-note p {
+  margin: 0;
+}
+.first-hint {
+  max-width: 34rem;
+}
+
+/* The address book beside the balance. */
+.book .card-head {
+  margin-bottom: var(--s-2);
+}
+.book-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.book-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-4);
+  padding: var(--s-2) 0;
+  border-bottom: 1px solid var(--c-seam);
+}
+.book-who {
+  display: grid;
+  gap: 0.125rem;
+  min-width: 0;
+}
+.book-name {
+  font-weight: 650;
+}
+.book-who .hash code {
+  color: var(--c-text-2);
+  font-size: 0.8125rem;
+}
+.book-add {
+  margin: var(--s-2) 0 0;
+}
+.book-empty {
+  padding: var(--s-2) 0 0;
+}
+
+/* The activity, by day: a recessed sheet, each day's name engraved, rows on seams. The direction is said
+   by the icon and the sign; the amount stays in ink. */
+.activity {
+  padding: 0 var(--s-6) var(--s-2);
+}
+.activity-day {
+  margin: 0;
+  padding: var(--s-4) 0 var(--s-2);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  font-weight: 650;
+  color: var(--c-text-2);
+}
+.activity-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.activity-row {
+  display: grid;
+  grid-template-columns: 1.5rem minmax(0, 1fr) 11.5rem 10.5rem;
+  align-items: center;
+  gap: var(--s-1) var(--s-4);
+  padding: var(--s-3) 0;
+  border-top: 1px solid var(--c-seam);
+}
+.activity-icon {
+  display: inline-flex;
+  color: var(--c-text-2);
+}
+.activity-main {
+  display: grid;
+  gap: 0.125rem;
+  min-width: 0;
+}
+.activity-who {
+  justify-self: start;
+  font-weight: 650;
+  padding-block: 0.35rem;
+  margin-block: -0.35rem;
+}
+.activity-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 var(--s-2);
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  color: var(--c-text-2);
+  font-variant-numeric: tabular-nums;
+}
+.activity-meta code {
+  font-size: 0.8125rem;
+}
+.activity-sep,
+.track-sep {
+  display: inline-block;
+  width: 1px;
+  height: 0.875em;
+  background: var(--c-seam);
+}
+.activity-status {
+  font-size: var(--t-small);
+}
+.activity-amount {
+  text-align: end;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.activity-amount .amount-ledger .num {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+@media (max-width: 47.99rem) {
+  .activity {
+    padding-inline: var(--s-4);
+  }
+  .activity-row {
+    grid-template-columns: 1.25rem minmax(0, 1fr) auto;
+    align-items: start;
+  }
+  .activity-icon {
+    padding-top: 0.125rem;
+  }
+  .activity-status {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .activity-amount {
+    grid-column: 3;
+    grid-row: 1;
+    font-size: var(--t-small);
+  }
+  .activity-amount abbr {
+    display: none;
+  }
+  /* A named payee's address waits for the payment's own page on a phone: the time alone, on one line. */
+  .activity-meta.has-hash .activity-sep,
+  .activity-meta.has-hash .hash {
+    display: none;
+  }
+}
+
+/* =====================================================================================================
+   Added for the browser build: layout only.
+   ===================================================================================================== */
+
+/* The third door, "Open a wallet file": the new wallet's door spans both rows beside it. */
+@media (min-width: 48rem) {
+  .welcome-doors-web .door-new {
+    grid-row: span 2;
+  }
+}
+.welcome-doors-web .door-open h2 {
+  font-size: var(--t-h3);
+}
+
+/* The overview's side column: the address book, then the Swap card. */
+.dash-side {
+  display: grid;
+  gap: var(--s-8);
+  min-width: 0;
+}
+.dash-side .card {
+  margin: 0;
+}
+.swap-line {
+  margin: 0;
+  max-width: var(--measure);
+}
+.swap-action {
+  margin: var(--s-3) 0 0;
+}
+
+/* A restore or a file's scan, and its result. */
+.scan-progress,
+.scan-result {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.scan-result {
+  font-weight: 650;
+}
+
+/* "Advanced" under the password: the disclosure keeps to the form's rhythm. */
+.advanced > .form,
+.advanced > .field {
+  margin-top: var(--s-3);
+}

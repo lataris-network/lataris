@@ -1,3 +1,4 @@
+import { activeBackend } from "./backend";
 import { t } from "./i18n/t";
 // The wallet service's browser API (docs/WALLET.md, "The web wallet"): a session cookie set
 // by signing in with the login link, a CSRF token sent with every call, and JSON-RPC.
@@ -350,6 +351,8 @@ async function request(path: string, init: RequestInit): Promise<unknown> {
  * this session's) forgets the token, unless a sign-in has happened since the question was sent.
  */
 export async function getSession(): Promise<Session | null> {
+  const b = activeBackend();
+  if (b) return b.session();
   if (!csrf) return null;
   const sentUnder = generation;
   try {
@@ -366,6 +369,8 @@ export async function getSession(): Promise<Session | null> {
 }
 
 export async function signIn(token: string): Promise<Session> {
+  const b = activeBackend();
+  if (b?.signIn) return b.signIn(token);
   const s = (await request("/api/session", { method: "POST", body: JSON.stringify({ token }) })) as Session & {
     csrf: string;
   };
@@ -376,6 +381,8 @@ export async function signIn(token: string): Promise<Session> {
 
 /** Ends the session on the service; the token is forgotten here even if the service cannot be reached. */
 export async function signOut(): Promise<void> {
+  const b = activeBackend();
+  if (b) return b.signOut();
   try {
     await request("/api/session", { method: "DELETE" });
   } finally {
@@ -387,6 +394,9 @@ let nextId = 1;
 
 /** Call a wallet method. */
 export async function rpc<T>(method: string, params: unknown = []): Promise<T> {
+  // The browser wallet's build answers from its vault's worker (src/backend/browser.ts).
+  const b = activeBackend();
+  if (b) return b.call<T>(method, params);
   const id = nextId++;
   const body = (await request("/api/rpc", {
     method: "POST",

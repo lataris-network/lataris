@@ -1,6 +1,7 @@
 /target
 **/node_modules
 **/dist
+**/dist-browser
 /devnet/data
 *.log
 .env

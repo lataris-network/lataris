@@ -1,0 +1,41 @@
+[package]
+name = "ltr-wallet-web"
+description = "The browser wallet's core (wallet.lataris.com): the wallet over a sealed vault and the wallet service, for a Web Worker (ADR 0021)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The end-to-end tests' build: the vault follows a regtest chain. Never in a release
+# (scripts/build-wallet-wasm.sh checks the release wasm for this build's marker export).
+test-net = []
+# Names a build must never be made with: on wasm32 either one is a compile error (lib.rs).
+mainnet = []
+regtest = []
+
+[dependencies]
+ltr-json.workspace = true
+ltr-primitives.workspace = true
+ltr-wallet = { path = "../ltr-wallet", default-features = false }
+ltr-wallet-api = { path = "../ltr-wallet-api", default-features = false }
+getrandom = "0.4"
+hex.workspace = true
+serde_json.workspace = true
+zeroize = "1"
+
+# The JavaScript glue and the browser's randomness, on the browser target only: natively the crate
+# is the plain Rust core (VaultCore), tested with cargo test. getrandom 0.4 needs only `wasm_js`
+# (ADR 0021); no library turns it on.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+wasm-bindgen = "=0.2.130"
+
+[lints]
+workspace = true

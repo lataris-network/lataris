@@ -592,3 +592,34 @@ fn a_restore_with_a_5000_address_window_finishes() {
         r.requests.len()
     );
 }
+
+#[test]
+fn after_a_wide_restore_the_rounds_ask_only_up_to_the_last_used_key_and_the_lookahead() {
+    // covers: [WAL-14]
+    // The wallet service allows 20,000 keys per visitor in 10 minutes: a vault that went on asking
+    // its whole 5,000-address restore window every round would be refused within two rounds.
+    let mut w = wallet(true);
+    w.rescan_with_gap(ltr_wallet::MAX_RESCAN_GAP).unwrap();
+    let mut svc = Service::new();
+    let a = receive(&mut w, 1_000);
+    let far = index_key(&receive(&mut w, 1_300).lock());
+    svc.mine(vec![pay(&a.lock(), 2_500, 1)]);
+    round(&mut w, &svc);
+    assert!(!w.restore_scanning());
+
+    // A payment inside the window after the last used key is still found.
+    let near = receive(&mut w, 1_010);
+    let t = pay(&near.lock(), 3_000, 2);
+    svc.mine(vec![t.clone()]);
+    let r = round(&mut w, &svc);
+    let asked: Vec<[u8; 32]> = r.requests.iter().flat_map(|q| q.keys.clone()).collect();
+    assert!(asked.len() < 1_200, "{} keys asked", asked.len());
+    assert!(
+        !asked.contains(&far),
+        "a key far past the last used one was asked"
+    );
+    assert_eq!(
+        status(&w, &t),
+        Some(TxStatus::Confirmed { height: 2, pos: 1 })
+    );
+}

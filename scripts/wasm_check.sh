@@ -24,22 +24,34 @@ WASM="target/$TARGET/release/ltr_wasm_check.wasm"
 [ -f "$WASM" ] || { echo "wasm_check.sh: $WASM was not built" >&2; exit 1; }
 echo "wasm core: $WASM ($(wc -c <"$WASM") bytes)"
 
-# One getrandom in the wasm tree (0.4, with its browser backend): 0.2 and 0.3 have no backend
-# here, and would fail at run time or pull in another JavaScript shim.
-tree="$(cargo tree --locked -q -p ltr-wasm-check --target "$TARGET" -e normal --prefix none)"
-if grep -Eq '^getrandom v0\.[23]\.' <<<"$tree"; then
-  echo "wasm_check.sh: getrandom 0.2 or 0.3 is in the wasm tree:" >&2
-  grep -E '^getrandom v' <<<"$tree" | sort -u >&2
+# The browser wallet's core as it ships (crates/ltr-wallet-web; scripts/build-wallet-wasm.sh adds the glue).
+HEAVY_LABEL=ltr-wallet-web "$HEAVY" cargo build --locked -q -p ltr-wallet-web --target "$TARGET" --release
+WEB="target/$TARGET/release/ltr_wallet_web.wasm"
+[ -f "$WEB" ] || { echo "wasm_check.sh: $WEB was not built" >&2; exit 1; }
+if grep -q ltr_test_net_build "$WEB"; then
+  echo "wasm_check.sh: the release core was built with the test-net feature" >&2
   exit 1
 fi
-# Nothing native in the wasm tree: no database, no node, no sockets.
-for crate in redb ltr-node ltr-chain ltr-mempool ltr-p2p ltr-rpc ltr-storage tokio ureq; do
-  if grep -q "^$crate v" <<<"$tree"; then
-    echo "wasm_check.sh: $crate is in the wasm tree" >&2
+echo "browser wallet core: $WEB ($(wc -c <"$WEB") bytes)"
+
+for pkg in ltr-wasm-check ltr-wallet-web; do
+  # One getrandom in the wasm tree (0.4, with its browser backend): 0.2 and 0.3 have no backend
+  # here, and would fail at run time or pull in another JavaScript shim.
+  tree="$(cargo tree --locked -q -p "$pkg" --target "$TARGET" -e normal --prefix none)"
+  if grep -Eq '^getrandom v0\.[23]\.' <<<"$tree"; then
+    echo "wasm_check.sh: getrandom 0.2 or 0.3 is in the wasm tree of $pkg:" >&2
+    grep -E '^getrandom v' <<<"$tree" | sort -u >&2
     exit 1
   fi
+  # Nothing native in the wasm tree: no database, no node, no sockets.
+  for crate in redb ltr-node ltr-chain ltr-mempool ltr-p2p ltr-rpc ltr-storage tokio ureq; do
+    if grep -q "^$crate v" <<<"$tree"; then
+      echo "wasm_check.sh: $crate is in the wasm tree of $pkg" >&2
+      exit 1
+    fi
+  done
+  echo "wasm tree of $pkg: one getrandom ($(grep -E '^getrandom v' <<<"$tree" | cut -d' ' -f2 | sort -u)), nothing native"
 done
-echo "wasm tree: one getrandom ($(grep -E '^getrandom v' <<<"$tree" | cut -d' ' -f2 | sort -u)), nothing native"
 
 # ltr-p2p for a light client (the Android wallet): the protocol without the node's crates.
 HEAVY_LABEL=ltr-p2p-light "$HEAVY" cargo build --locked -q -p ltr-p2p --no-default-features

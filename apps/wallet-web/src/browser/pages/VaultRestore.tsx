@@ -1,0 +1,221 @@
+// Restore from the 24 recovery words: a new password for this browser, then the scan (the wallet service is
+// asked about addresses until it has nothing more) and its result. With `?replace=1` (forgot the password)
+// the old wallet file can be saved first, and the old wallet is replaced only after the restore succeeded.
+
+import { Field, formatNumber, Icon, Status } from "@ltr/ui-kit";
+import { type FormEvent, useId, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router";
+import { t } from "../../i18n/t";
+import { checkNewPassword } from "../../pages/common";
+import { useBrowserTitle, useFocusHeading, useOnboarding, vaultErrorText } from "../BrowserLayout";
+import { type Restored, type ScanProgress, useVault } from "../vault";
+import { secretInput } from "./CreateCheck";
+import { ServiceLine } from "./CreatePassword";
+import { saveWalletFile } from "./KeepData";
+import { markJustRestored } from "./Dashboard";
+
+/** The scan while it runs (a live line) and what it found. */
+export function ScanStatus({ progress, restored }: { progress: ScanProgress | null; restored: Restored | null }) {
+  if (restored) {
+    return (
+      <p className="scan-result" role="status">
+        <Status kind="done">
+          {restored.lastUsed === null
+            ? t("vaultrestore.restored_no_address_has_been_used")
+            : restored.addresses === 1
+              ? t("vaultrestore.restored_1_address_last_used_index", { k: formatNumber(restored.lastUsed) })
+              : t("vaultrestore.restored_n_addresses_last_used_index", {
+                  n: formatNumber(restored.addresses),
+                  k: formatNumber(restored.lastUsed),
+                })}
+        </Status>
+      </p>
+    );
+  }
+  return (
+    <p className="scan-progress" role="status" aria-live="polite">
+      {progress
+        ? t("vaultrestore.asked_about_n_addresses_found_m", {
+            n: formatNumber(progress.keys),
+            m: formatNumber(progress.found),
+          })
+        : t("vaultrestore.starting_the_scan")}
+    </p>
+  );
+}
+
+/** 24 words, split on any white space, lower case. */
+export function splitWords(text: string): string[] {
+  return text.toLowerCase().split(/\s+/u).filter(Boolean);
+}
+
+export function VaultRestore() {
+  useBrowserTitle(t("vaultrestore.restore_your_wallet"));
+  const vault = useVault();
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const replace = params.get("replace") === "1";
+  const { hold, release } = useOnboarding();
+  const heading = useFocusHeading();
+  const id = useId();
+  const [text, setText] = useState("");
+  const [phrase, setPhrase] = useState("");
+  const [pw, setPw] = useState("");
+  const [again, setAgain] = useState("");
+  const [tried, setTried] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [progress, setProgress] = useState<ScanProgress | null>(null);
+  const [restored, setRestored] = useState<Restored | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const count = splitWords(text).length;
+  const errors = checkNewPassword(pw, again);
+  const wordsError = tried && count !== 24 ? t("vaultrestore.enter_all_24_words_you_typed_n", { n: count }) : null;
+
+  const saveOld = async () => {
+    setSaveError(null);
+    try {
+      saveWalletFile(await vault.exportFile());
+      setSaved(true);
+    } catch (e) {
+      setSaveError(vaultErrorText(e));
+    }
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setTried(true);
+    if (count !== 24 || errors.password || errors.confirm) return;
+    const words = splitWords(text).join(" ");
+    const secret = { phrase, pw };
+    // Cleared at once: nothing typed stays in the page while the scan runs.
+    setText("");
+    setPhrase("");
+    setPw("");
+    setAgain("");
+    setTried(false);
+    setError(null);
+    setScanning(true);
+    setProgress(null);
+    hold();
+    // The person's tap: the browser may ask to keep the data now. Nobody waits for the answer.
+    void vault.requestPersist().catch(() => null);
+    try {
+      setRestored(await vault.restore(words, secret.phrase, secret.pw, { replace, onProgress: setProgress }));
+    } catch (err) {
+      release();
+      setError(vaultErrorText(err));
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const finish = () => {
+    release();
+    markJustRestored();
+    void navigate("/", { replace: true, state: { restored: true } });
+  };
+
+  return (
+    <div className="stack restore">
+      <div className="page-head">
+        <h1 ref={heading} tabIndex={-1}>
+          {t("vaultrestore.restore_your_wallet")}
+        </h1>
+      </div>
+      <div className="flow">
+        <div className="panel flow-plate stack-s">
+          {replace && !scanning && !restored && (
+            <section className="stack-s" aria-labelledby={`${id}-old`}>
+              <h2 id={`${id}-old`} className="context-label">
+                {t("vaultrestore.the_wallet_now_in_this_browser")}
+              </h2>
+              <p>{t("vaultrestore.restoring_replaces_it_only_after_it")}</p>
+              <div className="actions">
+                <button type="button" className="button-secondary" onClick={() => void saveOld()}>
+                  {t("vaultrestore.download_this_browsers_wallet_file_first")}
+                </button>
+                {saved && <Status kind="done">{t("vaultrestore.wallet_file_saved")}</Status>}
+              </div>
+              {saveError && (
+                <p className="field-error" role="alert">
+                  {saveError}
+                </p>
+              )}
+            </section>
+          )}
+          {restored ? (
+            <>
+              <ScanStatus progress={null} restored={restored} />
+              <div className="actions">
+                <button type="button" className="key-tag" onClick={finish}>
+                  {t("vaultrestore.continue")}
+                </button>
+              </div>
+            </>
+          ) : scanning ? (
+            <>
+              <p>{t("vaultrestore.looking_for_your_payments_this_can_take")}</p>
+              <ScanStatus progress={progress} restored={null} />
+            </>
+          ) : (
+            <form className="form" onSubmit={(e) => void submit(e)} noValidate>
+              <Field
+                id={`${id}-words`}
+                label={t("vaultrestore.recovery_words")}
+                hint={t("vaultrestore.the_24_words_in_order_separated")}
+                error={wordsError}
+              >
+                {(p) => (
+                  <textarea {...p} {...secretInput} rows={4} value={text} onChange={(e) => setText(e.target.value)} />
+                )}
+              </Field>
+              <Field
+                id={`${id}-pw`}
+                label={t("vaultrestore.new_wallet_password")}
+                hint={t("vaultrestore.at_least_10_characters_it_unlocks_the")}
+                error={tried ? errors.password : null}
+              >
+                {(p) => <input {...p} type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} />}
+              </Field>
+              <Field id={`${id}-again`} label={t("vaultrestore.type_it_again")} error={tried ? errors.confirm : null}>
+                {(p) => (
+                  <input {...p} type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
+                )}
+              </Field>
+              <details className="advanced">
+                <summary>
+                  <Icon name="disclosure" size={18} />
+                  {t("vaultrestore.advanced")}
+                </summary>
+                <Field
+                  id={`${id}-phrase`}
+                  label={t("vaultrestore.passphrase_optional")}
+                  hint={t("vaultrestore.only_if_you_set_one_when")}
+                >
+                  {(p) => <input {...p} {...secretInput} type="password" value={phrase} onChange={(e) => setPhrase(e.target.value)} />}
+                </Field>
+              </details>
+              {error && (
+                <p className="field-error" role="alert">
+                  {error}
+                </p>
+              )}
+              <div className="actions">
+                <button type="submit" className="key-tag">
+                  {t("vaultrestore.restore_the_wallet")}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+        <aside className="flow-aside">
+          <p className="hint">{t("vaultrestore.nothing_typed_here_leaves_this_browser")}</p>
+          <ServiceLine />
+        </aside>
+      </div>
+    </div>
+  );
+}

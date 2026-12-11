@@ -16,5 +16,5 @@
     "allowImportingTsExtensions": true,
     "types": ["node"]
   },
-  "include": ["src", "e2e", "e2e-devnet", "vite.config.ts", "playwright.config.ts", "playwright.devnet.config.ts"]
+  "include": ["src", "e2e", "e2e-browser", "e2e-devnet", "vite", "vite.config.ts", "playwright.config.ts", "playwright.browser.config.ts", "playwright.devnet.config.ts"]
 }

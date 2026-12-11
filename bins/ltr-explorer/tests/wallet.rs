@@ -850,3 +850,71 @@ fn nothing_a_wallet_asks_is_logged() {
         assert!(!log.contains(&secret), "the log holds {secret}: {log}");
     }
 }
+
+#[test]
+fn the_browser_wallet_asks_by_the_same_key_and_reads_every_answer() {
+    // The index key is the wallet's (ltr_wallet::addrsync::index_key), and the browser wallet's core
+    // (crates/ltr-wallet-web) reads /tip, /history (with its continuation), /txs and /fees as served.
+    let (s, a, b, c, confirmed, pending) = chain();
+    for k in [&a, &b, &c] {
+        assert_eq!(
+            addr_key(&k.lock()),
+            ltr_wallet::addrsync::index_key(&k.lock())
+        );
+    }
+    let cfg = WalletConfig {
+        max_entries: 40,
+        ..WalletConfig::default()
+    };
+    let ex = s.explorer("browser", cfg, None);
+    sync(&ex);
+    let http = s.serve(&ex);
+
+    let (_, _, tip) = http.get(TIP);
+    let tip = ltr_wallet_web::service::Tip::from_json(&tip).unwrap();
+    assert_eq!(tip.height, 102);
+    assert_eq!(tip.genesis, ltr_wallet::genesis_hash(Network::Regtest));
+
+    let (_, _, v) = http.post(HISTORY, &json!({ "keys": [key_hex(&a)] }));
+    let first = ltr_wallet_web::service::history_reply(&v).unwrap();
+    assert_eq!(first.history.len(), 40);
+    let after = first.next.clone().expect("cut, with a continuation");
+    let req = ltr_wallet::addrsync::SyncRequest {
+        keys: vec![addr_key(&a.lock())],
+        since: None,
+        anchors: vec![(tip.height, tip.hash)],
+        after: Some(after),
+    };
+    let (status, _, v) = http.post(HISTORY, &ltr_wallet_web::service::history_request(&req));
+    assert_eq!(status, 200, "{v}");
+    let second = ltr_wallet_web::service::history_reply(&v).unwrap();
+    assert_eq!(
+        second.reorg, None,
+        "the wallet's anchor is read as the same block"
+    );
+    let place = |e: &ltr_wallet::addrsync::HistoryEntry| (e.height, e.pos);
+    assert!(
+        place(&second.history[0]) > place(&first.history[39]),
+        "it continues after the cut"
+    );
+    assert_eq!(second.pending, vec![pending.txid()]);
+
+    let (_, _, v) = http.post(
+        TXS,
+        &json!({ "txids": [confirmed.txid().to_string(), pending.txid().to_string(), "ab".repeat(32)] }),
+    );
+    let txs = ltr_wallet_web::service::fetched_txs(&v).unwrap();
+    assert_eq!(txs.len(), 2, "unknown is left out");
+    assert_eq!(
+        txs[0].status,
+        ltr_wallet::addrsync::FetchedStatus::Confirmed {
+            height: 102,
+            pos: 1
+        }
+    );
+    assert_eq!(txs[1].status, ltr_wallet::addrsync::FetchedStatus::Pending);
+
+    let (_, _, v) = http.get(FEES);
+    let fees = ltr_wallet_web::service::Fees::from_json(&v).unwrap();
+    assert!(fees.floor >= 1 && fees.normal >= fees.floor);
+}

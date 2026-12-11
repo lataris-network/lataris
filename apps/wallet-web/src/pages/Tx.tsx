@@ -2,6 +2,7 @@ import { Amount, Digits, Field, formatNumber, formatTime, Hash, Ledger, NamePlat
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { useParams } from "react-router";
+import { can } from "../backend";
 import { wallet } from "../api";
 import { ConfirmationMeter } from "../ConfirmationMeter";
 import { workSeconds } from "../confirm";
@@ -77,7 +78,7 @@ export function TxPage() {
             <div className="tx-top">
               <div className="stack-s">
                 <NamePlate label={tr("tx.change_to_your_balance")} units={netUnits(t)} />
-                {t.status !== "dropped" && (
+                {t.status !== "dropped" && can("work") && (
                   <section className="work" aria-labelledby="work-on-top">
                     <h2 className="context-label" id="work-on-top">
                       {workSeconds(t) === null ? tr("tx.safe_to_rely_on") : tr("tx.work_on_top")}
@@ -129,7 +130,9 @@ export function TxPage() {
                 <Hash value={t.txid} full copy />
               </Sheet>
             </section>
-            {speedUpKind(t) && <SpeedUp key={t.txid} tx={t} kind={speedUpKind(t) ?? "replace"} />}
+            {speedUpKind(t) && (speedUpKind(t) === "replace" || can("cpfp")) && (
+              <SpeedUp key={t.txid} tx={t} kind={speedUpKind(t) ?? "replace"} />
+            )}
             {speedUpKind(t) === "replace" && <CancelPayment key={`cancel-${t.txid}`} tx={t} />}
             <Block id="tx-outputs" title={tr("tx.outputs")}>
               <Table

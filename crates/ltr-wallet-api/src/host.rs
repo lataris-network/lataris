@@ -83,3 +83,31 @@ pub trait Host: Send + Sync {
     #[cfg(feature = "native")]
     fn install(&self, w: Wallet);
 }
+
+/// Inside `impl Host for …` of a host that has no wallet directory (the browser wallet's worker):
+/// the items the `native` feature adds to [`Host`], or nothing without it. A workspace build turns
+/// `native` on for every crate (Cargo unifies features), so such a host compiles either way. Its
+/// `dir` names a directory that does not exist and `install` drops the wallet: the methods that make
+/// a wallet in a directory are never offered by such a host.
+#[cfg(feature = "native")]
+#[macro_export]
+macro_rules! no_wallet_directory {
+    () => {
+        fn dir(&self) -> &::std::path::Path {
+            ::std::path::Path::new("/nonexistent/lataris-no-wallet-directory")
+        }
+        fn install(&self, w: $crate::host::HostWallet) {
+            drop(w);
+        }
+    };
+}
+
+/// Inside `impl Host for …` of a host that has no wallet directory: nothing, without `native`.
+#[cfg(not(feature = "native"))]
+#[macro_export]
+macro_rules! no_wallet_directory {
+    () => {};
+}
+
+/// The wallet type [`Host::install`] takes, for [`no_wallet_directory`].
+pub type HostWallet = Wallet;

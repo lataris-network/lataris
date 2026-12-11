@@ -2179,6 +2179,8 @@ dependencies = [
  "ltr-node",
  "ltr-primitives",
  "ltr-rpc",
+ "ltr-wallet",
+ "ltr-wallet-web",
  "maxminddb",
  "redb",
  "serde_json",
@@ -2507,6 +2509,21 @@ dependencies = [
  "ltr-wallet",
  "serde_json",
  "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "ltr-wallet-web"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "hex",
+ "ltr-json",
+ "ltr-primitives",
+ "ltr-wallet",
+ "ltr-wallet-api",
+ "serde_json",
+ "wasm-bindgen",
  "zeroize",
 ]
 

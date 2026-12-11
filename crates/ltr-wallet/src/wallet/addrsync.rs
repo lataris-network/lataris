@@ -121,10 +121,21 @@ impl Wallet {
 
     /// The pool's index keys: those asked about from genesis by an earlier round, and the rest.
     /// Savings keys are not followed by address sync (they are inactive where it is used).
+    ///
+    /// Outside a restore scan or a rescan, a key more than the lookahead past the last used or
+    /// next index of its chain is not asked: a restore's 5,000-address window stays derived, but
+    /// asking it every round would spend the wallet service's key budget (20,000 per visitor in
+    /// 10 minutes) in two rounds. The scan itself asks the whole window.
     fn pool_index_keys(&self) -> (Vec<[u8; 32]>, Vec<[u8; 32]>) {
         let anchored = self.tip().is_some();
         let (mut known, mut fresh) = (Vec::new(), Vec::new());
         for (program, entry) in &self.keys {
+            if entry
+                .path
+                .is_some_and(|p| p.index >= self.sync_reach(p.chain))
+            {
+                continue;
+            }
             let scanned = entry.path.is_none_or(|p| {
                 let i = usize::from(p.chain == KeyChain::Change);
                 self.addr_sync.scanned.get(i).is_some_and(|s| p.index < *s)
@@ -137,6 +148,21 @@ impl Wallet {
             }
         }
         (known, fresh)
+    }
+
+    /// The end (exclusive) of the indices of `chain` a round asks: every derived key during a
+    /// restore scan or a rescan, else the lookahead past the next and the last used index. A key
+    /// past it counts as not yet asked about from genesis (`scanned`), so it is asked from genesis
+    /// once it comes within reach.
+    fn sync_reach(&self, chain: KeyChain) -> u32 {
+        if self.restore_scanning() || self.rescanning() {
+            return u32::MAX;
+        }
+        let c = self.cursors.get(chain);
+        c.next
+            .max(c.used.map_or(0, |u| u.saturating_add(1)))
+            .saturating_add(self.options.lookahead)
+            .saturating_add(1)
     }
 
     /// The recorded tips a request carries, newest first.
@@ -407,7 +433,7 @@ impl Wallet {
         }
         for chain in KeyChain::ALL {
             let i = usize::from(chain == KeyChain::Change);
-            let end = self.pool_end(chain);
+            let end = self.pool_end(chain).min(self.sync_reach(chain));
             if self.addr_sync.scanned.get(i) != Some(&end) {
                 if let Some(s) = self.addr_sync.scanned.get_mut(i) {
                     *s = end;

@@ -1097,6 +1097,69 @@ emphasis is split into several keys around it, numbers and dates are formatted t
 the shared components of `apps/ui-kit` (loading and copy texts, format helpers) keep their own English, and
 messages from `ltr-walletd` (errors, health findings, notices) are shown as the service sends them.
 
+## The browser wallet
+`wallet.lataris.com` is this web wallet built with `VITE_WALLET_BACKEND=browser` (`apps/wallet-web/dist-browser`,
+after `scripts/build-wallet-wasm.sh`). It runs on the public test network only: the core is built for
+`devnet` (`crates/ltr-wallet-web`, `NETWORK`), has no argument that chooses another, and refuses a vault, a
+wallet file or a wallet service of any other network; a release core is refused if it was built with the
+end-to-end tests' `test-net` feature.
+
+**Where the keys are.** The wallet core (`ltr-wallet` with `ltr-wallet-api`'s method bodies, as WebAssembly)
+runs in a dedicated Web Worker. The page sends it operations and wallet calls (`src/backend/protocol.ts`) and
+gets back results that never hold the seed, a key, the rows' key or a decrypted row. The password and the
+words go in as bytes the worker wipes after the core copied them; the words come out only while a wallet is
+being created (24 words, then a check of three, then the password). The page fetches the worker's script and
+checks its SHA-384 against a constant in its own (SRI-checked) bundle, then starts it from a Blob URL through
+the Trusted Types policy `lataris-vault`; the worker checks the core's wasm the same way.
+
+**The vault.** IndexedDB `lataris-wallet`: the wallet file ([WAL-3]) and the [WAL-14] sealed rows, each
+bound to the vault id, its row id and its write epoch, with the epoch row's sum over all rows checked on
+every unlock. An older copy of one row, a deleted or injected row is refused ("restore from your recovery
+words"). A copy of the whole browser profile taken at one moment is consistent and cannot be told apart here:
+it costs a re-sync, and whoever holds it holds the ciphertext anyway (Argon2id at 64 MiB stands between it and
+the keys). Every change is written in one transaction before the worker answers. `navigator.storage.persist()`
+is asked on the person's tap; where the browser says no, a notice before the first receive address says the
+recovery words are the backup and offers the wallet file. The wallet file can be saved at any time (Settings);
+it can be guessed offline, so it is kept like the words.
+
+**Auto-lock.** Signing locks after 5 minutes without use (1 to 60 in Settings) or 60 seconds hidden, and the
+vault closes after 15 minutes hidden: the page reports use and visibility and locks at once on `pagehide`, and
+the worker checks the deadlines itself before every message, on every resume and on every sync tick, taking
+the larger of the wall clock's and the monotonic clock's elapsed time; while a restore or an import runs they
+wait (its scan derives keys as it finds payments), and start again when it ends. Closing ends the worker, so nothing read
+from the vault stays in memory. One tab holds the vault (Web Lock `lataris-vault`); another tab offers
+"Use it here".
+
+**Password attempts.** Walletd's schedule ("Password attempts" above), with the count kept in the vault's
+`guard` store and written before the key derivation runs, so a reload during an unlock has spent its try. The
+store is read before any unlock, so it is plain: whoever can write this browser's storage can reset it. It
+slows guessing in the page only.
+
+**The chain.** The wallet service of `ltr-explorer` (docs/EXPLORER.md, "The wallet service"), same origin. It
+sees the addresses the wallet asks about (as index keys) and never the words or the password. Every round
+asks the history of the keys the wallet follows in shuffled batches of 100 to 200, fetches the transactions it
+names and checks each against its txid. A restore asks a 5,000-address window from genesis until the service
+has nothing more ("Restored N addresses, last used index K"); afterwards each round asks only the keys up to
+the lookahead past the last used and the next index of each chain, so the service's key budget holds, and a key
+that comes within reach later is asked from genesis. A payment to an address far past those that another device
+on the same words handed out is found by the desktop wallet, or by restoring again. Fee rates are the service's;
+with no estimate the wallet uses its floor, and it never signs below the floor. A finalized payment is sent
+through the service and recorded only once the service accepted it.
+
+**Forgot the password.** Restore with the words: a new vault is made under a fresh id and scanned; it must
+open with the new password and its first receive address must be the words' before one transaction makes it
+the vault in use; only then a second deletes the old one. A failure before the switch keeps the old vault.
+
+**Not here.** Invoices, savings, multisig, watch-only, coin control, message signing, transfer frames, the work
+on top of a payment, database encryption, webhooks and "Look further for payments" stay with the desktop
+wallet. Swaps open the desktop app.
+
+**Pinned builds.** A service worker serves only the files of the build it installed, each checked against the
+SHA-384 built into it. A new build is offered only when it is listed in the release's signed manifest (two
+release keys); before the release keys exist every new build counts as unsigned. A new or changed service worker
+nobody asked for makes the open page warn "Don't enter your password; use the desktop app." and close the vault.
+The desktop app verifies its own downloads. The web wallet runs the code this site serves.
+
 ## Offline signing (watch-only online, keys offline)
 These commands work in bash and zsh. Enter the password without echo:
 `printf 'Wallet password: '; stty -echo; IFS= read -r LTR_WALLET_PASSWORD; stty echo; echo; export LTR_WALLET_PASSWORD`.

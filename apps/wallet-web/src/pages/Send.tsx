@@ -2,6 +2,7 @@ import { Amount, Card, Field, formatFeeRate, Hash, Icon, Ledger, NamePlate, Pane
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
+import { can } from "../backend";
 import { type AddressCheck, checkFor, reusableCheck } from "../addresscheck";
 import { parseCoins, unitsToCoins } from "../amount";
 import {
@@ -666,13 +667,15 @@ function FormStep({ initial, onReview }: { initial: Draft; onReview: (r: Review)
           </label>
         </div>
       )}
-      <CoinChooser
-        choice={coins}
-        onChange={(c) => {
-          setCoins(c);
-          clearHighFee();
-        }}
-      />
+      {can("choose_coins") && (
+        <CoinChooser
+          choice={coins}
+          onChange={(c) => {
+            setCoins(c);
+            clearHighFee();
+          }}
+        />
+      )}
       {error && (
         <p className="field-error" role="alert">
           {error}
@@ -885,9 +888,11 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
           <button type="button" className="button-quiet" onClick={onBack} disabled={busy}>
             {tr("send.change_something")}
           </button>
-          <Link to="/transfer" state={{ pslt: created.pslt }} className="button button-quiet">
-            {tr("send.sign_on_another_device")}
-          </Link>
+          {can("transfer") && (
+            <Link to="/transfer" state={{ pslt: created.pslt }} className="button button-quiet">
+              {tr("send.sign_on_another_device")}
+            </Link>
+          )}
         </div>
       </div>
     </div>

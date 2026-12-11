@@ -32,6 +32,9 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 ltr-consensus = { workspace = true, features = ["testkit"] }
+# The browser wallet's side of the wallet service: its index key and its reading of the answers.
+ltr-wallet.workspace = true
+ltr-wallet-web = { path = "../../crates/ltr-wallet-web" }
 ltr-node.workspace = true
 tempfile.workspace = true
 ureq.workspace = true

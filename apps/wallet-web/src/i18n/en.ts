@@ -1,7 +1,11 @@
 // The English catalogue: every user-visible string of this app's screens, by key ("<file>.<words>").
 // To add a language, copy this file to <code>.ts, translate the values (keep every key and every
 // {placeholder}), and register it in t.ts. Text is rendered exactly as written here.
+import { enBrowser } from "./en-browser";
+
 export const en = {
+  // The browser wallet's own screens (src/browser/), kept in their own file.
+  ...enBrowser,
   "app.page_not_found": "Page not found",
   "app.there_is_no_page_at_this": "This page does not exist. Your balance and recent payments are on the overview.",
   "app.go_to_the_overview": "Go to the overview",

@@ -2,6 +2,7 @@ import { Amount, Card, Digits, EmptyState, Field, formatNumber, Hash, Sheet, Tab
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { Link } from "react-router";
+import { can } from "../backend";
 import { parseCoins } from "../amount";
 import { wallet } from "../api";
 import { usePageTitle } from "../layout";
@@ -122,10 +123,12 @@ export function ReceivePage() {
                     </Field>
                   </div>
                 </AddressBlock>
-                <p className="hint request-hint">
-                  {t("receive.to_see_when_a_particular_payment")}
-                  <Link to="/requests">{t("receive.payment_request")}</Link> {t("receive.instead_it_gets_an_address_of")}
-                </p>
+                {can("invoices") && (
+                  <p className="hint request-hint">
+                    {t("receive.to_see_when_a_particular_payment")}
+                    <Link to="/requests">{t("receive.payment_request")}</Link> {t("receive.instead_it_gets_an_address_of")}
+                  </p>
+                )}
               </Card>
             );
           }}

@@ -40,6 +40,7 @@ ltr-explorer --network testnet --datadir ~/.lataris --web-dir apps/explorer-web/
 | `--cors-origin` | none | a site whose pages may read `/api/stats` from a browser, as its origin (`https://host[:port]`, no path); repeat or separate with commas for several; also `LTR_EXPLORER_CORS_ORIGIN`. See "Live stats" |
 | `--wallet-api` | off | serve the wallet service for web wallets, `/api/wallet/v1/…` (see "The wallet service"); also `LTR_EXPLORER_WALLET_API` |
 | `--wallet-node-cookie` | none | a file `user:password` of a node credential with the role `wallet`, which the wallet service broadcasts with (the explorer's own has the role `read`, which cannot send); without it broadcasting is answered `503`. Needs `--wallet-api`; also `LTR_EXPLORER_WALLET_NODE_COOKIE` |
+| `--wallet-key-budget` | 20000 | address keys one visitor may ask the wallet service about per 10 minutes (a restore's 5,000-address window on both chains is about 10,000); also `LTR_EXPLORER_WALLET_KEY_BUDGET` |
 | `--region-db` | none | the DB-IP Lite country file (`.mmdb`) behind `/api/region`; without it the answer is always `null`; a file that is not there yet is waited for (looked for every minute); also `LTR_EXPLORER_REGION_DB`. See "The region hint" |
 | `--node-utxo-check-secs` | 600 | for the supply check, ask the node for its UTXO set totals (`gettxoutsetinfo`) at most this often, and only when the tip moved; 0 never asks |
 
