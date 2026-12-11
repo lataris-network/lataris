@@ -19,6 +19,7 @@ describe("the route table", () => {
       "Monetary policy",
       "Cryptography",
       "Security",
+      "Download",
       "Wallets",
       "Run a node",
       "Mining",
@@ -36,7 +37,7 @@ describe("the route table", () => {
     expect(GROUPS).toEqual(["Learn", "Use", "Build"]);
     const of = (g: string) => ROUTES.filter((r) => r.group === g).map((r) => r.path);
     expect(of("Learn")).toEqual(["/why", "/how-it-works", "/monetary-policy", "/cryptography", "/security"]);
-    expect(of("Use")).toEqual(["/wallets", "/run-a-node", "/mining", "/testnet"]);
+    expect(of("Use")).toEqual(["/download", "/wallets", "/run-a-node", "/mining", "/testnet"]);
     expect(of("Build")).toEqual(["/developers"]);
     expect(ROUTES.filter((r) => r.group === null).map((r) => r.path)).toEqual(["/", "/status", "/faq"]);
   });

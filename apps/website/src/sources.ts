@@ -62,7 +62,6 @@ export const DOCS = {
   testnet: { path: "docs/TESTNET.md", title: "Testnet guide" },
   mining: { path: "docs/MINING.md", title: "Mining guide" },
   pool: { path: "docs/POOL.md", title: "Pool protocol" },
-  buildLinux: { path: "docs/build-linux.md", title: "Building on Linux" },
   contributing: { path: "CONTRIBUTING.md", title: "Contributing" },
   lip: { path: "docs/LIP.md", title: "The LIP process" },
 } as const satisfies Record<string, Doc>;

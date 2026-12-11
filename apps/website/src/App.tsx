@@ -3,6 +3,7 @@ import { Route, Routes } from "react-router";
 import { Layout } from "./layout";
 import { CryptographyPage } from "./pages/Cryptography";
 import { DevelopersPage } from "./pages/Developers";
+import { DownloadPage } from "./pages/Download";
 import { FaqPage } from "./pages/Faq";
 import { HomePage } from "./pages/Home";
 import { HowItWorksPage } from "./pages/HowItWorks";
@@ -25,6 +26,7 @@ export const PAGES: Record<string, ComponentType> = {
   "/monetary-policy": MonetaryPolicyPage,
   "/cryptography": CryptographyPage,
   "/security": SecurityPage,
+  "/download": DownloadPage,
   "/wallets": WalletsPage,
   "/run-a-node": RunANodePage,
   "/mining": MiningPage,

@@ -92,7 +92,7 @@ const BUILT: { name: string; text: ReactNode }[] = [
     name: "Desktop app",
     text: (
       <>
-        Runs a node and the wallet together on Linux. <Link to="/run-a-node#desktop">Download it</Link>.
+        Runs a node and the wallet together on Windows, macOS and Linux. <Link to="/download">Download it</Link>.
       </>
     ),
   },

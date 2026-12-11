@@ -18,6 +18,7 @@ import steelTexturePngUrl from "../../assets/plates/steel-texture.png";
 import topRailUrl from "../../assets/plates/top-rail.webp";
 import topRailPngUrl from "../../assets/plates/top-rail.png";
 import { ENCODING } from "../economics";
+import { WEB_WALLET_URL } from "../links";
 import { MAIN, totalSupply } from "../monetary";
 import "./home-wall.css";
 
@@ -79,13 +80,13 @@ export function HomeWall({ h1 }: { h1: string }) {
           <p className="wall-subline">Signatures built on lattice mathematics, designed to resist quantum computers.</p>
           <div className="wall-actions">
             {/* The key in its lock, the ring through the tag's grommet: the tag is the control. */}
-            <Link to="/wallets" className="wall-cta">
+            <a href={WEB_WALLET_URL} className="wall-cta">
               <picture>
                 <source srcSet={keyAndTagUrl} type="image/webp" />
                 <img className="wall-cta-key" src={keyAndTagPngUrl} alt="" />
               </picture>
               <span className="wall-cta-label">Open your wallet</span>
-            </Link>
+            </a>
             <Link to="/how-it-works" className="wall-how">
               How it works
             </Link>

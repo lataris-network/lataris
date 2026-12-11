@@ -45,11 +45,24 @@ export function RunANodePage() {
 
       <Section id="build" title="Build from source">
         <p>
-          The programs build on Linux, macOS and Windows. The Rust toolchain is pinned, and rustup installs it. Run the
-          commands from the root of the repository.
+          Every program builds on Linux, macOS and Windows with the same command. The Rust toolchain is pinned, and
+          rustup installs it. Run the command from the root of the repository.
         </p>
         <Block>{`cargo build --release --locked --bins`}</Block>
-        <More doc="buildLinux">Building on Linux</More>
+        <ul>
+          <li>
+            <strong>Linux:</strong> a C compiler and the C library headers (<code>build-essential</code> on Debian and
+            Ubuntu).
+          </li>
+          <li>
+            <strong>macOS:</strong> the Command Line Tools (<code>xcode-select --install</code>).
+          </li>
+          <li>
+            <strong>Windows:</strong> Visual Studio Build Tools with the C++ workload, and Git for Windows, whose Git
+            Bash runs the commands.
+          </li>
+        </ul>
+        <More doc="docs">The build guide for each system</More>
       </Section>
 
       <Section id="start" title="Start a node">

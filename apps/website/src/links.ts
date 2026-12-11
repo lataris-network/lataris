@@ -4,9 +4,14 @@
 /** The public repository. */
 export const REPO_URL = "https://github.com/lataris-network/lataris";
 
-/** Every release, and the newest one (the desktop app's downloads). */
+/** Every release (the files of the desktop app's own version are linked from release.ts). */
 export const RELEASES_URL = `${REPO_URL}/releases`;
-export const LATEST_RELEASE_URL = `${REPO_URL}/releases/latest`;
+
+/** The project's discussions, the community's place to ask and answer. */
+export const COMMUNITY_URL = `${REPO_URL}/discussions`;
+
+/** The wallet in the browser. */
+export const WEB_WALLET_URL = "https://wallet.lataris.com";
 
 /** GitHub's private vulnerability reporting for the repository. */
 export const REPORT_VULNERABILITY_URL = `${REPO_URL}/security/advisories/new`;

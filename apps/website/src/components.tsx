@@ -16,13 +16,16 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { Link } from "react-router";
 import { documentTitle, route } from "./routes";
 import { DESKTOP_REQUIREMENTS } from "./facts";
-import { LATEST_RELEASE_URL } from "./links";
+import { type Detected, useVisitorOs } from "./os";
+import { downloadUrl, type FileId, MACOS_MINIMUM, type Os, VERSION } from "./release";
 import { DOCS, type DocKey, docUrl } from "./sources";
 
 /** Sets the document title. */
@@ -310,13 +313,51 @@ export function Terms({ items, label }: { items: { label: ReactNode; value: Reac
   );
 }
 
+/** One system's installers in the shared download block: a heading, a button for each file, a caption. The
+ * visitor's own system's first file is the block's one key tag. */
+function Choice({
+  os,
+  title,
+  caption,
+  files,
+  visitor,
+}: {
+  os: Os;
+  title: string;
+  caption: string;
+  files: { id: FileId; label: string }[];
+  visitor: Detected | undefined;
+}) {
+  const id = useId();
+  return (
+    <div className="download-choice" role="group" aria-labelledby={id} data-os={os}>
+      <p className="side-label" id={id}>
+        {title}
+      </p>
+      <div className="choice-buttons">
+        {files.map((f, i) => (
+          <a
+            key={f.id}
+            className={visitor === os && i === 0 ? "button button-primary" : "button button-secondary"}
+            href={downloadUrl(f.id)}
+          >
+            {f.label}
+          </a>
+        ))}
+      </div>
+      <span className="download-for">{caption}</span>
+    </div>
+  );
+}
+
 /**
- * The desktop app's download, one section shared by Run a node and Wallets: what the app does, the two
- * Linux installers on a name plate beside it (the .deb as the view's key tag), and under the text how to
- * check a download against the release's SHA256SUMS, its command inline. Both installers are files of the
- * newest release on GitHub.
+ * The desktop app's download, one section shared by Run a node and Wallets: what the app does, its installers
+ * for Windows, macOS and Linux on a name plate beside it (the visitor's own system's first file as the
+ * view's key tag, once the page knows it), a link to the Download page for the whole list, and under the text
+ * how to check a download. Every file is one of the release the desktop app's version names.
  */
 export function DesktopDownload({ id = "desktop", title }: { id?: string; title: string }) {
+  const visitor = useVisitorOs();
   return (
     <Section id={id} title={title} className="download">
       <p>
@@ -329,39 +370,48 @@ export function DesktopDownload({ id = "desktop", title }: { id?: string; title:
         <li>Quitting stops the wallet and the node. The Developer menu also starts a private Regtest network.</li>
       </ul>
       <Side>
-        <div className="nameplate download-plate" role="group" aria-labelledby={`${id}-linux`}>
-          <p className="side-label" id={`${id}-linux`}>
-            Linux, 64-bit
+        <div className="nameplate download-plate" role="group" aria-labelledby={`${id}-files`}>
+          <p className="side-label" id={`${id}-files`}>
+            Version {VERSION}
           </p>
-          <ul className="download-files">
-            <li>
-              <a className="button button-primary" href={LATEST_RELEASE_URL}>
-                Download the .deb
-              </a>
-              <span className="download-for">For Debian and Ubuntu</span>
-            </li>
-            <li>
-              <a className="button button-secondary" href={LATEST_RELEASE_URL}>
-                Download the AppImage
-              </a>
-              <span className="download-for">For other distributions</span>
-            </li>
-          </ul>
-          <Terms items={[{ label: "Requirements", value: DESKTOP_REQUIREMENTS }]} />
+          <Choice
+            os="windows"
+            title="Windows"
+            caption="Windows 10 or 11, 64-bit"
+            files={[{ id: "windowsInstaller", label: "Download for Windows" }]}
+            visitor={visitor}
+          />
+          <Choice
+            os="mac"
+            title="macOS"
+            caption={`macOS ${MACOS_MINIMUM} or newer`}
+            files={[
+              { id: "macArm", label: "Apple silicon" },
+              { id: "macIntel", label: "Intel" },
+            ]}
+            visitor={visitor}
+          />
+          <Choice
+            os="linux"
+            title="Linux"
+            caption={DESKTOP_REQUIREMENTS}
+            files={[
+              { id: "linuxDeb", label: "Download the .deb" },
+              { id: "linuxAppImage", label: "Download the AppImage" },
+            ]}
+            visitor={visitor}
+          />
+          <p className="download-all">
+            <Link to="/download">All downloads, and how to check them</Link>
+          </p>
         </div>
       </Side>
-      {/* One plain block, so the command stays under "then run:" at every width instead of moving to the
-          side column. */}
       <div className="download-check">
         <h3>Check a download</h3>
         <p>
-          Download SHA256SUMS and its signatures from the same release into the folder that holds the installer,
-          then run:
-        </p>
-        <Block>{"sha256sum -c --ignore-missing SHA256SUMS"}</Block>
-        <p>
-          It prints OK beside the file you downloaded. The signatures show that the maintainers built and checked the
-          same files.
+          Each release lists the SHA-256 of every file in SHA256SUMS, signed by the maintainers. The{" "}
+          <Link to="/download#check">Download page</Link> has the command for each system. A match shows that you
+          have the file the maintainers built.
         </p>
         <More doc="release">How to verify a release’s signatures</More>
       </div>

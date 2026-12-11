@@ -13,7 +13,7 @@ import {
 import { Link, NavLink, useLocation } from "react-router";
 import { DocLink } from "./components";
 import { type Group, GROUPS, NAV_SECTIONS, ROUTES, route } from "./routes";
-import { EXPLORER_URL, REPO_URL, RELEASES_URL, REPORT_VULNERABILITY_URL } from "./links";
+import { COMMUNITY_URL, EXPLORER_URL, REPO_URL, RELEASES_URL, REPORT_VULNERABILITY_URL } from "./links";
 
 /** The pages of a group, in the order of the route table. */
 function pagesOf(g: Group) {
@@ -249,6 +249,9 @@ export function Layout({ children }: { children: ReactNode }) {
               </li>
               <li>
                 <DocLink doc="docs" />
+              </li>
+              <li>
+                <a href={COMMUNITY_URL}>Community</a>
               </li>
               <li>
                 <a href={REPORT_VULNERABILITY_URL}>Report a vulnerability</a>

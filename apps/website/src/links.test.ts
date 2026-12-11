@@ -5,7 +5,8 @@
 import { existsSync, statSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { PAGES } from "./App";
-import { LATEST_RELEASE_URL, RELEASES_URL, REPO_URL, REPORT_VULNERABILITY_URL, TESTNET_SERVICES } from "./links";
+import { COMMUNITY_URL, RELEASES_URL, REPO_URL, REPORT_VULNERABILITY_URL, TESTNET_SERVICES, WEB_WALLET_URL } from "./links";
+import { DOWNLOAD_BASE, downloadUrl, FILES, RELEASE_PAGE_URL, SHA256SUMS_URL } from "./release";
 import { siteHtml } from "./render.test-helpers";
 import { REPO, siteSources } from "./repo.test-helpers";
 import { DOCS, type DocKey, docUrl } from "./sources";
@@ -51,7 +52,7 @@ describe("every GitHub link the site renders resolves", () => {
     expect(github.length).toBeGreaterThan(30);
     for (const path of [...Object.keys(PAGES), "404"]) {
       const on = github.filter((l) => l.page === path).map((l) => l.href);
-      for (const href of [REPO_URL, RELEASES_URL, REPORT_VULNERABILITY_URL, docUrl("docs")]) {
+      for (const href of [REPO_URL, RELEASES_URL, COMMUNITY_URL, REPORT_VULNERABILITY_URL, docUrl("docs")]) {
         expect(on, `${path}: the footer's ${href}`).toContain(href);
       }
     }
@@ -60,8 +61,14 @@ describe("every GitHub link the site renders resolves", () => {
   it.each(github.map((l) => [l.href, l.page] as const).filter(([h], i, all) => all.findIndex(([x]) => x === h) === i))(
     "%s (on %s)",
     (href) => {
-      const fixed = [REPO_URL, RELEASES_URL, LATEST_RELEASE_URL, REPORT_VULNERABILITY_URL];
+      const fixed = [REPO_URL, RELEASES_URL, COMMUNITY_URL, REPORT_VULNERABILITY_URL, RELEASE_PAGE_URL];
       if (fixed.includes(href)) return;
+      // A file of the release the desktop app's version names, or its SHA256SUMS (the files are attached by
+      // the release, so no path in this repository stands for them).
+      if (href.startsWith(DOWNLOAD_BASE)) {
+        expect([...FILES.map((f) => downloadUrl(f.id)), SHA256SUMS_URL], href).toContain(href);
+        return;
+      }
       const m = /^https:\/\/github\.com\/lataris-network\/lataris\/(blob|tree)\/main\/([^?#]+)$/.exec(href);
       expect(m, `${href} is neither a repository file or directory nor one of ${fixed.join(", ")}`).not.toBeNull();
       const [, kind, path] = m ?? [];
@@ -71,11 +78,15 @@ describe("every GitHub link the site renders resolves", () => {
     },
   );
 
-  it("the downloads go to the newest release", () => {
+  it("the downloads go straight to the files of the release the desktop app's version names", () => {
+    const of = (path: string) => links.filter((l) => l.page === path && l.href.startsWith(DOWNLOAD_BASE)).map((l) => l.href);
+    // The shared block offers every system's installers; the Download page links every file and SHA256SUMS.
     for (const path of ["/run-a-node", "/wallets"]) {
-      const downloads = links.filter((l) => l.page === path && l.href === LATEST_RELEASE_URL);
-      expect(downloads, path).toHaveLength(2);
+      expect(of(path), path).toEqual(
+        (["windowsInstaller", "macArm", "macIntel", "linuxDeb", "linuxAppImage"] as const).map((id) => downloadUrl(id)),
+      );
     }
+    expect(new Set(of("/download"))).toEqual(new Set([...FILES.map((f) => downloadUrl(f.id)), SHA256SUMS_URL]));
   });
 });
 
@@ -85,6 +96,8 @@ describe("no link leads anywhere unintended", () => {
       "https://github.com/lataris-network/lataris",
       TESTNET_SERVICES.explorer,
       TESTNET_SERVICES.faucet,
+      WEB_WALLET_URL,
+      "https://db-ip.com",
     ];
     const other = links.filter((l) => /^[a-z]+:/i.test(l.href) && !allowed.some((a) => l.href.startsWith(a)));
     expect(other).toEqual([]);

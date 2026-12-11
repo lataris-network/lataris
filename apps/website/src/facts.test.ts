@@ -135,17 +135,23 @@ describe("the pages say what the documents say", () => {
     expect(pageText("/run-a-node")).toContain(TESTNET_SERVICES.seeds.join(", "));
   });
 
-  it("the desktop app: Linux installers in every release, the testnet by default, no promise of other versions", () => {
-    for (const path of ["/run-a-node", "/wallets"]) {
+  it("the desktop app: installers for Windows, macOS and Linux, the testnet by default, no promise of other versions", () => {
+    for (const path of ["/run-a-node", "/wallets", "/download"]) {
       const text = pageText(path);
-      expect(text, path).toContain("It joins the public testnet by default, and your keys never leave your computer.");
       expect(text, path).toContain("Download the .deb");
       expect(text, path).toContain("Download the AppImage");
       expect(text, path).toContain(DESKTOP_REQUIREMENTS);
-      expect(text, path).not.toMatch(/versions? follows?|coming soon/i);
-      expect(text, path).toContain("sha256sum -c --ignore-missing SHA256SUMS");
-      expect(text, path).toContain("The Developer menu also starts a private Regtest network.");
+      expect(text, path).toContain("Apple silicon");
+      expect(text, path).toContain("Intel");
+      expect(text, path).not.toMatch(/versions? follows?|coming soon|Linux only|only on Linux|on Linux\./i);
     }
+    for (const path of ["/run-a-node", "/wallets"]) {
+      const text = pageText(path);
+      expect(text, path).toContain("It joins the public testnet by default, and your keys never leave your computer.");
+      expect(text, path).toContain("The Developer menu also starts a private Regtest network.");
+      expect(text, path).toContain("All downloads, and how to check them");
+    }
+    expect(pageText("/download")).toContain("sha256sum -c --ignore-missing SHA256SUMS");
     expect(docWords("docs/DESKTOP.md")).toContain("lists them in the release's SHA256SUMS");
     expect(docWords("docs/RELEASE.md")).toContain("SHA256SUMS.<name>.sig");
     // The app's own words: the first-run screen offers Testnet first and regtest under Developer.

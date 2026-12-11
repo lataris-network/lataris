@@ -118,13 +118,13 @@ console.log(await node.getBlockCount());`}</Block>
 
       <Section id="building" title="Building">
         <p>
-          Every program, the web apps and the desktop app build on Linux; the programs also build on macOS and
-          Windows. The Rust toolchain is pinned, and rustup installs it. The web apps need Node.js 22 and pnpm.
+          Every program builds on Linux, macOS and Windows with one command. The Rust toolchain is pinned, and rustup
+          installs it. The web apps and the desktop app need Node.js 22 and pnpm.
         </p>
         <Block>{`cargo build --release --locked --bins
 pnpm install --frozen-lockfile
 pnpm build`}</Block>
-        <More doc="buildLinux">Building on Linux</More>
+        <More doc="docs">The build guide for each system</More>
       </Section>
 
       <Section id="contributing" title="Contributing">

@@ -1382,3 +1382,185 @@ details[open] > summary {
   max-width: none;
   padding: 0 0 var(--s-24);
 }
+
+/* =====================================================================================================
+   The Download page (pages/Download.tsx): the three systems as a row of box doors, how to check a download,
+   the first run. It extends the kit's tokens only.
+   ===================================================================================================== */
+.masthead-note:has(> .release-line) {
+  margin-top: var(--s-6);
+}
+.release-line,
+.masthead-note > .release-line {
+  margin: 0;
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  color: var(--c-text-2);
+}
+
+/* The three systems as a row of box doors, numbered as the page's first sections. The visitor's own
+   system is the chosen one: an ink edge (as a chosen option plate), "This computer" engraved on a small
+   plate, and its first file as the view's one key tag. Below 56 rem the doors stack, the visitor's first. */
+.lockers {
+  display: grid;
+  gap: var(--s-4);
+  margin-top: var(--s-2);
+}
+@media (min-width: 56rem) {
+  .lockers {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.lockers > .section.locker {
+  margin-top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  min-width: 0;
+}
+.locker > * {
+  margin: 0;
+}
+.locker-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  min-height: 1.625rem;
+}
+.locker-top .section-number {
+  margin: 0;
+}
+.locker h2 {
+  margin: 0;
+}
+.locker-req {
+  max-width: 34ch;
+  color: var(--c-text-2);
+}
+.locker .download-files {
+  margin-top: var(--s-2);
+}
+.download-for code {
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.locker-more {
+  margin-top: auto !important;
+  padding-top: var(--s-2);
+}
+.here-badge {
+  color: var(--c-text);
+  font-size: var(--t-label);
+  text-shadow: var(--engrave);
+}
+.locker-here {
+  border-color: var(--c-text) !important;
+  box-shadow: inset 0 0 0 1px var(--c-text), var(--plate-edge) !important;
+}
+@media (max-width: 55.99rem) {
+  .locker-here {
+    order: -1;
+  }
+}
+
+/* On a phone: one plain plate before the doors, with the browser wallet as the view's key tag. */
+.phone-offer {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-3);
+  margin: 0 0 var(--s-4);
+  padding: var(--s-4);
+}
+.phone-offer-text {
+  margin: 0;
+}
+
+/* Check your download: the visitor's own command first in the side column; the table of files across. */
+.commands .cmd {
+  display: grid;
+  row-gap: var(--s-2);
+}
+.commands .cmd > * {
+  margin: 0;
+}
+.commands .cmd.is-here {
+  order: -1;
+}
+.cmd .side-label {
+  font-size: var(--t-small);
+}
+.download-page .file-name {
+  font-size: 0.8125rem;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.download-page .table tbody th {
+  font-weight: 400;
+}
+
+/* The first run: one column per system on seams, the visitor's own marked "This computer". */
+.firstrun {
+  display: grid;
+  gap: var(--s-8) var(--gutter);
+}
+@media (min-width: 64rem) {
+  .firstrun {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.firstrun-os {
+  display: grid;
+  align-content: start;
+  row-gap: var(--s-3);
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--c-seam);
+  min-width: 0;
+}
+.firstrun-os > * {
+  margin: 0;
+}
+.firstrun-os h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+.firstrun-os.is-here {
+  order: -1;
+}
+.firstrun-steps {
+  margin: 0;
+  padding-left: 1.25em;
+}
+.firstrun-steps li + li {
+  margin-top: var(--s-2);
+}
+.firstrun-steps li::marker {
+  color: var(--c-text-2);
+  font-weight: 600;
+}
+.firstrun-steps code {
+  overflow-wrap: anywhere;
+}
+.after-run {
+  margin: var(--s-8) 0 0;
+  max-width: var(--read-measure);
+}
+
+/* The shared download block on Run a node and Wallets (components.tsx <DesktopDownload>): the three systems,
+   their installers on one name plate. */
+.download-choice {
+  display: grid;
+  row-gap: var(--s-2);
+}
+.download-choice > * {
+  margin: 0;
+}
+.download-choice .choice-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-3);
+}
+.download-all {
+  margin: 0;
+}

@@ -6,6 +6,9 @@ import { DESKTOP_REQUIREMENTS, HASH_RATES, TESTNET, WORST_CASE } from "../src/fa
 import { formatCoins, formatNumber } from "@ltr/ui-kit";
 import { MAIN, totalSupply } from "../src/monetary";
 import { net } from "../src/networks";
+import { COMMUNITY_URL, WEB_WALLET_URL } from "../src/links";
+import { downloadUrl } from "../src/release";
+import { VISITORS, visitAs } from "./visitor";
 
 test.use({ baseURL: process.env.LTR_SITE_URL });
 
@@ -119,7 +122,7 @@ test("the footer: the page groups, then the project's links", async ({ page }) =
   const pages = footer.getByRole("navigation", { name: "Pages" });
   for (const g of ["Learn", "Use", "Build"]) await expect(pages.getByRole("heading", { name: g })).toBeVisible();
   const project = footer.getByRole("navigation", { name: "Project" });
-  await expect(project.getByRole("link")).toHaveText(["GitHub", "Releases", "Documentation", "Report a vulnerability", "Status", "FAQ"]);
+  await expect(project.getByRole("link")).toHaveText(["GitHub", "Releases", "Documentation", "Community", "Report a vulnerability", "Status", "FAQ"]);
   await expect(project.getByRole("link", { name: "GitHub" })).toHaveAttribute("href", "https://github.com/lataris-network/lataris");
   await expect(project.getByRole("link", { name: "Releases" })).toHaveAttribute("href", "https://github.com/lataris-network/lataris/releases");
   await expect(project.getByRole("link", { name: "Documentation" })).toHaveAttribute(
@@ -335,36 +338,29 @@ test("the measured figures render as tables on Mining and Cryptography", async (
   for (const w of WORST_CASE) await expect(bench).toContainText(w.label);
 });
 
-test("the desktop download: the same block on Run a node and Wallets, both installers from the newest release", async ({ page }) => {
+test("the desktop download: the same block on Run a node and Wallets, every system, the visitor's own first file the key tag", async ({ page }) => {
+  await visitAs(page, VISITORS.linux);
   for (const path of ["/run-a-node#desktop", "/wallets#desktop"]) {
     await page.goto(path);
     const section = page.locator("section#desktop");
     await expect(section).toBeVisible();
     await expect(section).toContainText("joins the public testnet by default");
-    const deb = section.getByRole("link", { name: "Download the .deb" });
-    const appImage = section.getByRole("link", { name: "Download the AppImage" });
-    await expect(deb).toHaveAttribute("href", "https://github.com/lataris-network/lataris/releases/latest");
-    await expect(appImage).toHaveAttribute("href", "https://github.com/lataris-network/lataris/releases/latest");
-    // The .deb is the view's one key tag; the AppImage a steel button.
-    await expect(deb).toHaveClass(/button-primary/);
-    await expect(appImage).toHaveClass(/button-secondary/);
+    for (const [name, id] of [
+      ["Download for Windows", "windowsInstaller"],
+      ["Apple silicon", "macArm"],
+      ["Intel", "macIntel"],
+      ["Download the .deb", "linuxDeb"],
+      ["Download the AppImage", "linuxAppImage"],
+    ] as const) {
+      await expect(section.getByRole("link", { name }), name).toHaveAttribute("href", downloadUrl(id));
+    }
+    // One key tag, the visitor's own system's first file: here a Linux computer's .deb.
     await expect(page.getByRole("main").locator(".button-primary")).toHaveCount(1);
+    await expect(section.getByRole("link", { name: "Download the .deb" })).toHaveClass(/button-primary/);
     await expect(section).toContainText(DESKTOP_REQUIREMENTS);
     await expect(section).not.toContainText("versions follow");
-    await expect(section.locator("pre")).toContainText("sha256sum -c --ignore-missing SHA256SUMS");
-    // The command stands right under "then run:", in the same column; on a wide screen, where the plate
-    // stands beside the text, no gap opens between the last point and the check.
-    const lastBullet = await section.locator(".section-main li").last().boundingBox();
-    const check = await section.getByRole("heading", { name: "Check a download" }).boundingBox();
-    const thenRun = await section.getByText(/then run:$/).boundingBox();
-    const command = await section.locator("pre").boundingBox();
-    if ((page.viewportSize()?.width ?? 0) >= 1024) {
-      expect(lastBullet && check && check.y - (lastBullet.y + lastBullet.height)).toBeLessThan(64);
-    }
-    expect(thenRun && command && command.y - (thenRun.y + thenRun.height)).toBeLessThan(32);
-    expect(thenRun && command && Math.abs(command.x - thenRun.x)).toBeLessThan(2);
+    await expect(section.getByRole("link", { name: "All downloads, and how to check them" })).toHaveAttribute("href", "/download");
     await expect(section.getByRole("link", { name: /verify a release/ })).toHaveAttribute("href", /\/blob\/[^/]+\/docs\/RELEASE\.md$/);
-    // No progress chips anywhere on the page.
     await expect(page.locator(".status-list")).toHaveCount(0);
     await expect(page.getByText(/Not released yet|None has been built/)).toHaveCount(0);
     await page.setViewportSize({ width: 390, height: 844 });
@@ -372,4 +368,41 @@ test("the desktop download: the same block on Run a node and Wallets, both insta
     await page.setViewportSize({ width: 1280, height: 800 });
   }
   await accessible(page);
+});
+
+test("the home page opens the web wallet, and links the Download page for the desktop app", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("link", { name: "Open your wallet" })).toHaveAttribute("href", WEB_WALLET_URL);
+  await expect(page.getByRole("link", { name: "Download it" })).toHaveAttribute("href", "/download");
+  await expect(page.getByText(/runs a node and the wallet together on Linux/i)).toHaveCount(0);
+});
+
+test("the FAQ answers the troubleshooting questions, what the services keep, and the daily update check", async ({ page }) => {
+  await page.goto("/faq");
+  const main = page.getByRole("main");
+  for (const q of [
+    "The app shows no peers. What now?",
+    "Why is syncing slow?",
+    "I forgot my wallet password.",
+    "What happens when the testnet is reset?",
+    "What do the services keep about me?",
+    "Does the desktop app check for updates?",
+  ]) {
+    await expect(main.locator(".faq-q").getByText(q, { exact: true }), q).toBeVisible();
+  }
+  const keeps = main.locator("#keeps");
+  await expect(keeps).toContainText("no cookies and has no analytics");
+  await expect(keeps).toContainText("IP to country data by DB-IP, CC BY 4.0.");
+  await expect(keeps.getByRole("link", { name: "DB-IP" })).toHaveAttribute("href", "https://db-ip.com");
+  await expect(main.locator("#password")).toContainText("24 recovery words");
+  await expect(main.locator("#updates")).toContainText("Switch the check off");
+  await accessible(page);
+});
+
+test("the footer links the community's discussions", async ({ page }) => {
+  await page.goto("/why");
+  const project = page.getByRole("contentinfo").getByRole("navigation", { name: "Project" });
+  await expect(project.getByRole("link", { name: "Community" })).toHaveAttribute("href", COMMUNITY_URL);
+  const use = page.getByRole("contentinfo").getByRole("navigation", { name: "Pages" });
+  await expect(use.getByRole("link", { name: "Download" })).toHaveAttribute("href", "/download");
 });

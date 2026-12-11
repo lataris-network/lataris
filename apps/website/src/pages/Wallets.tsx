@@ -2,6 +2,7 @@ import { formatNumber, NBSP } from "@ltr/ui-kit";
 import { Link } from "react-router";
 import { Block, DesktopDownload, More, Page, Section } from "../components";
 import { WALLET_DEFAULT_MAX_FEE_RATE } from "../economics";
+import { WEB_WALLET_URL } from "../links";
 
 export function WalletsPage() {
   return (
@@ -13,8 +14,9 @@ export function WalletsPage() {
 
       <Section id="web" title="The web wallet: for small amounts">
         <p>
-          The web wallet is served by <code>ltr-walletd</code> on your own machine, on loopback, and signs you in
-          with a one-time link. Use it for small, everyday amounts. Keep larger amounts offline or in multisig.
+          The web wallet runs in your browser. <a href={WEB_WALLET_URL}>Open it at wallet.lataris.com</a>, or use the one
+          that <code>ltr-walletd</code> serves on your own machine, on loopback, and signs you in to with a one-time
+          link. Use it for small, everyday amounts. Keep larger amounts offline or in multisig.
         </p>
         <ul>
           <li>Create a wallet. The 24 recovery words are shown once, and three of them are checked.</li>

@@ -73,6 +73,14 @@ export const ROUTES: readonly Route[] = [
     group: "Learn",
   },
   {
+    path: "/download",
+    h1: "Download Lataris",
+    title: "Download",
+    label: "Download",
+    description: "The desktop app for Windows, macOS and Linux, and how to check it.",
+    group: "Use",
+  },
+  {
     path: "/wallets",
     h1: "Wallets",
     title: "Wallets",
@@ -86,7 +94,7 @@ export const ROUTES: readonly Route[] = [
     h1: "Run a node",
     title: "Run a node",
     label: "Run a node",
-    description: "The desktop app for Linux, or latarisd from the command line: networks, pruning, Tor and onion peers.",
+    description: "latarisd from the command line, or the desktop app: networks, pruning, Tor and onion peers.",
     group: "Use",
   },
   {

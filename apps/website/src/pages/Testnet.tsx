@@ -98,7 +98,7 @@ export function TestnetPage() {
 
       <Section id="join" title="Join">
         <p>
-          The <Link to="/run-a-node#desktop">desktop app</Link> joins the testnet by default. From the command line, the
+          The <Link to="/download">desktop app</Link> joins the testnet by default. From the command line, the
           join script starts a testnet node that finds its peers through the seeds:
         </p>
         <Block wide>{`scripts/join-testnet.sh --build
