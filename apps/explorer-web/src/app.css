@@ -12,7 +12,8 @@
   column-gap: var(--s-6);
 }
 .rail-status {
-  margin: 0 0 0 auto;
+  margin: 0;
+  margin-inline-start: auto;
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1111,4 +1112,25 @@
 }
 .api-page .api-endpoint .table-wrap {
   max-width: 100%;
+}
+
+/* Languages. The language menu is held to a width a phone can spare. The drawings (the block strip, the
+   charts, the issuance line) keep their geometry in every language: time and height run left to right, and
+   their labels are set from that. Examples of the API (JSON, events) are always left to right. */
+.topbar-inner .lang-menu select {
+  max-inline-size: 9.5rem;
+  text-overflow: ellipsis;
+}
+.strip-plot,
+.chart,
+.issuance-plot,
+.strip-svg,
+.chart-svg,
+.issuance-svg {
+  direction: ltr;
+}
+.api-answer pre,
+.api-route code {
+  direction: ltr;
+  text-align: left;
 }

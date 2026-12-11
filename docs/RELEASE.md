@@ -1,9 +1,10 @@
 # Releases
 
 A release is a commit, built so that anyone can build it again and get the same bytes, then signed by
-maintainers who did so. Nothing in a release depends on the machine that built it: the Linux and Windows
-files are built in one pinned image (`contrib/build-image`), from `git archive` of the commit, with no
-network. The macOS installers are built on GitHub's macOS runners and carry their own signed sums file
+maintainers who did so. Nothing in a release depends on the machine that built it or on where its work
+directory is: the Linux and Windows files are built in one pinned image (`contrib/build-image`), from
+`git archive` of the commit, with no network, and the Windows files from one fixed directory in it (below,
+"What makes the bytes repeatable"). The macOS installers are built on GitHub's macOS runners and carry their own signed sums file
 (below, "macOS").
 
 ## Making one
@@ -86,8 +87,10 @@ the SHA-256 the Tauri CLI's bundler checks, so the build downloads nothing.
 
 - **The programs** (`release_build_windows`, `scripts/release-env.sh`): `cargo build --release --target
   x86_64-pc-windows-gnu` with the source directory and cargo home remapped as for Linux, and linked with
-  `-C link-arg=-Wl,--no-insert-timestamp`, so the PE header carries no build time. `release_zip` packs them:
-  names sorted, every date the commit time, fixed modes, deflate, no extra fields.
+  `-C link-arg=-Wl,--no-insert-timestamp`, so the PE header carries no build time. Their import libraries
+  for `raw-dylib` crates come from `scripts/release-dlltool.sh`, and they are built from
+  `/lataris-windows` (below, "What makes the bytes repeatable"). `release_zip` packs them: names sorted,
+  every date the commit time, fixed modes, deflate, no extra fields.
 - **The miner** is not in the Windows release: an unsigned miner is quarantined by antivirus software. It
   joins once the Windows files are code-signed.
 - **The DLL gate** (`release_pe_check`): every program, and the desktop app, may import only Windows' own
@@ -159,7 +162,17 @@ releases stay drafts.
   (`RUSTFLAGS`) and for the C that build scripts compile (`CFLAGS`, `-ffile-prefix-map`), for the release
   binaries and for the desktop app, Linux and Windows. Neither path may contain white space.
 - **Windows**: no link time stamp in any PE header (`--no-insert-timestamp`), no file dates in the
-  installer (`SetDateSave off`); the zip is packed by `release_zip`.
+  installer (`SetDateSave off`); the zip is packed by `release_zip`. For a crate that links a DLL with
+  `kind = "raw-dylib"` (windows-sys and windows through windows-link, getrandom) rustc makes an import
+  library with MinGW-w64's dlltool, whose symbols, copied into the program, are named after the path it
+  writes that library to: the build directory and a directory with a random name. `-C
+  dlltool=scripts/release-dlltool.sh` names each one after its package and cargo's unit hash instead. And
+  the programs and the desktop app for Windows are built from one fixed directory, `/lataris-windows`
+  (`RELEASE_WINDOWS_DIR`: the work directory and the cache mounted there as well), because a Windows
+  program depends on the paths it was linked from, which no remapping reaches: GNU ld orders the import
+  table by the path of each library it links (the crates' rlibs among MinGW-w64's and the toolchain's),
+  and cargo hashes the absolute path of a path dependency outside the workspace (the desktop app's
+  `ltr-windows`) into its symbols. `release.sh` refuses a `RELEASE_CONTAINER_DIR` that overlaps it.
 - **Dates**: `SOURCE_DATE_EPOCH` is the commit time. Every tar.gz has sorted names, that date on every
   entry, owner 0, modes 0755 or 0644, and gzip with no name or time. The .deb and the AppImage are dated,
   owned and ordered the same way (docs/DESKTOP.md, "Installers"). The SBOM's timestamp is the commit time
@@ -168,7 +181,8 @@ releases stay drafts.
 
 ## Same bytes
 `scripts/repro_release.sh [COMMIT]` runs `release.sh --in-image` twice, each from an empty work directory,
-mounted at a different path in the container (`/work`, then `/build/second/w`) and with a different host
+mounted at a different path in the container (`/work`, then `/build/second/w`; the Windows files are built
+from `/lataris-windows` in both, above) and with a different host
 name, and compares every file; for a file that differs it lists which members differ (inside a tar.gz or
 the zip, the .deb, the AppImage, or the Windows installer, which 7-Zip unpacks). The report is `target/repro-release/report.txt`. docs/TESTING.md, "The whole
 release in the pinned image", describes the check and what it shows. It checks one machine. Independent
@@ -286,11 +300,12 @@ scripts/publish_release.sh                 # dry run: checks dist/, lists every 
 scripts/publish_release.sh --create        # gh release create v<version> --draft --verify-tag …
 ```
 It checks before anything: the notes exist; the directory is a release of that version; every file matches
-`SHA256SUMS` and `SHA256SUMS.macos`; nothing else is there besides them and their signatures. It reports
-what `release.sh --verify` says of the signatures, and uploads every file, the `.sig` files included.
-`--verify-tag`: the tag must already be on GitHub (the public sync pushes it); `--create` stops if the tag
-has a release already. A maintainer publishes the draft on GitHub once `--verify` passes on it; until two
-release keys exist, releases stay drafts.
+`SHA256SUMS` and `SHA256SUMS.macos`; nothing else is there besides them and their signatures; and
+`release.sh --verify` passes (two valid signatures by distinct keys of `contrib/release-signers`, or of the
+file `--signers` names). A release nobody signed, or one key alone, is refused, dry run or not: nothing
+reaches GitHub, not even a draft. It uploads every file, the `.sig` files included. `--verify-tag`: the tag
+must already be on GitHub (the public sync pushes it); `--create` stops if the tag has a release already.
+A maintainer reads the draft on GitHub and publishes it.
 
 ## The desktop installers' signing secrets
 `.github/workflows/release-desktop.yml` builds the macOS installers for a pushed `v*` tag (or by hand on
@@ -313,11 +328,20 @@ repository's owner sets it up once, under Settings → Environments → New envi
    no other workflow, branch or pull request can read them.
 
 Also, under Settings → Rules → Rulesets, a tag ruleset for `v*` that only maintainers may create, update or
-delete keeps anyone else from pushing a tag that would start the workflow.
+delete keeps anyone else from pushing a tag that would start the workflow. The workflow itself stops unless
+the tagged commit is on `main`.
+
+The build runs third-party code (npm packages, crates' build scripts, Tauri), so the Developer ID key is
+kept from it: the certificate is imported before any of that runs, with its private key non-extractable
+(`security import -x`), into a keychain of its own that is locked at once. Everything is compiled while it is
+locked (`tauri build --no-bundle`); it is unlocked only for signing and Tauri's bundling, then locked and
+deleted, also when a step fails. Code that ran earlier in the job could still ask for a signature while it is
+unlocked, but cannot take the key.
 
 ## Not yet
 - **Release keys.** `contrib/release-signers` is empty; the first two maintainers' keys are added before
-  the first release. Until then releases stay drafts and the desktop app's update check stays off.
+  the first release. Until then `publish_release.sh` puts no release on GitHub and the desktop app's update
+  check stays off.
 - **Code signing.** The Windows files carry no Authenticode signature and the macOS app is not notarised
   until the project has a Windows code-signing certificate and an Apple Developer ID.
 - **A second machine.** Two builds on one machine have been compared (docs/TESTING.md, "The whole release

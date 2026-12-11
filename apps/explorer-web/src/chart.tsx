@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useTexts } from "./i18n/use";
 
 const HEIGHT = 220;
 const PAD = { top: 16, right: 12, bottom: 30, left: 72 };
@@ -134,7 +135,8 @@ export function LineChart({
   const [ref, width] = useWidth();
   const n = points.length;
   const { hover, overlay } = useHover(n, width);
-  if (n === 0) return <p className="chart-empty">Nothing to chart yet.</p>;
+  const { t } = useTexts();
+  if (n === 0) return <p className="chart-empty">{t("chart.empty")}</p>;
   const ys = points.map((p) => p.y);
   let lo = Math.min(...ys);
   let hi = Math.max(...ys);
@@ -190,7 +192,8 @@ export function BarChart({ bars, ...frame }: Frame & { bars: Bar[] }) {
   const hatch = `${useId()}-hatch`.replace(/:/g, "");
   const n = bars.length;
   const { hover, overlay } = useHover(n, width);
-  if (n === 0) return <p className="chart-empty">Nothing to chart yet.</p>;
+  const { t } = useTexts();
+  if (n === 0) return <p className="chart-empty">{t("chart.empty")}</p>;
   const top = niceCeil(Math.max(...bars.map((b) => b.value)));
   const plotW = width - PAD.left - PAD.right;
   const plotH = HEIGHT - PAD.top - PAD.bottom;
@@ -253,9 +256,10 @@ export function BarChart({ bars, ...frame }: Frame & { bars: Bar[] }) {
 
 /** The numbers behind a chart, as a table a keyboard or screen reader can read. */
 export function ChartData({ children }: { children: ReactNode }) {
+  const { t } = useTexts();
   return (
     <details className="chart-data">
-      <summary>Show the numbers as a table</summary>
+      <summary>{t("chart.table")}</summary>
       {children}
     </details>
   );

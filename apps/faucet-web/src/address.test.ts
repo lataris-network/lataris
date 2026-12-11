@@ -33,7 +33,7 @@ describe("checkAddress", () => {
     const main = "lt1p35whm2hymh3z099rjy864adhrz3hafujtzydnucednl9p4pnalds3wp42n";
     const r = checkAddress(main, "devnet");
     expect(r.ok).toBe(false);
-    expect(!r.ok && r.error).toBe("This is a main address. This faucet pays testnet addresses, which start with tlt1.");
+    expect(!r.ok && r.error).toBe("This address is for the main network. This faucet pays addresses for testnet, which start with tlt1.");
     expect(checkAddress("", "devnet").ok).toBe(false);
     expect(checkAddress("tlt1bbbbbb", "devnet").ok).toBe(false);
     expect(checkAddress("tlt1qqqqqqqb", "devnet").ok).toBe(false);

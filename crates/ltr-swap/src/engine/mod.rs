@@ -10,6 +10,12 @@
 //!   → read `x` (mempool or chain) → claim C1 at once (I4) → done; or refund C2 at T2.
 //! - The refund watchdog (both roles, [`watchdog`]) broadcasts the refund once the chain's own
 //!   MTP passes T, then bumps it (RBF, then CPFP) while it stays unconfirmed.
+//!
+//! **One swap, one writer.** [`Engine::step`], the maker's abort co-signature and the taker's
+//! abort each hold the swap's own lock from reading its record to storing it, and every store
+//! is a compare and swap on [`SwapRecord::version`]: a step that read an older record can never
+//! overwrite a newer one (an abort the maker co-signed), and as the record is stored before any
+//! transaction leaves, nothing is sent from a stale view.
 
 pub mod maker;
 pub mod restore;
@@ -19,8 +25,12 @@ pub mod watchdog;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+
+/// What a swap's lock guards: nothing but the right to read, decide and store its record.
+type SwapLock = Arc<Mutex<()>>;
 
 use ltr_crypto::hash::{Hash256, sha256};
 
@@ -92,6 +102,8 @@ pub struct Engine {
     locked: AtomicBool,
     fund_by_secs: u64,
     lock_by_secs: u64,
+    /// One lock per swap (see the module documentation).
+    swap_locks: Mutex<HashMap<[u8; 16], SwapLock>>,
 }
 
 impl Engine {
@@ -125,6 +137,7 @@ impl Engine {
             locked: AtomicBool::new(false),
             fund_by_secs: FUND_BY_SECS,
             lock_by_secs: LOCK_BY_SECS,
+            swap_locks: Mutex::new(HashMap::new()),
         })
     }
 
@@ -200,8 +213,47 @@ impl Engine {
         })
     }
 
+    /// The lock of swap `id` (locks nobody holds are forgotten).
+    fn swap_lock(&self, id: &[u8; 16]) -> SwapLock {
+        let mut locks = self
+            .swap_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        locks.retain(|k, l| k == id || Arc::strong_count(l) > 1);
+        Arc::clone(locks.entry(*id).or_default())
+    }
+
+    /// Hold `lock`, waiting for it.
+    fn hold(lock: &SwapLock) -> MutexGuard<'_, ()> {
+        lock.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hold `lock` if nobody does, else refuse at once: a request from outside never queues
+    /// behind a step (so a flood of them cannot pile up either).
+    fn try_hold(lock: &SwapLock) -> Result<MutexGuard<'_, ()>> {
+        match lock.try_lock() {
+            Ok(g) => Ok(g),
+            Err(TryLockError::Poisoned(p)) => Ok(p.into_inner()),
+            Err(TryLockError::WouldBlock) => Err(SwapError::Refused(
+                "busy: the swap is being stepped, try again".into(),
+            )),
+        }
+    }
+
+    /// Store `rec` as its next version (compare and swap: [`SwapError::Stale`] if the stored
+    /// record moved on since `rec` was read).
+    fn save(&self, rec: &mut SwapRecord) -> Result<()> {
+        rec.version = rec
+            .version
+            .checked_add(1)
+            .ok_or_else(|| SwapError::overflow("version"))?;
+        self.store.put(rec)
+    }
+
     /// Advance swap `id` as far as the chains allow now; its state afterwards.
     pub fn step(&self, id: &[u8; 16]) -> Result<State> {
+        let lock = self.swap_lock(id);
+        let _held = Self::hold(&lock);
         let mut rec = self
             .store
             .get(id)?
@@ -229,7 +281,7 @@ impl Engine {
             }
         }
         if rec != before {
-            self.store.put(&rec)?;
+            self.save(&mut rec)?;
         }
         Ok(rec.state)
     }
@@ -252,7 +304,7 @@ impl Engine {
             self.clock.now(),
             format!("{what}: {}", hex::encode(raw.txid()?)),
         );
-        self.store.put(rec)?;
+        self.save(rec)?;
         if let Err(e) = self.send(raw) {
             rec.attention.push(format!("{what} not sent yet: {e}"));
         }
@@ -338,13 +390,41 @@ impl Engine {
             .map(|(l, c, _)| (l, c)))
     }
 
-    /// Any lock on `chain` paying to the swap's lock, with its value (restore).
-    pub(crate) fn find_any_lock(
+    /// The largest lock on `chain` paying to the swap's lock, with its value (restore: the
+    /// agreed amount is not known, and anyone can pay a few coins to the same lock).
+    pub(crate) fn find_largest_lock(
         &self,
         terms: &Terms,
         chain: ChainId,
     ) -> Result<Option<(LockOutPoint, u64)>> {
-        Ok(self.lock_on(terms, chain, None)?.map(|(l, _, v)| (l, v)))
+        Ok(match chain {
+            ChainId::Bitcoin => self
+                .btc
+                .lock_facts(&terms.btc_script_pubkey, None)?
+                .into_iter()
+                .max_by_key(|f| f.value)
+                .map(|f| {
+                    (
+                        LockOutPoint::Bitcoin {
+                            outpoint: f.outpoint,
+                        },
+                        f.value,
+                    )
+                }),
+            ChainId::Lataris => self
+                .ltr
+                .find_tree_outputs(&terms.lataris_root)?
+                .into_iter()
+                .max_by_key(|o| o.value)
+                .map(|o| {
+                    (
+                        LockOutPoint::Lataris {
+                            outpoint: o.outpoint,
+                        },
+                        o.value,
+                    )
+                }),
+        })
     }
 
     /// The taker's leaf of the swap tree (its refund at T1 when it sells LTR, its claim with
@@ -402,7 +482,7 @@ impl Engine {
     fn find_preimage(&self, terms: &Terms, lock: &LockOutPoint) -> Result<Option<[u8; 32]>> {
         let x = match lock {
             LockOutPoint::Bitcoin { outpoint } => {
-                let Some(tx) = self.btc.find_spend(outpoint)? else {
+                let Some(tx) = self.btc.find_spend_any(outpoint)? else {
                     return Ok(None);
                 };
                 tx.inputs
@@ -486,6 +566,20 @@ impl Engine {
             &rec.payout.btc_script,
             fee,
         )?))
+    }
+
+    /// Policy trees are active in the next Lataris block: before that a swap's tree lock would
+    /// be anyone-can-spend, so nothing is quoted, accepted or locked.
+    pub(crate) fn trees_active(&self) -> Result<()> {
+        let tip = self.ltr.tip()?;
+        let next = u32::try_from(tip.height.saturating_add(1)).unwrap_or(u32::MAX);
+        if ltr_wallet::policy_tree_active(self.networks.lataris, next) {
+            Ok(())
+        } else {
+            Err(SwapError::Refused(
+                "policy trees are not active on this Lataris network yet".into(),
+            ))
+        }
     }
 
     /// Move the record to `state`, noting why.

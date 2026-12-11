@@ -410,7 +410,9 @@ with `code` `rejected`, `missing_inputs` or `already_confirmed` and the node's `
 **Limits.** Per visitor (an IPv4 address or an IPv6 /64, as Caddy forwards it): 5 requests a second in bursts of
 40 (its own bucket, apart from the explorer's), the explorer's open-request cap, 20,000 keys per 10 minutes (a
 restore's 5,000-address gap fits; enumerating addresses does not), 8 MiB of transaction data per minute,
-1 broadcast per 10 seconds in bursts of 3. The counters live in memory and are forgotten with the visitor.
+1 broadcast per 10 seconds in bursts of 3. The key, byte and broadcast budgets are also charged to each IPv6
+/48 as a whole, with four times a visitor's budget (as the rate limit does): the 65,536 /64s of one /48 do
+not get a budget each. The counters live in memory and are forgotten with the visitor.
 `cargo test -p ltr-explorer --test wallet` has a test per route and per limit.
 
 ## The region hint

@@ -165,6 +165,8 @@ enum Lie {
     Implausible(u32),
     /// At this height, the filter without the spent lock, consistently: plausible.
     Alternative(u32),
+    /// Its checkpoint at this height is wrong; everything else it serves is true.
+    Checkpoint(u32),
 }
 
 #[allow(clippy::struct_excessive_bools)] // independent switches of one simulated peer
@@ -239,6 +241,17 @@ impl SimPeer {
         }
     }
 
+    /// Its `cfcheckpt` answer up to `stop`.
+    fn served_checkpoints(&self, stop: u32) -> Vec<Hash256> {
+        let fh = self.served_headers(stop);
+        (1..=stop / 1_000)
+            .map(|k| match self.lie {
+                Lie::Checkpoint(at) if at == k * 1_000 => filter_hash(b"not this"),
+                _ => fh[(k * 1_000) as usize],
+            })
+            .collect()
+    }
+
     fn served_headers(&self, to: u32) -> Vec<Hash256> {
         let hashes: Vec<Hash256> = (0..=to).map(|h| self.served_hash(h)).collect();
         fh_chain(Hash256::ZERO, &hashes)
@@ -277,8 +290,7 @@ impl SimPeer {
                 let Some(s) = height(stop) else {
                     return (vec![], false);
                 };
-                let fh = self.served_headers(s);
-                let headers = (1..=s / 1_000).map(|k| fh[(k * 1_000) as usize]).collect();
+                let headers = self.served_checkpoints(s);
                 (
                     vec![Message::CFCheckpt {
                         filter_type: BASIC,
@@ -382,6 +394,17 @@ impl Sim {
         self.feed(Input::Connected {
             id,
             addr: addr(id),
+            version,
+        });
+    }
+
+    /// [`Sim::add`] at `at` instead of the loopback address of `id`.
+    fn add_at(&mut self, id: PeerId, at: SocketAddr, peer: SimPeer) {
+        let version = peer.version();
+        self.peers.insert(id, peer);
+        self.feed(Input::Connected {
+            id,
+            addr: at,
             version,
         });
     }
@@ -518,7 +541,7 @@ fn syncs_headers_and_cross_checked_filters_to_the_tip() {
 }
 
 #[test]
-fn a_liar_outvoted_by_two_honest_peers_is_banned() {
+fn a_liar_outvoted_by_two_honest_peers_is_dropped() {
     let c = chain(
         2_500,
         &Spec {
@@ -540,9 +563,10 @@ fn a_liar_outvoted_by_two_honest_peers_is_banned() {
         sim.release(id);
     }
     sim.settle();
-    // The liar's filter at 1,300 is plausible, so only the vote settles it.
-    assert!(sim.banned(3), "{:?}", sim.disconnected);
-    assert!(!sim.banned(1) && !sim.banned(2));
+    // The liar's filter at 1,300 is plausible, so only the vote settles it: the side outvoted
+    // is dropped, not banned (it might have been the honest one).
+    assert!(!sim.peers.contains_key(&3), "{:?}", sim.disconnected);
+    assert!(!sim.banned(1) && !sim.banned(2) && !sim.banned(3));
     let st = sim.status();
     assert_eq!(st.filter_headers, Some(2_500));
     assert_eq!(st.decided, Some(2_500));
@@ -607,7 +631,7 @@ fn a_plausible_tie_is_an_unresolved_conflict_until_a_third_peer_breaks_it() {
     sim.settle();
     let st = sim.status();
     assert_eq!(st.conflict, None);
-    assert!(sim.banned(3));
+    assert!(!sim.peers.contains_key(&3), "outvoted and dropped");
     assert_eq!(st.decided, Some(600));
     assert!(sim.engine.is_matched(400));
 }
@@ -893,4 +917,259 @@ fn an_unconfirmed_broadcast_leaves_the_mempool_view_after_its_grace() {
         "nobody showed they have it"
     );
     assert!(sim.engine.broadcast_state(&tx.wtxid()).is_some());
+}
+
+#[test]
+fn a_peer_contradicting_a_verified_checkpoint_is_banned_and_sync_goes_on() {
+    let a = chain(1_500, &Spec::default());
+    let b = Arc::new(grow(Some(&a), 1_500, 2_500, &Spec::default(), 1));
+    let mut sim = Sim::new(|_| {});
+    for id in 1..=3 {
+        sim.add(id, SimPeer::honest(&a));
+    }
+    sim.settle();
+    assert_eq!(sim.status().filter_headers, Some(1_500));
+    // The chain grows past the next checkpoint; peer 3 now lies about the one at 1,000, which
+    // the client verified already.
+    for id in 1..=3 {
+        sim.peers.get_mut(&id).unwrap().chain = Arc::clone(&b);
+    }
+    sim.peers.get_mut(&3).unwrap().lie = Lie::Checkpoint(1_000);
+    for id in 1..=3 {
+        sim.feed(Input::Message {
+            id,
+            msg: Message::Headers(b.headers(1_501, 2_500)),
+        });
+    }
+    sim.settle();
+    assert!(sim.banned(3), "{:?}", sim.disconnected);
+    assert!(!sim.banned(1) && !sim.banned(2), "{:?}", sim.disconnected);
+    assert_eq!(sim.status().filter_headers, Some(2_500), "never stuck");
+}
+
+fn routable(a: u8, b: u8, c: u8) -> SocketAddr {
+    SocketAddr::from(([a, b, c, 1], 9_333))
+}
+
+fn gossip(list: impl IntoIterator<Item = SocketAddr>) -> Message {
+    Message::Addr(
+        list.into_iter()
+            .map(|addr| ltr_p2p::wire::TimedAddr {
+                time: 0,
+                services: SERVICE_NETWORK,
+                addr,
+            })
+            .collect(),
+    )
+}
+
+fn dials(outs: &[Output]) -> Vec<SocketAddr> {
+    outs.iter()
+        .filter_map(|o| match o {
+            Output::Dial(a) => Some(*a),
+            _ => None,
+        })
+        .collect()
+}
+
+fn group16(a: &SocketAddr) -> (u8, u8) {
+    match a.ip() {
+        std::net::IpAddr::V4(v) => (v.octets()[0], v.octets()[1]),
+        std::net::IpAddr::V6(_) => (0, 0),
+    }
+}
+
+/// Handle `input`, then fail every dial it leads to (and those that follow) until none is left:
+/// the network just changed and nothing answers.
+fn handle_failing_dials(sim: &mut Sim, input: Input) {
+    let mut outs = sim.engine.handle(input, sim.now);
+    loop {
+        let d = dials(&outs);
+        if d.is_empty() {
+            return;
+        }
+        outs = Vec::new();
+        for addr in d {
+            outs.extend(sim.engine.handle(Input::DialFailed { addr }, sim.now));
+        }
+    }
+}
+
+#[test]
+fn one_peers_addr_flood_cannot_fill_the_table_or_the_dials() {
+    let mut sim = Sim::new(|cfg| cfg.max_peers = 8);
+    // Twenty addresses from the DNS seeds, each in a /16 of its own.
+    let good: Vec<SocketAddr> = (0..20).map(|i| routable(20 + i, 1, 0)).collect();
+    handle_failing_dials(&mut sim, Input::Addresses(good.clone()));
+    // One connected peer floods: 5,000 addresses over twenty /16s, and some that are not
+    // routable at all.
+    sim.add(1, SimPeer::honest(&chain(5, &Spec::default())));
+    for round in 0..5u16 {
+        let list = (0..1_000u16).map(|i| {
+            let n = round * 1_000 + i;
+            routable(
+                30,
+                u8::try_from(n / 250).unwrap(),
+                u8::try_from(n % 250).unwrap(),
+            )
+        });
+        let msg = gossip(list);
+        handle_failing_dials(&mut sim, Input::Message { id: 1, msg });
+    }
+    let msg = gossip([
+        SocketAddr::from(([10, 0, 0, 1], 9_333)),
+        SocketAddr::from(([192, 168, 1, 1], 9_333)),
+        SocketAddr::from(([127, 0, 0, 9], 9_333)),
+    ]);
+    handle_failing_dials(&mut sim, Input::Message { id: 1, msg });
+    for a in &good {
+        assert!(sim.engine.addrs.contains(a), "{a} was pushed out");
+    }
+    let flood = sim
+        .engine
+        .addrs
+        .iter()
+        .filter(|a| group16(a).0 == 30)
+        .count();
+    assert!(flood <= 64, "one peer placed {flood} addresses");
+    assert!(
+        !sim.engine.addrs.iter().any(|a| match a.ip() {
+            std::net::IpAddr::V4(v) => v.is_private() || v.is_loopback(),
+            std::net::IpAddr::V6(_) => false,
+        }),
+        "non-routable gossip is refused"
+    );
+    // Once the retries are due, the dials spread over network groups and the seeds' addresses
+    // get at least half of them.
+    sim.now.ms += 10_000;
+    sim.now.unix += 10;
+    let picked = dials(&sim.engine.handle(Input::Tick, sim.now));
+    assert_ne!(picked, Vec::<SocketAddr>::new());
+    let groups: BTreeSet<(u8, u8)> = picked.iter().map(group16).collect();
+    assert_eq!(groups.len(), picked.len(), "one dial per /16: {picked:?}");
+    let honest = picked.iter().filter(|a| good.contains(a)).count();
+    assert!(2 * honest >= picked.len(), "{picked:?}");
+}
+
+#[test]
+fn a_ban_covers_the_peers_ip_on_any_port() {
+    let c = chain(5, &Spec::default());
+    let mut sim = Sim::new(|_| {});
+    let peer = SimPeer::honest(&c);
+    let version = peer.version();
+    sim.peers.insert(9, peer);
+    sim.feed(Input::Connected {
+        id: 9,
+        addr: routable(30, 1, 0),
+        version,
+    });
+    sim.engine.ban(9, "test");
+    assert!(sim.engine.is_banned(&routable(30, 1, 0)));
+    assert!(
+        sim.engine
+            .is_banned(&SocketAddr::from(([30, 1, 0, 1], 9_444)))
+    );
+    assert!(!sim.engine.is_banned(&routable(30, 1, 1)));
+}
+
+#[test]
+fn two_sybils_in_one_network_cannot_outvote_an_honest_peer() {
+    let c = chain(
+        600,
+        &Spec {
+            pays: vec![(400, lock(10))],
+            spend_at: Some(300),
+        },
+    );
+    let mut sim = Sim::new(|_| {});
+    sim.feed(Input::Watch(vec![enc(10)]));
+    // Two connections from one /16 agree on a plausible lie at 300; one honest peer elsewhere.
+    let peers = [
+        (1, routable(40, 1, 0), SimPeer::honest(&c)),
+        (
+            2,
+            routable(30, 1, 0),
+            SimPeer::lying(&c, Lie::Alternative(300)),
+        ),
+        (
+            3,
+            routable(30, 1, 1),
+            SimPeer::lying(&c, Lie::Alternative(300)),
+        ),
+    ];
+    for (id, at, p) in peers {
+        sim.add_at(id, at, SimPeer { hold: true, ..p });
+    }
+    for id in [1, 2, 3] {
+        sim.release(id);
+    }
+    sim.settle();
+    assert!(!sim.banned(1), "{:?}", sim.disconnected);
+    let st = sim.status();
+    assert!(
+        st.filter_headers.is_some_and(|h| h < 300),
+        "the sybils' headers are not taken: {st:?}"
+    );
+}
+
+#[test]
+fn nothing_is_decided_below_the_minimum_chain_work() {
+    let c = chain(20, &Spec::default());
+    let mut sim = Sim::new(|cfg| cfg.min_chain_work = ltr_consensus::pow::u256(u64::MAX));
+    sim.add(1, SimPeer::honest(&c));
+    sim.add(2, SimPeer::honest(&c));
+    sim.settle();
+    let st = sim.status();
+    assert_eq!(st.filter_headers, Some(20));
+    assert_eq!(
+        st.decided, None,
+        "a chain this light is not shown to the wallet"
+    );
+    let mut sim = Sim::new(|_| {});
+    sim.add(1, SimPeer::honest(&c));
+    sim.add(2, SimPeer::honest(&c));
+    sim.settle();
+    assert_eq!(sim.status().decided, Some(20));
+}
+
+#[test]
+fn a_broadcast_is_announced_again_until_it_is_mined() {
+    let c = chain(10, &Spec::default());
+    let mut sim = Sim::new(|_| {});
+    sim.add(1, SimPeer::honest(&c));
+    sim.add(2, SimPeer::honest(&c));
+    let tx = some_tx(7);
+    sim.feed(Input::Broadcast(Box::new(tx.clone())));
+    assert!(
+        sim.engine
+            .broadcast_state(&tx.wtxid())
+            .unwrap()
+            .confirmed_by
+            .is_some()
+    );
+    let wtxid = tx.wtxid();
+    let sent = |sim: &Sim| -> usize {
+        sim.peers
+            .values()
+            .map(|p| {
+                p.sent
+                    .iter()
+                    .filter(|m| matches!(m, Message::Tx(t) if t.wtxid() == wtxid))
+                    .count()
+            })
+            .sum()
+    };
+    let first = sent(&sim);
+    // Ten minutes pass with the peers alive (they ping) and no block holding it: the
+    // transaction may have left their mempools, so it is sent again.
+    for _ in 0..11 {
+        sim.tick(60);
+        for id in [1, 2] {
+            sim.feed(Input::Message {
+                id,
+                msg: Message::Ping(1),
+            });
+        }
+    }
+    assert!(sent(&sim) > first, "announced again");
 }

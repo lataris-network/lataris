@@ -31,25 +31,25 @@ describe("insight formatting", () => {
   });
 
   it("shows small rates exactly and large ones with prefixes", () => {
-    expect(formatRate("0.003")).toBe("0.003 H/s");
-    expect(formatRate("999.500")).toBe("999.5 H/s");
+    expect(formatRate("0.003")).toBe(`0.003${NBSP}H/s`);
+    expect(formatRate("999.500")).toBe(`999.5${NBSP}H/s`);
     expect(formatRate("2500000.000")).toBe(`2.50${NBSP}MH/s`);
   });
 
   it("formats durations rounded down", () => {
-    expect(formatDuration(45)).toBe("45 s");
-    expect(formatDuration(1800)).toBe("30 min");
-    expect(formatDuration(61_800)).toBe("17.1 h");
-    expect(formatDuration(3 * 86400 + 9000)).toBe("3.1 d");
-    expect(formatDuration(-5)).toBe("0 s");
+    expect(formatDuration(45)).toBe(`45${NBSP}s`);
+    expect(formatDuration(1800)).toBe(`30${NBSP}min`);
+    expect(formatDuration(61_800)).toBe(`17.1${NBSP}h`);
+    expect(formatDuration(3 * 86400 + 9000)).toBe(`3.1${NBSP}d`);
+    expect(formatDuration(-5)).toBe(`0${NBSP}s`);
   });
 
   it("formats signed intervals and their ranges", () => {
-    expect(formatSeconds(-100)).toBe("−100 s");
-    expect(formatSeconds(1140)).toBe(`1${G}140 s`);
-    expect(intervalRange(null, 0)).toBe("0 s or less");
-    expect(intervalRange(1, 15)).toBe("1–15 s");
-    expect(intervalRange(241, null)).toBe("over 240 s");
+    expect(formatSeconds(-100)).toBe(`−100${NBSP}s`);
+    expect(formatSeconds(1140)).toBe(`1${G}140${NBSP}s`);
+    expect(intervalRange(null, 0)).toBe(`0${NBSP}s or less`);
+    expect(intervalRange(1, 15)).toBe(`1–15${NBSP}s`);
+    expect(intervalRange(241, null)).toBe(`over 240${NBSP}s`);
   });
 
   it("labels axis ticks so close ones differ", () => {
@@ -87,7 +87,7 @@ describe("insight formatting", () => {
   });
 
   it("writes ordinals", () => {
-    expect([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 33, 111].map(ordinal)).toEqual([
+    expect([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 33, 111].map((n) => ordinal(n))).toEqual([
       "1st",
       "2nd",
       "3rd",

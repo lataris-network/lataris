@@ -142,6 +142,33 @@ Notes:
 - Product name "Point of Sale" is translated as a descriptor next to the untouched name Lataris (for example "Lataris Kasse", "Lataris 销售点"). If the owner treats "Point of Sale" as a product name, `shell.app` and `shell.title` are the only strings to change.
 
 
+### Explorer and faucet (2026-12-11)
+
+`apps/explorer-web` (568 English keys) and `apps/faucet-web` (120 keys) are translated into the twelve languages (catalogues in each app's `src/i18n`, completeness test `catalogue.test.ts`). The check was run with the Codex CLI on `gpt-6-luna` (`codex exec -m gpt-6-luna --skip-git-repo-check --ephemeral -s read-only`), one fresh call per language and app, independent of the translator. Each call got the safety-critical lines with a request for a literal back-translation and a `FIX key: ...` line for any change of meaning: the faucet's address entry and refusals (74 lines: every `addr.*`, `form.*`, `claim.*`, `refusal.*`, the paid / signed / queued sentences, the network names) and the explorer's lines about payments and confirmations (51 lines: transaction status and spent / unspent, balance and unconfirmed notes, the work behind a confirmation, the supply check's verdict, search misses, errors, the stopped-explorer notice, CSV caps). One pass each.
+
+| Language | Faucet FIX (applied) | Explorer FIX (applied) |
+|---|---|---|
+| es | 0 | 1 (1) |
+| pt-BR | 0 | 0 |
+| fr | 0 | 1 (0, wording) |
+| de | 0 | 1 (0, wording) |
+| zh-CN | 5 (1, the rest wording) | 3 (0, `.one` forms) |
+| ja | 1 (1) | 8 (0, wording and `.one` forms) |
+| it | 0 | 0 |
+| tr | 1 (0, wording) | 3 (0, wording) |
+| ko | 1 (1) | 3 (0, `.one` forms) |
+| ru | 1 (1) | 7 (3) |
+| ar | 1 (0, wording) | 1 (0, wording) |
+| sq | 1 (1) | 1 (1) |
+
+Notes:
+
+- The faucet's "challenge" is rendered as a task or request in several languages; the check flagged it in ko, ru and sq and the wording now says it is the proof-of-work request (ru "Проверочное задание", sq "Sfida").
+- The explorer's `tx.spent_by` and `tx.spending_by` in Russian name the spending transaction in the instrumental case; Spanish `work.spoken` reads "2 elevado a {power}".
+- The faucet's address refusals name the network the address is for and the prefix the right ones start with; the prefix, addresses, hashes and ids are shown left to right, also in Arabic.
+- An earlier pass with the CLI's default model was discarded; only the `gpt-6-luna` results are recorded here.
+- For the native-speaker review the plan recommends: coinbase, mempool, witness, subsidy, tip and hash rate wording in every language (the translators' notes list the choices), the Chinese and Japanese ordinals ("第{n}次" for halvings), Korean "탐색기", Russian "Предложение" for Supply, Arabic "الميمبول", and French `hashes` without a plural.
+
 ### Desktop app (`apps/desktop`)
 
 Checked 2026-12-11 with the Codex CLI (`codex exec --skip-git-repo-check`), independent of the translators (twelve Sonnet runs, one per language). Each language was sent 64 safety-critical strings of the desktop app with their English sources, asking for a back-translation and any change of meaning: the recovery words and backup reminder (never checked, last checked, "nobody can restore this wallet"), the passwords (wallet password "used once and never stored", RPC password and where it is saved), the offline signer (the note that the app does not turn the network off, "do not sign", the signer checks again, "this wallet cannot spend", the output verdicts, the watch-only hint), mining (processor use, the share, paused on battery, start and stop), incoming connections (what the switch opens, the router steps, the firewall), what a remote node learns and the plain HTTP warning, pruning ("a wallet cannot be restored from its recovery words on a pruned node"), the diagnostics file, the update check, running in the background, and the payment notifications. Pass 1 checked every item; flagged strings were rewritten with the corrections and only those were sent again (pass 2).

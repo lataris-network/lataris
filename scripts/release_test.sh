@@ -204,11 +204,11 @@ publish() {   # publish WANT PATTERN DESCRIPTION -- ARGS…: run publish_release
 }
 mac_release "$tmp/p1"
 printf '# Lataris 0.1.0\n' >"$tmp/notes.md"
-publish 0 "dry run" "publish_release.sh: a dry run by default" -- --dist "$tmp/p1" --notes "$tmp/notes.md" 0.1.0
+publish 0 "dry run" "publish_release.sh: a dry run by default" -- --dist "$tmp/p1" --notes "$tmp/notes.md" --signers "$tmp/signers-both" 0.1.0
 [ ! -s "$tmp/gh.log" ] && ok "a dry run never calls gh" || bad "a dry run called gh: $(cat "$tmp/gh.log")"
 grep -q "Lataris_0.1.0_aarch64.dmg" "$tmp/out" && grep -q "SHA256SUMS.macos.alice.sig" "$tmp/out" &&
   ok "the dry run lists every file, the macOS files and the signatures included" || bad "the dry run's file list: $(cat "$tmp/out")"
-publish 0 "draft" "publish_release.sh --create makes a draft" -- --create --dist "$tmp/p1" --notes "$tmp/notes.md" 0.1.0
+publish 0 "draft" "publish_release.sh --create makes a draft" -- --create --dist "$tmp/p1" --notes "$tmp/notes.md" --signers "$tmp/signers-both" 0.1.0
 create="$(grep '^release create' "$tmp/gh.log" || true)"
 case "$create" in
   "release create v0.1.0 --repo lataris-network/lataris --draft --verify-tag --title Lataris 0.1.0 --notes-file $tmp/notes.md "*)
@@ -220,7 +220,7 @@ for f in SHA256SUMS SHA256SUMS.alice.sig SHA256SUMS.macos SHA256SUMS.macos.bob.s
 done
 grep -q '^release view v0.1.0 --repo lataris-network/lataris' "$tmp/gh.log" &&
   ok "--create first checks that no release of the tag exists" || bad "no release view before create: $(cat "$tmp/gh.log")"
-GH_FAKE_EXISTS=1 publish 1 "already" "--create stops when the tag has a release already" -- --create --dist "$tmp/p1" --notes "$tmp/notes.md" 0.1.0
+GH_FAKE_EXISTS=1 publish 1 "already" "--create stops when the tag has a release already" -- --create --dist "$tmp/p1" --notes "$tmp/notes.md" --signers "$tmp/signers-both" 0.1.0
 grep -q '^release create' "$tmp/gh.log" && bad "gh release create ran although the release exists" || ok "nothing is created over an existing release"
 mac_release "$tmp/p2"
 printf 'tampered\n' >>"$tmp/p2/lataris-0.1.0.cdx.json"
@@ -229,6 +229,15 @@ publish 1 "do not match SHA256SUMS" "files that do not match SHA256SUMS stop it"
 mac_release "$tmp/p3"
 printf 'x\n' >"$tmp/p3/install.sh"
 publish 1 "does not name" "a file no sums file names stops it" -- --dist "$tmp/p3" --notes "$tmp/notes.md" 0.1.0
+mac_release "$tmp/p4"
+rm "$tmp/p4"/*.sig
+publish 1 "NOT verified" "a release without valid signatures stops a dry run" -- --dist "$tmp/p4" --notes "$tmp/notes.md" --signers "$tmp/signers-both" 0.1.0
+publish 1 "NOT verified" "a release without valid signatures stops --create" -- --create --dist "$tmp/p4" --notes "$tmp/notes.md" --signers "$tmp/signers-both" 0.1.0
+[ ! -s "$tmp/gh.log" ] && ok "an unsigned release never reaches gh" || bad "gh called for an unsigned release: $(cat "$tmp/gh.log")"
+mac_release "$tmp/p5"
+rm "$tmp/p5/SHA256SUMS.bob.sig"
+publish 1 "NOT verified" "a release signed by one key stops --create" -- --create --dist "$tmp/p5" --notes "$tmp/notes.md" --signers "$tmp/signers-both" 0.1.0
+[ ! -s "$tmp/gh.log" ] && ok "a release signed by one key never reaches gh" || bad "gh called for a release signed once"
 publish 1 "no release notes" "missing release notes stop it" -- --dist "$tmp/p1" 9.9.9
 publish 1 "not a release of 0.2.0" "a directory of another version stops it" -- --dist "$tmp/p1" --notes "$tmp/notes.md" 0.2.0
 
@@ -419,6 +428,50 @@ grep -q 'latest.json' <<<"$(release_artifacts "$tmp/conf" 0.1.0 x86_64-unknown-l
 grep -qF -- '-C link-arg=-Wl,--no-insert-timestamp' "$ROOT/scripts/release-env.sh" &&
   ok "Windows programs are linked without a time stamp (--no-insert-timestamp)" || bad "no --no-insert-timestamp in release-env.sh"
 
+# The import libraries of raw-dylib crates come from release-dlltool.sh (rustc's -C dlltool), named after the
+# package and cargo's unit hash rather than rustc's random directory; any other call passes through as it is.
+# shellcheck disable=SC2016 # the lines of the scripts, as written
+grep -qF -- '-C dlltool=$src/scripts/release-dlltool.sh' "$ROOT/scripts/release-env.sh" &&
+  grep -qF -- '-C dlltool=$repo/scripts/release-dlltool.sh' "$ROOT/apps/desktop/scripts/bundle-windows.sh" &&
+  ok "the Windows programs and the desktop app get their import libraries from release-dlltool.sh (-C dlltool)" ||
+  bad "release-env.sh or bundle-windows.sh does not pass -C dlltool=…/release-dlltool.sh"
+mkdir -p "$tmp/dbin"
+cat >"$tmp/dbin/x86_64-w64-mingw32-dlltool" <<'EOF'
+#!/bin/sh
+# Records its arguments and writes the -l file, as dlltool would.
+printf ' %s \n' "$*" >>"$DLLTOOL_LOG"
+while [ $# -gt 1 ]; do
+  if [ "$1" = -l ]; then printf 'archive\n' >"$2"; fi
+  shift
+done
+EOF
+chmod 0755 "$tmp/dbin/x86_64-w64-mingw32-dlltool"
+dlltool_as_rustc() {   # dlltool_as_rustc DIR: release-dlltool.sh run in DIR with rustc's arguments; prints its stderr
+  : >"$tmp/dlltool.log"
+  (cd "$1" && PATH="$tmp/dbin:$PATH" DLLTOOL_LOG="$tmp/dlltool.log" "$ROOT/scripts/release-dlltool.sh" \
+    -d "$1/kernel32.dll_imports.def" -D kernel32.dll -l "$1/kernel32.dll_imports.lib" -m i386:x86-64 -f --64 \
+    --no-leading-underscore --temp-prefix kernel32.dll) 2>&1
+}
+d="$tmp/dt/x86_64-pc-windows-gnu/release/build/windows-sys/4a1df02ee4ca96e4/out/rustcAb12Cd"
+mkdir -p "$d"
+err="$(dlltool_as_rustc "$d")"
+[ -z "$err" ] && [ -f "$d/kernel32.dll_imports.lib" ] && [ ! -e "$d/windows-sys-4a1df02ee4ca96e4-kernel32.dll_imports.lib" ] &&
+  grep -qF -- ' -l windows-sys-4a1df02ee4ca96e4-kernel32.dll_imports.lib ' "$tmp/dlltool.log" &&
+  ok "release-dlltool.sh: the import library is named <package>-<unit hash>-<DLL>, and lands where rustc wants it" ||
+  bad "release-dlltool.sh: stderr '$err', dlltool ran with: $(cat "$tmp/dlltool.log")"
+d="$tmp/dt/release/deps/rustcAb12Cd"
+mkdir -p "$d"
+err="$(dlltool_as_rustc "$d")"
+[ -z "$err" ] && [ -f "$d/kernel32.dll_imports.lib" ] && grep -qF -- " -l $d/kernel32.dll_imports.lib " "$tmp/dlltool.log" &&
+  ok "release-dlltool.sh: outside cargo's directory of one unit, dlltool runs unchanged" ||
+  bad "release-dlltool.sh, any other call: stderr '$err', dlltool ran with: $(cat "$tmp/dlltool.log")"
+# The Windows files are built from RELEASE_WINDOWS_DIR, where release.sh --in-image mounts the work directory too.
+# shellcheck disable=SC2016 # the line of release.sh, as written
+[ "${RELEASE_WINDOWS_DIR:-}" = /lataris-windows ] &&
+  grep -qF -- '-v "$work:$RELEASE_WINDOWS_DIR" -v "$cache:$RELEASE_WINDOWS_DIR/cache"' "$ROOT/scripts/release.sh" &&
+  ok "the Windows files are built from /lataris-windows, a second mount of the work directory and the cache" ||
+  bad "RELEASE_WINDOWS_DIR is '${RELEASE_WINDOWS_DIR:-}', or release.sh does not mount the work directory there"
+
 # The installer's settings: NSIS only (no MSI), per user, English, the repo's template, the WebView2
 # bootstrapper downloaded when WebView2 is missing; the template stores no file dates and installs to
 # %LOCALAPPDATA%\Programs.
@@ -526,6 +579,10 @@ expect 2 "sign needs --signer" "--sign without --signer is refused" -- --sign "$
 expect 2 "one commit at most" "two commits are refused" -- HEAD HEAD
 expect 2 "refusing to empty" "--dist / is refused" -- --dist /
 expect 2 "work needs a value" "--work without a value is refused" -- --work
+for c in /lataris-windows /lataris-windows/w /; do
+  RELEASE_CONTAINER_DIR="$c" expect 2 "may not be /lataris-windows" \
+    "RELEASE_CONTAINER_DIR $c is refused (the Windows files are built from /lataris-windows)" -- --in-image
+done
 
 # The pinned image: every download has a SHA-256 beside it, none comes from a moving tag, and every Debian
 # package is named at a version.

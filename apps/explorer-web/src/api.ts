@@ -1,6 +1,7 @@
 // The explorer API (docs/EXPLORER.md). Amounts are integers in base units.
 
-import { withNetworkNames } from "@ltr/ui-kit";
+import { type Translate, withNetworkNames } from "@ltr/ui-kit";
+import { EN } from "./i18n/text";
 
 export interface BlockListItem {
   height: number;
@@ -344,12 +345,15 @@ export class ApiError extends Error {
   }
 }
 
+/** What an unreachable explorer is called inside the app; the page says it in the reader's language (errorText). */
+const UNREACHABLE = "The explorer could not be reached.";
+
 /** A server message as the page shows it: a failed segwit or Bech32 decode of an address (the decoder's own
- * words) becomes one plain sentence; any other message is kept as the server wrote it, with the public test
+ * words) becomes one plain sentence; any other message is kept as the server wrote it (technical detail), with the public test
  * network called testnet rather than by its identifier, devnet. */
-export function errorText(message: string): string {
-  if (/segwit|bech32/i.test(message)) return "That is not a valid Lataris address.";
-  // The server names networks by identifier; the public test network's (devnet) is testnet on the page.
+export function errorText(message: string, t: Translate<string> = EN.t): string {
+  if (/segwit|bech32/i.test(message)) return t("error.not_address");
+  if (message === UNREACHABLE) return t("error.unreachable");
   return withNetworkNames(message);
 }
 
@@ -358,7 +362,7 @@ async function get<T>(path: string): Promise<T> {
   try {
     r = await fetch(path, { headers: { accept: "application/json" } });
   } catch {
-    throw new ApiError(0, "The explorer could not be reached.");
+    throw new ApiError(0, UNREACHABLE);
   }
   const body: unknown = await r.json().catch(() => ({}));
   if (!r.ok) {

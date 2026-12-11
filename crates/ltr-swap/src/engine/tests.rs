@@ -233,6 +233,11 @@ fn engine(
 }
 
 fn world() -> World {
+    world_with(|f| Arc::new(f))
+}
+
+/// A world whose maker funds its Bitcoin lock through `wrap(SimFunder)`.
+fn world_with(wrap: impl FnOnce(SimFunder) -> Arc<dyn BtcFunder>) -> World {
     let genesis = *ltr_wallet::genesis_hash(Network::Regtest).as_bytes();
     let btc = SimBitcoin::new(T0 - 12 * 600).unwrap();
     btc.mine(12).unwrap();
@@ -268,7 +273,7 @@ fn world() -> World {
         "maker",
         &clock,
     )
-    .with_funder(Arc::new(SimFunder {
+    .with_funder(wrap(SimFunder {
         key: funder_key,
         source: btc.source("funder"),
     }))
@@ -864,5 +869,349 @@ fn bogus_memo_ignored_and_unattached_deposit_listed() {
             report.deposits[0].attached
         ),
         (0, 90_000, false)
+    );
+}
+
+/// The maker's wallet takes its time building the lock: it waits (at most two seconds) until an
+/// abort has been co-signed, the widest window a racing taker could hope for.
+struct SlowFunder {
+    inner: SimFunder,
+    funding: Arc<AtomicBool>,
+    cosigned: Arc<AtomicBool>,
+}
+
+impl BtcFunder for SlowFunder {
+    fn fund(&self, script_pubkey: &[u8], amount: u64, rate: FeeRate) -> Result<Tx> {
+        self.funding.store(true, Ordering::SeqCst);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !self.cosigned.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        self.inner.fund(script_pubkey, amount, rate)
+    }
+}
+
+/// A maker API that keeps the abort request the taker sends and answers nothing.
+#[derive(Default)]
+struct CaptureAbort(std::sync::Mutex<Option<AbortRequest>>);
+
+impl MakerApi for CaptureAbort {
+    fn info(&self) -> Result<InfoResponse> {
+        Err(SwapError::Http("not used".into()))
+    }
+    fn quote(&self, _: &QuoteRequest) -> Result<Signed> {
+        Err(SwapError::Http("not used".into()))
+    }
+    fn accept(&self, _: &AcceptRequest) -> Result<Signed> {
+        Err(SwapError::Http("not used".into()))
+    }
+    fn status(&self, _: &[u8; 16]) -> Result<StatusResponse> {
+        Err(SwapError::Http("not used".into()))
+    }
+    fn abort(&self, req: &AbortRequest) -> Result<AbortResponse> {
+        *self.0.lock().unwrap() = Some(req.clone());
+        Err(SwapError::Http("captured".into()))
+    }
+}
+
+/// Whether a transaction in the Bitcoin mempool or chain pays `script_pubkey`.
+fn btc_lock_sent(w: &World, script_pubkey: &[u8]) -> bool {
+    let src = w.btc.source("check");
+    w.btc.mempool().unwrap().iter().any(|t| {
+        src.tx(t)
+            .unwrap()
+            .is_some_and(|tx| tx.outputs.iter().any(|o| o.script_pubkey == script_pubkey))
+    }) || !src.script_history(script_pubkey).unwrap().is_empty()
+}
+
+#[test]
+fn abort_flood_while_the_maker_funds_never_gets_both() {
+    use std::sync::atomic::AtomicUsize;
+    use std::time::{Duration, Instant};
+    let funding = Arc::new(AtomicBool::new(false));
+    let cosigned = Arc::new(AtomicBool::new(false));
+    let (f, c) = (funding.clone(), cosigned.clone());
+    let w = world_with(move |inner| {
+        Arc::new(SlowFunder {
+            inner,
+            funding: f,
+            cosigned: c,
+        })
+    });
+    let id = w.accept(Direction::SellLtrForBtc, LTR);
+    assert_eq!(w.taker_state(&id), State::Locked);
+    w.ltr.mine(1).unwrap();
+    assert_eq!(w.taker_state(&id), State::Locked, "the taker sees its lock");
+    // The abort request an honest taker would send, which the attacker replays.
+    let capture = CaptureAbort::default();
+    assert!(w.taker.taker_abort(&id, &capture).is_err());
+    let req = capture.0.lock().unwrap().clone().unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let done = Arc::new(AtomicBool::new(false));
+    let stepper = {
+        let (maker, done) = (w.maker.clone(), done.clone());
+        std::thread::spawn(move || {
+            let r = maker.step(&id);
+            done.store(true, Ordering::SeqCst);
+            r
+        })
+    };
+    while !funding.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "the maker never started funding");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let signed = Arc::new(AtomicUsize::new(0));
+    let floods: Vec<_> = (0..8)
+        .map(|_| {
+            let (maker, req, signed, cosigned, done) = (
+                w.maker.clone(),
+                req.clone(),
+                signed.clone(),
+                cosigned.clone(),
+                done.clone(),
+            );
+            std::thread::spawn(move || {
+                let mut after = 0;
+                while after < 20 && Instant::now() < deadline {
+                    if maker.maker_cosign_abort(&req).is_ok() {
+                        signed.fetch_add(1, Ordering::SeqCst);
+                        cosigned.store(true, Ordering::SeqCst);
+                    }
+                    if done.load(Ordering::SeqCst) {
+                        after += 1;
+                    }
+                }
+            })
+        })
+        .collect();
+    let stepped = stepper.join().unwrap();
+    for t in floods {
+        t.join().unwrap();
+    }
+    assert!(Instant::now() < deadline, "the race did not finish in time");
+    let terms = w.terms(&id);
+    let lock_sent = btc_lock_sent(&w, &terms.btc_script_pubkey);
+    let signed = signed.load(Ordering::SeqCst);
+    assert!(
+        signed == 0 || !lock_sent,
+        "the maker co-signed {signed} aborts and also broadcast its Bitcoin lock ({stepped:?})"
+    );
+    let state = w.maker.store().get(&id).unwrap().unwrap().state;
+    if lock_sent {
+        assert_eq!(state, State::Locked);
+    } else {
+        assert_eq!(state, State::Abandoned);
+    }
+}
+
+/// A maker that bends the terms it signs (with its own key, so they verify).
+struct BentMaker {
+    engine: Arc<Engine>,
+    bend: Bend,
+}
+
+impl MakerApi for BentMaker {
+    fn info(&self) -> Result<InfoResponse> {
+        Err(SwapError::Http("not used".into()))
+    }
+    fn quote(&self, req: &QuoteRequest) -> Result<Signed> {
+        LocalMaker {
+            engine: self.engine.clone(),
+        }
+        .quote(req)
+    }
+    fn accept(&self, req: &AcceptRequest) -> Result<Signed> {
+        let signed = self.engine.maker_accept(req)?;
+        let mut t = crate::terms::Terms::decode(&signed.bytes)?;
+        (self.bend)(&mut t);
+        t.seal_locks(&SpecTreeRules)?;
+        let identity = SwapKeys::from_seed(&[2u8; 64], NETS)?.maker_identity();
+        Signed::sign(&identity, &self.engine.genesis(), t.encode())
+    }
+    fn status(&self, id: &[u8; 16]) -> Result<StatusResponse> {
+        self.engine.maker_status(id)
+    }
+    fn abort(&self, req: &AbortRequest) -> Result<AbortResponse> {
+        self.engine.maker_cosign_abort(req)
+    }
+}
+
+/// How a [`BentMaker`] bends terms.
+type Bend = fn(&mut crate::terms::Terms);
+
+#[test]
+fn taker_refuses_terms_beyond_the_designs_bounds() {
+    let cases: [(&str, Bend); 6] = [
+        ("T1 in 2106", |t| t.t1 = u64::from(u32::MAX)),
+        ("T1 a day late", |t| t.t1 += 86_400),
+        ("T2 a week late", |t| t.t2 += 7 * 86_400),
+        ("K on C2 raised", |t| t.confirmations_c2 = 1_000),
+        ("K on C1 raised", |t| t.confirmations_c1 = 1_000),
+        ("lock_by a day after fund_by", |t| {
+            t.lock_by = t.fund_by + 86_400;
+        }),
+    ];
+    for direction in [Direction::SellBtcForLtr, Direction::SellLtrForBtc] {
+        for (what, bend) in cases {
+            let w = world();
+            let api = BentMaker {
+                engine: w.maker.clone(),
+                bend,
+            };
+            let quote = api
+                .quote(&QuoteRequest {
+                    direction,
+                    amount_c1: amount_for(direction),
+                })
+                .unwrap();
+            let r = w.taker.taker_accept(&api, &w.maker_pk, &quote, None);
+            assert!(
+                matches!(r, Err(SwapError::Refused(_))),
+                "{what}, {direction:?}: {r:?}"
+            );
+        }
+        // Terms inside the bounds (a minute of slack on T1) are taken.
+        let w = world();
+        let api = BentMaker {
+            engine: w.maker.clone(),
+            bend: |t| t.t1 += 60,
+        };
+        let quote = api
+            .quote(&QuoteRequest {
+                direction,
+                amount_c1: amount_for(direction),
+            })
+            .unwrap();
+        assert!(
+            w.taker
+                .taker_accept(&api, &w.maker_pk, &quote, None)
+                .is_ok()
+        );
+    }
+}
+
+/// A taker engine reading Bitcoin through one honest source and one that claims `rate`.
+fn taker_with_fee_liar(w: &World, rate: FeeRate) -> (Engine, Arc<MemStore>) {
+    use crate::btc::sim::Lie;
+    let store = Arc::new(MemStore::default());
+    let sources: Vec<Arc<dyn BitcoinSource>> = vec![
+        Arc::new(w.btc.source("a")),
+        Arc::new(w.btc.lying_source("b", Lie::Fee(rate))),
+    ];
+    let e = Engine::new(EngineParts {
+        keys: SwapKeys::from_seed(&w.taker_keys_seed, NETS).unwrap(),
+        store: store.clone(),
+        btc: Arc::new(BtcQuorum::new(sources, BtcNetwork::Regtest).unwrap()),
+        ltr: Arc::new(w.ltr.wallet("taker")),
+        rules: Arc::new(SpecTreeRules),
+        clock: w.clock.clone(),
+    })
+    .unwrap();
+    (e, store)
+}
+
+/// The fee the taker's funding transaction pays from a single deposit of `deposit`.
+fn funding_fee(store: &MemStore, id: &[u8; 16], deposit: u64) -> Option<u64> {
+    let tx = store.get_sync(id).own_lock?.as_bitcoin().unwrap();
+    let out: u64 = tx.outputs.iter().map(|o| o.value).sum();
+    Some(deposit - out)
+}
+
+#[test]
+fn a_lying_fee_source_cannot_burn_the_deposit() {
+    let w = world();
+    // 3,500 sat/vB: about 875,000 sats for the funding transaction.
+    let (taker, store) = taker_with_fee_liar(&w, FeeRate(3_500_000));
+    let quote = w
+        .api
+        .quote(&QuoteRequest {
+            direction: Direction::SellBtcForLtr,
+            amount_c1: SATS,
+        })
+        .unwrap();
+    let id = taker
+        .taker_accept(&w.api, &w.maker_pk, &quote, None)
+        .unwrap();
+    let n = store.get_sync(&id).n;
+    let key = SwapKeys::from_seed(&w.taker_keys_seed, NETS)
+        .unwrap()
+        .deposit_key(n)
+        .unwrap();
+    w.btc.fund(&p2wpkh(key.public()), 1_000_000).unwrap();
+    w.btc.mine(1).unwrap();
+    assert_eq!(taker.step(&id).unwrap(), State::Locked);
+    let fee = funding_fee(&store, &id, 1_000_000).unwrap();
+    assert!(
+        fee <= 2_000,
+        "the honest estimate (2 sat/vB), not the lie: {fee}"
+    );
+}
+
+#[test]
+fn funding_refuses_a_fee_out_of_proportion_to_the_amount() {
+    let w = world();
+    // Both sources agree on 400 sat/vB (under the ceiling): about 100,000 sats of fee for a
+    // 100,000-sat swap. Not funded; the swap waits for a sane rate.
+    w.btc.set_fee_rate(FeeRate(400_000)).unwrap();
+    let id = w.accept(Direction::SellBtcForLtr, SATS);
+    w.deposit(&id, 1_000_000);
+    assert_eq!(w.taker_state(&id), State::Accepted);
+    assert!(w.taker_store.get_sync(&id).own_lock.is_none());
+    assert_ne!(w.taker_store.get_sync(&id).attention, Vec::<String>::new());
+    w.btc.set_fee_rate(FeeRate(2_000)).unwrap();
+    assert_eq!(w.taker_state(&id), State::Locked);
+    let fee = funding_fee(&w.taker_store, &id, 1_000_000).unwrap();
+    assert!(fee <= SATS / 10, "{fee}");
+}
+
+#[test]
+fn a_restored_swap_never_reveals_x_for_a_dust_lock() {
+    let w = world();
+    let id = w.accept(Direction::SellLtrForBtc, LTR);
+    assert_eq!(w.taker_state(&id), State::Locked);
+    w.ltr.mine(1).unwrap();
+    // The maker never locks; someone pays 1,000 sats to the swap's HTLC.
+    let t = w.terms(&id);
+    w.btc.fund(&t.btc_script_pubkey, 1_000).unwrap();
+    w.btc.mine(2).unwrap();
+    let (fresh, store) = wiped(&w);
+    let rid = fresh.restore(crate::engine::restore::GAP).unwrap().restored[0];
+    for _ in 0..3 {
+        assert_eq!(fresh.step(&rid).unwrap(), State::Locked);
+        w.btc.mine(1).unwrap();
+    }
+    assert!(store.get_sync(&rid).claim.is_none(), "x never leaves");
+}
+
+#[test]
+fn no_quote_where_policy_trees_are_not_active() {
+    // The public testnet before its activation height: a tree lock would be anyone-can-spend.
+    let nets = SwapNetworks {
+        lataris: Network::Devnet,
+        bitcoin: BtcNetwork::Signet,
+    };
+    let genesis = *ltr_wallet::genesis_hash(Network::Devnet).as_bytes();
+    let btc = SimBitcoin::new(T0 - 12 * 600).unwrap();
+    btc.mine(12).unwrap();
+    let ltr = SimLataris::new(genesis, T0 - 12 * 30, 30);
+    ltr.mine(12).unwrap();
+    let clock = Arc::new(ManualClock::new(T0 + 60));
+    let sources: Vec<Arc<dyn BitcoinSource>> =
+        vec![Arc::new(btc.source("a")), Arc::new(btc.source("b"))];
+    let maker = Engine::new(EngineParts {
+        keys: SwapKeys::from_seed(&[2u8; 64], nets).unwrap(),
+        store: Arc::new(MemStore::default()),
+        btc: Arc::new(BtcQuorum::new(sources, BtcNetwork::Signet).unwrap()),
+        ltr: Arc::new(ltr.wallet("maker")),
+        rules: Arc::new(SpecTreeRules),
+        clock,
+    })
+    .unwrap();
+    let r = maker.maker_quote(Direction::SellLtrForBtc, LTR, SATS, 60);
+    assert!(
+        matches!(r, Err(SwapError::Refused(_))),
+        "{:?}",
+        r.map(|_| ())
     );
 }

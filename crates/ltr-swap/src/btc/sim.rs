@@ -32,6 +32,12 @@ pub enum Lie {
     AlteredValues,
     /// It hides every script's history.
     Hide,
+    /// It gives this fee estimate, whatever the chain's.
+    Fee(FeeRate),
+    /// It says every output was spent by this transaction.
+    Outspend([u8; 32]),
+    /// Its chain has other blocks than the others' at every height.
+    Fork,
 }
 
 struct Block {
@@ -471,6 +477,9 @@ impl BitcoinSource for SimSource {
     }
 
     fn block_hash(&self, height: u64) -> Result<[u8; 32]> {
+        if self.lie == Lie::Fork {
+            return Ok([0xF0; 32]);
+        }
         let s = self.chain.lock()?;
         let i = usize::try_from(height).map_err(|_| SwapError::overflow("height"))?;
         s.blocks
@@ -568,6 +577,9 @@ impl BitcoinSource for SimSource {
     }
 
     fn outspend(&self, outpoint: &OutPoint) -> Result<Option<[u8; 32]>> {
+        if let Lie::Outspend(txid) = self.lie {
+            return Ok(Some(txid));
+        }
         Ok(self.chain.lock()?.spent_by.get(outpoint).copied())
     }
 
@@ -576,6 +588,9 @@ impl BitcoinSource for SimSource {
     }
 
     fn fee_estimate(&self, _target_blocks: u16) -> Result<FeeRate> {
+        if let Lie::Fee(rate) = self.lie {
+            return Ok(rate);
+        }
         Ok(self.chain.lock()?.fee_rate)
     }
 }

@@ -16,8 +16,11 @@ LoadCredential=node-rpc:/etc/lataris/rpc/pool
 ExecStart=/usr/local/bin/ltr-pool --network=devnet --ledger=/var/lib/lataris-pool/ledger.jsonl --fee-bps=${LTR_POOL_FEE_BPS} --listen=0.0.0.0:47450 --metrics=127.0.0.1:47451 --node-cookie=%d/node-rpc
 User=lataris-pool
 Group=lataris-pool
+# Its ledger is readable by its group, which lataris-pool-payouts.service (automatic payouts, off unless the
+# operator enables it) joins to read it. The pool itself never holds the pool wallet's login: that is the
+# payouts unit's alone, and ltr-pool refuses --auto-payout and the wallet's options here.
 StateDirectory=lataris-pool
-StateDirectoryMode=0700
+StateDirectoryMode=0750
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
@@ -51,7 +54,7 @@ SystemCallFilter=~@privileged
 SystemCallErrorNumber=EPERM
 CapabilityBoundingSet=
 AmbientCapabilities=
-UMask=0077
+UMask=0027
 
 [Install]
 WantedBy=multi-user.target

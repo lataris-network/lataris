@@ -10,7 +10,7 @@ ordinary P2P protocol; no new message is needed.
 | Data | How it is checked |
 |---|---|
 | Headers | As a full node checks them: proof of work ([BLK-1]), the `bits` ASERT requires ([DIFF-1]), time after the median of the last 11 ([BLK-7]) and at most 2 hours ahead ([BLK-8]). The chain with the most work wins, whichever peer sent it. |
-| Filter headers | Taken only where at least 2 peers that serve filters agree. A disagreement is settled by evidence where possible (below); otherwise by a strict majority of peers; otherwise the client stops at the disputed height until another filter peer joins. |
+| Filter headers | Taken only where peers from at least 2 network groups (an IPv4 /16, an IPv6 /32) that serve filters agree: several connections from one network count once. A disagreement is settled by evidence where possible (below); otherwise by a strict majority of network groups; otherwise the client stops at the disputed height until another filter peer joins. |
 | Filters | Each must hash into the verified filter-header chain. A peer that sends one that does not is banned. |
 | Blocks | Fetched by hash; the header must be the one held for that height, and the merkle and witness roots must commit to the transactions ([HASH-4], `check_block`), with the coinbase naming the height ([TX-7]). |
 | Transactions | Not validated: the client has no coins to check them against. It trusts the chain's work, as every light client does. |
@@ -20,9 +20,11 @@ the client fetches the block and, from one peer of each side, the filter that si
 whose filter does not hash to what it claimed is lying about its own data and is banned. A filter
 must hold the lock of every output the block creates (data carriers excepted) and can hold no more
 distinct locks than the block creates plus one per input it spends; a side whose filter fails that
-is banned. If more than one side is left, the one with strictly more peers than all the others
-together wins and the rest are banned. A tie that nothing settles is reported as `Status::conflict`
-and the scan waits there.
+is banned. If more than one side is left, the one with strictly more network groups than all the
+others together wins; the others are disconnected but not banned, since the block could not show
+them wrong. A tie that nothing settles is reported as `Status::conflict` and the scan waits there.
+A peer whose checkpoints contradict filter headers already verified is banned; one whose filter
+headers contradict them is disconnected.
 
 **What a lying majority can do.** Filters list what a block spends, which only the spent outputs
 show. A majority of peers that agree on a false filter for a block can hide a spend of one of the
@@ -40,12 +42,20 @@ chance). Transactions are sent to two peers.
 `Engine` (`src/engine.rs`) holds every decision and does no I/O: it takes `Input`s (a connection
 made, a message, a disconnection, a timer tick, locks to watch, a transaction to send) and returns
 `Output`s (send, disconnect, dial). The driver (`src/driver.rs`) runs it on a thread of its own,
-with one reader thread per connection over blocking sockets; the tests drive the same engine with
-simulated peers.
+with a reader and a writer thread per connection over blocking sockets; the tests drive the same
+engine with simulated peers. The engine thread never waits on a peer: at most 2,048 messages
+(32 MiB) of one peer wait for it, beyond which that peer is not read; at most 1,024 messages wait
+to be written to one peer, and a peer that lets them pile up does not read and is disconnected.
 
 1. **Peers.** `LightConfig::connect` (only these), else `addnode`, the network's DNS seeds
    ([P2P-23]), addresses peers announce, and the fixed seeds after a minute without a peer. At most
-   `max_peers` (8). Each connection offers the encrypted transport first and falls back to v1 when
+   `max_peers` (8), one per network group apart from the addresses the user named. Announced
+   addresses go into an address book (`src/addrbook.rs`) filed by who announced them: at most 100
+   entries of one `addr` message and 200 of one connection are looked at, one announcing network
+   keeps at most 64 addresses and one network group 4, gossip of addresses that are not routable is
+   refused, and a full book drops the oldest address of its largest source. Dials take the sources
+   in turn, the DNS seeds first, so one peer's flood cannot fill the book or the connections.
+   A handshake must finish within 30 s in all, however the peer paces it. Each connection offers the encrypted transport first and falls back to v1 when
    the peer closes on the v2 hello ([P2P-14]). The client sends `version` with no services, not
    listening, and asking for transaction announcements (to hear its broadcasts back).
 2. **Headers.** `getheaders` to every peer on connecting and after every full batch; announcements
@@ -65,10 +75,14 @@ simulated peers.
 6. **Blocks.** A matching height's block is fetched at once (`getdata`) and checked.
 7. **Broadcasts.** A transaction goes to two peers, or to one when only two are connected, so that
    another can confirm it: it counts as confirmed when a peer it was not sent to announces it
-   (`inv`), or, after 10 s without that, serves it when asked (`getdata`).
+   (`inv`), or, after 10 s without that, serves it when asked (`getdata`). Until it is seen in a
+   block it is sent again every ten minutes: a peer may have dropped it from its mempool.
 
-Bans last 24 hours and apply to the peer's address and port. A peer that does not answer is
-dropped from the step it was part of, never banned; after three missed answers it is disconnected.
+Bans last 24 hours and apply to the peer's IP address on any port (a local address, as in tests,
+with its port). A peer that does not answer is dropped from the step it was part of, never banned;
+after three missed answers it is disconnected. Nothing is decided for the wallet until the header
+chain has at least the network's `minimum_chain_work` (`LightConfig::min_chain_work`), so a client
+cut off from honest peers from the start is not shown a cheap chain.
 
 ## Files
 

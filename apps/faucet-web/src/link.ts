@@ -25,18 +25,17 @@ export function safeLink(url: string | null | undefined): string | null {
 }
 
 export interface WalletLink {
-  label: string;
+  /** Which link: the page writes its words in the reader's language (catalogue keys `wallet.open`, `wallet.download`). */
+  kind: "open" | "download";
   href: string;
 }
-
-export const WALLET_LABELS = { open: "Open the wallet", download: "Download the desktop wallet" } as const;
 
 /** The links to show, in order: the web wallet, then the desktop wallet's download. */
 export function walletLinks(status: { wallet_url?: string | null; download_url?: string | null }): WalletLink[] {
   const out: WalletLink[] = [];
   const open = safeLink(status.wallet_url);
-  if (open) out.push({ label: WALLET_LABELS.open, href: open });
+  if (open) out.push({ kind: "open", href: open });
   const download = safeLink(status.download_url);
-  if (download) out.push({ label: WALLET_LABELS.download, href: download });
+  if (download) out.push({ kind: "download", href: download });
   return out;
 }

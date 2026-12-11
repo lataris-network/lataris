@@ -100,6 +100,9 @@
   transform-origin: left center;
   transition: transform 240ms linear;
 }
+[dir="rtl"] .pow-fill {
+  transform-origin: right center;
+}
 .pow-tick {
   position: absolute;
   top: 0;
@@ -123,6 +126,15 @@
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
+}
+/* Right to left: the bar fills from the right, and the scale reads from the right. */
+[dir="rtl"] .pow-tick,
+[dir="rtl"] .pow-average {
+  left: auto;
+  right: 50%;
+}
+[dir="rtl"] .pow-average {
+  transform: translateX(50%);
 }
 
 /* A full address or transaction does not fit beside its label: it takes its own line, set from the
@@ -179,4 +191,10 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0 var(--s-6);
+}
+
+/* The language menu is held to a width a phone can spare. */
+.topbar-inner .lang-menu select {
+  max-inline-size: 9.5rem;
+  text-overflow: ellipsis;
 }

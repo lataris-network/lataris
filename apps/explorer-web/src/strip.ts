@@ -3,7 +3,8 @@
 // weight. Blocks that land in the same column (a burst) stack upwards. Pure layout and wording; the
 // drawing is pages/Strip.tsx.
 
-import { formatNumber, NBSP } from "@ltr/ui-kit";
+import { NBSP } from "@ltr/ui-kit";
+import { EN, type Texts } from "./i18n/text";
 
 const MINUS = "−";
 
@@ -65,10 +66,10 @@ export function side(weight: number, heaviest: number): number {
 }
 
 /** A signed span for an axis label: `"−30 s"`, `"−5 min"`, `"−2 h"`. */
-function tickLabel(seconds: number): string {
-  if (seconds === 0) return "tip";
+function tickLabel(seconds: number, x: Texts): string {
+  if (seconds === 0) return x.t("strip.tip");
   const s = Math.abs(seconds);
-  const text = s < 120 ? `${s}${NBSP}s` : s < 7200 ? `${Math.round(s / 60)}${NBSP}min` : `${Math.round(s / 3600)}${NBSP}h`;
+  const text = s < 120 ? x.unit("s", String(s)) : s < 7200 ? x.unit("min", String(Math.round(s / 60))) : x.unit("h", String(Math.round(s / 3600)));
   return `${MINUS}${text}`;
 }
 
@@ -79,7 +80,7 @@ const TICK_STEPS = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 108
  * oldest at the left and the tip at the right; columns are one largest square wide, and squares in the same
  * column stack up from the axis (moving to the nearest column with room when one is full).
  */
-export function layoutStrip(blocks: StripBlock[], width: number, height: number): StripLayout {
+export function layoutStrip(blocks: StripBlock[], width: number, height: number, x: Texts = EN): StripLayout {
   const list = ordered(blocks);
   const baseline = height;
   if (list.length === 0 || width <= 0) return { marks: [], ticks: [], gap: null, baseline };
@@ -131,9 +132,9 @@ export function layoutStrip(blocks: StripBlock[], width: number, height: number)
   const ticks: Tick[] = [];
   if (span > 0) {
     const step = TICK_STEPS.find((s) => span / s <= 5) ?? 86400 * Math.ceil(span / (86400 * 5));
-    for (let k = 0; k * step <= span; k++) ticks.push({ x: xOfTime(last.time - k * step), label: tickLabel(-k * step) });
+    for (let k = 0; k * step <= span; k++) ticks.push({ x: xOfTime(last.time - k * step), label: tickLabel(-k * step, x) });
   } else {
-    ticks.push({ x: xOfCol(columns - 1), label: "tip" });
+    ticks.push({ x: xOfCol(columns - 1), label: x.t("strip.tip") });
   }
 
   // The longest wait, marked on the axis when it stands out (over three times the median) and has room.
@@ -158,47 +159,54 @@ export function median(values: number[]): number {
 }
 
 /** A span of time in words: `"45 s"`, `"3 min 50 s"`, `"2 h 5 min"`. */
-export function formatSpan(seconds: number): string {
+export function formatSpan(seconds: number, x: Texts = EN): string {
   const s = Math.max(0, Math.round(seconds));
-  if (s < 90) return `${s}${NBSP}s`;
+  const join = (a: string, b: string) => x.t("span.join", { a, b });
+  if (s < 90) return x.unit("s", String(s));
   if (s < 3600) {
     const m = Math.floor(s / 60);
     const r = s % 60;
-    return r ? `${m}${NBSP}min ${r}${NBSP}s` : `${m}${NBSP}min`;
+    return r ? join(x.unit("min", String(m)), x.unit("s", String(r))) : x.unit("min", String(m));
   }
   const h = Math.floor(s / 3600);
   const m = Math.round((s % 3600) / 60);
-  return m ? `${formatNumber(h)}${NBSP}h ${m}${NBSP}min` : `${formatNumber(h)}${NBSP}h`;
+  return m ? join(x.unit("h", x.count(h)), x.unit("min", String(m))) : x.unit("h", x.count(h));
 }
 
 /** Seconds with one decimal: `"21.4 s"`. */
-function oneDecimal(seconds: number): string {
-  return `${seconds.toFixed(1)}${NBSP}s`;
+function oneDecimal(seconds: number, x: Texts): string {
+  return x.unit("s", x.dec(seconds.toFixed(1)));
 }
 
 /** What the strip shows, in sentences: for everyone under the drawing, and for screen readers instead. */
-export function summarise(blocks: StripBlock[], targetSpacing?: number | null): string {
+export function summarise(blocks: StripBlock[], targetSpacing?: number | null, x: Texts = EN): string {
+  const { t } = x;
   const list = ordered(blocks);
-  if (list.length === 0) return "No blocks yet.";
+  if (list.length === 0) return t("strip.none");
   const first = list[0] as StripBlock;
   const last = list[list.length - 1] as StripBlock;
-  if (list.length === 1) return `One block so far: block ${formatNumber(last.height)}.`;
+  if (list.length === 1) return t("strip.single", { height: x.count(last.height) });
   const intervals = list.slice(1).map((b, i) => b.time - (list[i] as StripBlock).time);
   const span = last.time - first.time;
   const mean = span / intervals.length;
   const out: string[] = [];
-  const target = targetSpacing ? `, against a target of ${formatSpan(targetSpacing)}` : "";
-  out.push(
-    `The last ${formatNumber(list.length)} blocks, ${formatNumber(first.height)} to ${formatNumber(last.height)}, span ${formatSpan(span)}: ` +
-      `one every ${oneDecimal(mean)} on average (median ${oneDecimal(median(intervals))})${target}.`,
-  );
+  const base = {
+    count: list.length,
+    n: x.count(list.length),
+    first: x.count(first.height),
+    last: x.count(last.height),
+    span: formatSpan(span, x),
+    mean: oneDecimal(mean, x),
+    median: oneDecimal(median(intervals), x),
+  };
+  out.push(targetSpacing ? t("strip.summary_target", { ...base, target: formatSpan(targetSpacing, x) }) : t("strip.summary", base));
   const longestAt = intervals.reduce((best, v, i) => (v > (intervals[best] ?? 0) ? i : best), 0);
   const longest = intervals[longestAt] ?? 0;
   const after = list[longestAt + 1] as StripBlock;
-  if (longest > 0) out.push(`The longest wait was ${formatSpan(longest)}, before block ${formatNumber(after.height)}.`);
+  if (longest > 0) out.push(t("strip.longest", { wait: formatSpan(longest, x), height: x.count(after.height) }));
   const fast = intervals.filter((v) => v <= 1).length;
-  if (fast > 0) out.push(`${formatNumber(fast)} ${fast === 1 ? "block came" : "blocks came"} within a second of the one before.`);
+  if (fast > 0) out.push(x.n("strip.fast", fast));
   const heaviest = list.reduce((a, b) => (b.weight > a.weight ? b : a));
-  out.push(`The heaviest, block ${formatNumber(heaviest.height)}, weighs ${formatNumber(heaviest.weight)}${NBSP}WU.`);
-  return out.join(" ");
+  out.push(t("strip.heaviest", { height: x.count(heaviest.height), weight: x.count(heaviest.weight) }));
+  return out.join(x.locale === "zh-CN" || x.locale === "ja" ? "" : " ");
 }

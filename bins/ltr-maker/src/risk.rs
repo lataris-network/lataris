@@ -14,15 +14,28 @@ use crate::config::RiskConfig;
 /// Seconds in the daily window.
 const DAY: u64 = 86_400;
 
-/// Per-IP request counts, one-minute windows.
+/// Per-client request counts, one-minute windows. A client is an IPv4 address or an IPv6 /64
+/// (one subscriber's network: its addresses are free to the attacker).
 #[derive(Debug, Default)]
 pub struct RateLimiter {
     windows: HashMap<IpAddr, (u64, u32)>,
 }
 
+/// The client `ip` counts as: the address itself (IPv4, also when IPv4-mapped), else its /64.
+pub fn client_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            IpAddr::V6(std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+        }
+    }
+}
+
 impl RateLimiter {
     /// Count a request from `ip` at `now`; refused beyond `per_min` in the current minute.
     pub fn allow(&mut self, ip: IpAddr, now: u64, per_min: u32) -> bool {
+        let ip = client_key(ip);
         let minute = now / 60;
         // Forget old windows so the map stays small.
         if self.windows.len() > 10_000 {
@@ -139,6 +152,25 @@ mod tests {
             "another client"
         );
         assert!(l.allow(ip, 120, 2), "a new minute");
+    }
+
+    #[test]
+    fn one_ipv6_network_is_one_client() {
+        let mut l = RateLimiter::default();
+        let a: IpAddr = "2001:db8:1:2::1".parse().unwrap();
+        let b: IpAddr = "2001:db8:1:2:ffff::9".parse().unwrap();
+        let other: IpAddr = "2001:db8:1:3::1".parse().unwrap();
+        assert!(l.allow(a, 60, 2));
+        assert!(l.allow(b, 61, 2));
+        assert!(!l.allow(a, 62, 2), "two addresses of one /64 share a limit");
+        assert!(l.allow(other, 62, 2), "another /64");
+        let mapped: IpAddr = "::ffff:10.0.0.1".parse().unwrap();
+        assert!(l.allow(mapped, 62, 2));
+        assert!(l.allow(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 62, 2));
+        assert!(
+            !l.allow(mapped, 62, 2),
+            "an IPv4-mapped address is its IPv4 address"
+        );
     }
 
     #[test]

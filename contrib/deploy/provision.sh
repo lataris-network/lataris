@@ -479,7 +479,8 @@ units=()
 has_node && units+=(lataris-node.service)
 has explorer && units+=(lataris-explorer.service lataris-region-refresh.service lataris-region-refresh.timer)
 has faucet && units+=(lataris-walletd.service lataris-faucet.service)
-has pool && units+=(lataris-pool.service)
+# The payouts unit is installed, never enabled here: docs/POOL.md §8.4, contrib/deploy/README.md ("The pool").
+has pool && units+=(lataris-pool.service lataris-pool-payouts.service)
 has status && units+=(lataris-status-probe.service lataris-status-probe.timer)
 if has status && [ -n "$heartbeat_file" ]; then units+=(lataris-status-heartbeat.service lataris-status-heartbeat.timer); fi
 if has faucet && [ "${M[MINER_THREADS]:-0}" != 0 ]; then units+=(lataris-miner.service); fi

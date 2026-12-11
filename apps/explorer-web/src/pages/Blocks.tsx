@@ -1,16 +1,20 @@
-import { Amount, Digits, formatBytes, formatNumber, Hash, Pager, Table, Time } from "@ltr/ui-kit";
+import { Amount, Digits, Hash, Pager } from "@ltr/ui-kit";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router";
 import { api, type BlockListItem } from "../api";
+import { TimeText } from "../i18n/parts";
+import { useTexts } from "../i18n/use";
 import { usePageTitle } from "../layout";
 import { formatSeconds } from "../insight";
 import { formatSpan } from "../strip";
-import { BlockLink, QueryView } from "./common";
+import { BlockLink, DataTable, QueryView } from "./common";
 
 const LIMIT = 20;
 
 export function BlocksPage() {
-  usePageTitle("Blocks");
+  const x = useTexts();
+  const { t } = x;
+  usePageTitle(t("nav.blocks"));
   const [params] = useSearchParams();
   const raw = params.get("before");
   const before = raw !== null && /^\d+$/.test(raw) ? Number(raw) : undefined;
@@ -25,7 +29,7 @@ export function BlocksPage() {
   return (
     <>
       <div className="page-head">
-        <h1>Blocks</h1>
+        <h1>{t("nav.blocks")}</h1>
       </div>
       <QueryView query={blocks} what="blocks">
         {(page) => {
@@ -42,51 +46,53 @@ export function BlocksPage() {
           return (
             <section className="blocks-ledger" aria-labelledby="blocks-range">
               {/* The page's range is its heading, set like a ledger's folio: from the newest height to the oldest. */}
-              <h2 className="folio" id="blocks-range">
+              <h2 className="folio" id="blocks-range" aria-label={first !== undefined && last !== undefined ? t("blocks.range", { first: x.count(first), last: x.count(last) }) : undefined}>
                 {first !== undefined && last !== undefined ? (
                   <>
-                    <span className="visually-hidden">Blocks </span>
-                    <Digits value={first} />
-                    <span className="folio-dash" aria-hidden="true">
-                      {" "}–{" "}
+                    <span aria-hidden="true">
+                      <Digits value={first} />
+                      <span className="folio-dash">
+                        {" "}–{" "}
+                      </span>
+                      <Digits value={last} />
                     </span>
-                    <span className="visually-hidden"> to </span>
-                    <Digits value={last} />
                   </>
                 ) : (
-                  "No blocks"
+                  t("blocks.none")
                 )}
               </h2>
-              <Table
-                caption="Blocks on the active chain, newest first"
+              <DataTable
+                caption={t("blocks.caption")}
                 captionHidden
                 reflow={false}
                 rows={page.blocks}
                 rowKey={(b) => b.hash}
-                empty="No blocks at these heights."
+                empty={t("blocks.empty")}
                 columns={[
-                  { header: "Height", rowHeader: true, cell: (b) => <BlockLink height={b.height} hash={b.hash} /> },
-                  { header: "Hash", hideNarrow: true, cell: (b) => <Hash value={b.hash} /> },
-                  { header: "Mined", cell: (b) => <Time unix={b.time} /> },
+                  { header: t("col.height"), rowHeader: true, cell: (b) => <BlockLink height={b.height} hash={b.hash} /> },
+                  { header: t("col.hash"), hideNarrow: true, cell: (b) => <Hash value={b.hash} /> },
+                  { header: t("col.mined"), cell: (b) => <TimeText x={x} unix={b.time} /> },
                   {
-                    header: "Interval",
+                    header: t("col.interval"),
                     align: "end",
                     hideNarrow: true,
                     cell: (b) => {
                       const v = after.get(b.height);
                       // A block may carry a time before its parent's ([BLK-7]): shown as a negative span, not as 0.
-                      return v === null || v === undefined ? "—" : v < 0 ? formatSeconds(v) : formatSpan(v);
+                      return v === null || v === undefined ? "—" : v < 0 ? formatSeconds(v, x) : formatSpan(v, x);
                     },
                   },
-                  { header: "Transactions", align: "end", hideNarrow: true, cell: (b) => <Digits value={b.tx_count} /> },
-                  { header: "Size", align: "end", hideNarrow: true, cell: (b) => formatBytes(b.size) },
-                  { header: "Fees (LTR)", align: "end", hideNarrow: true, cell: (b) => <Amount units={b.fees} mode="ledger" ticker={false} /> },
-                  { header: "Reward (LTR)", align: "end", cell: (b) => <Amount units={b.reward} mode="ledger" ticker={false} /> },
+                  { header: t("col.transactions"), align: "end", hideNarrow: true, cell: (b) => <Digits value={b.tx_count} /> },
+                  { header: t("col.size"), align: "end", hideNarrow: true, cell: (b) => x.si(b.size, "B") },
+                  { header: t("col.fees"), align: "end", hideNarrow: true, cell: (b) => <Amount units={b.fees} mode="ledger" ticker={false} /> },
+                  { header: t("col.reward"), align: "end", cell: (b) => <Amount units={b.reward} mode="ledger" ticker={false} /> },
                 ]}
               />
               <Pager
-                label="Block pages"
-                position={`Up to height ${formatNumber((before ?? top) - 1)}`}
+                label={t("blocks.pages")}
+                position={t("blocks.up_to", { height: x.count((before ?? top) - 1) })}
+                prevText={t("pager.newer")}
+                nextText={t("pager.older")}
                 prev={newer}
                 next={page.next !== null ? `/blocks?before=${page.next}` : null}
                 renderLink={(to, text, rel) => (

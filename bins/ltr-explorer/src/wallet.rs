@@ -29,7 +29,7 @@ use ltr_primitives::encode::Encode;
 use ltr_primitives::{BlockHash, Transaction, Txid};
 use serde_json::{Value, json};
 
-use crate::api::{Prefix, RateLimit, VisitorIp, bucket_key};
+use crate::api::{Prefix, RateLimit, VisitorIp, WIDE_FACTOR, bucket_key, wide_key};
 use crate::broadcast::{BroadcastError, Broadcaster};
 use crate::index::AddrKey;
 use crate::{Explorer, ExplorerError};
@@ -102,7 +102,10 @@ impl Default for WalletConfig {
 }
 
 /// A budget per visitor that refills continuously: `cap` units per `window`, spent in whole
-/// units. Visitors are counted like the rate limit's ([`bucket_key`]); a visitor not seen for a
+/// units. Visitors are counted like the rate limit's: an IPv4 address or IPv6 /64
+/// ([`bucket_key`]), and an IPv6 /48 as a whole as well ([`wide_key`]), whose budget is
+/// [`WIDE_FACTOR`] times larger and refills as many times faster; a unit is spent from both (one
+/// /48 holds 65,536 /64s, which would otherwise get a budget each). A visitor not seen for a
 /// window is the same as one never seen, and the table forgets the oldest when it is full.
 pub struct Allowance {
     cap: u64,
@@ -125,47 +128,76 @@ impl Allowance {
         }
     }
 
-    /// The units a visitor has, scaled by the window in milliseconds (exact: no rounding loses
-    /// a fraction of a refill).
-    fn tokens(&self, at: Option<&(u128, Instant)>, now: Instant) -> u128 {
-        let full = u128::from(self.cap) * u128::from(self.window_ms);
+    /// The units a visitor's bucket of `cap` units has, scaled by the window in milliseconds
+    /// (exact: no rounding loses a fraction of a refill).
+    fn tokens(&self, cap: u128, at: Option<&(u128, Instant)>, now: Instant) -> u128 {
+        let full = cap * u128::from(self.window_ms);
         match at {
             None => full,
             Some((t, last)) => {
                 let ms = now.saturating_duration_since(*last).as_millis();
-                t.saturating_add(ms.saturating_mul(u128::from(self.cap)))
-                    .min(full)
+                t.saturating_add(ms.saturating_mul(cap)).min(full)
             }
         }
     }
 
-    /// Whole units `ip` has now.
+    /// The buckets `ip` is counted in, each with its cap: its own, and its /48's (IPv6).
+    fn buckets(&self, ip: IpAddr) -> impl Iterator<Item = (Prefix, u128)> {
+        let cap = u128::from(self.cap);
+        [
+            Some((bucket_key(ip), cap)),
+            wide_key(ip).map(|k| (k, cap * u128::from(WIDE_FACTOR))),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// Whole units `ip` has now: the fewest of its buckets'.
     pub fn available(&self, ip: IpAddr, now: Instant) -> u64 {
         let t = self.table.lock().unwrap_or_else(PoisonError::into_inner);
-        let left = self.tokens(t.get(&bucket_key(ip)), now) / u128::from(self.window_ms);
+        let left = self
+            .buckets(ip)
+            .map(|(key, cap)| self.tokens(cap, t.get(&key), now) / u128::from(self.window_ms))
+            .min()
+            .unwrap_or(0);
         u64::try_from(left).unwrap_or(u64::MAX)
     }
 
-    /// Spend `n` units of `ip`'s, or say after how many seconds (at least 1) they are back.
+    /// Spend `n` units of `ip`'s, from each of its buckets, or say after how many seconds (at
+    /// least 1) they are back (then nothing is spent).
     pub fn try_take(&self, ip: IpAddr, n: u64, now: Instant) -> Result<(), u64> {
-        let key = bucket_key(ip);
         let cost = u128::from(n).saturating_mul(u128::from(self.window_ms));
         let mut t = self.table.lock().unwrap_or_else(PoisonError::into_inner);
-        let have = self.tokens(t.get(&key), now);
-        if have < cost {
-            let missing_ms = (cost - have).div_ceil(u128::from(self.cap));
+        let have: Vec<(Prefix, u128)> = self
+            .buckets(ip)
+            .map(|(key, cap)| (key, self.tokens(cap, t.get(&key), now)))
+            .collect();
+        let wait_ms = self
+            .buckets(ip)
+            .zip(&have)
+            .filter(|(_, (_, h))| *h < cost)
+            .map(|((_, cap), (_, h))| (cost - h).div_ceil(cap))
+            .max();
+        if let Some(missing_ms) = wait_ms {
             return Err(u64::try_from(missing_ms.div_ceil(1000))
                 .unwrap_or(u64::MAX)
                 .max(1));
         }
-        if !t.contains_key(&key) && t.len() >= self.max_tracked {
-            let mut by_age: Vec<(Instant, Prefix)> = t.iter().map(|(k, v)| (v.1, *k)).collect();
+        let new = have.iter().filter(|(k, _)| !t.contains_key(k)).count();
+        if new > 0 && t.len() + new > self.max_tracked {
+            let mut by_age: Vec<(Instant, Prefix)> = t
+                .iter()
+                .filter(|(k, _)| !have.iter().any(|(h, _)| h == *k))
+                .map(|(k, v)| (v.1, *k))
+                .collect();
             by_age.sort_unstable();
-            for (_, k) in by_age.into_iter().take(self.max_tracked / 10 + 1) {
+            for (_, k) in by_age.into_iter().take(self.max_tracked / 10 + new) {
                 t.remove(&k);
             }
         }
-        t.insert(key, (have - cost, now));
+        for (key, h) in have {
+            t.insert(key, (h - cost, now));
+        }
         Ok(())
     }
 
@@ -802,6 +834,28 @@ mod tests {
         let same: IpAddr = "2001:db8:1:2:ffff::7".parse().unwrap();
         assert_eq!(a.try_take(one, 1, now), Ok(()));
         assert!(a.try_take(same, 1, now).is_err());
+    }
+
+    #[test]
+    fn an_allowance_counts_an_ipv6_visitor_by_its_48_too() {
+        // One /48 holds 65,536 /64s: together they get WIDE_FACTOR times one visitor's budget,
+        // as in the rate limit, not one budget each.
+        let a = Allowance::new(1, Duration::from_mins(1));
+        let now = Instant::now();
+        let taken = (0..100u16)
+            .filter(|i| {
+                let ip: IpAddr = format!("2001:db8:1:{i:x}::1").parse().unwrap();
+                a.try_take(ip, 1, now).is_ok()
+            })
+            .count();
+        assert_eq!(taken as u64, WIDE_FACTOR);
+        let other: IpAddr = "2001:db8:1:ffff::1".parse().unwrap();
+        assert_eq!(a.available(other, now), 0, "the /48 has nothing left");
+        let err = a.try_take(other, 1, now).unwrap_err();
+        assert!((1..=60).contains(&err), "{err}");
+        // Another /48 is not charged, and the /48's budget comes back over the window.
+        assert_eq!(a.try_take("2001:db8:2::1".parse().unwrap(), 1, now), Ok(()));
+        assert_eq!(a.try_take(other, 1, now + Duration::from_mins(1)), Ok(()));
     }
 
     #[test]

@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { ApiError, Code, type Created, createCancel, type Decoded, type WalletTx, wallet } from "../api";
-import { type DecodedOutput, reviewPayment, samePayment } from "../review";
+import { type DecodedOutput, reviewPayment, signReviewed } from "../review";
 import { useLoaded } from "../wallet";
 import { errorText, type PaymentLine, PaymentLedger, UnlockFields } from "./common";
 import { t } from "../i18n/t";
@@ -18,6 +18,12 @@ export function speedUpKind(t: WalletTx): "replace" | "child" | null {
   if (t.sent_units === 0 && t.received_units > 0) return "child";
   return null;
 }
+
+/** What the person reads when a speed-up or a cancellation comes back signed wrong. */
+const signText = () => ({
+  incomplete: t("speedup.the_wallet_could_not_sign_every"),
+  changed: t("speedup.the_signed_payment_is_not_the_one"),
+});
 
 /**
  * Speed up a waiting transaction (review finding R-10). A sent payment is replaced by the same payment at a
@@ -89,10 +95,10 @@ export function SpeedUp({ tx, kind }: { tx: WalletTx; kind: "replace" | "child" 
         await wallet.unlock(password, 60);
         relock = true;
       }
-      // A high fee allowed for this speed-up is allowed when signing it too, as on Send.
-      const signed = await wallet.sign(offer.created.pslt, offer.highFee);
-      if (!signed.complete) throw new Error(t("speedup.the_wallet_could_not_sign_every"));
-      const r = await wallet.broadcast(signed.pslt);
+      // A high fee allowed for this speed-up is allowed when signing it too, as on Send; what comes back
+      // signed must still be the payment reviewed above, as on Send and Cancel.
+      const signed = await signReviewed(wallet, offer.created.pslt, offer.decoded, offer.highFee, signText());
+      const r = await wallet.broadcast(signed);
       announce(kind === "replace" ? t("speedup.the_payment_was_replaced_with_a") : t("speedup.a_fee_paying_payment_was_added"));
       void navigate(`/tx/${r.txid}`);
     } catch (e) {
@@ -253,10 +259,8 @@ export function CancelPayment({ tx }: { tx: WalletTx }) {
         await wallet.unlock(password, 60);
         relock = true;
       }
-      const signed = await wallet.sign(offer.created.pslt, offer.highFee);
-      if (!signed.complete) throw new Error(t("speedup.the_wallet_could_not_sign_every"));
-      if (!samePayment(offer.decoded, await wallet.decode(signed.pslt))) throw new Error(t("speedup.the_signed_payment_is_not_the_one"));
-      const r = await wallet.broadcast(signed.pslt);
+      const signed = await signReviewed(wallet, offer.created.pslt, offer.decoded, offer.highFee, signText());
+      const r = await wallet.broadcast(signed);
       announce(t("speedup.the_payment_was_cancelled"));
       void navigate(`/tx/${r.txid}`);
     } catch (e) {

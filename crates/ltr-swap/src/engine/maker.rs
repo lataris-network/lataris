@@ -57,6 +57,7 @@ impl Engine {
         if (self.paused)() {
             return Err(SwapError::Refused("paused".into()));
         }
+        self.trees_active()?;
         let (lataris_tip, bitcoin_tip) = self.fresh_tips()?;
         let mut quote_id = [0u8; 16];
         getrandom::fill(&mut quote_id).map_err(|e| SwapError::Key(format!("randomness: {e}")))?;
@@ -89,6 +90,7 @@ impl Engine {
         if (self.paused)() {
             return Err(SwapError::Refused("paused".into()));
         }
+        self.trees_active()?;
         if self.store.get(&q.quote_id)?.is_some() {
             return Err(SwapError::Refused("the quote was already accepted".into()));
         }
@@ -162,9 +164,16 @@ impl Engine {
             restored: false,
             attention: Vec::new(),
             log: Vec::new(),
+            version: 0,
         };
         rec.note(now, "terms signed");
-        self.store.put(&rec)?;
+        // Created once: of two acceptances of one quote racing, only one stores its terms.
+        match self.store.put(&rec) {
+            Err(SwapError::Stale(_)) => {
+                return Err(SwapError::Refused("the quote was already accepted".into()));
+            }
+            r => r?,
+        }
         Ok(signed)
     }
 
@@ -188,9 +197,12 @@ impl Engine {
 
     /// Co-sign the joint leaf so the taker gets its LTR back early. Only while this maker has
     /// not locked; the swap is marked abandoned (stored) before the signature leaves, so the
-    /// maker never locks afterwards.
+    /// maker never locks afterwards. Refused at once while a step holds the swap: a step that
+    /// is funding the maker's lock finishes first, and the abort then finds it locked.
     pub fn maker_cosign_abort(&self, req: &AbortRequest) -> Result<AbortResponse> {
         let id = decode_array::<16>(&req.swap_id, "swap id")?;
+        let lock = self.swap_lock(&id);
+        let _held = Self::try_hold(&lock)?;
         let mut rec = self
             .store
             .get(&id)?
@@ -228,7 +240,8 @@ impl Engine {
                 "co-signed an early abort: never locking",
             );
         }
-        self.store.put(&rec)?;
+        // Stored (compare and swap) before the signature leaves.
+        self.save(&mut rec)?;
         let sig = sign_tree(&self.keys.lataris_key(rec.n)?, &prepared.message)?;
         Ok(AbortResponse {
             signature: hex::encode(sig),
@@ -291,6 +304,9 @@ impl Engine {
                 return Ok(());
             }
         }
+        // Nothing moved the swap on since this step read it (an abort co-signed, another
+        // process): read it again just before funding.
+        self.still_current(rec)?;
         match terms.direction {
             Direction::SellLtrForBtc => {
                 let funder = self
@@ -321,6 +337,7 @@ impl Engine {
                 self.persist_then_send(rec, &raw, "Bitcoin lock")
             }
             Direction::SellBtcForLtr => {
+                self.trees_active()?;
                 let raw = RawTx::Lataris(self.ltr.build_fund_tree(
                     &terms.lataris_root,
                     terms.amount_c2,
@@ -330,6 +347,21 @@ impl Engine {
                 self.set_state(rec, State::Locked, "locked LTR");
                 self.persist_then_send(rec, &raw, "Lataris lock")
             }
+        }
+    }
+
+    /// The stored record is still the one `rec` was read as, with nothing locked.
+    fn still_current(&self, rec: &SwapRecord) -> Result<()> {
+        let stored = self.store.get(&rec.id)?;
+        let same = stored.as_ref().is_some_and(|s| {
+            s.version == rec.version && s.state == State::Accepted && s.own_lock.is_none()
+        });
+        if same {
+            Ok(())
+        } else {
+            Err(SwapError::Stale(
+                "the swap changed while this step ran: not locking".into(),
+            ))
         }
     }
 

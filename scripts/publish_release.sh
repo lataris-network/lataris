@@ -2,7 +2,7 @@
 # Put a built release on GitHub as a DRAFT release (docs/RELEASE.md, "Publishing"). A dry run unless --create:
 # it checks the directory and prints what it would upload and the gh command, and calls nothing.
 #
-#   scripts/publish_release.sh [--create] [--dist DIR] [--notes FILE] [--repo OWNER/NAME] [VERSION]
+#   scripts/publish_release.sh [--create] [--dist DIR] [--notes FILE] [--repo OWNER/NAME] [--signers FILE] [VERSION]
 #
 #   VERSION   default: the workspace's version in Cargo.toml; the tag is vVERSION
 #   --dist    the release directory (default dist/): what scripts/release.sh --in-image wrote, with the macOS
@@ -11,22 +11,24 @@
 #             latest.json.<name>.sig)
 #   --notes   the release notes (default docs/release-notes/VERSION.md)
 #   --repo    default lataris-network/lataris
+#   --signers the allowed-signers file the signatures are checked against (default contrib/release-signers;
+#             take it from a copy of the repository you already trust)
 #   --create  call `gh release create … --draft --verify-tag`: the tag must already be on GitHub, nothing is
 #             published until a maintainer opens the draft and publishes it
 #
 # Before anything it checks, and stops on any failure: the notes exist; the directory holds this version's
 # Linux tarball; every file matches SHA256SUMS (and SHA256SUMS.macos); the directory holds nothing those
-# files do not name besides them and their signatures. It then reports what `scripts/release.sh --verify`
-# says of the signatures; without two valid ones (no release key exists yet) the draft is still made, and
-# says so: a release is published only once it verifies. With --create, it stops if the tag has a release
-# already. Exit status: 0 done (or dry run passed), 1 a check failed, 2 a usage error.
+# files do not name besides them and their signatures; `scripts/release.sh --verify` passes on it (two valid
+# signatures by distinct keys of the signers file): a release nobody signed, or one key alone, is never put
+# on GitHub, not even as a draft. With --create, it stops if the tag has a release already. Exit status:
+# 0 done (or dry run passed), 1 a check failed, 2 a usage error.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 caller_dir="${OLDPWD:-$PWD}"
 abs() { case "$1" in /*) echo "$1" ;; *) echo "$caller_dir/$1" ;; esac; }
 usage() {
-  echo "usage: scripts/publish_release.sh [--create] [--dist DIR] [--notes FILE] [--repo OWNER/NAME] [VERSION]" >&2
+  echo "usage: scripts/publish_release.sh [--create] [--dist DIR] [--notes FILE] [--repo OWNER/NAME] [--signers FILE] [VERSION]" >&2
   exit 2
 }
 fail() {
@@ -34,16 +36,17 @@ fail() {
   exit 1
 }
 
-create=0 dist="$ROOT/dist" notes="" repo="lataris-network/lataris" version=""
+create=0 dist="$ROOT/dist" notes="" repo="lataris-network/lataris" version="" signers=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --create) create=1; shift ;;
-    --dist | --notes | --repo)
+    --dist | --notes | --repo | --signers)
       [ $# -ge 2 ] && [ -n "$2" ] || { echo "publish_release.sh: $1 needs a value" >&2; usage; }
       case "$1" in
         --dist) dist="$(abs "$2")" ;;
         --notes) notes="$(abs "$2")" ;;
         --repo) repo="$2" ;;
+        --signers) signers=(--signers "$(abs "$2")") ;;
       esac
       shift 2 ;;
     -*) echo "publish_release.sh: unknown option $1" >&2; usage ;;
@@ -85,12 +88,12 @@ fi
 [ -e "$dist/SHA256SUMS.macos" ] || echo "publish_release.sh: note: no SHA256SUMS.macos: the draft has no macOS installers (release-desktop.yml makes them)"
 
 echo "==> signatures (scripts/release.sh --verify)"
-if verify="$("$ROOT/scripts/release.sh" --verify "$dist" 2>&1)"; then
-  signed="verified: $(tail -1 <<<"$verify" | sed 's/^release.sh --verify: //')"
-else
-  signed="NOT verified: the draft stays a draft until it verifies"
-fi
+verified=1
+verify="$("$ROOT/scripts/release.sh" --verify "$dist" ${signers[@]+"${signers[@]}"} 2>&1)" || verified=0
 sed 's/^/    /' <<<"$verify"
+[ "$verified" = 1 ] ||
+  fail "the signatures are NOT verified: sign the release (scripts/release.sh --sign) with two release keys first; nothing was sent"
+signed="verified: $(tail -1 <<<"$verify" | sed 's/^release.sh --verify: //')"
 
 echo "==> draft release $tag on $repo: $(wc -l <"$notes") lines of notes from ${notes#"$ROOT"/}, ${#files[@]} files"
 for f in "${files[@]}"; do
@@ -113,4 +116,4 @@ if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
 fi
 echo "==> gh release create $tag (draft)"
 "${cmd[@]}"
-echo "publish_release.sh: draft $tag created on $repo; publish it on GitHub once release.sh --verify passes on it"
+echo "publish_release.sh: draft $tag created on $repo; read it on GitHub, then publish it"

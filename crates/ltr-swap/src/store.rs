@@ -18,7 +18,10 @@ pub trait SwapStore: Send + Sync {
     fn next_index(&self) -> Result<u32>;
     /// Make the counter at least `n + 1` (a restore found `n`).
     fn bump_index_past(&self, n: u32) -> Result<()>;
-    /// Store `record`, durably, before returning.
+    /// Store `record`, durably, before returning: only when no record of its id is stored or
+    /// the stored one has a lower [`SwapRecord::version`] (compare and swap), else
+    /// [`SwapError::Stale`] and nothing is written. A new record has version 0; each update
+    /// raises it by one.
     fn put(&self, record: &SwapRecord) -> Result<()>;
     /// The record of swap `id`.
     fn get(&self, id: &[u8; 16]) -> Result<Option<SwapRecord>>;
@@ -73,6 +76,30 @@ impl FileStore {
             .join("swaps")
             .join(format!("{}.json", hex::encode(id)))
     }
+
+    /// The stored record of `id` (the caller holds the lock).
+    fn read(&self, id: &[u8; 16]) -> Result<Option<SwapRecord>> {
+        match std::fs::read(self.record_path(id)) {
+            Ok(b) => serde_json::from_slice(&b)
+                .map(Some)
+                .map_err(|e| SwapError::Store(format!("swap {}: {e}", hex::encode(id)))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io("read a swap", &e)),
+        }
+    }
+}
+
+/// Refuse to write `new` over `stored` unless it is newer (compare and swap on the version).
+pub fn check_newer(stored: Option<&SwapRecord>, new: &SwapRecord) -> Result<()> {
+    match stored {
+        Some(s) if new.version <= s.version => Err(SwapError::Stale(format!(
+            "swap {} is at version {}, not below {}",
+            hex::encode(new.id),
+            s.version,
+            new.version
+        ))),
+        _ => Ok(()),
+    }
 }
 
 impl SwapStore for FileStore {
@@ -99,6 +126,7 @@ impl SwapStore for FileStore {
 
     fn put(&self, record: &SwapRecord) -> Result<()> {
         let _g = self.guard()?;
+        check_newer(self.read(&record.id)?.as_ref(), record)?;
         let bytes =
             serde_json::to_vec_pretty(record).map_err(|e| SwapError::Store(e.to_string()))?;
         write_atomic(&self.record_path(&record.id), &bytes)
@@ -106,13 +134,7 @@ impl SwapStore for FileStore {
 
     fn get(&self, id: &[u8; 16]) -> Result<Option<SwapRecord>> {
         let _g = self.guard()?;
-        match std::fs::read(self.record_path(id)) {
-            Ok(b) => serde_json::from_slice(&b)
-                .map(Some)
-                .map_err(|e| SwapError::Store(format!("swap {}: {e}", hex::encode(id)))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(io("read a swap", &e)),
-        }
+        self.read(id)
     }
 
     fn list(&self) -> Result<Vec<SwapRecord>> {
@@ -189,7 +211,9 @@ impl SwapStore for MemStore {
     }
 
     fn put(&self, record: &SwapRecord) -> Result<()> {
-        self.guard()?.1.insert(record.id, record.clone());
+        let mut g = self.guard()?;
+        check_newer(g.1.get(&record.id), record)?;
+        g.1.insert(record.id, record.clone());
         Ok(())
     }
 
@@ -239,6 +263,7 @@ mod tests {
             restored: false,
             attention: Vec::new(),
             log: Vec::new(),
+            version: 0,
         }
     }
 
@@ -249,6 +274,7 @@ mod tests {
         let mut r = record(1, 0);
         s.put(&r).unwrap();
         r.state = State::Locked;
+        r.version = 1;
         s.put(&r).unwrap();
         assert_eq!(s.get(&[1; 16]).unwrap(), Some(r.clone()));
         assert_eq!(s.get(&[2; 16]).unwrap(), None);
@@ -298,5 +324,39 @@ mod tests {
         )
         .unwrap();
         assert!(s.list().is_err());
+    }
+
+    /// Two writers read version 0; the first writes version 1; the second, stale, is refused
+    /// and the store keeps the first's record. A record is created only once.
+    fn refuses_stale_overwrites(s: &dyn SwapStore) {
+        let base = record(4, 0);
+        s.put(&base).unwrap();
+        assert!(
+            matches!(s.put(&base), Err(SwapError::Stale(_))),
+            "a second create of the same id"
+        );
+        let mut abandoned = base.clone();
+        abandoned.state = State::Abandoned;
+        abandoned.version = 1;
+        let mut locked = base.clone();
+        locked.state = State::Locked;
+        locked.version = 1;
+        s.put(&abandoned).unwrap();
+        assert!(matches!(s.put(&locked), Err(SwapError::Stale(_))));
+        assert_eq!(s.get(&[4; 16]).unwrap().unwrap().state, State::Abandoned);
+        locked.version = 2;
+        s.put(&locked).unwrap();
+        assert_eq!(s.get(&[4; 16]).unwrap().unwrap().state, State::Locked);
+    }
+
+    #[test]
+    fn file_store_refuses_stale_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        refuses_stale_overwrites(&FileStore::open(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn mem_store_refuses_stale_overwrites() {
+        refuses_stale_overwrites(&MemStore::default());
     }
 }

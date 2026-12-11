@@ -1,6 +1,7 @@
 import "@ltr/ui-kit/styles.css";
+import "@ltr/ui-kit/i18n.css";
 import "./app.css";
-import { Announcer, startPwa } from "@ltr/ui-kit";
+import { Announcer, detectLocale, LocaleProvider, readStoredLocale, startPwa } from "@ltr/ui-kit";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -32,15 +33,18 @@ const root = document.getElementById("root");
 if (root) {
   createRoot(root).render(
     <StrictMode>
-      <QueryClientProvider client={client}>
-        <Announcer>
-          <LiveProvider>
-            <BrowserRouter>
-              <App />
-            </BrowserRouter>
-          </LiveProvider>
-        </Announcer>
-      </QueryClientProvider>
+      {/* The language: the reader's stored choice, else the browser's (the apps follow the browser and have a menu). */}
+      <LocaleProvider initial={detectLocale({ stored: readStoredLocale(), languages: navigator.languages ?? [navigator.language] })}>
+        <QueryClientProvider client={client}>
+          <Announcer>
+            <LiveProvider>
+              <BrowserRouter>
+                <App />
+              </BrowserRouter>
+            </LiveProvider>
+          </Announcer>
+        </QueryClientProvider>
+      </LocaleProvider>
     </StrictMode>,
   );
 }

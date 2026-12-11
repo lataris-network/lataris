@@ -22,6 +22,9 @@ const FRESH_INDEX_TRIES: u32 = 20;
 const FUND_TARGET: u16 = 6;
 /// Fee target (blocks) of the taker's claim.
 const CLAIM_TARGET: u16 = 2;
+/// The funding transaction pays at most this share of the swap amount in fees, in basis points
+/// (10 %); above it the swap waits for a saner rate.
+const MAX_FUNDING_FEE_BPS: u64 = 1_000;
 
 impl Engine {
     /// Accept the maker's signed `quote`: send `H` and this wallet's keys, check the signed
@@ -45,6 +48,7 @@ impl Engine {
         if self.clock.now() > q.expires {
             return Err(SwapError::Refused("the quote has expired".into()));
         }
+        self.trees_active()?;
         let n = self.fresh_index()?;
         let h = self.keys.hash_lock(n)?;
         let ltr_pk = self.keys.lataris_key(n)?.public_key();
@@ -72,6 +76,10 @@ impl Engine {
             },
             &*self.rules,
         )?;
+        // Upper bounds on every time and count in the terms, against this wallet's own view
+        // of both chains.
+        crate::timeouts::bounded(&terms, &self.views(&terms)?)
+            .map_err(|r| SwapError::Refused(r.to_string()))?;
         if self.store.get(&terms.swap_id)?.is_some() {
             return Err(SwapError::Refused("a swap with this id exists".into()));
         }
@@ -102,10 +110,16 @@ impl Engine {
             restored: false,
             attention: Vec::new(),
             log: Vec::new(),
+            version: 0,
         };
         rec.sibling = Some(terms.lataris_tree(&*self.rules)?.taker_sibling().to_bytes());
         rec.note(self.clock.now(), "terms signed and both locks rebuilt");
-        self.store.put(&rec)?;
+        match self.store.put(&rec) {
+            Err(SwapError::Stale(_)) => {
+                return Err(SwapError::Refused("a swap with this id exists".into()));
+            }
+            r => r?,
+        }
         Ok(rec.id)
     }
 
@@ -188,6 +202,7 @@ impl Engine {
         );
         match terms.direction {
             Direction::SellLtrForBtc => {
+                self.trees_active()?;
                 let raw =
                     self.ltr
                         .build_fund_tree(&terms.lataris_root, terms.amount_c1, Some(&memo))?;
@@ -196,58 +211,78 @@ impl Engine {
                 self.set_state(rec, State::Locked, "funded the Lataris lock");
                 self.persist_then_send(rec, &raw, "Lataris lock")
             }
-            Direction::SellBtcForLtr => {
-                let key = self.keys.deposit_key(rec.n)?;
-                let deposit = p2wpkh(key.public());
-                // Only this swap's own deposit address, and only confirmed deposits.
-                let utxos: Vec<_> = self
-                    .btc
-                    .script_utxos(&deposit)?
-                    .into_iter()
-                    .filter(|u| u.height.is_some())
-                    .map(|u| crate::btc::build::DepositUtxo {
-                        outpoint: u.outpoint,
-                        value: u.value,
-                    })
-                    .collect();
-                let rate = self.btc.fee_estimate(FUND_TARGET).max(FeeRate::MIN_RELAY);
-                let params = terms.htlc_params()?;
-                let tx = match funding(
-                    &utxos,
-                    &key,
-                    &params,
-                    terms.amount_c1,
-                    &memo,
-                    &deposit,
-                    rate,
-                ) {
-                    Ok(tx) => tx,
-                    Err(SwapError::Range(_)) => {
-                        let have: u64 = utxos.iter().map(|u| u.value).fold(0, u64::saturating_add);
-                        rec.attention.push(format!(
-                            "waiting for a confirmed deposit: {have} of at least {} sats",
-                            terms.amount_c1
-                        ));
-                        return Ok(());
-                    }
-                    Err(e) => return Err(e),
-                };
-                let lock = OutPoint {
-                    txid: tx.txid(),
-                    vout: 0,
-                };
-                rec.refund_ladder = self.refund_ladder(rec, terms, lock, terms.amount_c1)?;
-                rec.own_outpoint = Some(LockOutPoint::Bitcoin { outpoint: lock });
-                let raw = RawTx::bitcoin(&tx);
-                rec.own_lock = Some(raw.clone());
-                self.set_state(
-                    rec,
-                    State::Locked,
-                    "funded the Bitcoin lock; refunds pre-signed",
-                );
-                self.persist_then_send(rec, &raw, "Bitcoin lock")
-            }
+            Direction::SellBtcForLtr => self.taker_fund_btc(rec, terms, &memo),
         }
+    }
+
+    /// Fund the Bitcoin lock from this swap's own deposit address (the taker sells BTC).
+    fn taker_fund_btc(
+        &self,
+        rec: &mut SwapRecord,
+        terms: &Terms,
+        memo: &[u8; crate::memo::MEMO_LEN],
+    ) -> Result<()> {
+        let key = self.keys.deposit_key(rec.n)?;
+        let deposit = p2wpkh(key.public());
+        // Only this swap's own deposit address, and only confirmed deposits.
+        let utxos: Vec<_> = self
+            .btc
+            .script_utxos(&deposit)?
+            .into_iter()
+            .filter(|u| u.height.is_some())
+            .map(|u| crate::btc::build::DepositUtxo {
+                outpoint: u.outpoint,
+                value: u.value,
+            })
+            .collect();
+        let rate = self.btc.fee_estimate(FUND_TARGET).max(FeeRate::MIN_RELAY);
+        let params = terms.htlc_params()?;
+        let tx = match funding(&utxos, &key, &params, terms.amount_c1, memo, &deposit, rate) {
+            Ok(tx) => tx,
+            Err(SwapError::Range(_)) => {
+                let have: u64 = utxos.iter().map(|u| u.value).fold(0, u64::saturating_add);
+                rec.attention.push(format!(
+                    "waiting for a confirmed deposit: {have} of at least {} sats",
+                    terms.amount_c1
+                ));
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        let paid_out = tx
+            .outputs
+            .iter()
+            .try_fold(0u64, |s, o| s.checked_add(o.value))
+            .ok_or_else(|| SwapError::overflow("outputs"))?;
+        let spent = utxos
+            .iter()
+            .try_fold(0u64, |s, u| s.checked_add(u.value))
+            .ok_or_else(|| SwapError::overflow("deposits"))?;
+        let fee = spent.saturating_sub(paid_out);
+        let most =
+            u64::try_from(u128::from(terms.amount_c1) * u128::from(MAX_FUNDING_FEE_BPS) / 10_000)
+                .unwrap_or(u64::MAX);
+        if fee > most {
+            rec.attention.push(format!(
+                "not funding: the fee would be {fee} sats, more than {most} \
+                 (10 % of the amount); waiting for a lower fee rate"
+            ));
+            return Ok(());
+        }
+        let lock = OutPoint {
+            txid: tx.txid(),
+            vout: 0,
+        };
+        rec.refund_ladder = self.refund_ladder(rec, terms, lock, terms.amount_c1)?;
+        rec.own_outpoint = Some(LockOutPoint::Bitcoin { outpoint: lock });
+        let raw = RawTx::bitcoin(&tx);
+        rec.own_lock = Some(raw.clone());
+        self.set_state(
+            rec,
+            State::Locked,
+            "funded the Bitcoin lock; refunds pre-signed",
+        );
+        self.persist_then_send(rec, &raw, "Bitcoin lock")
     }
 
     /// The pre-signed refund ladder of this wallet's Bitcoin lock at `lock` holding `value`.
@@ -331,6 +366,13 @@ impl Engine {
         if conf < k {
             return Ok(());
         }
+        // A restored swap does not know the agreed amount: it never reveals x for less than
+        // the restore minimum (a dust payment to the lock).
+        if rec.restored && terms.amount_c2 < super::restore::min_restored_lock(c2) {
+            rec.attention
+                .push("the lock found is too small to claim: refunding at T1 instead".into());
+            return Ok(());
+        }
         let now = self.clock.now();
         let view2 = self.view(c2)?;
         match i3(
@@ -377,6 +419,8 @@ impl Engine {
     /// Return the taker's LTR early through the joint leaf, co-signed by a maker that has not
     /// locked (the taker sells LTR).
     pub fn taker_abort(&self, id: &[u8; 16], maker: &dyn MakerApi) -> Result<State> {
+        let lock = self.swap_lock(id);
+        let _held = Self::hold(&lock);
         let mut rec = self
             .store
             .get(id)?
@@ -441,7 +485,7 @@ impl Engine {
             "early abort through the joint leaf",
         );
         self.persist_then_send(&mut rec, &raw, "joint abort")?;
-        self.store.put(&rec)?;
+        self.save(&mut rec)?;
         Ok(rec.state)
     }
 

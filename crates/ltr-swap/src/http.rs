@@ -141,6 +141,9 @@ impl UreqHttp {
         let tls = tls.build();
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            // A redirect is never followed: it could leave HTTPS, or carry the RPC password
+            // elsewhere; a 3xx comes back as it is.
+            .max_redirects(0)
             .timeout_global(Some(TIMEOUT))
             .tls_config(tls)
             .build()
@@ -328,5 +331,49 @@ mod tests {
             .ok()
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_redirect_is_never_followed() {
+        use std::io::{Read as _, Write as _};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // Two loopback servers: the first redirects to the second.
+        let second = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = format!("http://{}/elsewhere", second.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let h = Arc::clone(&hits);
+        second.set_nonblocking(true).unwrap();
+        let waiter = std::thread::spawn(move || {
+            let end = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < end {
+                if let Ok((mut s, _)) = second.accept() {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 1\r\n\r\nB");
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/info", first.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = first.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf);
+            let reply =
+                format!("HTTP/1.1 302 Found\r\nlocation: {target}\r\ncontent-length: 0\r\n\r\n");
+            let _ = s.write_all(reply.as_bytes());
+        });
+        let r = UreqHttp::new(true).send(&Request {
+            method: Method::Get,
+            url: &url,
+            body: None,
+            content_type: None,
+            basic_auth: Some("user:secret"),
+        });
+        server.join().unwrap();
+        waiter.join().unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "the redirect was followed");
+        assert!(r.is_err() || r.is_ok_and(|resp| resp.status == 302));
     }
 }

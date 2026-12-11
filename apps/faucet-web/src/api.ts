@@ -1,5 +1,7 @@
 // The faucet's JSON API (bins/ltr-faucet/src/api.rs), on the same origin.
 
+import { type Texts, textsFor } from "./i18n/text";
+
 export interface Status {
   network: string;
   hrp: string;
@@ -101,15 +103,9 @@ export function askingMore(s: Pick<Status, "pow_bits" | "pow_bits_base">): boole
   return typeof s.pow_bits_base === "number" && s.pow_bits > s.pow_bits_base;
 }
 
-/** "3 h 20 min", "45 s": a wait in words. */
-export function formatWait(seconds: number): string {
-  const s = Math.max(0, Math.round(seconds));
-  if (s < 60) return `${s} s`;
-  const m = Math.ceil(s / 60);
-  if (m < 60) return `${m} min`;
-  const h = Math.floor(m / 60);
-  const rest = m % 60;
-  return rest ? `${h} h ${rest} min` : `${h} h`;
+/** "3 h 20 min", "45 s": a wait in the language's short units (English unless `x` says otherwise). */
+export function formatWait(seconds: number, x: Texts = textsFor("en")): string {
+  return x.wait(seconds);
 }
 
 /** The link to a transaction in the configured explorer, if one is configured. */

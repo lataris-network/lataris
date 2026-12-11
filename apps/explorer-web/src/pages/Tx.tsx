@@ -1,33 +1,33 @@
-import { Amount, Digits, formatBytes, formatFeeRate, formatNumber, formatTime, Hash, Ledger, NamePlate, NBSP, Sheet, Status, Time } from "@ltr/ui-kit";
+import { Amount, Digits, formatFeeRate, formatTime, Hash, Ledger, NamePlate, NBSP, Sheet, Status } from "@ltr/ui-kit";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router";
 import { api, type Lock, type Tx } from "../api";
+import { rich, TimeText } from "../i18n/parts";
+import { useTexts } from "../i18n/use";
 import { usePageTitle } from "../layout";
 import { AddressLink, BlockLink, Figures, QueryView, TxLink, WorkBehindView } from "./common";
 
 /** What an output is locked to: its address, or what kind of lock it is when it has none. */
 function LockView({ lock }: { lock: Lock }) {
+  const { t } = useTexts();
   if (lock.address) return <AddressLink address={lock.address} />;
   if (lock.type === "data") {
     return (
       <span className="io-data">
-        <span className="label">data</span> <code>{lock.program || "(empty)"}</code>
+        <span className="label">{t("tx.data")}</span> <code>{lock.program || t("tx.empty")}</code>
       </span>
     );
   }
-  return <Status kind="pending" tone="warn">{lock.type} lock</Status>;
+  return <Status kind="pending" tone="warn">{t("tx.lock", { type: lock.type })}</Status>;
 }
 
 function TxStatus({ tx }: { tx: Tx }) {
+  const x = useTexts();
   const s = tx.status;
   if (s.confirmed) {
-    return (
-      <Status kind="done">
-        {formatNumber(s.confirmations)} {s.confirmations === 1 ? "confirmation" : "confirmations"}
-      </Status>
-    );
+    return <Status kind="done">{x.n("confirmations", s.confirmations)}</Status>;
   }
-  return <Status kind="pending">Unconfirmed</Status>;
+  return <Status kind="pending">{x.t("tx.unconfirmed")}</Status>;
 }
 
 /** The inputs' total, when every input's value is known (a coinbase's is not: it makes new coins). */
@@ -41,20 +41,22 @@ function inputTotal(t: Tx): number | null {
 }
 
 export function TxPage() {
+  const x = useTexts();
+  const { t } = x;
   const { txid = "" } = useParams();
   const tx = useQuery({ queryKey: ["tx", txid], queryFn: () => api.tx(txid) });
-  usePageTitle("Transaction");
+  usePageTitle(t("col.transaction"));
 
   return (
     <>
       <div className="page-head">
-        <h1>Transaction</h1>
+        <h1>{t("col.transaction")}</h1>
         {tx.data && <TxStatus tx={tx.data} />}
       </div>
       <QueryView query={tx} what="transaction">
-        {(t) => {
-          const s = t.status;
-          const totalIn = inputTotal(t);
+        {(r) => {
+          const s = r.status;
+          const totalIn = inputTotal(r);
           return (
             <div className="stack">
               {/* Two stacks at 1024 px and up, as on the overview: the value moved (the view's key figure, on its
@@ -65,65 +67,66 @@ export function TxPage() {
                 <div className="tx-main">
                   <div className="tx-figure">
                     <NamePlate
-                      label="Value out"
-                      units={t.value_out}
+                      label={t("tx.value_out")}
+                      units={r.value_out}
                       source={
                         s.confirmed ? (
-                          <>
-                            In block <BlockLink height={s.block_height} hash={s.block_hash} />, mined <Time unix={s.block_time} />
-                          </>
+                          rich(x, "tx.in_block", {
+                            block: <BlockLink height={s.block_height} hash={s.block_hash} />,
+                            when: <TimeText x={x} unix={s.block_time} />,
+                          })
                         ) : (
-                          <>
-                            Waiting in the <Link to="/mempool">mempool</Link>, first seen <Time unix={s.first_seen} />
-                          </>
+                          rich(x, "tx.waiting", {
+                            mempool: <Link to="/mempool">{t("tx.mempool")}</Link>,
+                            when: <TimeText x={x} unix={s.first_seen} />,
+                          })
                         )
                       }
                     />
                   </div>
-                  <Figures id="tx-identity" title="Identity" className="tx-identity">
+                  <Figures id="tx-identity" title={t("tx.identity")} className="tx-identity">
                     <Ledger
                       rows={[
-                        { label: "Transaction id", value: <Hash value={t.txid} full copy /> },
-                        { label: "Witness id", value: <Hash value={t.wtxid} full /> },
+                        { label: t("tx.id"), value: <Hash value={r.txid} full copy /> },
+                        { label: t("tx.wid"), value: <Hash value={r.wtxid} full /> },
                         s.confirmed
                           ? {
-                              label: "Block",
+                              label: t("tx.block"),
                               value: <BlockLink height={s.block_height} hash={s.block_hash} />,
                               sub: formatTime(s.block_time),
                             }
-                          : { label: "First seen", value: formatTime(s.first_seen) },
-                        { label: "Version", value: t.version },
-                        { label: "Lock time", value: <Digits value={t.locktime} /> },
+                          : { label: t("tx.first_seen"), value: formatTime(s.first_seen) },
+                        { label: t("block.version"), value: r.version },
+                        { label: t("tx.locktime"), value: <Digits value={r.locktime} /> },
                       ]}
                     />
                   </Figures>
                 </div>
                 <div className="tx-aside">
-                  <Figures id="tx-cost" title="Fee and weight" className="tx-fee">
+                  <Figures id="tx-cost" title={t("tx.cost")} className="tx-fee">
                     <Ledger
                       rows={[
-                        { label: "Fee", value: t.fee === null ? "None (coinbase)" : <Amount units={t.fee} mode="ledger" /> },
-                        { label: "Fee rate", value: t.fee_rate === null ? "—" : formatFeeRate(t.fee_rate) },
+                        { label: t("col.fee_word"), value: r.fee === null ? t("tx.no_fee") : <Amount units={r.fee} mode="ledger" /> },
+                        { label: t("tx.fee_rate"), value: r.fee_rate === null ? "—" : x.dec(formatFeeRate(r.fee_rate)) },
                         {
-                          label: "Size",
-                          value: formatBytes(t.size),
+                          label: t("col.size"),
+                          value: x.si(r.size, "B"),
                           sub: (
                             <>
-                              {formatNumber(t.size)}
-                              {NBSP}bytes · {formatNumber(t.vsize)}
+                              {t("unit.bytes", { n: x.count(r.size) })} · {x.count(r.vsize)}
                               {NBSP}vB
                             </>
                           ),
                         },
-                        { label: "Weight", value: <>{formatNumber(t.weight)}{NBSP}WU</> },
+                        { label: t("block.weight"), value: <>{x.count(r.weight)}{NBSP}WU</> },
                       ]}
                     />
                   </Figures>
                   {s.confirmed && (
-                    <Figures id="tx-work" title="Confirmation" className="tx-confirm">
+                    <Figures id="tx-work" title={t("tx.confirmation")} className="tx-confirm">
                       <dl className="work-behind">
                         <div className="ledger-row">
-                          <dt>Work behind it</dt>
+                          <dt>{t("block.work_behind")}</dt>
                           <dd>
                             <WorkBehindView work={s.work_behind} />
                           </dd>
@@ -139,26 +142,26 @@ export function TxPage() {
               <div className="grid-12 tx-flow">
                 <section className="tx-side tx-in" aria-labelledby="tx-inputs">
                   <h2 className="io-head" id="tx-inputs">
-                    Inputs <span className="tx-count">{formatNumber(t.vin.length)}</span>
+                    {t("tx.inputs")} <span className="tx-count">{x.count(r.vin.length)}</span>
                   </h2>
                   <Sheet className="io-sheet">
-                  <ol className="io" aria-label="Inputs">
-                    {t.vin.map((i) => (
+                  <ol className="io" aria-label={t("tx.inputs")}>
+                    {r.vin.map((i) => (
                       <li key={i.n}>
                         <span className="io-n">#{i.n}</span>
                         <span className="io-main">
                           {i.coinbase !== undefined ? (
-                            "New coins (coinbase)"
+                            t("tx.new_coins")
                           ) : i.lock ? (
                             <LockView lock={i.lock} />
                           ) : (
-                            "Unknown output"
+                            t("tx.unknown_output")
                           )}
                         </span>
                         <span className="io-value">{i.value !== undefined && <Amount units={i.value} mode="ledger" />}</span>
                         {i.txid !== undefined && (
                           <span className="io-sub">
-                            from <TxLink txid={i.txid} keep={6} /> output {i.vout}
+                            {rich(x, "tx.from", { tx: <TxLink txid={i.txid} keep={6} />, output: i.vout })}
                           </span>
                         )}
                       </li>
@@ -166,7 +169,7 @@ export function TxPage() {
                   </ol>
                   {totalIn !== null && (
                     <p className="io-total">
-                      <span>Total in</span>
+                      <span>{t("tx.total_in")}</span>
                       <Amount units={totalIn} mode="ledger" />
                     </p>
                   )}
@@ -177,11 +180,11 @@ export function TxPage() {
                 </div>
                 <section className="tx-side tx-out" aria-labelledby="tx-outputs">
                   <h2 className="io-head" id="tx-outputs">
-                    Outputs <span className="tx-count">{formatNumber(t.vout.length)}</span>
+                    {t("tx.outputs")} <span className="tx-count">{x.count(r.vout.length)}</span>
                   </h2>
                   <Sheet className="io-sheet">
-                  <ol className="io" aria-label="Outputs">
-                    {t.vout.map((o) => (
+                  <ol className="io" aria-label={t("tx.outputs")}>
+                    {r.vout.map((o) => (
                       <li key={o.n}>
                         <span className="io-n">#{o.n}</span>
                         <span className="io-main">
@@ -192,22 +195,19 @@ export function TxPage() {
                         </span>
                         <span className="io-sub">
                           {o.spent_by ? (
-                            <>
-                              {o.spent_by.confirmed ? "Spent" : "Being spent (unconfirmed)"} by{" "}
-                              <TxLink txid={o.spent_by.txid} keep={6} />
-                            </>
+                            rich(x, o.spent_by.confirmed ? "tx.spent_by" : "tx.spending_by", { tx: <TxLink txid={o.spent_by.txid} keep={6} /> })
                           ) : o.lock.type === "data" ? (
-                            "Unspendable"
+                            t("tx.unspendable")
                           ) : (
-                            "Unspent"
+                            t("tx.unspent")
                           )}
                         </span>
                       </li>
                     ))}
                   </ol>
                   <p className="io-total">
-                    <span>Total out</span>
-                    <Amount units={t.value_out} mode="ledger" />
+                    <span>{t("tx.total_out")}</span>
+                    <Amount units={r.value_out} mode="ledger" />
                   </p>
                   </Sheet>
                 </section>

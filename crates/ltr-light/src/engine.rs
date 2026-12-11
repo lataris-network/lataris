@@ -13,7 +13,7 @@
 //! a conflict: the client keeps what all agreed on below it and goes no further until another
 //! filter peer joins.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,6 +29,7 @@ use ltr_p2p::wire::{
 use ltr_primitives::filter::{BASIC, filter_hash, filter_header};
 use ltr_primitives::{Block, BlockHash, BlockHeader, Network, Transaction, Txid, Wtxid};
 
+use crate::addrbook::{AddrBook, Source as AddrSource, ban_key, netgroup};
 use crate::block::verify_block;
 use crate::cfheaders::{FilterHeaders, chain as fh_chain, majority, plausible};
 use crate::error::{HeaderError, LightError, StoreError};
@@ -43,8 +44,10 @@ const BAN_SECS: u64 = 24 * 60 * 60;
 const MAX_TIMEOUTS: u32 = 3;
 /// A peer silent this long is disconnected (a node pings every minute, [P2P-3]).
 const IDLE_MS: u64 = 5 * 60 * 1_000;
-/// Addresses kept to try.
-const MAX_ADDRS: usize = 1_000;
+/// Entries of one `addr` message looked at; the rest are ignored.
+const MAX_ADDRS_PER_MSG: usize = 100;
+/// Entries one connection's `addr` messages may offer in all.
+const MAX_ADDRS_PER_PEER: usize = 200;
 /// Blocks asked of one peer at once.
 const MAX_BLOCKS_IN_FLIGHT: usize = 16;
 /// First wait before dialing an address again; it doubles up to [`MAX_RETRY_MS`].
@@ -64,6 +67,9 @@ const ROUND_GRACE_MS: u64 = 1_000;
 pub const UNCONFIRMED_GRACE_SECS: u64 = 600;
 /// How long a broadcast transaction is kept for the wallet's mempool view without being mined.
 const BROADCAST_KEEP_SECS: u64 = 14 * 24 * 60 * 60;
+/// How often a broadcast transaction not seen in a block is sent again: peers may have dropped
+/// it from their mempools (expiry, eviction, a restart), and one announcement is no promise.
+const REANNOUNCE_MS: u64 = 10 * 60 * 1_000;
 
 /// A connection, as the driver numbers them.
 pub type PeerId = u64;
@@ -112,6 +118,10 @@ pub struct LightConfig {
     pub block_cache_bytes: usize,
     /// Offer the encrypted transport ([P2P-12]).
     pub v2: bool,
+    /// Nothing is decided (shown to the wallet) until the header chain has at least this much
+    /// work: a client eclipsed from the start cannot be fed a cheap chain as the real one
+    /// (the network's `minimum_chain_work` by default).
+    pub min_chain_work: U256,
     /// Sent in `version`.
     pub user_agent: String,
 }
@@ -137,6 +147,7 @@ impl LightConfig {
             filter_cache_bytes: 32 << 20,
             block_cache_bytes: 64 << 20,
             v2: true,
+            min_chain_work: ltr_consensus::params(network).minimum_chain_work,
             user_agent: concat!("/lataris-light:", env!("CARGO_PKG_VERSION"), "/").into(),
         }
     }
@@ -258,6 +269,8 @@ struct Peer {
     /// `headers` batches in a row that did not connect to the active chain.
     not_connecting: u32,
     blocks_in_flight: usize,
+    /// `addr` entries this connection has offered.
+    addrs_offered: usize,
 }
 
 /// One step of the filter-header cross-check.
@@ -342,6 +355,8 @@ struct Bcast {
     confirmed_by: Option<SocketAddr>,
     mined: Option<u32>,
     first_sent: Option<u64>,
+    /// When it was last sent to peers.
+    last_sent: u64,
     last_probe: u64,
     created: u64,
 }
@@ -356,7 +371,7 @@ pub struct Engine {
     scan: Scanner,
     peers: BTreeMap<PeerId, Peer>,
     dialing: BTreeSet<SocketAddr>,
-    addrs: VecDeque<SocketAddr>,
+    addrs: AddrBook,
     retry: BTreeMap<SocketAddr, (u64, u64)>,
     banned: BTreeMap<SocketAddr, u64>,
     round: Round,
@@ -411,7 +426,7 @@ impl Engine {
             scan,
             peers: BTreeMap::new(),
             dialing: BTreeSet::new(),
-            addrs: VecDeque::new(),
+            addrs: AddrBook::default(),
             retry: BTreeMap::new(),
             banned: BTreeMap::new(),
             round: Round::Idle,
@@ -451,12 +466,13 @@ impl Engine {
             }
             Input::DialFailed { addr } => {
                 self.dialing.remove(&addr);
+                self.addrs.failed(&addr);
                 self.schedule_retry(addr);
             }
             Input::Tick => self.on_tick(),
             Input::Addresses(list) => {
                 for a in list {
-                    self.learn(a);
+                    self.addrs.add(a, AddrSource::Seed);
                 }
             }
             Input::Watch(locks) => {
@@ -480,6 +496,7 @@ impl Engine {
                     confirmed_by: None,
                     mined: None,
                     first_sent: None,
+                    last_sent: 0,
                     last_probe: 0,
                     created: now.unix,
                 });
@@ -507,8 +524,9 @@ impl Engine {
         };
         if ban {
             tracing::info!(peer = id, addr = %p.addr, reason, "peer banned");
+            // A routable peer's whole IP: another port is the same peer.
             self.banned
-                .insert(p.addr, self.now.unix.saturating_add(BAN_SECS));
+                .insert(ban_key(&p.addr), self.now.unix.saturating_add(BAN_SECS));
         } else {
             tracing::debug!(peer = id, addr = %p.addr, reason, "peer dropped");
             self.schedule_retry(p.addr);
@@ -565,12 +583,19 @@ impl Engine {
             .insert(addr, (self.now.ms.saturating_add(backoff), backoff));
     }
 
-    fn learn(&mut self, addr: SocketAddr) {
-        if !self.addrs.contains(&addr) {
-            if self.addrs.len() >= MAX_ADDRS {
-                self.addrs.pop_front();
-            }
-            self.addrs.push_back(addr);
+    /// Addresses `id` announces: at most [`MAX_ADDRS_PER_MSG`] of one message and
+    /// [`MAX_ADDRS_PER_PEER`] of one connection are looked at, and the book keeps at most its
+    /// share of them ([`AddrBook`]).
+    fn learn_from(&mut self, id: PeerId, list: impl Iterator<Item = SocketAddr>) {
+        let Some(p) = self.peers.get_mut(&id) else {
+            return;
+        };
+        let room = MAX_ADDRS_PER_PEER.saturating_sub(p.addrs_offered);
+        let list: Vec<SocketAddr> = list.take(MAX_ADDRS_PER_MSG.min(room)).collect();
+        p.addrs_offered = p.addrs_offered.saturating_add(list.len());
+        let source = AddrSource::Peer(netgroup(&p.addr));
+        for a in list {
+            self.addrs.add(a, source.clone());
         }
     }
 
@@ -584,6 +609,7 @@ impl Engine {
             return;
         }
         self.retry.remove(&addr);
+        self.addrs.connected(&addr);
         let filters = version.services & SERVICE_FILTERS != 0;
         tracing::debug!(peer = id, %addr, filters, agent = %version.user_agent, "connected");
         self.peers.insert(
@@ -600,6 +626,7 @@ impl Engine {
                 timeouts: 0,
                 not_connecting: 0,
                 blocks_in_flight: 0,
+                addrs_offered: 0,
             },
         );
         self.ask_headers(id, None);
@@ -682,22 +709,21 @@ impl Engine {
             Message::Block(b) => self.on_block(id, *b),
             Message::NotFound(invs) => self.on_notfound(id, &invs),
             Message::Tx(t) => self.on_tx(id, &t),
-            Message::Addr(list) => {
-                for a in list {
-                    if a.services & SERVICE_NETWORK != 0 {
-                        self.learn(a.addr);
+            Message::Addr(list) => self.learn_from(
+                id,
+                list.into_iter()
+                    .filter(|a| a.services & SERVICE_NETWORK != 0)
+                    .map(|a| a.addr),
+            ),
+            Message::AddrV2(list) => self.learn_from(
+                id,
+                list.into_iter().filter_map(|a| match a.addr {
+                    ltr_p2p::wire::PeerAddr::Ip(addr) if a.services & SERVICE_NETWORK != 0 => {
+                        Some(addr)
                     }
-                }
-            }
-            Message::AddrV2(list) => {
-                for a in list {
-                    if let ltr_p2p::wire::PeerAddr::Ip(addr) = a.addr
-                        && a.services & SERVICE_NETWORK != 0
-                    {
-                        self.learn(addr);
-                    }
-                }
-            }
+                    _ => None,
+                }),
+            ),
             _ => {}
         }
     }
@@ -907,6 +933,13 @@ impl Engine {
                     .min(tip),
                 None => tip,
             };
+            if end < next {
+                // The disputed checkpoint is verified already: nothing is left to settle, and
+                // waiting for it would stop the sync for good.
+                self.dispute = None;
+                self.agreed.clear();
+                return;
+            }
             self.start_compare(next, end.min(next.saturating_add(1_999)));
         }
     }
@@ -917,10 +950,20 @@ impl Engine {
         self.round_wait_until = self.now.ms.saturating_add(ROUND_WAIT_MS);
     }
 
-    /// Whether a round asked of every filter peer can start with `peers`: enough of them, and
-    /// either all connected filter peers or the grace for the others has passed.
+    /// The network groups `ids` connect from. Agreement and votes on filter headers count
+    /// these, not connections: several connections from one network (sybils) count once.
+    fn groups_of<'a>(&self, ids: impl IntoIterator<Item = &'a PeerId>) -> usize {
+        ids.into_iter()
+            .filter_map(|id| self.peers.get(id))
+            .map(|p| netgroup(&p.addr))
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    /// Whether a round asked of every filter peer can start with `peers`: enough network groups
+    /// among them, and either all connected filter peers or the grace for the others has passed.
     fn round_can_start(&mut self, peers: &[PeerId]) -> bool {
-        if peers.len() < self.cfg.min_filter_peers {
+        if self.groups_of(peers) < self.cfg.min_filter_peers {
             self.wait_for_peers();
             return false;
         }
@@ -1088,7 +1131,46 @@ impl Engine {
     }
 
     fn finish_checkpoints(&mut self, got: &BTreeMap<PeerId, Vec<Hash256>>) {
-        if got.len() < self.cfg.min_filter_peers {
+        // Checkpoints at heights already verified are checked against the verified filter
+        // headers: a peer that contradicts them is lying and is banned, and only the others are
+        // compared. A dispute can then only be about heights above the verified ones.
+        let verified = self.verified();
+        let mut liars = Vec::new();
+        for (id, list) in got {
+            for (k, claim) in list.iter().enumerate() {
+                let Some(h) = u32::try_from(k)
+                    .ok()
+                    .and_then(|k| k.checked_add(1))
+                    .and_then(|k| k.checked_mul(CFCHECKPT_INTERVAL))
+                else {
+                    break;
+                };
+                if verified.is_none_or(|v| h > v) {
+                    break;
+                }
+                match self.fh.get(h) {
+                    Ok(Some(mine)) if mine != *claim => {
+                        liars.push(*id);
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(e) => return self.fail(&e),
+                }
+            }
+        }
+        for id in &liars {
+            self.ban(
+                *id,
+                "checkpoints that contradict the verified filter headers",
+            );
+        }
+        let honest: BTreeMap<PeerId, Vec<Hash256>> = got
+            .iter()
+            .filter(|(id, _)| !liars.contains(id))
+            .map(|(id, l)| (*id, l.clone()))
+            .collect();
+        let got = &honest;
+        if self.groups_of(got.keys()) < self.cfg.min_filter_peers {
             self.round_wait_until = self.now.ms.saturating_add(ROUND_WAIT_MS);
             return;
         }
@@ -1140,7 +1222,13 @@ impl Engine {
                     return;
                 }
                 if previous != *want {
-                    self.ban(id, "filter headers that contradict the verified ones");
+                    // It may be right and the verified headers wrong: dropped, never banned
+                    // on its word against theirs.
+                    self.drop_peer(
+                        id,
+                        "filter headers that contradict the verified ones",
+                        false,
+                    );
                     return;
                 }
                 pending.remove(&id);
@@ -1170,7 +1258,11 @@ impl Engine {
             Some(p) => self.fh.get(p).ok().flatten(),
         };
         if want != Some(previous) {
-            return self.ban(id, "filter headers that contradict the verified ones");
+            return self.drop_peer(
+                id,
+                "filter headers that contradict the verified ones",
+                false,
+            );
         }
         let headers = fh_chain(previous, hashes);
         for (h, header) in (start..).zip(&headers) {
@@ -1242,7 +1334,7 @@ impl Engine {
         previous: Hash256,
         got: &BTreeMap<PeerId, Vec<Hash256>>,
     ) {
-        if got.len() < self.cfg.min_filter_peers {
+        if self.groups_of(got.keys()) < self.cfg.min_filter_peers {
             self.round_wait_until = self.now.ms.saturating_add(ROUND_WAIT_MS);
             return;
         }
@@ -1356,8 +1448,11 @@ impl Engine {
                 left.push(g);
             }
         }
+        let mut outvoted: Vec<PeerId> = Vec::new();
         if !lied_about_its_own && left.len() > 1 {
-            let sizes: Vec<usize> = left.iter().map(|g| g.peers.len()).collect();
+            // Votes by network group; the block did not settle it, so the side outvoted is
+            // dropped, not banned (it may be the honest one).
+            let sizes: Vec<usize> = left.iter().map(|g| self.groups_of(&g.peers)).collect();
             let Some(w) = majority(&sizes) else {
                 tracing::warn!(
                     height = r.height,
@@ -1371,14 +1466,15 @@ impl Engine {
             };
             for (i, g) in left.iter().enumerate() {
                 if i != w {
-                    for id in &g.peers {
-                        bans.push((*id, "filter headers outvoted".into()));
-                    }
+                    outvoted.extend(g.peers.iter().copied());
                 }
             }
         }
         for (id, reason) in bans {
             self.ban(id, &reason);
+        }
+        for id in outvoted {
+            self.drop_peer(id, "filter headers outvoted", false);
         }
     }
 
@@ -1692,7 +1788,18 @@ impl Engine {
         let mut sends = Vec::new();
         let mut probes = Vec::new();
         for (wtxid, b) in &mut self.bcasts {
-            if b.mined.is_some() || b.confirmed_by.is_some() {
+            if b.mined.is_some() {
+                continue;
+            }
+            // Until it is mined, sent again every ten minutes, to as many peers as at first.
+            if b.first_sent.is_some() && now.ms >= b.last_sent.saturating_add(REANNOUNCE_MS) {
+                for (id, _) in live.iter().take(target) {
+                    sends.push((*id, b.tx.clone()));
+                }
+                b.last_sent = now.ms;
+                continue;
+            }
+            if b.confirmed_by.is_some() {
                 continue;
             }
             let mut live_sent = live.iter().filter(|(id, _)| b.sent_to.contains(id)).count();
@@ -1704,6 +1811,7 @@ impl Engine {
                     b.sent_to.insert(*id);
                     b.sent_addrs.insert(*addr);
                     b.first_sent.get_or_insert(now.ms);
+                    b.last_sent = now.ms;
                     sends.push((*id, b.tx.clone()));
                     live_sent = live_sent.saturating_add(1);
                 }
@@ -1750,7 +1858,7 @@ impl Engine {
         }
         let candidates: Vec<SocketAddr> = if self.cfg.connect.is_empty() {
             let mut c = self.cfg.addnode.clone();
-            c.extend(self.addrs.iter().copied());
+            c.extend(self.addrs.dial_order());
             let lonely = self
                 .without_peers_since
                 .is_some_and(|t| self.now.ms.saturating_sub(t) >= FIXED_SEEDS_AFTER_MS);
@@ -1761,6 +1869,16 @@ impl Engine {
         } else {
             self.cfg.connect.clone()
         };
+        // One connection per network group, apart from the addresses the user named.
+        let named = |a: &SocketAddr| self.cfg.connect.contains(a) || self.cfg.addnode.contains(a);
+        let mut groups: BTreeSet<Vec<u8>> = self
+            .peers
+            .values()
+            .map(|p| p.addr)
+            .chain(self.dialing.iter().copied())
+            .filter(|a| !named(a))
+            .map(|a| netgroup(&a))
+            .collect();
         let limit = if self.cfg.connect.is_empty() {
             self.cfg.max_peers
         } else {
@@ -1776,6 +1894,9 @@ impl Engine {
                 || self.is_banned(&a)
                 || self.retry.get(&a).is_some_and(|(at, _)| *at > self.now.ms)
             {
+                continue;
+            }
+            if !named(&a) && !groups.insert(netgroup(&a)) {
                 continue;
             }
             self.dialing.insert(a);
@@ -1878,15 +1999,21 @@ impl Engine {
     // Queries
     // -----------------------------------------------------------------------------------------
 
-    /// Where the client stands.
+    /// Where the client stands. Nothing counts as decided while the header chain has less work
+    /// than [`LightConfig::min_chain_work`].
     pub fn status(&self) -> Status {
         let unix = self.now.unix;
+        let tip = self.chain.tip();
         Status {
             peers: self.peers.len(),
             filter_peers: self.peers.values().filter(|p| p.filters).count(),
-            tip: Some(self.chain.tip()),
+            tip: Some(tip),
             filter_headers: self.fh.last(),
-            decided: self.scan.decided(),
+            decided: if tip.work >= self.cfg.min_chain_work {
+                self.scan.decided()
+            } else {
+                None
+            },
             conflict: self.conflict,
             reorgs: self.reorgs,
             banned: self.banned.values().filter(|u| **u > unix).count(),
@@ -1940,7 +2067,7 @@ impl Engine {
     /// Whether `addr` is banned.
     pub fn is_banned(&self, addr: &SocketAddr) -> bool {
         self.banned
-            .get(addr)
+            .get(&ban_key(addr))
             .is_some_and(|until| *until > self.now.unix)
     }
 

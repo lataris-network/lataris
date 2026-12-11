@@ -37,6 +37,11 @@
 //! - the stored set records the fingerprints of the built-in keys that vouched for it, and an app
 //!   built with other keys ignores it: a release that changes the built-in keys starts afresh.
 //!
+//! **Replays.** A file older than one already accepted, validly signed but served again to hide a
+//! newer release, is refused: [`SEEN_FILE`] keeps the highest version and the latest date of the
+//! accepted files, and a file with both a lower version and an earlier date is refused (the notice
+//! already shown stays). A later file that names a lower version (a release withdrawn) is taken.
+//!
 //! With no keys built in ([`keys_built_in`] is false), [`check`] does nothing and returns
 //! `Ok(None)`: the app is a development build, or no maintainer has listed a key yet.
 
@@ -77,6 +82,9 @@ pub const DATE_SKEW_SECS: u64 = 24 * 3_600;
 pub const USER_AGENT: &str = "Lataris";
 /// The file in the app's own directory that keeps the next signer keys once they are vouched for.
 pub const SIGNERS_FILE: &str = "update-signers.json";
+/// The file beside [`SIGNERS_FILE`] that keeps the highest version and the latest date of the
+/// accepted files, so an older signed file served again is refused.
+pub const SEEN_FILE: &str = "update-seen.json";
 /// How long one request may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the whole check may take.
@@ -564,6 +572,41 @@ fn load_learned(
     }
 }
 
+/// The highest version and the latest date of the files accepted so far ([`SEEN_FILE`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Seen {
+    version: Version,
+    date: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeenFile {
+    version: String,
+    date: u64,
+}
+
+/// [`SEEN_FILE`]'s values; nothing when it is missing or not valid (then any file is newer).
+fn load_seen(path: &Path) -> Option<Seen> {
+    let file: SeenFile = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    Some(Seen {
+        version: file.version.parse().ok()?,
+        date: file.date,
+    })
+}
+
+/// Keep `seen` (owner-only, written atomically).
+fn save_seen(path: &Path, seen: Seen) -> io::Result<()> {
+    let file = SeenFile {
+        version: seen.version.to_string(),
+        date: seen.date,
+    };
+    crate::config::write_private(
+        path,
+        &serde_json::to_vec_pretty(&file).map_err(io::Error::other)?,
+    )
+}
+
 /// Keep the next signer keys (owner-only, written atomically).
 fn save_learned(
     store: &Path,
@@ -763,6 +806,30 @@ fn fetch_verified(
     if latest.date > now.saturating_add(DATE_SKEW_SECS) {
         return Err(UpdateError::Rejected(
             "its date is in the future".to_owned(),
+        ));
+    }
+    let seen_file = store.with_file_name(SEEN_FILE);
+    let seen = load_seen(&seen_file);
+    if let Some(s) = seen
+        && latest.version < s.version
+        && latest.date < s.date
+    {
+        return Err(UpdateError::Rejected(format!(
+            "it is older than a file this app has already accepted (version {}): an old file served \
+             again",
+            s.version
+        )));
+    }
+    let highest = Seen {
+        version: seen.map_or(latest.version, |s| s.version.max(latest.version)),
+        date: seen.map_or(latest.date, |s| s.date.max(latest.date)),
+    };
+    if seen != Some(highest)
+        && let Err(e) = save_seen(&seen_file, highest)
+    {
+        log(&format!(
+            "update check: cannot keep the newest version seen in {}: {e}",
+            seen_file.display()
         ));
     }
     if let Some((list, next)) = latest.next {
@@ -1232,6 +1299,28 @@ mod tests {
             let why = rejected(run(&mut site, &lines(&[&a, &b]), &store(&dir)));
             assert!(!why.contains("evil") && !why.contains("notice"), "{why}");
         }
+    }
+
+    #[test]
+    fn an_older_signed_file_served_again_is_refused_and_a_later_one_is_not() {
+        let dir = TempDir::new("update-replay");
+        let (a, b) = (TestKey::new("alice"), TestKey::new("bob"));
+        let keys = lines(&[&a, &b]);
+        let dated = |d: &str, version: &str| {
+            format!(r#"{{"date": "{d}", "version": "{version}"}}"#).into_bytes()
+        };
+        let check = |body: &[u8]| run(&mut Site::signed(body, &[&a, &b]), &keys, &store(&dir));
+        assert_eq!(check(&dated("2026-12-01", "0.3.0")), Ok(Some(v("0.3.0"))));
+        // The file of an older release, validly signed, served again to hide the newer one.
+        let why = rejected(check(&dated("2026-11-01", "0.2.0")));
+        assert!(why.contains("older"), "{why}");
+        // A restart remembers it.
+        let why = rejected(check(&dated("2026-11-01", "0.2.0")));
+        assert!(why.contains("older"), "{why}");
+        // A later file that names a lower version (a release withdrawn) is taken; the old one is not.
+        assert_eq!(check(&dated("2026-12-05", "0.2.1")), Ok(Some(v("0.2.1"))));
+        rejected(check(&dated("2026-11-01", "0.2.0")));
+        assert_eq!(check(&dated("2026-12-05", "0.3.0")), Ok(Some(v("0.3.0"))));
     }
 
     #[test]

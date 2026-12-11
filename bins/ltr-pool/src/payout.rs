@@ -6,9 +6,9 @@
 //!
 //! - **Mode.** `off` (the default) does nothing. `dry-run` works out each round's batch and
 //!   writes it to the journal as a `dry_run` record, but never touches the wallet. `on` pays.
-//! - **Kill switch.** While the kill file exists nothing is paid and the wallet is not asked
-//!   anything: create the file to stop, delete it to go on. It is checked at the start of every
-//!   round, so a payout the file stops is a batch not yet started.
+//! - **Kill switch.** While the kill file exists, or cannot be looked for, nothing is paid and the
+//!   wallet is not asked anything: create the file to stop, delete it to go on. It is checked at
+//!   the start of every round, so a payout the file stops is a batch not yet started.
 //! - **Threshold.** An address is paid only once it is owed at least the threshold; less waits
 //!   and adds up.
 //! - **Caps.** One batch pays at most `batch_cap` units to at most `max_outputs` addresses, and
@@ -17,9 +17,11 @@
 //!   before it is broadcast, with its txid and signed transaction; what a journaled batch pays
 //!   counts as paid from then on. One batch is in flight at a time: the next one waits until
 //!   the last is confirmed or refused by the node. A batch whose broadcast has an unknown
-//!   outcome is broadcast again (the same signed transaction, which can confirm only once). The
-//!   pool never writes an `abandoned` line on a guess: only the node refusing the transaction
-//!   does.
+//!   outcome is looked up in the wallet before it is broadcast again (the same signed
+//!   transaction, which can confirm only once). The pool never writes an `abandoned` line on a
+//!   guess: only the node refusing a batch's first broadcast does. A batch refused later may
+//!   have gone out already (even confirmed, its outputs spent): it is `unresolved`, still paid,
+//!   and counts against the daily limit until the wallet sees it confirmed.
 //! - Only blocks in the active chain whose coinbase is mature count, and the pool's own address
 //!   (the fee) is never paid: those coins stay in the wallet.
 
@@ -197,8 +199,14 @@ pub enum BatchState {
     Sent,
     /// In a block.
     Confirmed,
-    /// The node refused it: it never reached the network, so it counts as unpaid again.
+    /// The node refused its first broadcast: it never reached the network, so it counts as unpaid
+    /// again. (Or an operator wrote so, having checked it can never confirm.)
     Abandoned,
+    /// The node refused it after a broadcast whose outcome was not known: it may have been sent,
+    /// even confirmed (a confirmed transaction whose outputs are all spent reads as spending
+    /// missing inputs). It counts as paid, and against the daily limit whatever its age, until
+    /// the wallet sees it confirmed; it does not hold up the next batch.
+    Unresolved,
 }
 
 impl BatchState {
@@ -208,6 +216,7 @@ impl BatchState {
             Self::Sent => "sent",
             Self::Confirmed => "confirmed",
             Self::Abandoned => "abandoned",
+            Self::Unresolved => "unresolved",
         }
     }
 
@@ -307,11 +316,12 @@ impl Journal {
                     outputs: outputs_of(v.get("outputs").ok_or_else(bad)?).ok_or_else(bad)?,
                     state: BatchState::Prepared,
                 }),
-                s @ ("sent" | "confirmed" | "abandoned") => {
+                s @ ("sent" | "confirmed" | "abandoned" | "unresolved") => {
                     let b = j.batches.iter_mut().find(|b| b.id == id).ok_or_else(bad)?;
                     b.state = match s {
                         "sent" => BatchState::Sent,
                         "confirmed" => BatchState::Confirmed,
+                        "unresolved" => BatchState::Unresolved,
                         _ => BatchState::Abandoned,
                     };
                     if s == "sent" {
@@ -359,11 +369,16 @@ impl Journal {
         out
     }
 
-    /// What batches not refused paid in the 24 hours before `now`.
+    /// What counts against the daily limit at `now`: the batches not refused of the 24 hours before
+    /// it, and every unresolved batch, however old.
     pub fn paid_in_a_day(&self, now: u64) -> u64 {
         self.batches
             .iter()
-            .filter(|b| b.state != BatchState::Abandoned && b.time > now.saturating_sub(DAY_SECS))
+            .filter(|b| match b.state {
+                BatchState::Abandoned => false,
+                BatchState::Unresolved => true,
+                _ => b.time > now.saturating_sub(DAY_SECS),
+            })
             .fold(0, |a, b| a.saturating_add(b.total()))
     }
 
@@ -504,8 +519,20 @@ impl<C: Chain, W: PayWallet> Payer<C, W> {
         if self.cfg.mode == Mode::Off {
             return Ok(Round::Off);
         }
-        if self.cfg.kill_file.exists() {
-            return Ok(Round::Killed);
+        // Fails closed: a kill file that cannot be looked for (a directory it cannot read) stops
+        // the round as surely as one that is there.
+        match self.cfg.kill_file.try_exists() {
+            Ok(true) => return Ok(Round::Killed),
+            Ok(false) => {}
+            Err(e) => {
+                return Err(format!(
+                    "cannot tell whether the kill file {} exists ({e}): nothing is paid",
+                    self.cfg.kill_file.display()
+                ));
+            }
+        }
+        if self.cfg.mode == Mode::On {
+            self.resolve(now)?;
         }
         if let Some(at) = self.journal.in_flight() {
             let id = self.journal.get(at)?.id;
@@ -547,12 +574,42 @@ impl<C: Chain, W: PayWallet> Payer<C, W> {
             state: BatchState::Prepared,
         });
         let at = self.journal.batches.len() - 1;
-        self.broadcast(at, now)?;
+        self.broadcast(at, now, true)?;
         Ok(Round::Paid(id, plan))
     }
 
-    /// Broadcast the batch at `at` and record the outcome.
-    fn broadcast(&mut self, at: usize, now: u64) -> Result<Option<BatchState>, String> {
+    /// Ask the wallet about each unresolved batch: one it sees confirmed is settled.
+    fn resolve(&mut self, now: u64) -> Result<(), String> {
+        let open: Vec<usize> = self
+            .journal
+            .batches
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.state == BatchState::Unresolved)
+            .map(|(i, _)| i)
+            .collect();
+        for at in open {
+            let (id, txid) = {
+                let b = self.journal.get(at)?;
+                (b.id, b.txid.clone())
+            };
+            if self.wallet.tx_state(&txid)? == TxState::Confirmed {
+                self.journal
+                    .set_state(at, BatchState::Confirmed, now, None)?;
+                tracing::info!(batch = id, "an unresolved payout batch is confirmed");
+            }
+        }
+        Ok(())
+    }
+
+    /// Broadcast the batch at `at` and record the outcome. `first`: its first broadcast, right
+    /// after it was journaled, so nothing of it can have been sent before.
+    fn broadcast(
+        &mut self,
+        at: usize,
+        now: u64,
+        first: bool,
+    ) -> Result<Option<BatchState>, String> {
         let (id, pslt) = {
             let b = self.journal.get(at)?;
             (b.id, b.pslt.clone())
@@ -567,11 +624,22 @@ impl<C: Chain, W: PayWallet> Payer<C, W> {
                     .set_state(at, BatchState::Confirmed, now, None)?;
                 Ok(Some(BatchState::Confirmed))
             }
-            Err(BroadcastError::Rejected(why)) => {
+            Err(BroadcastError::Rejected(why)) if first => {
                 tracing::error!(batch = id, %why, "the node refused a payout batch: it counts as unpaid");
                 self.journal
                     .set_state(at, BatchState::Abandoned, now, Some(&why))?;
                 Ok(Some(BatchState::Abandoned))
+            }
+            Err(BroadcastError::Rejected(why)) => {
+                tracing::error!(
+                    batch = id,
+                    %why,
+                    "the node refused a payout batch that may have been sent already: it stays paid and \
+                     counts against the daily limit until the wallet sees it confirmed (docs/POOL.md §8.4)"
+                );
+                self.journal
+                    .set_state(at, BatchState::Unresolved, now, Some(&why))?;
+                Ok(Some(BatchState::Unresolved))
             }
             Err(BroadcastError::Unknown(why)) => {
                 tracing::warn!(batch = id, %why, "a payout batch may or may not have been sent: it is tried again");
@@ -586,14 +654,28 @@ impl<C: Chain, W: PayWallet> Payer<C, W> {
             let b = self.journal.get(at)?;
             (b.id, b.state, b.txid.clone(), b.sent)
         };
+        let tx_state = self.wallet.tx_state(&txid)?;
         if state == BatchState::Prepared {
+            // Its broadcast had no answer: it may have gone out, and even confirmed. Ask first.
+            match tx_state {
+                TxState::Confirmed => {
+                    self.journal
+                        .set_state(at, BatchState::Confirmed, now, None)?;
+                    return Ok(Round::Settled(id, BatchState::Confirmed));
+                }
+                TxState::Mempool => {
+                    self.journal.set_state(at, BatchState::Sent, now, None)?;
+                    return Ok(Round::InFlight(id));
+                }
+                TxState::Unknown => {}
+            }
             self.wallet.prepare()?;
-            return Ok(match self.broadcast(at, now)? {
-                Some(s @ (BatchState::Confirmed | BatchState::Abandoned)) => Round::Settled(id, s),
+            return Ok(match self.broadcast(at, now, false)? {
+                Some(s @ (BatchState::Confirmed | BatchState::Unresolved)) => Round::Settled(id, s),
                 _ => Round::InFlight(id),
             });
         }
-        match self.wallet.tx_state(&txid)? {
+        match tx_state {
             TxState::Confirmed => {
                 self.journal
                     .set_state(at, BatchState::Confirmed, now, None)?;
@@ -606,8 +688,8 @@ impl<C: Chain, W: PayWallet> Payer<C, W> {
                     return Ok(Round::InFlight(id));
                 }
                 self.wallet.prepare()?;
-                Ok(match self.broadcast(at, now)? {
-                    Some(s @ (BatchState::Confirmed | BatchState::Abandoned)) => {
+                Ok(match self.broadcast(at, now, false)? {
+                    Some(s @ (BatchState::Confirmed | BatchState::Unresolved)) => {
                         Round::Settled(id, s)
                     }
                     _ => Round::InFlight(id),
@@ -957,8 +1039,9 @@ mod tests {
         ));
         assert_eq!(p.journal().batches()[0].state, BatchState::Prepared);
         drop(p);
-        // The pool restarts: the journal says a batch is out, so it sends the same transaction
-        // again and signs nothing new.
+        // The pool restarts: the journal says a batch is out and the wallet does not know it, so it
+        // sends the same transaction again and signs nothing new.
+        env.wallet.states.borrow_mut().push_back(TxState::Unknown);
         let mut p = env.payer(env.cfg(Mode::On), 500);
         assert_eq!(p.journal().batches().len(), 1);
         assert_eq!(p.round(&blocks(), 1_100).unwrap(), Round::InFlight(1));
@@ -1027,6 +1110,155 @@ mod tests {
             .count();
         assert_eq!(after, before + 1);
         assert_eq!(*env.wallet.signed.borrow(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_kill_file_that_cannot_be_looked_for_stops_payouts() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let env = Env::new();
+        let locked = env.dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        let mut cfg = env.cfg(Mode::On);
+        cfg.kill_file = locked.join("payouts.stop");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let mut p = env.payer(cfg, 500);
+        let r = p.round(&blocks(), 1_000);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(r.as_ref().is_err_and(|e| e.contains("kill file")), "{r:?}");
+        assert!(
+            env.wallet.calls.borrow().is_empty(),
+            "the wallet is not asked"
+        );
+    }
+
+    fn broadcasts(w: &FakeWallet) -> usize {
+        w.calls
+            .borrow()
+            .iter()
+            .filter(|c| c.starts_with("broadcast"))
+            .count()
+    }
+
+    #[test]
+    fn a_batch_whose_first_send_had_no_answer_is_never_paid_twice() {
+        // The first broadcast times out, but the transaction went out and confirmed. The payee of
+        // output 0 spends it before the next round, so the node refuses the same transaction as
+        // spending missing inputs (-25). The batch may have been paid: its amounts must not be owed
+        // again, and no second batch may pay them.
+        let env = Env::new();
+        env.wallet.broadcasts.borrow_mut().extend([
+            Err(BroadcastError::Unknown("timeout".into())),
+            Err(BroadcastError::Rejected("-25: missing inputs".into())),
+        ]);
+        // The wallet has not seen it yet.
+        env.wallet.states.borrow_mut().push_back(TxState::Unknown);
+        let mut p = env.payer(env.cfg(Mode::On), 500);
+        assert!(matches!(
+            p.round(&blocks(), 1_000).unwrap(),
+            Round::Paid(1, _)
+        ));
+        p.round(&blocks(), 1_600).unwrap();
+        assert_ne!(p.journal().batches()[0].state, BatchState::Abandoned);
+        assert_eq!(p.owed(&blocks()).unwrap().get("a"), None, "not owed again");
+        assert_eq!(p.owed(&blocks()).unwrap().get("c"), None, "not owed again");
+        for t in [2_200, 2_800, 3_400] {
+            assert!(
+                !matches!(p.round(&blocks(), t).unwrap(), Round::Paid(..)),
+                "paid again at {t}"
+            );
+        }
+        assert_eq!(*env.wallet.signed.borrow(), 1, "signed once");
+        // A restart reads the same journal and does not pay it again either.
+        let mut p = env.payer(env.cfg(Mode::On), 500);
+        assert_eq!(p.owed(&blocks()).unwrap().get("a"), None);
+        assert!(!matches!(
+            p.round(&blocks(), 4_000).unwrap(),
+            Round::Paid(..)
+        ));
+        assert_eq!(*env.wallet.signed.borrow(), 1);
+    }
+
+    #[test]
+    fn a_batch_whose_send_had_no_answer_is_looked_up_before_it_is_sent_again() {
+        let env = Env::new();
+        env.wallet
+            .broadcasts
+            .borrow_mut()
+            .push_back(Err(BroadcastError::Unknown("timeout".into())));
+        let mut p = env.payer(env.cfg(Mode::On), 500);
+        assert!(matches!(
+            p.round(&blocks(), 1_000).unwrap(),
+            Round::Paid(1, _)
+        ));
+        assert_eq!(broadcasts(&env.wallet), 1);
+        // The wallet sees it confirmed: settled, not sent again.
+        env.wallet.states.borrow_mut().push_back(TxState::Confirmed);
+        assert_eq!(
+            p.round(&blocks(), 1_600).unwrap(),
+            Round::Settled(1, BatchState::Confirmed)
+        );
+        assert_eq!(broadcasts(&env.wallet), 1, "not sent again");
+        // In the mempool: it was sent, and it is not sent again either.
+        let env = Env::new();
+        env.wallet
+            .broadcasts
+            .borrow_mut()
+            .push_back(Err(BroadcastError::Unknown("timeout".into())));
+        let mut p = env.payer(env.cfg(Mode::On), 500);
+        p.round(&blocks(), 1_000).unwrap();
+        env.wallet.states.borrow_mut().push_back(TxState::Mempool);
+        assert_eq!(p.round(&blocks(), 1_600).unwrap(), Round::InFlight(1));
+        assert_eq!(broadcasts(&env.wallet), 1, "not sent again");
+        assert_eq!(p.journal().batches()[0].state, BatchState::Sent);
+    }
+
+    #[test]
+    fn a_batch_refused_after_a_send_counts_against_the_daily_limit_until_it_is_resolved() {
+        let env = Env::new();
+        let mut cfg = env.cfg(Mode::On);
+        cfg.daily_limit = 100 * COIN;
+        // Batch 1 (a 60, c 30) is sent, vanishes from the wallet, and its resend is refused.
+        env.wallet.broadcasts.borrow_mut().extend([
+            Ok("sent".into()),
+            Err(BroadcastError::Rejected("-25: missing inputs".into())),
+        ]);
+        env.wallet.states.borrow_mut().push_back(TxState::Unknown);
+        let mut p = env.payer(cfg.clone(), 500);
+        assert!(matches!(
+            p.round(&blocks(), 1_000).unwrap(),
+            Round::Paid(1, _)
+        ));
+        p.round(&blocks(), 1_000 + REBROADCAST_SECS).unwrap();
+        let b = &p.journal().batches()[0];
+        assert_eq!(b.state, BatchState::Unresolved);
+        // Two days later it still counts against the limit, and it is not owed again.
+        let later = 1_000 + 2 * DAY_SECS;
+        env.wallet.states.borrow_mut().push_back(TxState::Unknown);
+        assert_eq!(p.journal().paid_in_a_day(later), 90 * COIN);
+        let more = vec![
+            block(1, &[("a", 60 * COIN), ("c", 30 * COIN)]),
+            block(2, &[("d", 50 * COIN)]),
+        ];
+        let Round::Paid(2, plan) = p.round(&more, later).unwrap() else {
+            panic!("d is owed and fits");
+        };
+        assert_eq!(
+            plan,
+            BTreeMap::from([("d".to_owned(), 10 * COIN)]),
+            "only the 10 left of the 100 limit"
+        );
+        // The wallet finds it confirmed at last: resolved, and only the day's window counts it.
+        env.wallet
+            .states
+            .borrow_mut()
+            .extend([TxState::Confirmed, TxState::Confirmed]);
+        p.round(&more, later + 1).unwrap();
+        assert_eq!(p.journal().batches()[0].state, BatchState::Confirmed);
+        // A restart reads the same states from the journal.
+        let p = env.payer(cfg, 500);
+        assert_eq!(p.journal().batches()[0].state, BatchState::Confirmed);
+        assert_eq!(p.journal().paid_in_a_day(later + 1), 10 * COIN);
     }
 
     #[test]

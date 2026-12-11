@@ -1,12 +1,11 @@
 import {
-  formatDate,
   Icon,
+  LanguageMenu,
   Logo,
   NetworkMark,
   NodeGlyph,
   OfflineBand,
   PwaDock,
-  pwaDockText,
   SkipLink,
   Status,
   usePwa,
@@ -17,6 +16,7 @@ import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "rea
 import { Link, NavLink, useLocation, useNavigate } from "react-router";
 import { api } from "./api";
 import { type Lamp, lamp, pageOffline, pageStorage, rememberedNetwork, rememberNetwork } from "./connection";
+import { useTexts } from "./i18n/use";
 import { useLive } from "./live";
 
 /** The pages the "Insights" link leads to. */
@@ -24,14 +24,16 @@ const INSIGHT_PATHS = ["/insights", "/supply", "/mining", "/outputs"];
 
 /** Sets the document title. */
 export function usePageTitle(title: string) {
+  const { t } = useTexts();
   useEffect(() => {
-    document.title = `${title} · Lataris Explorer`;
-  }, [title]);
+    document.title = t("shell.title", { screen: title });
+  }, [title, t]);
 }
 
 /** The search slot. On the overview searching is the page's one primary action, so its button is the red key
  * tag; on every other page it is a plate, and the page's own content keeps the key tag (or has none). */
 function SearchForm({ primary }: { primary: boolean }) {
+  const { t } = useTexts();
   const [text, setText] = useState("");
   const navigate = useNavigate();
   const submit = (e: FormEvent) => {
@@ -44,7 +46,7 @@ function SearchForm({ primary }: { primary: boolean }) {
   return (
     <form className="search" role="search" onSubmit={submit}>
       <label htmlFor="search-input" className="visually-hidden">
-        Search by block height, block hash, transaction id or address
+        {t("search.label")}
       </label>
       <input
         id="search-input"
@@ -53,18 +55,18 @@ function SearchForm({ primary }: { primary: boolean }) {
         name="q"
         value={text}
         onChange={(e) => setText(e.target.value)}
-        placeholder="Height, hash, txid or address"
+        placeholder={t("search.placeholder")}
         autoComplete="off"
         spellCheck={false}
       />
       {primary ? (
         <button type="submit" className="button-primary">
-          Search
+          {t("search.button")}
         </button>
       ) : (
         <button type="submit" className="button-secondary">
           <Icon name="search" size={18} />
-          Search
+          {t("search.button")}
         </button>
       )}
     </form>
@@ -74,22 +76,23 @@ function SearchForm({ primary }: { primary: boolean }) {
 /** Whether the page is in touch: the live feed's lamp (offline when the browser has no connection), and a
  * second lamp while the index catches up. */
 function LiveStatus({ lamp, catchingUp }: { lamp: Lamp; catchingUp: boolean }) {
+  const { t } = useTexts();
   return (
     <p className="rail-status">
       {lamp === "offline" ? (
         <Status kind="pending" tone="warn">
-          Offline
+          {t("live.offline")}
         </Status>
       ) : lamp === "live" ? (
-        <Status kind="done">Live updates on</Status>
+        <Status kind="done">{t("live.on")}</Status>
       ) : (
         <Status kind="pending" tone="warn">
-          Reconnecting…
+          {t("live.reconnecting")}
         </Status>
       )}
       {catchingUp && (
         <Status kind="pending" tone="warn">
-          Catching up with the chain
+          {t("live.catching_up")}
         </Status>
       )}
     </p>
@@ -97,6 +100,8 @@ function LiveStatus({ lamp, catchingUp }: { lamp: Lamp; catchingUp: boolean }) {
 }
 
 export function Layout({ children }: { children: ReactNode }) {
+  const x = useTexts();
+  const { t } = x;
   const { pathname, hash } = useLocation();
   const home = pathname === "/";
   const main = useRef<HTMLElement>(null);
@@ -130,11 +135,11 @@ export function Layout({ children }: { children: ReactNode }) {
   // connection returns and the pages refresh; a page with nothing yet says its figures will appear then.
   const { online } = usePwa();
   const away = pageOffline(online, summary);
-  const asOf = summary.dataUpdatedAt > 0 ? formatDate(Math.floor(summary.dataUpdatedAt / 1000)) : null;
+  const asOf = summary.dataUpdatedAt > 0 ? x.date(Math.floor(summary.dataUpdatedAt / 1000)) : null;
 
   return (
     <div className="shell">
-      <SkipLink />
+      <SkipLink label={t("shell.skip")} />
       {/* The steel rail: the lockup and the app's name, the kit's network tag on a test network (nothing else is
           said about the network), the navigation and the live lamp; under a seam, the search slot, the first
           thing on every page. */}
@@ -143,21 +148,22 @@ export function Layout({ children }: { children: ReactNode }) {
           <Link to="/" className="brand">
             <Logo />
             <VisuallyHidden>Lataris</VisuallyHidden>
-            <span className="brand-sub">Explorer</span>
+            <span className="brand-sub">{t("shell.app")}</span>
           </Link>
-          <NetworkMark network={network} />
-          <nav className="nav" aria-label="Main">
+          <NetworkMark network={network} locale={x.locale} />
+          <nav className="nav" aria-label={t("nav.label")}>
             <NavLink to="/" end>
-              Overview
+              {t("nav.overview")}
             </NavLink>
-            <NavLink to="/blocks">Blocks</NavLink>
-            <NavLink to="/mempool">Mempool</NavLink>
+            <NavLink to="/blocks">{t("nav.blocks")}</NavLink>
+            <NavLink to="/mempool">{t("nav.mempool")}</NavLink>
             <Link to="/insights" aria-current={INSIGHT_PATHS.includes(pathname) ? "page" : undefined}>
-              Insights
+              {t("nav.insights")}
             </Link>
-            <NavLink to="/api-docs">API</NavLink>
+            <NavLink to="/api-docs">{t("nav.api")}</NavLink>
           </nav>
           <LiveStatus lamp={lamp(online, live.connected)} catchingUp={summary.data !== undefined && !summary.data.synced} />
+          <LanguageMenu compact />
         </div>
         <div className="rail-search">
           <div className="rail-search-inner">
@@ -166,18 +172,17 @@ export function Layout({ children }: { children: ReactNode }) {
         </div>
       </header>
       <OfflineBand id="offline-note" offline={away}>
-        You are offline. Figures resume when the connection returns.
-        {asOf !== null && ` Last updated ${asOf}.`}
+        {t("offline.band")}
+        {asOf !== null && ` ${t("offline.last_updated", { date: x.iso(asOf) })}`}
       </OfflineBand>
       {rejected && (
         // Only when the node served something the explorer refused: the pages stop at the last block it
         // accepted, and every page says so.
-        <aside className="stopped" aria-label="Explorer status">
+        <aside className="stopped" aria-label={t("stopped.label")}>
           <div className="stopped-inner">
             <p role="alert" className="stopped-alert">
               <NodeGlyph kind="failed" />
-              This explorer has stopped at the last block it accepted. Its node sent a block or chain it refused
-              ({rejected}).
+              {t("stopped.text", { reason: x.iso(rejected) })}
             </p>
           </div>
         </aside>
@@ -192,7 +197,17 @@ export function Layout({ children }: { children: ReactNode }) {
       >
         {children}
       </main>
-      <PwaDock text={pwaDockText("the explorer")} />
+      <PwaDock
+        text={{
+          updateTitle: t("dock.update_title"),
+          updateAction: t("dock.update_action"),
+          updateLater: t("dock.update_later"),
+          installTitle: t("dock.install_title"),
+          installBody: t("dock.install_body"),
+          installAction: t("dock.install_action"),
+          installLater: t("dock.install_later"),
+        }}
+      />
     </div>
   );
 }

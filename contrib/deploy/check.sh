@@ -20,7 +20,8 @@
 #   fingerprint set and its repository pinned; the faucet's recovery words never overwritten; lataris-restore
 #   refusing archives with entries outside their directory; render.sh refusing unknown settings; public
 #   images pinned by digest; the single-host kit's RPC users; the desktop release workflow (v* tags, the
-#   release Environment, no cached target/, no secret in GITHUB_ENV, a pinned signing tool, actionlint);
+#   release Environment, no cached target/, no secret in GITHUB_ENV, a pinned signing tool, the Apple key imported
+#   non-extractable before any third-party code and its keychain unlocked only to sign, the tag on main, actionlint);
 #   and, when a built lataris-cli has an `rpcauth` command, that its hash is the one rpc-credentials.sh
 #   computes and that rpc-init's users work with it.
 #
@@ -685,7 +686,7 @@ check "Caddy's unit: the socket's directory and a sandbox (NET_BIND_SERVICE only
 loopback_units() {
   local u
   for u in systemd/lataris-explorer.service systemd/lataris-walletd.service systemd/lataris-faucet.service \
-           systemd/lataris-miner.service pos/lataris-pos.service; do
+           systemd/lataris-miner.service systemd/lataris-pool-payouts.service pos/lataris-pos.service; do
     { grep -qx 'IPAddressDeny=any' "$kit/$u" && grep -qx 'IPAddressAllow=localhost' "$kit/$u"; } \
       || { echo "$u may reach other addresses than this machine's"; return 1; }
   done
@@ -694,7 +695,30 @@ loopback_units() {
     ! grep -q '^IPAddressDeny=' "$kit/$u" || { echo "$u is cut off from the addresses it needs"; return 1; }
   done
 }
-check "units: the explorer, wallet service, faucet, miner and point of sale reach localhost only" loopback_units
+check "units: the explorer, wallet service, faucet, miner, pool payouts and point of sale reach localhost only" loopback_units
+# The pool's payouts: a unit of its own with no listener holds the pool wallet's login; the pool miners reach
+# never does, and the kit installs the payouts unit without enabling it.
+# shellcheck disable=SC2015 # A && B || fail, on purpose
+pool_payouts() {
+  local pool="$kit/systemd/lataris-pool.service" pay="$kit/systemd/lataris-pool-payouts.service" f
+  grep -qE '^ExecStart=/usr/local/bin/ltr-pool --payouts-only ' "$pay" || { echo "the payouts unit is not ltr-pool --payouts-only"; return 1; }
+  ! grep -qE -- '--(listen|metrics)' "$pay" || { echo "the payouts unit listens"; return 1; }
+  grep -qx 'User=lataris-pool-payouts' "$pay" && grep -qx 'SupplementaryGroups=lataris-pool' "$pay" \
+    || { echo "the payouts unit does not run as its own user in the pool's group"; return 1; }
+  grep -qx 'LoadCredential=wallet-cookie:/etc/lataris/pool-wallet/cookie' "$pay" \
+    && grep -qx 'LoadCredential=wallet-password:/etc/lataris/pool-wallet/password' "$pay" || { echo "the payouts unit lacks the wallet's login"; return 1; }
+  for f in "$kit"/systemd/*.service "$kit"/systemd/*.conf "$kit/roles.compose.yml" "$kit/docker-compose.yml" "$kit"/templates/lataris/*; do
+    [ "$f" = "$pay" ] && continue
+    ! grep -qE 'pool-wallet|payout-wallet|POOL_WALLET|auto-payout|AUTO_PAYOUT' <<< "$(grep -vE '^[[:space:]]*#' "$f")" \
+      || { echo "$f gives the pool a payout or the wallet's login"; return 1; }
+  done
+  grep -qx 'StateDirectoryMode=0750' "$pool" && grep -qx 'UMask=0027' "$pool" || { echo "the pool's ledger is not readable by its group"; return 1; }
+  grep -qx 'u lataris-pool-payouts - "Lataris testnet pool payouts" /var/lib/lataris-pool-payouts' "$kit/systemd/lataris.sysusers.conf" \
+    && grep -qx 'm lataris-pool-payouts lataris-pool' "$kit/systemd/lataris.sysusers.conf" || { echo "no payouts user in the pool's group"; return 1; }
+  grep -qF 'units+=(lataris-pool.service lataris-pool-payouts.service)' "$kit/provision.sh" || { echo "provision.sh does not install the payouts unit"; return 1; }
+  ! grep -qE 'systemctl (enable|start|restart).*lataris-pool-payouts' "$kit/provision.sh" || { echo "provision.sh enables payouts"; return 1; }
+}
+check "pool payouts: their own unit, user and no listener hold the wallet's login; the pool never does; not enabled by the kit" pool_payouts
 pos_https() {
   local u="$kit/pos/lataris-pos.service"
   local exec
@@ -1035,6 +1059,28 @@ for step in re.split(r"\n      - ", text):
             problems.append("cargo install runs with a secret in its environment")
 if re.search(r"echo \"APPLE_(ID|PASSWORD|TEAM_ID|API_ISSUER|API_KEY|API_KEY_PATH)=", text):
     problems.append("Apple's notarisation credentials go through $GITHUB_ENV")
+# The Apple key: imported non-extractable before any third-party code runs (pnpm, cargo, the actions that set
+# up Node), the keychain locked until the signing steps and locked and deleted after them, whatever happened;
+# everything compiled before it is unlocked. The tagged commit is on main.
+macos = next((j for j in jobs if j.startswith("macos:")), "")
+steps = re.split(r"\n      - ", macos)
+def first(pattern):
+    return next((i for i, s in enumerate(steps) if re.search(pattern, s, re.M)), None)
+imp, unlock, lockdel = first(r"security import "), first(r"\A(?![\s\S]*security import)[\s\S]*security unlock-keychain"), first(r"security delete-keychain")
+third = [first(p) for p in (r"actions/setup-node@", r"pnpm install", r"cargo build", r"tauri build")]
+nobundle, bundle = first(r"tauri build .*--no-bundle"), first(r"tauri build (?!.*--no-bundle)")
+if imp is None or not re.search(r"security import \S+ -k \S+ .*-x\b", steps[imp]):
+    problems.append("the certificate is not imported non-extractable (security import … -x)")
+elif any(t is None or t < imp for t in third):
+    problems.append("third-party code runs before the certificate is imported")
+elif "security lock-keychain" not in steps[imp]:
+    problems.append("the keychain stays unlocked after the import")
+if None in (nobundle, unlock, bundle, lockdel) or not nobundle < unlock < bundle < lockdel:
+    problems.append("not: compile (tauri build --no-bundle), unlock, sign and bundle, then lock and delete the keychain")
+elif not re.search(r"^        if: always\(\)", steps[lockdel], re.M):
+    problems.append("the keychain is not deleted when a step before fails")
+if "fetch-depth: 0" not in macos or "merge-base --is-ancestor" not in macos:
+    problems.append("the tagged commit is not checked to be on main")
 # A Windows signing tool, if the workflow ever fetches one again, is pinned by version and checksum.
 m = re.search(r"TSC_VERSION: (\S+)\n\s+TSC_SHA256: ([0-9a-f]{64})\n", text)
 if "trusted-signing" in text and not m:
@@ -1045,7 +1091,7 @@ print("v* tags only, the release Environment, no cached target/, no secret in $G
 PY
   docker run --rm -v "$repo:/repo:ro" -w /repo "$actionlint_img" -no-color .github/workflows/release-desktop.yml
 }
-check "release-desktop.yml: v* tags in the release Environment, no cached target/, no secret in GITHUB_ENV, actionlint" release_workflow
+check "release-desktop.yml: v* tags on main in the release Environment, no cached target/, no secret in GITHUB_ENV, the Apple key non-extractable and locked away, actionlint" release_workflow
 
 # --- The wallet service, the web wallet's site and the network settings. ------------------------------------------
 # wallet.caddy: the wallet's own policy (design: page security), the camera for its origin only, no log.
@@ -1062,6 +1108,23 @@ wallet_site() {
   done
   grep -q '^\s*log\b' <<< "$site" && { echo "the wallet site logs requests"; return 1; }
   grep -qF '@service path /api/wallet/v1/* /api/region' <<< "$site" || { echo "the proxy does not name exactly the wallet service and the region hint"; return 1; }
+  # Bodies per route: a broadcast holds at most the largest standard transaction in hex (weight 400,000:
+  # 800,000 characters), and it is matched before the rest, which take 64 KB at most.
+  python3 -I - "$site" <<'PY' || return 1
+import re, sys
+site = sys.argv[1]
+if "@broadcast path /api/wallet/v1/broadcast" not in site:
+    sys.exit("no @broadcast matcher")
+blocks = {m.group(1): m.group(2) for m in re.finditer(r"^\thandle (@\w+) \{\n(.*?)^\t\}", site, re.S | re.M)}
+for name, size in (("@broadcast", "820KB"), ("@service", "64KB")):
+    body = blocks.get(name, "")
+    if not re.search(r"request_body \{\s*max_size %s\s*\}" % size, body) or "request_buffers %s" % size not in body:
+        sys.exit("handle %s does not cap and buffer bodies at %s" % (name, size))
+if site.index("handle @broadcast") > site.index("handle @service"):
+    sys.exit("handle @service comes first and would take broadcasts")
+if "2200KB" in site:
+    sys.exit("a 2.2 MB body is still allowed")
+PY
   # Only the wallet's site allows the camera: the snippet gives every other site camera=().
   grep -qF '?Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"' "$f" || { echo "the snippet no longer denies the camera"; return 1; }
   [ "$(grep -c 'camera=(self)' "$f")" = 1 ] || { echo "camera=(self) is not on exactly one site"; return 1; }
@@ -1130,7 +1193,7 @@ node_unit_limits() {
 }
 check "the node unit sets LimitNOFILE for 200 connections" node_unit_limits
 # The region file's refresh: the kit's script against a local file instead of db-ip.com.
-# shellcheck disable=SC2010,SC2143 # a directory of known files
+# shellcheck disable=SC2010,SC2143,SC2015 # a directory of known files; A && B || fail, on purpose
 region_refresh() {
   local d="$work/region" m; m="$(date -u +%Y-%m)"
   mkdir -p "$d/src" "$d/out"
@@ -1145,6 +1208,21 @@ region_refresh() {
     echo "a file that is not a country file was accepted"; return 1
   fi
   cmp -s "$d/country.mmdb" "$d/out/country.mmdb" || { echo "a failed refresh replaced the file"; return 1; }
+  # A country file that grows past the cap when unpacked (or a download past it) is refused the same way,
+  # and unpacking stops at the cap.
+  { cat "$d/country.mmdb"; head -c 3000000 /dev/zero; } | gzip -c > "$d/src/dbip-country-lite-$m.mmdb.gz"
+  if LTR_REGION_URL="file://$d/src" LTR_REGION_MIN_BYTES=100 LTR_REGION_MAX_BYTES=1000000 \
+       sh "$kit/region/region-refresh.sh" --dir "$d/out" 2>/dev/null; then
+    echo "a file past LTR_REGION_MAX_BYTES once unpacked was accepted"; return 1
+  fi
+  head -c 2000000 /dev/urandom > "$d/src/dbip-country-lite-$m.mmdb.gz"
+  if LTR_REGION_URL="file://$d/src" LTR_REGION_MIN_BYTES=100 LTR_REGION_MAX_BYTES=1000000 \
+       sh "$kit/region/region-refresh.sh" --dir "$d/out" 2>/dev/null; then
+    echo "a download past LTR_REGION_MAX_BYTES was accepted"; return 1
+  fi
+  grep -qF 'head -c' "$kit/region/region-refresh.sh" && grep -qF -- '--max-filesize' "$kit/region/region-refresh.sh" \
+    || { echo "the download or the unpacking is not capped as it runs"; return 1; }
+  cmp -s "$d/country.mmdb" "$d/out/country.mmdb" || { echo "a refused file replaced the one there"; return 1; }
   [ -z "$(ls -A "$d/out" | grep -v '^country.mmdb$')" ] || { echo "the refresh left temporary files"; return 1; }
 }
 check "region-refresh.sh: fetches, checks and renames the country file; a bad download keeps the old one" region_refresh

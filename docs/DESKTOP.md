@@ -579,7 +579,9 @@ the running network, a decimal amount of at most 8 places, texts without control
 characters, no repeated or `req-` parameter, at most 4,096 bytes. A link that fails is not opened; the screen
 says why. The wallet page and the wallet service check it again, and nothing is paid without Send. A second
 start with a link hands it to the running app (`tauri-plugin-single-instance`); a link that arrives before the
-wallet service runs waits for it. The Linux `.deb` and AppImage get `MimeType=x-scheme-handler/lataris` in
+wallet service runs waits for it. A link never replaces a payment being written: while the wallet window shows
+its Send page, the app asks first ("Open the link" or "Keep my payment", `native.link_*` texts) and opens the
+link only on yes; any other page is replaced at once. The Linux `.deb` and AppImage get `MimeType=x-scheme-handler/lataris` in
 their `.desktop` file from that configuration; the Windows and macOS installers register the scheme through
 the bundle configuration (`tauri.windows.conf.json`, `tauri.macos.conf.json`).
 
@@ -610,6 +612,11 @@ once. Only then is the file read, strictly: `{"date": "YYYY-MM-DD", "version": "
 most one day ahead of the clock; the version is three plain numbers, and a notice appears only when it is
 newer than the app's own.
 
+**Replays.** `update-seen.json` (beside `update-signers.json`, owner-only) keeps the highest version and the
+latest date of the files accepted. A file with both a lower version and an earlier date, an old signed file
+served again to hide a newer release, is refused, and the notice already shown stays; a later file that names
+a lower version (a release withdrawn) is taken.
+
 **Key rotation.** When an accepted file names `signers_next` (1 to 16 ed25519 keys, each name and key
 once), the app keeps them in `update-signers.json` in its own directory (beside `ui-state.json`, owner-only,
 written atomically) and from then on trusts them besides the built-in keys. A file still needs two distinct
@@ -629,9 +636,11 @@ sites are opened (`links::allowed`), through `xdg-open`, `open` or `rundll32 url
 never a shell. **Save diagnostics** asks where to save (`tauri-plugin-dialog`, called by the app; the window
 has no dialog permission) and writes a text file made from a short list of facts (versions, system, the
 choices that matter, peer count, height, the newest 200 log lines). It opens no file of the data directory.
-The log lines pass through a scrubber that removes addresses, 24-word runs, values after `password`,
-`cookie`, `token`, `seed` and the like, hexadecimal strings of 32 digits or more, peers' IP addresses and the
-user's name in a path. `diagnostics.rs` tests that wallet files, cookies, passwords, recovery words and
+The log lines pass through a scrubber, as one text, that removes addresses, runs of 12 or more possible
+recovery words (also numbered, or one per line), values after `password`, `cookie`, `token`, `seed` and the
+like, hexadecimal strings of 32 digits or more and other runs of 50 letters and digits or more (extended keys),
+peers' IP addresses, `.onion` names and the host names of peers and remote nodes (`name:port`, after `://`;
+the project's own `lataris.com` stays), and the user's name in a path, on any drive. `diagnostics.rs` tests that wallet files, cookies, passwords, recovery words and
 addresses never appear.
 
 ### Peers and incoming connections

@@ -4,17 +4,14 @@ import {
   Digits,
   ErrorMessage,
   Field,
-  formatCoins,
-  formatHashrate,
-  formatNumber,
   Hash,
   KeyTagButton,
+  LanguageMenu,
   Ledger,
   type LedgerRow,
   Loading,
   Logo,
   NetworkMark,
-  networkName,
   Sheet,
   SkipLink,
   Status as StatusWord,
@@ -23,7 +20,9 @@ import {
 } from "@ltr/ui-kit";
 import { type CSSProperties, type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { checkAddress } from "./address";
-import { ApiError, api, askingMore, type Claim, formatWait, type Status, txLink } from "./api";
+import { ApiError, api, askingMore, type Claim, type Status, txLink } from "./api";
+import { type Texts, textsFor } from "./i18n/text";
+import { useTexts } from "./i18n/use";
 import { addressFromQuery, type WalletLink, walletLinks } from "./link";
 import { expectedHashes, type SolveMessage } from "./pow";
 
@@ -37,30 +36,38 @@ type Phase =
 
 const POLL_MS = 5_000;
 
-/** What the page says about an address given in its link. */
-const LINK_TEXT = { notAddress: (network: string) => `The address in the link is not a ${networkName(network)} address.` };
-
-/** Why the faucet's status could not be read: no answer at all, or an answer that was an error. Said
- * once each, so the title and the detail never contradict each other. */
-function statusFailure(e: unknown): { title: string; detail: string } {
-  const later = "It may still be starting. Try again in a minute.";
-  if (e instanceof ApiError && e.reason === "network") {
-    return { title: "The faucet did not answer.", detail: `Check your connection. ${later}` };
+/** The proof of work could not run: this browser cannot run it (`unsupported`), or the worker said why. */
+class WorkError extends Error {
+  constructor(
+    message: string,
+    readonly unsupported = false,
+  ) {
+    super(message);
   }
-  return { title: "The faucet could not report its status.", detail: `${e instanceof Error ? e.message : String(e)} ${later}` };
 }
 
-function useStatus() {
+/** Why the faucet's status could not be read: no answer at all, or an answer that was an error (its own
+ * words are technical detail after a sentence in the reader's language). Said once each, so the title and
+ * the detail never contradict each other. */
+function statusFailure(e: unknown, { t }: Texts): { title: string; detail: string } {
+  if (e instanceof ApiError && e.reason === "network") {
+    return { title: t("status.no_answer_title"), detail: t("status.no_answer_detail") };
+  }
+  return { title: t("status.error_title"), detail: t("status.error_detail", { error: e instanceof Error ? e.message : String(e) }) };
+}
+
+function useStatus(x: Texts) {
   const [status, setStatus] = useState<Status | null>(null);
-  const [error, setError] = useState<{ title: string; detail: string } | null>(null);
+  const [failure, setFailure] = useState<unknown>(null);
   const load = useCallback(async () => {
     try {
       setStatus(await api.status());
-      setError(null);
+      setFailure(null);
     } catch (e) {
-      setError(statusFailure(e));
+      setFailure(e ?? new Error("?"));
     }
   }, []);
+  const error = failure === null ? null : statusFailure(failure, x);
   useEffect(() => {
     void load();
     const t = window.setInterval(() => void load(), 30_000);
@@ -70,65 +77,71 @@ function useStatus() {
 }
 
 /** What to say when the faucet refuses or fails, by its reason (bins/ltr-faucet/src/api.rs), in the
- * plain words: what happened, then what to do. */
-export function refusal(e: unknown): { title: string; detail?: string } {
-  if (!(e instanceof ApiError)) return { title: "Something went wrong.", detail: String(e) };
-  const wait = e.retryAfter !== undefined ? ` Try again in ${formatWait(e.retryAfter)}.` : "";
+ * plain words: what happened, then what to do. The faucet's own English words are shown only as technical
+ * detail, after a sentence in the reader's language. */
+export function refusal(e: unknown, x: Texts = textsFor("en")): { title: string; detail?: string } {
+  const { t } = x;
+  if (e instanceof WorkError) return { title: t("refusal.generic_title"), detail: e.unsupported ? t("pow.unsupported") : e.message };
+  if (!(e instanceof ApiError)) return { title: t("refusal.generic_title"), detail: String(e) };
+  const wait = e.retryAfter !== undefined ? t("refusal.retry", { wait: x.wait(e.retryAfter) }) : "";
+  const said = t("refusal.said", { message: x.iso(e.message) });
   switch (e.reason) {
     case "limit_address":
-      return { title: "This address has already received coins today.", detail: wait.trim() };
+      return { title: t("refusal.limit_address"), detail: wait };
     case "limit_network":
-      return { title: "This internet connection has already received coins today.", detail: wait.trim() };
+      return { title: t("refusal.limit_network"), detail: wait };
     case "limit_share":
-      return { title: "Your network has received its share of this hour’s coins.", detail: wait.trim() };
+      return { title: t("refusal.limit_share"), detail: wait };
     case "limit_budget":
-      return { title: "The faucet has given out all of this hour’s coins.", detail: wait.trim() };
+      return { title: t("refusal.limit_budget"), detail: wait };
     case "rate":
-      return { title: "Too many requests from this connection at once.", detail: `Wait a moment, then request again.${wait}` };
+      return { title: t("refusal.rate_title"), detail: `${t("refusal.rate_detail")}${wait ? ` ${wait}` : ""}` };
     case "stamp_expired":
     case "stamp_unknown":
     case "stamp_reused":
-      return { title: "The faucet’s challenge is no longer valid.", detail: "Request again to get a new one." };
+      return { title: t("refusal.stamp_old_title"), detail: t("refusal.stamp_old_detail") };
     case "stamp_raised":
-      return { title: "The faucet got busier and now asks for more work.", detail: "Request again to compute a new proof of work." };
+      return { title: t("refusal.stamp_raised_title"), detail: t("refusal.stamp_raised_detail") };
     case "stamp_malformed":
     case "stamp_difficulty":
-      return { title: "The faucet did not accept the proof of work.", detail: `Request again to compute a new one. The faucet said: ${e.message}.` };
+      return { title: t("refusal.stamp_bad_title"), detail: t("refusal.stamp_bad_detail", { message: x.iso(e.message) }) };
     case "busy":
-      return { title: "The faucet is busy.", detail: "Try again in a few minutes." };
+      return { title: t("refusal.busy_title"), detail: t("refusal.busy_detail") };
     case "cross_site":
-      return { title: "The faucet takes requests only from its own page.", detail: "Open the faucet’s page directly and request again." };
+      return { title: t("refusal.cross_site_title"), detail: t("refusal.cross_site_detail") };
     case "address":
-      return { title: "The faucet refused the address.", detail: e.message };
+      return { title: t("refusal.address_title"), detail: said };
     case "network":
-      return { title: "The faucet did not answer.", detail: e.message };
+      return { title: t("refusal.network_title"), detail: t("refusal.network_detail") };
     default:
-      return { title: "The request failed.", detail: e.message };
+      return { title: t("refusal.failed_title"), detail: said };
   }
 }
 
-/** "minute", "hour", or "5 min": the payout interval after "once every". */
-function everyWords(seconds: number): string {
-  if (seconds === 60) return "minute";
-  if (seconds === 3600) return "hour";
-  return formatWait(seconds);
-}
-
-const CLAIM_WORDS = { queued: "Queued", sending: "Signed, waiting for a block", paid: "Paid" } as const;
-
 function ClaimResult({ claim, status }: { claim: Claim; status: Status | null }) {
+  const x = useTexts();
+  const { t } = x;
   const explorer = status?.explorer_url ?? null;
-  const every = status ? everyWords(status.queue.batch_secs) : "a minute or so";
   const link = claim.txid ? txLink(explorer, claim.txid) : null;
-  const amount = `${formatCoins(claim.amount_units)} LTR`;
+  const amount = x.iso(x.ltr(claim.amount_units));
+  const word = { queued: t("claim.queued"), sending: t("claim.sending"), paid: t("claim.paid") }[claim.status];
+  const secs = status?.queue.batch_secs;
+  const queued =
+    secs === undefined
+      ? t("claim.queued_soon")
+      : secs === 60
+        ? t("claim.queued_minute")
+        : secs === 3600
+          ? t("claim.queued_hour")
+          : t("claim.queued_every", { wait: x.wait(secs) });
   const rows: LedgerRow[] = [
-    { label: "Claim", value: `#${claim.id}` },
-    { label: "Amount", value: <Amount units={claim.amount_units} mode="ledger" /> },
-    { label: "To", value: <Hash value={claim.address} full group={4} copy /> },
+    { label: t("claim.row_claim"), value: `#${claim.id}` },
+    { label: t("claim.row_amount"), value: <Amount units={claim.amount_units} mode="ledger" /> },
+    { label: t("claim.row_to"), value: <Hash value={claim.address} full group={4} copy /> },
     ...(claim.txid
       ? [
           {
-            label: "Transaction",
+            label: t("claim.row_tx"),
             value: (
               <span className="txid">
                 {link ? (
@@ -138,7 +151,7 @@ function ClaimResult({ claim, status }: { claim: Claim; status: Status | null })
                 ) : (
                   <Hash value={claim.txid} full />
                 )}
-                <CopyButton text={claim.txid} label="Copy the transaction id" />
+                <CopyButton text={claim.txid} label={t("claim.copy_tx")} />
               </span>
             ),
           },
@@ -148,24 +161,19 @@ function ClaimResult({ claim, status }: { claim: Claim; status: Status | null })
   return (
     <div className="claim">
       <p className="claim-status">
-        <StatusWord kind={claim.status === "paid" ? "done" : "pending"}>{CLAIM_WORDS[claim.status]}</StatusWord>
+        <StatusWord kind={claim.status === "paid" ? "done" : "pending"}>{word}</StatusWord>
       </p>
       {claim.status === "paid" ? (
-        <p>A block holds the transaction that pays {amount} to your address.</p>
+        <p>{t("claim.paid_text", { amount })}</p>
       ) : claim.status === "sending" ? (
         <>
-          <p>
-            The transaction paying {amount} is signed and sent. It counts as paid once a block includes it
-            {status?.network === "devnet" ? ". A block comes about every 30 seconds" : ""}. This page updates by itself.
-          </p>
+          <p>{t(status?.network === "devnet" ? "claim.sending_text_testnet" : "claim.sending_text", { amount })}</p>
           {status?.queue.last_error && <p className="hint">{status.queue.last_error}</p>}
         </>
       ) : (
-        <p>
-          Your claim is waiting for the next payout. Payouts go out once every {every}. This page updates by itself.
-        </p>
+        <p>{queued}</p>
       )}
-      <Ledger label="Your claim" rows={rows} />
+      <Ledger label={t("claim.ledger")} rows={rows} />
       <WalletLinks links={walletLinks(status ?? {})} />
     </div>
   );
@@ -173,12 +181,13 @@ function ClaimResult({ claim, status }: { claim: Claim; status: Status | null })
 
 /** The wallet's links as plates, under a result. */
 function WalletLinks({ links }: { links: WalletLink[] }) {
+  const { t } = useTexts();
   if (links.length === 0) return null;
   return (
     <div className="actions">
       {links.map((l) => (
         <a key={l.href} className="button button-secondary" href={l.href} rel="noopener noreferrer">
-          {l.label}
+          {t(l.kind === "open" ? "wallet.open" : "wallet.download")}
         </a>
       ))}
     </div>
@@ -186,7 +195,9 @@ function WalletLinks({ links }: { links: WalletLink[] }) {
 }
 
 export function App() {
-  const { status, error: statusError, reload } = useStatus();
+  const x = useTexts();
+  const { t } = x;
+  const { status, error: statusError, reload } = useStatus(x);
   const [address, setAddress] = useState("");
   const [addressError, setAddressError] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
@@ -194,6 +205,11 @@ export function App() {
   const result = useRef<HTMLDivElement>(null);
   const announce = useAnnounce();
   const network = status?.network ?? null;
+
+  // The page's title and its description follow the language.
+  useEffect(() => {
+    document.title = t("shell.title");
+  }, [t]);
 
   const stopWorker = () => {
     worker.current?.terminate();
@@ -211,14 +227,14 @@ export function App() {
   useEffect(() => {
     if (claimId === null) return;
     let last: string | null = null;
-    const t = window.setInterval(async () => {
+    const timer = window.setInterval(async () => {
       try {
         const c = await api.claimStatus(claimId);
         if (c.status === "paid") {
-          announce(`Paid. Transaction ${c.txid ?? ""} is in a block.`);
+          announce(t("announce.paid", { txid: x.iso(c.txid ?? "") }));
           void reload();
         } else if (c.status === "sending" && last !== "sending") {
-          announce("Signed, waiting for a block.");
+          announce(t("announce.sending"));
         }
         last = c.status;
         setPhase((p) => (p.kind === "claimed" && p.claim.id === c.id ? { kind: "claimed", claim: c } : p));
@@ -226,8 +242,8 @@ export function App() {
         // Keep the last state; the next poll tries again.
       }
     }, POLL_MS);
-    return () => window.clearInterval(t);
-  }, [claimId, announce, reload]);
+    return () => window.clearInterval(timer);
+  }, [claimId, announce, reload, t, x]);
 
   const solve = (challenge: string, addr: string, bits: number) =>
     new Promise<string>((resolve, reject) => {
@@ -244,12 +260,12 @@ export function App() {
           resolve(m.nonce);
         } else {
           stopWorker();
-          reject(new Error(m.message));
+          reject(new WorkError(m.message));
         }
       };
       w.onerror = (e) => {
         stopWorker();
-        reject(new Error(e.message || "The proof of work could not run in this browser."));
+        reject(new WorkError(e.message, true));
       };
       w.postMessage({ challenge, address: addr, bits });
     });
@@ -257,7 +273,7 @@ export function App() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!network) return;
-    const check = checkAddress(address, network);
+    const check = checkAddress(address, network, x);
     if (!check.ok) {
       setAddressError(check.error);
       document.getElementById("address")?.focus();
@@ -267,7 +283,7 @@ export function App() {
     const stampAndClaim = async () => {
       setPhase({ kind: "challenge" });
       const c = await api.challenge();
-      announce("Computing the proof of work. How long it takes depends on your device.");
+      announce(t("announce.computing"));
       const nonce = await solve(c.challenge, check.address, c.bits);
       setPhase({ kind: "claiming" });
       return api.claim(check.address, c.challenge, nonce);
@@ -282,14 +298,14 @@ export function App() {
         if (!(err instanceof ApiError && err.reason === "stamp_raised")) throw err;
         claim = await stampAndClaim();
       }
-      announce(claim.status === "queued" ? "Queued for the next payout." : `Status: ${claim.status}.`);
+      announce(claim.status === "queued" ? t("announce.queued") : t("announce.status", { status: t(`claim.${claim.status}`) }));
       setPhase({ kind: "claimed", claim });
       // The address is in the claim now: take it out of the page's link, and so out of the history.
       if (addressFromQuery(window.location.search) !== null) window.history.replaceState(null, "", window.location.pathname);
       void reload();
     } catch (err) {
       stopWorker();
-      const r = refusal(err);
+      const r = refusal(err, x);
       announce(r.title);
       setPhase({ kind: "failed", ...r });
     }
@@ -298,7 +314,7 @@ export function App() {
   const cancel = () => {
     stopWorker();
     setPhase({ kind: "idle" });
-    announce("Stopped.");
+    announce(t("announce.stopped"));
   };
 
   // An address in the page's link (`?address=`): once the network is known, a valid one fills the field and the
@@ -309,14 +325,14 @@ export function App() {
     linked.current = true;
     const given = addressFromQuery(window.location.search);
     if (given === null) return;
-    const check = checkAddress(given, network);
+    const check = checkAddress(given, network, x);
     if (check.ok) {
       setAddress(check.address);
       document.getElementById("claim")?.focus();
     } else {
-      setAddressError(LINK_TEXT.notAddress(network));
+      setAddressError(t("addr.link_wrong", { here: x.network(network) }));
     }
-  }, [network]);
+  }, [network]); // eslint-disable-line react-hooks/exhaustive-deps -- once, when the network is known
 
   const busy = phase.kind === "challenge" || phase.kind === "solving" || phase.kind === "claiming";
   // The wallet's links sit under a claim's result; otherwise (idle, working, not sent) in the footer.
@@ -327,36 +343,37 @@ export function App() {
   // ledger on a recessed sheet beside it (under it on a phone).
   return (
     <div className="shell">
-      <SkipLink />
+      <SkipLink label={t("shell.skip")} />
       <header className="topbar">
         <div className="topbar-inner">
           <span className="brand">
             <Logo />
             <VisuallyHidden>Lataris</VisuallyHidden>
-            <span className="brand-sub">Faucet</span>
+            <span className="brand-sub">{t("shell.app")}</span>
           </span>
-          <NetworkMark network={network} />
+          <NetworkMark network={network} locale={x.locale} />
+          <LanguageMenu compact />
         </div>
       </header>
       <main id="main" className="page" tabIndex={-1}>
         <div className="faucet">
           <section className="panel faucet-plate" aria-labelledby="faucet-title">
-            <h1 id="faucet-title">Get testnet LTR</h1>
+            <h1 id="faucet-title">{t("title")}</h1>
 
             {statusError && !status && (
               <div className="faucet-down">
                 <ErrorMessage title={statusError.title} detail={statusError.detail} />
-                <KeyTagButton onClick={() => void reload()}>Try again</KeyTagButton>
+                <KeyTagButton onClick={() => void reload()}>{t("form.try_again")}</KeyTagButton>
               </div>
             )}
-            {!status && !statusError && <Loading what="the faucet" />}
+            {!status && !statusError && <Loading what="" text={t("shell.loading")} />}
 
             {status && (
               <form className="form faucet-form" onSubmit={submit} noValidate>
                 <Field
                   id="address"
-                  label="Your address"
-                  hint={`It starts with ${status.hrp}1. The wallet shows it under Receive.`}
+                  label={t("form.address")}
+                  hint={t("form.address_hint", { prefix: x.iso(`${status.hrp}1`) })}
                   error={addressError}
                 >
                   {(control) => (
@@ -380,36 +397,32 @@ export function App() {
                 <div className="actions">
                   {/* The view's one red key tag. */}
                   <KeyTagButton id="claim" type="submit" disabled={busy} aria-busy={busy || undefined}>
-                    {busy ? "Working…" : `Send me ${formatCoins(status.amount_units)} LTR`}
+                    {busy ? t("form.working") : t("form.send", { amount: x.iso(x.ltr(status.amount_units)) })}
                   </KeyTagButton>
                   {phase.kind === "solving" && (
                     <button type="button" className="button-secondary" onClick={cancel}>
-                      Stop
+                      {t("form.stop")}
                     </button>
                   )}
                 </div>
-                <p className="hint">
-                  No account or email. Your browser does a {askingMore(status) ? "" : "small "}proof of work first
-                  (about {formatNumber(expectedHashes(status.pow_bits))} hashes
-                  {askingMore(status) ? ", more than usual while many people are asking for coins" : ""}).
-                </p>
+                <p className="hint">{t(askingMore(status) ? "form.pow_busy" : "form.pow_small", { hashes: x.hashes(expectedHashes(status.pow_bits)) })}</p>
               </form>
             )}
 
             {phase.kind !== "idle" && (
               <section className="faucet-progress" aria-labelledby="progress-head">
                 <h2 id="progress-head" ref={result} tabIndex={-1}>
-                  {phase.kind === "failed" ? "Not sent" : phase.kind === "claimed" ? "Your claim" : "Working…"}
+                  {phase.kind === "failed" ? t("progress.failed") : phase.kind === "claimed" ? t("progress.claimed") : t("progress.working")}
                 </h2>
                 {phase.kind === "challenge" && (
                   <p role="status" className="faucet-step">
-                    Asking the faucet for a challenge…
+                    {t("progress.challenge")}
                   </p>
                 )}
                 {phase.kind === "solving" && <Solving tried={phase.tried} expected={phase.expected} started={phase.started} />}
                 {phase.kind === "claiming" && (
                   <p role="status" className="faucet-step">
-                    Sending your claim…
+                    {t("progress.claiming")}
                   </p>
                 )}
                 {phase.kind === "claimed" && <ClaimResult claim={phase.claim} status={status} />}
@@ -424,12 +437,12 @@ export function App() {
       {(status?.operator || footerLinks.length > 0) && (
         <footer className="footer">
           <div className="footer-inner">
-            {status?.operator && <span>Run by {status.operator}.</span>}
+            {status?.operator && <span>{t("shell.run_by", { operator: x.iso(status.operator) })}</span>}
             {footerLinks.length > 0 && (
               <span className="footer-links">
                 {footerLinks.map((l) => (
                   <a key={l.href} className="button button-quiet" href={l.href} rel="noopener noreferrer">
-                    {l.label}
+                    {t(l.kind === "open" ? "wallet.open" : "wallet.download")}
                   </a>
                 ))}
               </span>
@@ -447,27 +460,29 @@ export function App() {
  * this device tries them, and so how long it takes on average here.
  */
 function Solving({ tried, expected, started }: { tried: number; expected: number; started: number }) {
+  const x = useTexts();
+  const { t } = x;
   const seconds = (Date.now() - started) / 1000;
   // The rate once there is something to measure: the first slice is 65 536 hashes.
   const rate = tried > 0 && seconds > 0.25 ? tried / seconds : null;
   return (
     <div className="solving">
-      <p className="faucet-step">Computing the proof of work on this device.</p>
+      <p className="faucet-step">{t("pow.computing")}</p>
       <WorkMeter tried={tried} expected={expected} />
       <Ledger
-        label="Proof of work"
+        label={t("pow.label")}
         rows={[
-          { label: "Hashes tried", value: <Digits value={tried} /> },
-          { label: "Average", value: <><Digits value={expected} /> hashes</> },
-          { label: "This device", value: rate !== null ? formatHashrate(rate) : "—", sub: rate === null ? "measuring" : undefined },
+          { label: t("pow.tried"), value: <Digits value={tried} /> },
+          { label: t("pow.average"), value: <span className="num">{x.hashes(expected)}</span> },
+          { label: t("pow.device"), value: rate !== null ? <span className="num">{x.hashrate(rate)}</span> : "—", sub: rate === null ? t("pow.measuring") : undefined },
           {
-            label: "Expected time",
-            value: rate !== null ? `about ${formatWait(expected / rate)}` : "—",
-            sub: rate !== null ? "at this device’s rate" : "measuring",
+            label: t("pow.expected"),
+            value: rate !== null ? t("wait.about", { wait: x.wait(expected / rate) }) : "—",
+            sub: rate !== null ? t("pow.at_rate") : t("pow.measuring"),
           },
         ]}
       />
-      <p className="hint">The work is random. It can finish well before the average or run past it.</p>
+      <p className="hint">{t("pow.random")}</p>
     </div>
   );
 }
@@ -479,6 +494,7 @@ function Solving({ tried, expected, started }: { tried: number; expected: number
  * in words, so the meter is hidden from assistive technology.
  */
 function WorkMeter({ tried, expected }: { tried: number; expected: number }) {
+  const { t } = useTexts();
   const share = expected > 0 ? Math.min(1, tried / (2 * expected)) : 0;
   return (
     <div className="pow-meter" aria-hidden="true">
@@ -487,8 +503,8 @@ function WorkMeter({ tried, expected }: { tried: number; expected: number }) {
         <span className="pow-tick" />
       </div>
       <div className="pow-scale">
-        <span className="pow-average">Average</span>
-        <span className="pow-end">2 × average</span>
+        <span className="pow-average">{t("pow.meter_average")}</span>
+        <span className="pow-end">{t("pow.meter_end")}</span>
       </div>
     </div>
   );
@@ -496,32 +512,34 @@ function WorkMeter({ tried, expected }: { tried: number; expected: number }) {
 
 /** The faucet's rules and state, from /api/status: real values, or "—" with the reason. */
 function About({ status }: { status: Status }) {
+  const x = useTexts();
+  const { t } = x;
   const l = status.limits;
-  const per = formatWait(l.window_secs);
+  const per = x.wait(l.window_secs);
   const rows: LedgerRow[] = [
-    { label: "Each claim", value: <Amount units={status.amount_units} /> },
-    { label: "Per address", value: `${formatNumber(l.per_address)} every ${per}` },
-    { label: "Per connection", value: `${formatNumber(l.per_network)} every ${per}`, sub: "by IP address" },
+    { label: t("about.each"), value: <Amount units={status.amount_units} /> },
+    { label: t("about.per_address"), value: t("about.per_value", { n: x.count(l.per_address), wait: per }) },
+    { label: t("about.per_connection"), value: t("about.per_value", { n: x.count(l.per_network), wait: per }), sub: t("about.by_ip") },
     {
-      label: "This hour",
+      label: t("about.hour"),
       value: <Amount units={l.claimed_last_hour_units} />,
-      sub: (
-        <>
-          of <Amount units={l.hourly_budget_units} /> given out
-        </>
-      ),
+      sub: t("about.hour_sub", { budget: x.iso(x.ltr(l.hourly_budget_units)) }),
     },
-    { label: "Payouts", value: `every ${formatWait(status.queue.batch_secs)}`, sub: <><Digits value={status.queue.unpaid} /> waiting</> },
     {
-      label: "Faucet balance",
-      value: status.wallet.balance_units !== null ? <Amount units={status.wallet.balance_units} /> : "—",
-      sub: status.wallet.balance_units !== null ? "confirmed" : "not known yet",
+      label: t("about.payouts"),
+      value: t("about.payouts_value", { wait: x.wait(status.queue.batch_secs) }),
+      sub: t("about.waiting", { n: x.count(status.queue.unpaid) }),
     },
-    ...(status.wallet.address ? [{ label: "Return coins to", value: <Hash value={status.wallet.address} copy /> }] : []),
+    {
+      label: t("about.balance"),
+      value: status.wallet.balance_units !== null ? <Amount units={status.wallet.balance_units} /> : "—",
+      sub: status.wallet.balance_units !== null ? t("about.confirmed") : t("about.unknown"),
+    },
+    ...(status.wallet.address ? [{ label: t("about.return"), value: <Hash value={status.wallet.address} copy /> }] : []),
   ];
   return (
     <section className="faucet-rules" aria-labelledby="rules-head">
-      <h2 id="rules-head">How this faucet works</h2>
+      <h2 id="rules-head">{t("about.title")}</h2>
       <Sheet className="rules-sheet">
         <Ledger rows={rows} />
       </Sheet>

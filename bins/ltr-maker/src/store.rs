@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use ltr_swap::record::SwapRecord;
-use ltr_swap::store::SwapStore;
+use ltr_swap::store::{SwapStore, check_newer};
 use ltr_swap::{Result, SwapError};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 
@@ -67,9 +67,15 @@ impl SwapStore for RedbStore {
 
     fn put(&self, record: &SwapRecord) -> Result<()> {
         let bytes = serde_json::to_vec(record).map_err(err)?;
+        // One write transaction at a time: the version check and the write are one step.
         let tx = self.db.begin_write().map_err(err)?;
         {
             let mut t = tx.open_table(SWAPS).map_err(err)?;
+            let stored: Option<SwapRecord> = match t.get(record.id.as_slice()).map_err(err)? {
+                Some(v) => Some(serde_json::from_slice(v.value()).map_err(err)?),
+                None => None,
+            };
+            check_newer(stored.as_ref(), record)?;
             t.insert(record.id.as_slice(), bytes.as_slice())
                 .map_err(err)?;
         }
@@ -116,5 +122,55 @@ mod tests {
         assert_eq!(s.next_index().unwrap(), 10);
         assert_eq!(s.list().unwrap().len(), 0);
         assert_eq!(s.get(&[0; 16]).unwrap(), None);
+    }
+
+    #[test]
+    fn a_stale_write_never_replaces_a_newer_record() {
+        use ltr_swap::record::{Payout, Role, State};
+        let dir = tempfile::tempdir().unwrap();
+        let s = RedbStore::open(&dir.path().join("swaps.redb")).unwrap();
+        let base = SwapRecord {
+            id: [7; 16],
+            role: Role::Maker,
+            n: 0,
+            terms: ltr_swap::terms::Signed {
+                bytes: vec![1],
+                signature: vec![2],
+            },
+            maker_pk: vec![3],
+            state: State::Accepted,
+            own_lock: None,
+            own_outpoint: None,
+            other_outpoint: None,
+            claim: None,
+            refund_ladder: Vec::new(),
+            refund: None,
+            cpfp: None,
+            bumped_at: None,
+            preimage: None,
+            payout: Payout {
+                btc_script: vec![0, 20],
+                ltr_address: "a".into(),
+            },
+            memo_nonce: [0; 4],
+            maker_url: None,
+            sibling: None,
+            restored: false,
+            attention: Vec::new(),
+            log: Vec::new(),
+            version: 0,
+        };
+        s.put(&base).unwrap();
+        assert!(s.put(&base).is_err(), "created once");
+        // An abort stores Abandoned as version 1; a step that read version 0 then tries Locked.
+        let mut abandoned = base.clone();
+        abandoned.state = State::Abandoned;
+        abandoned.version = 1;
+        s.put(&abandoned).unwrap();
+        let mut locked = base;
+        locked.state = State::Locked;
+        locked.version = 1;
+        assert!(matches!(s.put(&locked), Err(SwapError::Stale(_))));
+        assert_eq!(s.get(&[7; 16]).unwrap().unwrap().state, State::Abandoned);
     }
 }

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("incident", HERE / "incident.py")
@@ -62,6 +63,43 @@ class Incidents(unittest.TestCase):
                     {"schema": 1, "updated_at": 1, "notes": [{"id": "Bad Id"}]}):
             with self.assertRaises(ValueError):
                 incident.validate(bad)
+
+    def test_a_temporary_file_swapped_for_a_link_never_publishes_what_it_points_at(self):
+        # The directory belongs to lataris-status and root runs this tool: whoever owns the directory
+        # can swap the temporary file for a link while it is written. Root must not make the link's
+        # target world-readable, nor put the link in place.
+        secret = pathlib.Path(self.dir.name) / "root-only"
+        secret.write_text("secret")
+        os.chmod(secret, 0o600)
+        made = []
+        real_mkstemp, real_dump = tempfile.mkstemp, json.dump
+
+        def mkstemp(*a, **k):
+            fd, tmp = real_mkstemp(*a, **k)
+            made.append(tmp)
+            return fd, tmp
+
+        def dump(*a, **k):
+            real_dump(*a, **k)
+            os.unlink(made[-1])
+            os.symlink(secret, made[-1])
+
+        doc = {"schema": 1, "updated_at": 1, "notes": []}
+        with mock.patch.object(incident.tempfile, "mkstemp", mkstemp), mock.patch.object(incident.json, "dump", dump):
+            with self.assertRaises(SystemExit):
+                incident.save(str(self.file), doc)
+        self.assertEqual(oct(os.stat(secret).st_mode & 0o777), "0o600")
+        self.assertFalse(self.file.is_symlink())
+
+    def test_a_link_in_place_of_the_file_is_refused(self):
+        secret = pathlib.Path(self.dir.name) / "root-only"
+        secret.write_text(json.dumps({"schema": 1, "updated_at": 1, "notes": []}))
+        self.file.symlink_to(secret)
+        for args in (["list"], ["add", "--title", "Explorer is slow"], ["check"]):
+            r = run(self.file, *args)
+            self.assertEqual(r.returncode, 1, args)
+            self.assertIn("symbolic link", r.stderr, args)
+        self.assertTrue(self.file.is_symlink(), "left as it was")
 
     def test_an_unknown_note_is_an_error_and_an_empty_file_is_valid(self):
         self.assertEqual(run(self.file, "resolve", "nope").returncode, 1)

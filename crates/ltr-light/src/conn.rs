@@ -4,7 +4,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ltr_p2p::transport::{
     Initiator, InitiatorSecrets, LEN_BLOCK, PacketCipher, REPLY_LEN, TAG_LEN, TransportError,
@@ -56,6 +56,33 @@ pub struct Reader {
     magic: [u8; 4],
     limits: Limits,
     handshake_done: bool,
+    /// While set, every read ends by then (the handshake).
+    deadline: Option<Instant>,
+    /// The payload length of the last message read.
+    last_len: usize,
+}
+
+/// Fill `buf` from `stream`, every read ending by `deadline`: a peer that sends a byte at a time
+/// cannot stretch the wait.
+fn read_by(stream: &mut TcpStream, buf: &mut [u8], deadline: Instant) -> Result<(), ConnError> {
+    let mut at = 0;
+    while at < buf.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ConnError::Handshake("it did not finish in time".into()));
+        }
+        stream.set_read_timeout(Some(left))?;
+        let Some(rest) = buf.get_mut(at..) else {
+            break;
+        };
+        match stream.read(rest) {
+            Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into()),
+            Ok(n) => at = at.saturating_add(n),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
 }
 
 /// The sending half.
@@ -74,7 +101,26 @@ impl Reader {
             magic: network.magic(),
             limits: Limits::for_network(network),
             handshake_done: false,
+            deadline: None,
+            last_len: 0,
         }
+    }
+
+    /// Fill `buf` from `stream`, by `deadline` when there is one.
+    fn fill(
+        stream: &mut TcpStream,
+        deadline: Option<Instant>,
+        buf: &mut [u8],
+    ) -> Result<(), ConnError> {
+        match deadline {
+            Some(d) => read_by(stream, buf, d),
+            None => Ok(stream.read_exact(buf)?),
+        }
+    }
+
+    /// The payload length of the last message [`Reader::read`] returned or skipped.
+    pub const fn last_len(&self) -> usize {
+        self.last_len
     }
 
     /// The cap of `command` now ([P2P-1], [P2P-2]).
@@ -96,14 +142,14 @@ impl Reader {
         let (command, payload) = match self.cipher.as_mut() {
             None => {
                 let mut head = [0u8; HEADER_LEN];
-                self.stream.read_exact(&mut head)?;
+                Self::fill(&mut self.stream, self.deadline, &mut head)?;
                 let h = parse_header(&head, self.magic)?;
                 let cap = self.cap(&h.command);
                 if h.len > cap {
                     return Err(Self::too_large(h.command, h.len, cap));
                 }
                 let mut payload = vec![0u8; h.len];
-                self.stream.read_exact(&mut payload)?;
+                Self::fill(&mut self.stream, self.deadline, &mut payload)?;
                 let sum = ltr_crypto::sha256d(&payload);
                 if sum.as_bytes().get(..4) != Some(&h.checksum[..]) {
                     return Err(ConnError::Frame(FrameError::BadChecksum(h.command)));
@@ -112,7 +158,7 @@ impl Reader {
             }
             Some(cipher) => {
                 let mut block = [0u8; LEN_BLOCK];
-                self.stream.read_exact(&mut block)?;
+                Self::fill(&mut self.stream, self.deadline, &mut block)?;
                 let len = cipher.open_len(&block)?;
                 let allowed = if self.handshake_done {
                     self.limits.largest()
@@ -127,7 +173,7 @@ impl Reader {
                     ));
                 }
                 let mut body = vec![0u8; len.saturating_add(TAG_LEN)];
-                self.stream.read_exact(&mut body)?;
+                Self::fill(&mut self.stream, self.deadline, &mut body)?;
                 let mut contents = cipher.open_body(&block, &body)?;
                 let mut cmd = [0u8; 12];
                 match contents.get(..12) {
@@ -143,6 +189,7 @@ impl Reader {
                 (command, contents)
             }
         };
+        self.last_len = payload.len();
         if self.limits.known_cap(&command).is_none()
             || (!self.handshake_done && !is_handshake_command(&command))
         {
@@ -182,10 +229,16 @@ impl Writer {
     pub fn close(&self) {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
+
+    /// A handle that closes the connection from another thread.
+    pub fn closer(&self) -> std::io::Result<TcpStream> {
+        self.stream.try_clone()
+    }
 }
 
 /// Connect to `addr`, negotiate the transport (v2 first when `v2`), and exchange `version` and
-/// `verack`, sending `ours`. Every step must finish within `timeout`.
+/// `verack`, sending `ours`. All of it must finish within `timeout`, however the peer paces its
+/// bytes or whatever else it sends: a peer that never completes the handshake frees the slot.
 pub fn dial(
     addr: SocketAddr,
     network: Network,
@@ -193,11 +246,21 @@ pub fn dial(
     v2: bool,
     timeout: Duration,
 ) -> Result<(Reader, Writer, Version, Transport), ConnError> {
-    let connect = || -> std::io::Result<TcpStream> {
-        let s = TcpStream::connect_timeout(&addr, timeout)?;
+    let deadline = Instant::now() + timeout;
+    let left = || -> Result<Duration, ConnError> {
+        let l = deadline.saturating_duration_since(Instant::now());
+        if l.is_zero() {
+            Err(ConnError::Handshake("it did not finish in time".into()))
+        } else {
+            Ok(l)
+        }
+    };
+    let connect = || -> Result<TcpStream, ConnError> {
+        let t = left()?;
+        let s = TcpStream::connect_timeout(&addr, t)?;
         s.set_nodelay(true)?;
-        s.set_read_timeout(Some(timeout))?;
-        s.set_write_timeout(Some(timeout))?;
+        s.set_read_timeout(Some(t))?;
+        s.set_write_timeout(Some(t))?;
         Ok(s)
     };
     let mut stream = connect()?;
@@ -208,6 +271,7 @@ pub fn dial(
         let init = Initiator::new(network.magic(), &secrets);
         drop(secrets);
         let mut reply = vec![0u8; REPLY_LEN];
+        stream.set_read_timeout(Some(left()?))?;
         let first = stream
             .write_all(init.hello())
             .and_then(|()| stream.read(&mut reply));
@@ -218,7 +282,11 @@ pub fn dial(
                 stream = connect()?;
             }
             Ok(n) => {
-                stream.read_exact(reply.get_mut(n..).unwrap_or_default())?;
+                read_by(
+                    &mut stream,
+                    reply.get_mut(n..).unwrap_or_default(),
+                    deadline,
+                )?;
                 let session = init.finish(&reply)?;
                 transport = Transport::V2(session.session_id);
                 ciphers = Some((session.send, session.recv));
@@ -231,6 +299,7 @@ pub fn dial(
     };
     let mut writer = Writer::new(stream.try_clone()?, network, send);
     let mut reader = Reader::new(stream, network, recv);
+    reader.deadline = Some(deadline);
     writer.send(&Message::Version(ours.clone()))?;
     let mut theirs: Option<Version> = None;
     loop {
@@ -255,6 +324,7 @@ pub fn dial(
     let theirs = theirs.ok_or_else(|| ConnError::Handshake("verack before version".into()))?;
     reader.handshake_done();
     // From here on a read waits as long as it takes: the engine closes a silent peer.
+    reader.deadline = None;
     reader.stream.set_read_timeout(None)?;
     Ok((reader, writer, theirs, transport))
 }
@@ -474,6 +544,36 @@ mod tests {
                 assert!(r.read().is_err(), "another network's magic");
             });
             assert!(dial(addr, NET, &version(1), false, READ).is_err());
+            node_result(&done);
+        });
+    }
+
+    #[test]
+    fn a_handshake_that_never_finishes_fails_by_one_deadline() {
+        within(|| {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap();
+            // A node that reads the version and then sends a ping every 200 ms, never its own
+            // version: each read is quick, the handshake never ends.
+            let done = node(move || {
+                let s = accept(&l);
+                let mut r = Reader::new(s.try_clone().unwrap(), NET, None);
+                let mut w = Writer::new(s, NET, None);
+                assert!(matches!(r.read().unwrap(), Some(Message::Version(_))));
+                for n in 0..100 {
+                    if w.send(&Message::Ping(n)).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            });
+            let start = Instant::now();
+            assert!(dial(addr, NET, &version(1), false, Duration::from_secs(2)).is_err());
+            assert!(
+                start.elapsed() < Duration::from_secs(4),
+                "took {:?}",
+                start.elapsed()
+            );
             node_result(&done);
         });
     }

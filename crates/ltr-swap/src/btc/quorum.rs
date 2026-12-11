@@ -15,6 +15,10 @@ use crate::chain::{ChainId, TipView, agree_tips};
 use crate::error::{Result, SwapError};
 use crate::net::BtcNetwork;
 
+/// The highest fee rate an estimate is ever taken at (500 sat/vB): no source, nor all of them
+/// together, can make the wallet pay more per byte.
+pub const MAX_FEE_RATE: FeeRate = FeeRate(500_000);
+
 /// A lock seen by enough sources.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LockFact {
@@ -154,6 +158,16 @@ impl BtcQuorum {
                 crate::btc::tx::txid_to_hex(txid)
             )));
         }
+        // The proof's block must be the one enough sources have at that height: a header with
+        // valid work on a branch nobody else follows proves nothing (unconfirmed until then).
+        let on_chain = self
+            .sources
+            .iter()
+            .filter(|s| s.block_hash(height).is_ok_and(|h| h == hash))
+            .count();
+        if on_chain < self.min_sources {
+            return Ok(0);
+        }
         Ok(tip
             .checked_sub(height)
             .and_then(|d| d.checked_add(1))
@@ -164,6 +178,18 @@ impl BtcQuorum {
     /// sources show it (with valid proofs for a confirmed one). A source caught giving a bad
     /// proof or a transaction that is not the one asked for makes it "sources disagree".
     pub fn lock_fact(&self, script_pubkey: &[u8], amount: Option<u64>) -> Result<Option<LockFact>> {
+        let mut best: Option<LockFact> = None;
+        for f in self.lock_facts(script_pubkey, amount)? {
+            if best.is_none_or(|b| f.confirmations > b.confirmations) {
+                best = Some(f);
+            }
+        }
+        Ok(best)
+    }
+
+    /// Every output paying exactly `amount` (any amount: `None`) to `script_pubkey` that enough
+    /// sources show, as [`BtcQuorum::lock_fact`] checks them.
+    pub fn lock_facts(&self, script_pubkey: &[u8], amount: Option<u64>) -> Result<Vec<LockFact>> {
         let mut seen: Vec<Vec<Sighting>> = Vec::new();
         for s in &self.sources {
             match self.sightings(s.as_ref(), script_pubkey, amount) {
@@ -172,9 +198,12 @@ impl BtcQuorum {
                 Err(_) => {}
             }
         }
-        let mut best: Option<LockFact> = None;
+        let mut facts: Vec<LockFact> = Vec::new();
         let candidates: Vec<Sighting> = seen.iter().flatten().copied().collect();
         for c in candidates {
+            if facts.iter().any(|f| f.outpoint == c.outpoint) {
+                continue;
+            }
             let agreeing: Vec<u64> = seen
                 .iter()
                 .filter_map(|v| {
@@ -187,27 +216,28 @@ impl BtcQuorum {
                 continue;
             }
             let confirmations = agreeing.iter().copied().min().unwrap_or(0);
-            if best.is_none_or(|b| confirmations > b.confirmations) {
-                best = Some(LockFact {
-                    outpoint: c.outpoint,
-                    value: c.value,
-                    confirmations,
-                });
-            }
+            facts.push(LockFact {
+                outpoint: c.outpoint,
+                value: c.value,
+                confirmations,
+            });
         }
-        Ok(best)
+        Ok(facts)
     }
 
-    /// The transaction spending `outpoint`, from any source (the caller checks what it reveals).
-    pub fn find_spend(&self, outpoint: &OutPoint) -> Result<Option<Tx>> {
+    /// What each source says spends `outpoint`: a transaction that really spends it (checked
+    /// by its id and its inputs), per source; an error if no source answered.
+    fn spends_of(&self, outpoint: &OutPoint) -> Result<Vec<Tx>> {
         let mut errors = 0usize;
+        let mut out = Vec::new();
         for s in &self.sources {
             match s.outspend(outpoint) {
                 Ok(Some(txid)) => {
                     if let Ok(Some(tx)) = s.tx(&txid)
                         && tx.txid() == txid
+                        && tx.inputs.iter().any(|i| i.prevout == *outpoint)
                     {
-                        return Ok(Some(tx));
+                        out.push(tx);
                     }
                 }
                 Ok(None) => {}
@@ -217,7 +247,26 @@ impl BtcQuorum {
         if errors == self.sources.len() {
             return Err(SwapError::Disagree("no source answered".into()));
         }
-        Ok(None)
+        Ok(out)
+    }
+
+    /// The transaction spending `outpoint`, once at least `min_sources` sources show the same
+    /// one: a decision (the lock is gone; no refund, no fee bump) never rests on one source.
+    pub fn find_spend(&self, outpoint: &OutPoint) -> Result<Option<Tx>> {
+        let spends = self.spends_of(outpoint)?;
+        Ok(spends
+            .iter()
+            .find(|t| {
+                let id = t.txid();
+                spends.iter().filter(|u| u.txid() == id).count() >= self.min_sources
+            })
+            .cloned())
+    }
+
+    /// A transaction spending `outpoint` that any one source shows: enough to read a preimage
+    /// from, which the caller checks against the hash lock (it proves itself).
+    pub fn find_spend_any(&self, outpoint: &OutPoint) -> Result<Option<Tx>> {
+        Ok(self.spends_of(outpoint)?.into_iter().next())
     }
 
     /// Confirmations of `txid` (the least among sources that know it; `None` unless enough do).
@@ -260,13 +309,22 @@ impl BtcQuorum {
         }
     }
 
-    /// The highest estimate any source gives, or the fallback.
+    /// The median of the sources' estimates (the lower middle one of an even count), once at
+    /// least `min_sources` give one, else the fallback; never above [`MAX_FEE_RATE`]. A lying
+    /// source moves it no further than an honest source's estimate.
     pub fn fee_estimate(&self, target_blocks: u16) -> FeeRate {
-        self.sources
+        let mut rates: Vec<FeeRate> = self
+            .sources
             .iter()
             .filter_map(|s| s.fee_estimate(target_blocks).ok())
-            .max()
-            .unwrap_or(self.fallback_fee)
+            .collect();
+        rates.sort_unstable();
+        let median = if rates.len() < self.min_sources {
+            None
+        } else {
+            rates.get(rates.len().saturating_sub(1) / 2).copied()
+        };
+        median.unwrap_or(self.fallback_fee).min(MAX_FEE_RATE)
     }
 
     /// Unspent outputs paying `script_pubkey` that enough sources agree on.
@@ -420,6 +478,60 @@ mod tests {
             quorum(&c, Lie::AlteredValues).lock_fact(&p2wsh(), Some(50_000)),
             Err(SwapError::Disagree(_))
         ));
+    }
+
+    #[test]
+    fn one_lying_source_cannot_set_the_fee() {
+        let c = chain();
+        c.set_fee_rate(FeeRate(5_000)).unwrap();
+        // One of two sources claims 10,000 sat/vB: the estimate stays the honest one's.
+        let q = quorum(&c, Lie::Fee(FeeRate(10_000_000)));
+        assert_eq!(q.fee_estimate(2), FeeRate(5_000));
+        // Of three, the median.
+        let q = BtcQuorum::new(
+            vec![
+                Arc::new(c.source("a")),
+                Arc::new(c.lying_source("b", Lie::Fee(FeeRate(9_000)))),
+                Arc::new(c.lying_source("c", Lie::Fee(FeeRate(10_000_000)))),
+            ],
+            BtcNetwork::Regtest,
+        )
+        .unwrap();
+        assert_eq!(q.fee_estimate(2), FeeRate(9_000));
+        // Every source agrees on an absurd rate: the hard ceiling holds.
+        c.set_fee_rate(FeeRate(50_000_000)).unwrap();
+        let r = quorum(&c, Lie::None).fee_estimate(2);
+        assert!(r <= FeeRate(500_000), "{r:?}");
+    }
+
+    #[test]
+    fn a_spend_needs_two_sources_and_must_spend_the_outpoint() {
+        let c = chain();
+        let op = c.fund(&p2wsh(), 50_000).unwrap();
+        let unrelated = c.fund(&p2wsh(), 40_000).unwrap();
+        c.mine(1).unwrap();
+        // One source says `op` was spent by a transaction that does not spend it.
+        let q = quorum(&c, Lie::Outspend(unrelated.txid));
+        assert_eq!(q.find_spend(&op).unwrap(), None);
+    }
+
+    #[test]
+    fn a_proof_counts_only_for_a_block_on_the_agreed_chain() {
+        let c = chain();
+        c.fund(&p2wsh(), 50_000).unwrap();
+        c.mine(3).unwrap();
+        // One source's chain has other blocks: its proof is against a header the other source
+        // does not have, so the lock is not confirmed.
+        let f = quorum(&c, Lie::Fork)
+            .lock_fact(&p2wsh(), Some(50_000))
+            .unwrap()
+            .unwrap();
+        assert_eq!(f.confirmations, 0);
+        let f = quorum(&c, Lie::None)
+            .lock_fact(&p2wsh(), Some(50_000))
+            .unwrap()
+            .unwrap();
+        assert_eq!(f.confirmations, 3);
     }
 
     #[test]

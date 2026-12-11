@@ -1,0 +1,72 @@
+# The pool's automatic payouts (docs/POOL.md §8.4), in a process of their own: `ltr-pool --payouts-only`
+# listens on nothing, and it alone holds the pool wallet's login. The pool that miners reach
+# (lataris-pool.service) runs as another user and never sees it, so code run in the pool cannot pay past the
+# caps. contrib/deploy/README.md, "The pool".
+#
+# provision.sh installs this unit but does not enable it: the kit runs no wallet for the pool. To pay
+# automatically the operator puts the pool's wallet service (ltr-walletd, holding the pool address's coins)
+# on this machine's loopback, writes its cookie and the wallet's password to
+# /etc/lataris/pool-wallet/{cookie,password} (root, 0600), runs it with --auto-payout=dry-run first
+# (systemctl edit), reads the journal, then enables it with on. The kill file is
+# /var/lib/lataris-pool-payouts/payouts.stop.
+[Unit]
+Description=Lataris testnet pool payouts (ltr-pool --payouts-only)
+After=lataris-node.service lataris-pool.service
+Requires=lataris-node.service
+
+[Service]
+Type=exec
+# LTR_POOL_ADDRESS (the pool's own address: its fee is never paid out): /etc/lataris/pool.env.
+EnvironmentFile=/etc/lataris/pool.env
+# The pool's node credential (role mining, for the chain's tip and block hashes), and the wallet's login,
+# readable by this service alone.
+LoadCredential=node-rpc:/etc/lataris/rpc/pool
+LoadCredential=wallet-cookie:/etc/lataris/pool-wallet/cookie
+LoadCredential=wallet-password:/etc/lataris/pool-wallet/password
+ExecStart=/usr/local/bin/ltr-pool --payouts-only --network=devnet --auto-payout=on --ledger=/var/lib/lataris-pool/ledger.jsonl --payout-journal=/var/lib/lataris-pool-payouts/payouts.jsonl --payout-kill-file=/var/lib/lataris-pool-payouts/payouts.stop --node-cookie=%d/node-rpc --payout-wallet-cookie=%d/wallet-cookie --payout-wallet-password-file=%d/wallet-password
+User=lataris-pool-payouts
+Group=lataris-pool-payouts
+# The pool's group: its ledger is group-readable (lataris-pool.service: StateDirectoryMode=0750, UMask=0027).
+SupplementaryGroups=lataris-pool
+StateDirectory=lataris-pool-payouts
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=150
+
+# Hardening: its state directory to write, the rest read-only (the pool's ledger included), and this
+# machine's loopback (the node and the wallet service), nothing else.
+IPAddressDeny=any
+IPAddressAllow=localhost
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

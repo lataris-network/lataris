@@ -2,6 +2,7 @@
 // (<NetworkMark>) in the header rail. No sentence about the network, its coins or its resets.
 
 import { networkLabel } from "@ltr/ui-kit";
+import { EN, type Texts } from "./i18n/text";
 
 export interface NetworkTheme {
   /** Which kind of network: devnet, regtest or another test network. */
@@ -27,6 +28,6 @@ export function networkTheme(network: string | undefined): NetworkTheme | null {
 }
 
 /** The overview's lede: "The main network as this node sees it.", "Testnet as this node sees it." */
-export function overviewLede(network: string): string {
-  return network === "main" ? "The main network as this node sees it." : `${networkLabel(network)} as this node sees it.`;
+export function overviewLede(network: string, x: Texts = EN): string {
+  return network === "main" ? x.t("lede.main") : x.t("lede.network", { network: x.network(network) });
 }

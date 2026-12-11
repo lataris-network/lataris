@@ -6,6 +6,7 @@
 //! [`LightNode`] serves the wallet service (`ltr-wallet-api`'s `NodeApi`).
 #![forbid(unsafe_code)]
 
+pub mod addrbook;
 pub mod block;
 pub mod cfheaders;
 pub mod conn;

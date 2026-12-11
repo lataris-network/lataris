@@ -54,7 +54,7 @@ use serde_json::{Value, json};
 
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_deep_link::DeepLinkExt as _;
-use tauri_plugin_dialog::DialogExt as _;
+use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt as _;
 
 use crate::config::{Mode, Network, RemoteNode, SearchPath, Settings, UiState};
@@ -897,6 +897,44 @@ impl Ui for TauriUi {
         if let Some(w) = self.app.get_webview_window(WALLET) {
             let _ = w.destroy();
         }
+    }
+
+    fn wallet_page(&self) -> Option<String> {
+        let url = self.app.get_webview_window(WALLET)?.url().ok()?;
+        Some(url.path().to_owned())
+    }
+
+    fn ask_to_replace_send(&self, path: String) {
+        let Some(state) = self.app.try_state::<AppState>() else {
+            return;
+        };
+        let text = lock(&state.native).clone();
+        let app = self.app.clone();
+        let mut dialog = self
+            .app
+            .dialog()
+            .message(text.link_replace_send)
+            .title(text.notify_title)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                text.link_open,
+                text.link_keep,
+            ));
+        if let Some(w) = self.app.get_webview_window(WALLET) {
+            dialog = dialog.parent(&w);
+        }
+        dialog.show(move |open| {
+            if let Some(state) = app.try_state::<AppState>() {
+                if open {
+                    state.sup.open_link_confirmed(path);
+                } else {
+                    state.sup.logs().push(
+                        process::Source::App,
+                        "the payment link was not opened: the payment being written was kept",
+                    );
+                }
+            }
+        });
     }
 
     fn payment(&self, event: &payments::Event) {

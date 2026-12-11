@@ -1,5 +1,6 @@
 //! The words the system shows on the app's behalf: the tray menu, the payment notifications, the title
-//! of the wallet window and the save dialog.
+//! of the wallet window, the save dialog, and the question asked before a payment link replaces a
+//! payment being written.
 //!
 //! They are made in Rust, outside the screen, so the screen sends its translated texts when it starts and
 //! again whenever the language changes (`set_native_text`: the screen's own choice). Until it does, the
@@ -44,6 +45,12 @@ pub struct NativeText {
     pub dialog_save_diagnostics: String,
     /// The name of the text-file filter of that dialog.
     pub dialog_text_files: String,
+    /// The question before a `lataris:` link replaces the wallet window's Send page.
+    pub link_replace_send: String,
+    /// Its button that opens the link.
+    pub link_open: String,
+    /// Its button that keeps the payment being written.
+    pub link_keep: String,
     /// The decimal mark of the language, for the amount in a notification.
     #[serde(default = "default_mark")]
     pub decimal_mark: String,
@@ -70,6 +77,10 @@ impl Default for NativeText {
             wallet_window: "Lataris Wallet".to_owned(),
             dialog_save_diagnostics: "Save diagnostics".to_owned(),
             dialog_text_files: "Text".to_owned(),
+            link_replace_send: "Opening this payment link replaces the payment you are writing in the wallet window."
+                .to_owned(),
+            link_open: "Open the link".to_owned(),
+            link_keep: "Keep my payment".to_owned(),
             decimal_mark: default_mark(),
         }
     }
@@ -153,6 +164,9 @@ impl NativeText {
                 None,
             ),
             ("dialog_text_files", &self.dialog_text_files, None),
+            ("link_replace_send", &self.link_replace_send, None),
+            ("link_open", &self.link_open, None),
+            ("link_keep", &self.link_keep, None),
         ];
         if self.decimal_mark != "." && self.decimal_mark != "," {
             return Err("the decimal mark must be . or ,".to_owned());

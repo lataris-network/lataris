@@ -48,7 +48,8 @@
 # Environment for --in-image: RELEASE_JOBS (cargo jobs, default 4), RELEASE_MEMORY (the container's
 # memory, default 8g), RELEASE_CACHE (downloaded crates and npm packages, kept between runs, default
 # target/release-cache; it holds downloads only, never build output), RELEASE_CONTAINER_DIR (where the
-# work directory is mounted in the container, default /work) and RELEASE_HOSTNAME (default
+# work directory is mounted in the container, default /work; the Windows files are built from a second
+# mount of it at RELEASE_WINDOWS_DIR, /lataris-windows, release-env.sh) and RELEASE_HOSTNAME (default
 # lataris-release); scripts/repro_release.sh changes the last two between its two builds.
 # --dist and --work name the output and work directories (default dist/ and target/release-build/; both
 # are emptied first).
@@ -300,11 +301,20 @@ with open(sys.argv[3], "w") as f:
 EOF
   release_tar "$stage" "lataris-pos-$version" "$dist/lataris-pos-$version.tar.gz" "$epoch"
 
+  # The Windows programs and the desktop app for Windows are built from RELEASE_WINDOWS_DIR, where
+  # release.sh --in-image mounts the work directory and the cache too (release-env.sh says why).
+  local wdir="$RELEASE_WINDOWS_DIR"
+  if [ "$windows" = 1 ] && { ! [ "$wdir" -ef "$work" ] || ! [ "$wdir/src" -ef "$src" ] ||
+    ! [ "$wdir/cache/cargo" -ef "${CARGO_HOME:-$HOME/.cargo}" ]; }; then
+    echo "release.sh: the Windows files are built from $wdir, which is not the work directory $work with its cache (release.sh --in-image mounts them there)" >&2
+    return 1
+  fi
+
   if [ "$windows" = 1 ]; then
     wname="lataris-$version-$RELEASE_WINDOWS_TRIPLE"
-    echo "==> $wname.zip: ${RELEASE_WINDOWS_BINS[*]}"
-    run_heavy release-windows bash -c "$(declare -p RELEASE_WINDOWS_TRIPLE RELEASE_WINDOWS_BINS)
-      $(declare -f release_remap_check release_build_windows); release_build_windows '$src' '$work/target-windows'"
+    echo "==> $wname.zip: ${RELEASE_WINDOWS_BINS[*]} (built from $wdir)"
+    run_heavy release-windows env CARGO_HOME="$wdir/cache/cargo" bash -c "$(declare -p RELEASE_WINDOWS_TRIPLE RELEASE_WINDOWS_BINS)
+      $(declare -f release_remap_check release_build_windows); release_build_windows '$wdir/src' '$wdir/target-windows'"
     release_windows_zip "$src" "$work/target-windows" "$stage" "$dist" "$version" "$epoch"
   fi
 
@@ -315,8 +325,11 @@ EOF
     run_heavy release-desktop bash "$src/apps/desktop/scripts/bundle-linux.sh" \
       --from-release "$dist/$name.tar.gz" --out "$dist"
     if [ "$windows" = 1 ]; then
-      run_heavy release-desktop-windows bash "$src/apps/desktop/scripts/bundle-windows.sh" \
-        --from-release "$dist/$wname.zip" --out "$dist"
+      # pnpm records the absolute paths of the workspace it installed (above, from $src): run from $wdir it
+      # would install again before `pnpm exec tauri` and the bundler's `pnpm run build`, which needs the
+      # network and empties node_modules/.pnpm without it. The install above is the one to use.
+      run_heavy release-desktop-windows env CARGO_HOME="$wdir/cache/cargo" pnpm_config_verify_deps_before_run=false \
+        bash "$wdir/src/apps/desktop/scripts/bundle-windows.sh" --from-release "$dist/$wname.zip" --out "$dist"
       # The installer's parts that are not crates, for the SBOM: NSIS's stub and plugins (Debian's
       # nsis-common) and tauri's NSIS plugin (the image's copy, the x86-unicode DLL the installer carries).
       sbom_windows=(--windows "$(dpkg-query -W -f '${Version}' nsis-common)" "$LATARIS_NSIS_TAURI_UTILS_VERSION"
@@ -436,6 +449,15 @@ cleanup() {
 trap cleanup EXIT
 
 if [ "$in_image" = 1 ]; then
+  cdir="${RELEASE_CONTAINER_DIR:-/work}"
+  case "$cdir" in /*) ;; *) echo "release.sh: RELEASE_CONTAINER_DIR must be absolute" >&2; exit 2 ;; esac
+  # The work directory is mounted at RELEASE_WINDOWS_DIR too, for the Windows files: the two may not overlap.
+  case "${cdir%/}/" in "$RELEASE_WINDOWS_DIR/"*) cdir_overlap=1 ;; *) cdir_overlap=0 ;; esac
+  case "$RELEASE_WINDOWS_DIR/" in "${cdir%/}/"*) cdir_overlap=1 ;; esac
+  [ "$cdir_overlap" = 0 ] || {
+    echo "release.sh: RELEASE_CONTAINER_DIR ($cdir) may not be $RELEASE_WINDOWS_DIR or hold it or lie in it (where the Windows files are built from)" >&2
+    exit 2
+  }
   command -v docker >/dev/null || { echo "release.sh --in-image: docker is needed" >&2; exit 2; }
   dockerfile=contrib/build-image/Dockerfile
   git cat-file -e "$rev:$dockerfile" 2>/dev/null || {
@@ -448,10 +470,8 @@ if [ "$in_image" = 1 ]; then
     echo "release.sh --in-image: $dockerfile installs Rust '$image_toolchain' but rust-toolchain.toml says '$toolchain'" >&2
     exit 2
   fi
-  cdir="${RELEASE_CONTAINER_DIR:-/work}"
   cache="$(abs "${RELEASE_CACHE:-$ROOT/target/release-cache}")"
   jobs="${RELEASE_JOBS:-4}" memory="${RELEASE_MEMORY:-8g}" hostname="${RELEASE_HOSTNAME:-lataris-release}"
-  case "$cdir" in /*) ;; *) echo "release.sh: RELEASE_CONTAINER_DIR must be absolute" >&2; exit 2 ;; esac
   release_remap_check "$cdir" "$cdir/cache/cargo" || exit 2
   tag="lataris-build-image:${rev:0:12}"
   rm -rf "$work"
@@ -478,6 +498,7 @@ if [ "$in_image" = 1 ]; then
   opts=(--rm --init --user "$(id -u):$(id -g)" --hostname "$hostname"
         -e HOME="$cdir/home" -e CARGO_HOME="$cdir/cache/cargo" -e RELEASE_PNPM_STORE="$cdir/cache/pnpm-store"
         -e XDG_CACHE_HOME="$cdir/xdg-cache" -v "$work:$cdir" -v "$cache:$cdir/cache"
+        -v "$work:$RELEASE_WINDOWS_DIR" -v "$cache:$RELEASE_WINDOWS_DIR/cache"
         -v "$work/passwd:/etc/passwd:ro" -v "$work/group:/etc/group:ro")
   echo "==> fetch (network): cargo fetch --locked (workspace, desktop app), pnpm fetch --frozen-lockfile; log: $work/logs/fetch.log"
   containers+=("lataris-release-$$-fetch")

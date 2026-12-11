@@ -37,7 +37,7 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | LOCK-5 | 7 | rules_check.py |  |
 | LOCK-6 | 6 | rules_check.py, slhdsa_ref.py | 6 |
 | LOCK-7 | 6 | rules_check.py, slhdsa_ref.py | 4 |
-| PT-TREE | 10 | ptree_ref.py, rules_check.py | 7 |
+| PT-TREE | 11 | ptree_ref.py, rules_check.py | 7 |
 | PT-LEAF | 3 | ptree_ref.py, rules_check.py | 16 |
 | PT-HASH | 4 | ptree_ref.py, rules_check.py | 5 |
 | PT-TIME | 4 | ptree_ref.py, rules_check.py | 9 |
@@ -62,7 +62,7 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | BLK-12 | 3 | rules_check.py |  |
 | BLK-13 | 1 | rules_check.py |  |
 | SUBSIDY-1 | 2 | consensus_ref.py, rules_check.py |  |
-| CHAIN-1 | 1 | rules_check.py |  |
+| CHAIN-1 | 2 | rules_check.py |  |
 | DIFF-1 | 5 | consensus_ref.py, rules_check.py |  |
 | GEN-1 | 2 | consensus_ref.py, rules_check.py |  |
 | P2P-1 | 2 | n/a (not consensus) |  |

@@ -17,6 +17,7 @@
 use ltr_crypto::hash::Hash256;
 
 use crate::btc::script::{HtlcParams, htlc, memo_from_script, p2wpkh, p2wsh};
+use crate::chain::ChainId;
 use crate::engine::Engine;
 use crate::error::Result;
 use crate::lataris::tree::root_from_taker_leaf;
@@ -28,6 +29,17 @@ use crate::timeouts::confirmations;
 
 /// Default gap: stop after this many consecutive unused indices.
 pub const GAP: u32 = 20;
+
+/// The least a maker's lock found by a restore must hold before the restored swap claims it,
+/// revealing x: 100 times the chain's dust limit (Bitcoin P2WSH 330 sats; a Lataris tree output
+/// 6,000 units, [POL-3]). A restore does not know the agreed amount, and anyone can pay a few
+/// coins to the swap's lock: such a lock must never buy the preimage.
+pub const fn min_restored_lock(chain: ChainId) -> u64 {
+    match chain {
+        ChainId::Bitcoin => 100 * crate::btc::build::DUST_P2WSH,
+        ChainId::Lataris => 100 * 6_000,
+    }
+}
 
 /// Funds at a deposit address.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,6 +201,16 @@ impl Engine {
         Ok(report)
     }
 
+    /// The value of the maker's lock a restored swap may claim: the largest lock on `c2` paying
+    /// the swap's lock, if it holds at least [`min_restored_lock`]; else 0 (nothing is claimed,
+    /// and a smaller lock is left alone: the swap refunds at T1).
+    fn restored_amount(&self, terms: &Terms, c2: ChainId) -> Result<u64> {
+        Ok(match self.find_largest_lock(terms, c2)? {
+            Some((_, value)) if value >= min_restored_lock(c2) => value,
+            _ => 0,
+        })
+    }
+
     /// Store a rebuilt record of swap `n` unless one with its lock exists; its id.
     #[allow(clippy::too_many_arguments)]
     fn rebuild(
@@ -265,9 +287,7 @@ impl Engine {
             lataris_root,
             btc_script_pubkey,
         };
-        if let Some((_, value)) = self.find_any_lock(&terms, c2)? {
-            terms.amount_c2 = value;
-        }
+        terms.amount_c2 = self.restored_amount(&terms, c2)?;
         let deposit = self.keys.deposit_key(n)?;
         let mut rec = SwapRecord {
             id,
@@ -298,9 +318,14 @@ impl Engine {
             restored: true,
             attention: Vec::new(),
             log: Vec::new(),
+            version: 0,
         };
         rec.note(self.clock.now(), "restored from the recovery words");
-        self.store.put(&rec)?;
+        match self.store.put(&rec) {
+            // A record of this swap exists: it is left as it is.
+            Err(crate::error::SwapError::Stale(_)) => return Ok(None),
+            r => r?,
+        }
         Ok(Some(id))
     }
 }

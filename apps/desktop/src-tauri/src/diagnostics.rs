@@ -4,8 +4,11 @@
 //! for support, peer count, height, the last log lines) and nothing else: no file of the data
 //! directory is opened, so the wallet files and the cookies are not there to leak. The log lines
 //! are the one free text in it, so they pass through [`scrub`], which removes what must never
-//! leave the computer: addresses, recovery words, passwords and tokens, long hexadecimal strings
-//! (cookies, keys, transaction ids), peers' IP addresses and the user's name in a path.
+//! leave the computer: addresses, recovery words (also numbered, or one per line), passwords and
+//! tokens, long hexadecimal strings (cookies, keys, transaction ids), other long encoded strings
+//! (extended keys), peers' IP addresses, `.onion` names and the host names of peers and remote
+//! nodes, and the user's name in a path (on any drive). The log lines are scrubbed as one text, so
+//! words written one per line are found too.
 
 use std::fmt::Write as _;
 use std::io;
@@ -143,8 +146,9 @@ pub fn build(r: &Report<'_>) -> String {
     if r.log_tail.is_empty() {
         o.push_str("(none)\n");
     }
-    for l in &r.log_tail {
-        o.push_str(&scrub(l, r.home));
+    if !r.log_tail.is_empty() {
+        // As one text: recovery words written one per line are a run across the lines.
+        o.push_str(&scrub(&r.log_tail.join("\n"), r.home));
         o.push('\n');
     }
     o
@@ -178,8 +182,42 @@ pub fn scrub(text: &str, home: &Path) -> String {
     let t = strip_home(text, home);
     let t = strip_secret_values(&t);
     let t = strip_word_runs(&t);
+    let t = strip_hosts(&t);
     let t = strip_runs(&t);
     strip_ips(&t)
+}
+
+/// A Windows user's folder on any drive (`D:\Users\Dave Jones\…`, `e:/users/erin/…`): the name,
+/// which may hold spaces, becomes `~`.
+fn strip_windows_homes(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let (mut last, mut i) = (0, 0);
+    while i + 1 < bytes.len() {
+        let drive =
+            bytes.get(i).is_some_and(u8::is_ascii_alphabetic) && bytes.get(i + 1) == Some(&b':');
+        let users = lower.get(i + 2..).and_then(|rest| {
+            ["\\users\\", "/users/"]
+                .into_iter()
+                .find(|p| rest.starts_with(p))
+        });
+        if let (true, Some(p)) = (drive, users) {
+            out.push_str(text.get(last..i).unwrap_or(""));
+            out.push('~');
+            let name = i + 2 + p.len();
+            let after = text.get(name..).unwrap_or("");
+            let end = after
+                .find(['/', '\\', '"', '\'', '\n'])
+                .unwrap_or(after.len());
+            i = name + end;
+            last = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(text.get(last..).unwrap_or(""));
+    out
 }
 
 fn strip_home(text: &str, home: &Path) -> String {
@@ -189,14 +227,10 @@ fn strip_home(text: &str, home: &Path) -> String {
         t = t.replace(h.as_ref(), "~");
     }
     // Any user's folder: the app may be run by a user whose home the system reports otherwise.
-    // A Windows user name may hold spaces; a Unix one does not.
-    for (prefix, spaces) in [
-        ("/home/", false),
-        ("/Users/", false),
-        ("C:\\Users\\", true),
-        ("c:\\users\\", true),
-        ("C:/Users/", true),
-    ] {
+    // A Windows user name may hold spaces (and is found first, so `C:/Users/` is not taken for a
+    // macOS one); a Unix one does not.
+    t = strip_windows_homes(&t);
+    for prefix in ["/home/", "/Users/"] {
         let mut out = String::with_capacity(t.len());
         let mut rest = t.as_str();
         while let Some(at) = rest.find(prefix) {
@@ -204,11 +238,7 @@ fn strip_home(text: &str, home: &Path) -> String {
             out.push('~');
             let after = rest.get(at + prefix.len()..).unwrap_or("");
             let end = after
-                .find(|c: char| {
-                    matches!(c, '/' | '\\' | '"' | '\'')
-                        || (!spaces && c.is_whitespace())
-                        || c == '\n'
-                })
+                .find(|c: char| matches!(c, '/' | '\\' | '"' | '\'') || c.is_whitespace())
                 .unwrap_or(after.len());
             rest = after.get(end..).unwrap_or("");
         }
@@ -283,38 +313,113 @@ fn strip_secret_values(text: &str) -> String {
     out
 }
 
-/// Twelve or more words in a row that could be recovery words (3 to 8 lowercase letters each,
-/// single spaces between).
+/// A number before a recovery word: `1`, `12.`, `3)` or `4:`.
+fn is_word_number(t: &str) -> bool {
+    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = t.get(digits..).unwrap_or("");
+    (1..=2).contains(&digits) && (rest.is_empty() || matches!(rest, "." | ")" | ":"))
+}
+
+/// A token that could be a recovery word: 3 to 8 lowercase letters, after a number (`1.abandon`,
+/// `2)ability`) or not.
+fn is_recovery_word(t: &str) -> bool {
+    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = t.get(digits..).unwrap_or("");
+    let word = if digits > 0 {
+        rest.strip_prefix(['.', ')', ':']).unwrap_or(rest)
+    } else {
+        rest
+    };
+    digits <= 2 && (3..=8).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// Twelve or more words in a row that could be recovery words (3 to 8 lowercase letters each),
+/// whatever white space is between them (spaces or line breaks) and with or without numbers
+/// (`1. abandon 2. ability`, `1)abandon`).
 fn strip_word_runs(text: &str) -> String {
-    let is_word = |w: &str| (3..=8).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_lowercase());
+    // Tokens, each with the white space after it.
+    let start = text.len() - text.trim_start().len();
+    let mut parts: Vec<(&str, &str)> = Vec::new();
+    let mut rest = text.get(start..).unwrap_or("");
+    while !rest.is_empty() {
+        let (token, after) = rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len()));
+        let (space, next) = after.split_at(after.len() - after.trim_start().len());
+        parts.push((token, space));
+        rest = next;
+    }
     let mut out = String::with_capacity(text.len());
-    for (n, raw) in text.split('\n').enumerate() {
-        if n > 0 {
-            out.push('\n');
+    out.push_str(text.get(..start).unwrap_or(""));
+    let mut i = 0;
+    while i < parts.len() {
+        let mut j = i;
+        let mut words = 0;
+        while let Some((t, _)) = parts.get(j) {
+            if is_recovery_word(t) {
+                words += 1;
+            } else if !is_word_number(t) {
+                break;
+            }
+            j += 1;
         }
-        let words: Vec<&str> = raw.split(' ').collect();
-        let mut i = 0;
-        while i < words.len() {
-            let mut j = i;
-            while words.get(j).is_some_and(|w| is_word(w)) {
-                j += 1;
+        if words >= 12 {
+            out.push_str("[words removed]");
+            out.push_str(parts.get(j - 1).map_or("", |p| p.1));
+            i = j;
+        } else {
+            if let Some((t, space)) = parts.get(i) {
+                out.push_str(t);
+                out.push_str(space);
             }
-            if j - i >= 12 {
-                out.push_str("[words removed]");
-                i = j;
-            } else {
-                out.push_str(words.get(i).copied().unwrap_or(""));
-                i += 1;
-            }
-            if i < words.len() {
-                out.push(' ');
-            }
+            i += 1;
         }
     }
     out
 }
 
-/// Hexadecimal runs of 32 or more digits, and addresses (`lt1…`, `tlt1…`, `rlt1…`).
+/// Host names this app's own logs name that identify no one: the project's.
+fn is_public_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    h == "lataris.com" || h.ends_with(".lataris.com")
+}
+
+/// `.onion` names, and the host names of peers and remote nodes: a dotted name followed by a port
+/// (`node.example.org:47432`) or after `://`. The project's own hosts stay.
+fn strip_hosts(text: &str) -> String {
+    let is_host_char = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-';
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(is_host_char) {
+        out.push_str(rest.get(..start).unwrap_or(""));
+        let tail = rest.get(start..).unwrap_or("");
+        let len = tail.find(|c: char| !is_host_char(c)).unwrap_or(tail.len());
+        let run = tail.get(..len).unwrap_or("");
+        let after = tail.get(len..).unwrap_or("");
+        let name = run.trim_end_matches('.');
+        let labels: Vec<&str> = name.split('.').collect();
+        let dotted = labels.len() >= 2
+            && labels.iter().all(|l| !l.is_empty() && !l.starts_with('-'))
+            && labels
+                .last()
+                .is_some_and(|l| l.len() >= 2 && l.bytes().all(|b| b.is_ascii_alphabetic()));
+        let port = after
+            .strip_prefix(':')
+            .is_some_and(|p| p.starts_with(|c: char| c.is_ascii_digit()));
+        let scheme = out.ends_with("://");
+        let onion = name.to_ascii_lowercase().ends_with(".onion");
+        if onion || (dotted && (port || scheme) && !is_public_host(name)) {
+            out.push_str("[host removed]");
+            out.push_str(run.get(name.len()..).unwrap_or(""));
+        } else {
+            out.push_str(run);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Hexadecimal runs of 32 or more digits, addresses (`lt1…`, `tlt1…`, `rlt1…`), and any other
+/// letters and digits 50 or more long (extended keys such as `xpub…`, other encoded secrets).
 fn strip_runs(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut run = String::new();
@@ -331,6 +436,8 @@ fn strip_runs(text: &str) -> String {
             out.push_str("[hex removed]");
         } else if address {
             out.push_str("[address removed]");
+        } else if run.len() >= 50 {
+            out.push_str("[key removed]");
         } else {
             out.push_str(run);
         }
@@ -461,6 +568,65 @@ mod tests {
     }
 
     #[test]
+    fn onion_and_host_names_other_drives_extended_keys_and_spread_words_are_removed() {
+        let numbered: String = WORDS
+            .split(' ')
+            .enumerate()
+            .map(|(i, w)| format!("{}. {w}", i + 1))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let glued: String = WORDS
+            .split(' ')
+            .enumerate()
+            .map(|(i, w)| format!("{}){w}", i + 1))
+            .collect::<Vec<_>>()
+            .join("  ");
+        let cases = [
+            (
+                "peer vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd.onion:47433 connected"
+                    .to_owned(),
+                "vww6ybal4bd7szmg",
+            ),
+            ("tor at abcdefghij234567.onion".to_owned(), "abcdefghij234567"),
+            (
+                "connecting to mynode.example.org:47432".to_owned(),
+                "mynode.example.org",
+            ),
+            (
+                "remote node https://home-node.lan/ refused".to_owned(),
+                "home-node",
+            ),
+            (
+                "D:\\Users\\Dave Jones\\AppData\\Local\\Lataris".to_owned(),
+                "Dave",
+            ),
+            ("e:/users/erin/lataris".to_owned(), "erin"),
+            (
+                "watch key xpub6CUGRUonZSQ4TWtTMmzXdrXDtypWKiKrhko4egpiMZbpiaQL2jkwSB1icqYh2cfDfVxdx4df189oLKnC5fSwqPfgyP3hooxujYzAu3fDVmz"
+                    .to_owned(),
+                "xpub6CUGRUonZSQ4",
+            ),
+            (
+                "tprv8ZgxMBicQKsPd9TeAdPADNnSyH9SSUUbTVeFszDE23Ki6TBB5nCefAdHkK8Fm3qMQR6sHwA56zqRmKmxnHk37JkiFzvncDqoKmPWubu7hDF"
+                    .to_owned(),
+                "tprv8ZgxMBicQKsP",
+            ),
+            (format!("words: {numbered}"), "abandon"),
+            (format!("words: {glued}"), "ability"),
+            (WORDS.replace(' ', "\n"), "accident"),
+        ];
+        for (input, secret) in cases {
+            let out = scrub(&input, home());
+            assert!(!out.contains(secret), "{input:?} -> {out:?}");
+        }
+        // Words written one per log line are found across the lines of the report.
+        let prefs = Preferences::default();
+        let lines: Vec<String> = WORDS.split(' ').map(str::to_owned).collect();
+        let text = build(&report(None, &prefs, None, lines));
+        assert!(!text.contains("accident"), "{text}");
+    }
+
+    #[test]
     fn ordinary_log_lines_stay_readable() {
         for keep in [
             "2026-12-11T10:20:30.123Z node tip moved to height 12 (headers 12)",
@@ -470,6 +636,9 @@ mod tests {
             "ltr-walletd 0.1.0",
             "WARN bad or missing credentials",
             "peers: 8 blocks: 1200 headers: 1200",
+            "update check: https://lataris.com/latest.json answered",
+            "peer seed1.lataris.com:47433 connected",
+            "opened ~/.lataris-desktop/devnet/wallet/wallet.redb",
         ] {
             assert_eq!(scrub(keep, home()), keep);
         }

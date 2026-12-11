@@ -48,7 +48,7 @@ impl IntoResponse for ApiError {
 impl From<SwapError> for ApiError {
     fn from(e: SwapError) -> Self {
         let code = match &e {
-            SwapError::Refused(_) => StatusCode::CONFLICT,
+            SwapError::Refused(_) | SwapError::Stale(_) => StatusCode::CONFLICT,
             SwapError::Decode(_) | SwapError::Range(_) => StatusCode::BAD_REQUEST,
             SwapError::Source { .. } | SwapError::Disagree(_) | SwapError::Http(_) => {
                 StatusCode::SERVICE_UNAVAILABLE
@@ -60,6 +60,9 @@ impl From<SwapError> for ApiError {
 }
 
 type ApiResult<T> = std::result::Result<Json<T>, ApiError>;
+
+/// Serializes acceptances (see [`accept`]).
+static ACCEPTS: Mutex<()> = Mutex::new(());
 
 /// The API's routes.
 pub fn router(app: Arc<App>) -> Router {
@@ -91,12 +94,18 @@ async fn blocking<T: Send + 'static>(
 }
 
 impl App {
+    /// The client a request counts against. Behind the proxy (Caddy on this machine), the
+    /// address the proxy appended last to `X-Forwarded-For`: the entries before it are whatever
+    /// the client sent. The header is believed only from a peer on this machine.
     fn client_ip(&self, peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
         if self.config.behind_proxy
+            && peer.ip().to_canonical().is_loopback()
             && let Some(ip) = headers
-                .get("x-forwarded-for")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.split(',').next())
+                .get_all("x-forwarded-for")
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .flat_map(|v| v.split(','))
+                .next_back()
                 .and_then(|v| v.trim().parse().ok())
         {
             return ip;
@@ -108,6 +117,15 @@ impl App {
         if paused(&self.config.kill_switch) {
             return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "paused".into()));
         }
+        self.admit_any(peer, headers)
+    }
+
+    /// The per-client rate limit alone: also while paused (an abort, a status).
+    fn admit_any(
+        &self,
+        peer: SocketAddr,
+        headers: &HeaderMap,
+    ) -> std::result::Result<(), ApiError> {
         let ip = self.client_ip(peer, headers);
         let ok = self
             .limiter
@@ -154,7 +172,12 @@ impl App {
     }
 }
 
-async fn info(State(app): State<Arc<App>>) -> ApiResult<InfoResponse> {
+async fn info(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> ApiResult<InfoResponse> {
+    app.admit_any(peer, &headers)?;
     let a = app.clone();
     let r = blocking(move || {
         let pairs = [Direction::SellLtrForBtc, Direction::SellBtcForLtr]
@@ -209,6 +232,11 @@ async fn accept(
     app.admit(peer, &headers)?;
     let a = app.clone();
     let r = blocking(move || {
+        // One acceptance at a time: the limits read the book, and two acceptances racing would
+        // both pass them.
+        let _one = ACCEPTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let q = Quote::decode(&req.quote.bytes)?;
         // Limits again: the book may have filled since the quote.
         let records = a.engine.store().list()?;
@@ -227,8 +255,11 @@ async fn accept(
 
 async fn status(
     State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> ApiResult<ltr_swap::protocol::StatusResponse> {
+    app.admit_any(peer, &headers)?;
     let r = blocking(move || {
         let bytes = hex::decode(&id).map_err(|e| SwapError::Decode(e.to_string()))?;
         let id: [u8; 16] = bytes
@@ -243,8 +274,13 @@ async fn status(
 
 async fn abort(
     State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(req): Json<AbortRequest>,
 ) -> ApiResult<ltr_swap::protocol::AbortResponse> {
+    // Rate-limited like every other request; the engine refuses at once while the swap is
+    // being stepped, and never co-signs once its lock is built.
+    app.admit_any(peer, &headers)?;
     let r = blocking(move || app.engine.maker_cosign_abort(&req)).await?;
     Ok(Json(r))
 }

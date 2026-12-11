@@ -167,6 +167,9 @@ export interface NativeText {
   dialog_save_diagnostics: string;
   dialog_text_files: string;
   decimal_mark: "." | ",";
+  link_replace_send: string;
+  link_open: string;
+  link_keep: string;
 }
 
 export interface Defaults {

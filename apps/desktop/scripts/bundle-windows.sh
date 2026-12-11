@@ -12,9 +12,11 @@
 #    ltr-wallet-cli.exe and the web wallet, byte for byte the zip's.
 # 2. tauri build --bundles nsis for x86_64-pc-windows-gnu with src-tauri/tauri.bundle.windows.conf.json (and
 #    tauri.windows.conf.json: per-user, English, the template src-tauri/windows/installer.nsi). The app is
-#    linked by MinGW-w64 without a time stamp, its source directory and cargo home remapped as in
-#    scripts/release-env.sh. webview2-com-sys puts WebView2Loader.dll beside it (a windows-gnu program cannot
-#    link the loader statically), and the bundler installs it next to lataris-desktop.exe.
+#    linked by MinGW-w64 without a time stamp, its source directory and cargo home remapped and its
+#    import libraries made by scripts/release-dlltool.sh, as in scripts/release-env.sh
+#    (release_build_windows); scripts/release.sh runs this from RELEASE_WINDOWS_DIR. webview2-com-sys puts
+#    WebView2Loader.dll beside it (a windows-gnu program cannot link the loader statically), and the
+#    bundler installs it next to lataris-desktop.exe.
 # 3. The DLL gate (release_pe_check): the app and the three programs import only Windows' own DLLs, the app
 #    WebView2Loader.dll besides, and none carries a link time stamp.
 # 4. The installer's contents: 7-Zip unpacks it, and every file it installs must be one of the expected files
@@ -80,7 +82,7 @@ fi
 rm -rf "$release/bundle"
 (
   cd "$app"
-  RUSTFLAGS="--remap-path-prefix=$repo=/lataris --remap-path-prefix=$cargo_home=/cargo -C link-arg=-Wl,--no-insert-timestamp" \
+  RUSTFLAGS="--remap-path-prefix=$repo=/lataris --remap-path-prefix=$cargo_home=/cargo -C link-arg=-Wl,--no-insert-timestamp -C dlltool=$repo/scripts/release-dlltool.sh" \
     CFLAGS="${CFLAGS:+$CFLAGS }-ffile-prefix-map=$repo=/lataris -ffile-prefix-map=$cargo_home=/cargo" \
     CI=true pnpm exec tauri build --ci --target "$triple" --config src-tauri/tauri.bundle.windows.conf.json \
     --bundles nsis -- --locked

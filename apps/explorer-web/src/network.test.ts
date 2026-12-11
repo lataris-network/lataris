@@ -64,7 +64,7 @@ function netMarkRule(css: string): string {
 describe("the network's look", () => {
   it("is the kit's network tag in the header, not a band or colours of the explorer's own", () => {
     // The tag sits in the header rail, beside the lockup.
-    expect(layoutSrc).toMatch(/<header[\s\S]*<NetworkMark network=\{network\} \/>[\s\S]*<\/header>/);
+    expect(layoutSrc).toMatch(/<header[\s\S]*<NetworkMark network=\{network\}[^>]*\/>[\s\S]*<\/header>/);
     // No band across the page: neither the old hook nor a rule keyed on the document's network.
     expect(layoutSrc).not.toMatch(/useNetworkBand/);
     expect(appCss).not.toMatch(/\[data-network/);

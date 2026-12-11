@@ -1,9 +1,17 @@
-//! Running the [`Engine`] for real: one thread for the engine, one per connection reading it,
-//! plain blocking sockets. [`Light`] is the handle the wallet and the app use.
+//! Running the [`Engine`] for real: one thread for the engine, and per connection one reading it
+//! and one writing to it, plain blocking sockets. [`Light`] is the handle the wallet and the app
+//! use.
+//!
+//! The engine thread never waits on a peer. What a peer sends waits for the engine in a queue of
+//! at most [`MAX_INBOUND_MSGS`] messages and [`MAX_INBOUND_BYTES`] bytes; beyond them its reader
+//! stops reading (the peer's own sends then block). What the engine sends a peer waits for its
+//! writer in a queue of [`MAX_OUTBOUND_MSGS`]; a peer that lets that queue fill does not read
+//! and is disconnected.
 
 use std::collections::{HashMap, VecDeque};
-use std::net::SocketAddr;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -20,16 +28,31 @@ const TICK: Duration = Duration::from_millis(500);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a query waits for the engine thread.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Messages from one peer that may wait for the engine.
+const MAX_INBOUND_MSGS: usize = 2_048;
+/// Bytes of messages from one peer that may wait for the engine.
+const MAX_INBOUND_BYTES: usize = 32 << 20;
+/// Messages to one peer that may wait for its writer.
+const MAX_OUTBOUND_MSGS: usize = 1_024;
+/// How often a reader whose queue is full looks again.
+const INBOUND_POLL: Duration = Duration::from_millis(5);
 
 type Query = Box<dyn FnOnce(&mut Engine) + Send>;
 
 enum Cmd {
     Input(Input),
+    /// A message from a peer, `len` payload bytes, counted in its [`Inbound`].
+    Message {
+        id: PeerId,
+        msg: ltr_p2p::wire::Message,
+        len: usize,
+    },
     Connected {
         id: PeerId,
         addr: SocketAddr,
         version: ltr_p2p::wire::Version,
         writer: Writer,
+        inbound: Arc<Inbound>,
     },
     Query(Query),
     Stop,
@@ -58,6 +81,41 @@ impl Shared {
         g.stopped = stopped;
         drop(g);
         self.changed.notify_all();
+    }
+}
+
+/// What one peer has waiting for the engine.
+#[derive(Default)]
+struct Inbound {
+    msgs: AtomicUsize,
+    bytes: AtomicUsize,
+    closed: AtomicBool,
+}
+
+impl Inbound {
+    fn full(&self) -> bool {
+        self.msgs.load(Ordering::SeqCst) >= MAX_INBOUND_MSGS
+            || self.bytes.load(Ordering::SeqCst) >= MAX_INBOUND_BYTES
+    }
+
+    /// The engine took a message of `len` bytes (counted in by its reader before it was sent).
+    fn taken(&self, len: usize) {
+        self.msgs.fetch_sub(1, Ordering::SeqCst);
+        self.bytes.fetch_sub(len, Ordering::SeqCst);
+    }
+}
+
+/// The engine's side of one connection: its writer's queue and a handle to close it.
+struct PeerOut {
+    queue: SyncSender<ltr_p2p::wire::Message>,
+    stream: TcpStream,
+    inbound: Arc<Inbound>,
+}
+
+impl PeerOut {
+    fn close(&self) {
+        self.inbound.closed.store(true, Ordering::SeqCst);
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 }
 
@@ -103,7 +161,7 @@ impl Light {
             engine,
             tx: tx.clone(),
             shared: Arc::clone(&shared),
-            writers: HashMap::new(),
+            peers: HashMap::new(),
             next_id: 1,
             start: Instant::now(),
             cfg: cfg.clone(),
@@ -296,7 +354,7 @@ struct Runner {
     engine: Engine,
     tx: Sender<Cmd>,
     shared: Arc<Shared>,
-    writers: HashMap<PeerId, Writer>,
+    peers: HashMap<PeerId, PeerOut>,
     next_id: PeerId,
     start: Instant,
     cfg: LightConfig,
@@ -320,16 +378,34 @@ impl Runner {
                     Input::Tick
                 }
                 Err(RecvTimeoutError::Disconnected) | Ok(Cmd::Stop) => break,
-                Ok(Cmd::Input(i)) => i,
+                Ok(Cmd::Input(i)) => {
+                    if let Input::Disconnected { id } = i {
+                        self.close_peer(id);
+                    }
+                    i
+                }
+                Ok(Cmd::Message { id, msg, len }) => {
+                    if let Some(p) = self.peers.get(&id) {
+                        p.inbound.taken(len);
+                    }
+                    Input::Message { id, msg }
+                }
                 Ok(Cmd::Connected {
                     id,
                     addr,
                     version,
                     writer,
-                }) => {
-                    self.writers.insert(id, writer);
-                    Input::Connected { id, addr, version }
-                }
+                    inbound,
+                }) => match self.start_writer(id, writer, inbound) {
+                    Ok(out) => {
+                        self.peers.insert(id, out);
+                        Input::Connected { id, addr, version }
+                    }
+                    Err(e) => {
+                        tracing::warn!(peer = id, error = %e, "could not start a writer");
+                        Input::DialFailed { addr }
+                    }
+                },
                 Ok(Cmd::Query(f)) => {
                     f(&mut self.engine);
                     self.shared.publish(self.engine.status(), false);
@@ -344,10 +420,47 @@ impl Runner {
             }
             self.shared.publish(self.engine.status(), false);
         }
-        for (_, w) in self.writers.drain() {
-            w.close();
+        for (_, p) in self.peers.drain() {
+            p.close();
         }
         self.shared.publish(self.engine.status(), true);
+    }
+
+    /// A thread writing what the engine sends `id`, from a bounded queue.
+    fn start_writer(
+        &self,
+        id: PeerId,
+        mut writer: Writer,
+        inbound: Arc<Inbound>,
+    ) -> std::io::Result<PeerOut> {
+        let stream = writer.closer()?;
+        let (queue, rx) = mpsc::sync_channel::<ltr_p2p::wire::Message>(MAX_OUTBOUND_MSGS);
+        let tx = self.tx.clone();
+        std::thread::Builder::new()
+            .name(format!("ltr-light-write-{id}"))
+            .spawn(move || {
+                for msg in rx {
+                    if let Err(e) = writer.send(&msg) {
+                        tracing::debug!(peer = id, error = %e, "send failed");
+                        writer.close();
+                        let _ = tx.send(Cmd::Input(Input::Disconnected { id }));
+                        return;
+                    }
+                }
+                writer.close();
+            })?;
+        Ok(PeerOut {
+            queue,
+            stream,
+            inbound,
+        })
+    }
+
+    /// Close `id`'s connection, if open: its writer and reader end.
+    fn close_peer(&mut self, id: PeerId) {
+        if let Some(p) = self.peers.remove(&id) {
+            p.close();
+        }
     }
 
     fn process(&mut self, input: Input) {
@@ -357,21 +470,26 @@ impl Runner {
             for o in self.engine.handle(i, now) {
                 match o {
                     Output::Send { id, msg } => {
-                        let Some(w) = self.writers.get_mut(&id) else {
+                        let Some(p) = self.peers.get(&id) else {
                             continue;
                         };
-                        if let Err(e) = w.send(&msg) {
-                            tracing::debug!(peer = id, error = %e, "send failed");
-                            if let Some(w) = self.writers.remove(&id) {
-                                w.close();
+                        match p.queue.try_send(msg) {
+                            Ok(()) => {}
+                            Err(TrySendError::Full(_)) => {
+                                tracing::debug!(peer = id, "does not read what it is sent");
+                                self.close_peer(id);
+                                queue.push_back(Input::Disconnected { id });
                             }
-                            queue.push_back(Input::Disconnected { id });
+                            Err(TrySendError::Disconnected(_)) => {
+                                self.close_peer(id);
+                                queue.push_back(Input::Disconnected { id });
+                            }
                         }
                     }
                     Output::Disconnect { id, reason } => {
-                        if let Some(w) = self.writers.remove(&id) {
+                        if self.peers.contains_key(&id) {
                             tracing::debug!(peer = id, %reason, "disconnecting");
-                            w.close();
+                            self.close_peer(id);
                         }
                     }
                     Output::Dial(addr) => self.dial(addr, now),
@@ -405,12 +523,14 @@ impl Runner {
                     }
                     Ok((mut reader, writer, version, transport)) => {
                         tracing::debug!(%addr, ?transport, "connected");
+                        let inbound = Arc::new(Inbound::default());
                         if tx
                             .send(Cmd::Connected {
                                 id,
                                 addr,
                                 version,
                                 writer,
+                                inbound: Arc::clone(&inbound),
                             })
                             .is_err()
                         {
@@ -419,7 +539,18 @@ impl Runner {
                         loop {
                             match reader.read() {
                                 Ok(Some(msg)) => {
-                                    if tx.send(Cmd::Input(Input::Message { id, msg })).is_err() {
+                                    // While this peer has enough waiting, nothing more is read
+                                    // from it.
+                                    while inbound.full() && !inbound.closed.load(Ordering::SeqCst) {
+                                        std::thread::sleep(INBOUND_POLL);
+                                    }
+                                    if inbound.closed.load(Ordering::SeqCst) {
+                                        return;
+                                    }
+                                    let len = reader.last_len();
+                                    inbound.msgs.fetch_add(1, Ordering::SeqCst);
+                                    inbound.bytes.fetch_add(len, Ordering::SeqCst);
+                                    if tx.send(Cmd::Message { id, msg, len }).is_err() {
                                         return;
                                     }
                                 }
@@ -438,5 +569,105 @@ impl Runner {
             tracing::warn!(error = %e, "could not start a connection thread");
             let _ = self.tx.send(Cmd::Input(Input::DialFailed { addr }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+    use crate::conn::Reader;
+    use ltr_p2p::wire::{Message, PROTOCOL_VERSION, Version};
+    use ltr_primitives::Network;
+    use std::net::TcpListener;
+
+    const NET: Network = Network::Regtest;
+    /// No test here may take longer: a hang fails fast instead of holding the build lock.
+    const DEADLINE: Duration = Duration::from_secs(60);
+
+    fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        match rx.recv_timeout(DEADLINE) {
+            Ok(v) => v,
+            Err(RecvTimeoutError::Timeout) => panic!("timed out after {DEADLINE:?}"),
+            Err(RecvTimeoutError::Disconnected) => panic!("the test body panicked"),
+        }
+    }
+
+    #[test]
+    fn a_peer_that_floods_and_never_reads_cannot_stall_the_engine() {
+        within(|| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            // A node that completes the handshake, then sends pings as fast as it can and never
+            // reads a byte.
+            let node = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = Reader::new(stream.try_clone().unwrap(), NET, None);
+                let mut writer = Writer::new(stream, NET, None);
+                assert!(matches!(reader.read().unwrap(), Some(Message::Version(_))));
+                let version = Version {
+                    protocol: PROTOCOL_VERSION,
+                    services: 1 | (1 << 6),
+                    time: 1,
+                    receiver: addr,
+                    listen_port: 0,
+                    nonce: 9,
+                    user_agent: "/flood/".into(),
+                    start_height: 0,
+                    relay: true,
+                };
+                writer.send(&Message::Version(version)).unwrap();
+                writer.send(&Message::Verack).unwrap();
+                // About 50,000 a second: enough to fill any socket buffer in seconds, little
+                // enough that an unbounded queue cannot eat the machine's memory in this test.
+                let end = Instant::now() + Duration::from_secs(20);
+                let mut n = 0u64;
+                'flood: while Instant::now() < end {
+                    for _ in 0..500 {
+                        if writer.send(&Message::Ping(n)).is_err() {
+                            break 'flood;
+                        }
+                        n += 1;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            });
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = LightConfig::new(NET, dir.path());
+            cfg.connect = vec![addr];
+            cfg.dns_seeds.clear();
+            cfg.fixed_seeds.clear();
+            cfg.v2 = false;
+            let light = Light::start(cfg).unwrap();
+            light
+                .wait_for("the flooding peer", Duration::from_secs(10), |s| {
+                    s.peers == 1
+                })
+                .unwrap();
+            // For six seconds the engine answers every query within a second.
+            let end = Instant::now() + Duration::from_secs(6);
+            let mut worst = Duration::ZERO;
+            while Instant::now() < end {
+                let t = Instant::now();
+                light
+                    .query(|e| e.status().peers)
+                    .expect("the engine answers");
+                worst = worst.max(t.elapsed());
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert!(worst < Duration::from_secs(1), "a query waited {worst:?}");
+            drop(light);
+            node.join().unwrap();
+        });
     }
 }

@@ -6,11 +6,12 @@
 # remapped to fixed names: for rustc through RUSTFLAGS, and for the C compiler through CFLAGS, because
 # build scripts compile C (ring compiles its C and assembly with -g3, and the cc crate does not pass
 # RUSTFLAGS' --remap-path-prefix on to the C compiler). Everything else (toolchain 1.100.1 from
-# rust-toolchain.toml, Cargo.lock, the release profile) is already pinned.
+# rust-toolchain.toml, Cargo.lock, the release profile) is already pinned. The Windows programs need two
+# things more (release_build_windows, RELEASE_WINDOWS_DIR).
 
 # The programs a release ships (bin/ of lataris-VERSION-TARGET.tar.gz): every binary of the workspace
 # (scripts/release_test.sh checks that against `cargo metadata`).
-RELEASE_BINS=(latarisd lataris-cli ltr-miner ltr-walletd ltr-wallet-cli ltr-explorer ltr-faucet ltr-pool)
+RELEASE_BINS=(latarisd lataris-cli ltr-miner ltr-walletd ltr-wallet-cli ltr-explorer ltr-faucet ltr-pool ltr-maker)
 
 # The Windows release, cross-built on Linux in the pinned image (MinGW-w64): the programs of
 # lataris-VERSION-x86_64-pc-windows-gnu.zip (bin/, with web/walletd for ltr-walletd --web-dir), which the
@@ -18,6 +19,15 @@ RELEASE_BINS=(latarisd lataris-cli ltr-miner ltr-walletd ltr-wallet-cli ltr-expl
 # code-signed, antivirus software quarantines an unsigned miner (docs/RELEASE.md).
 RELEASE_WINDOWS_TRIPLE=x86_64-pc-windows-gnu
 RELEASE_WINDOWS_BINS=(latarisd lataris-cli ltr-walletd ltr-wallet-cli)
+
+# Where the Windows programs and the desktop app for Windows are built from in the pinned image: the same
+# work directory, which release.sh --in-image mounts here as well as at RELEASE_CONTAINER_DIR, with the
+# cache (cargo home) at RELEASE_WINDOWS_DIR/cache. A Windows program depends on the paths it was linked
+# from, which no remapping reaches: GNU ld orders the import table by the path of each library it links
+# (the crates' rlibs in the target directory among MinGW-w64's in /usr and the toolchain's), and cargo
+# hashes the absolute path of a path dependency outside the workspace into its symbols (the desktop app's
+# ltr-windows). Built from this one directory, the programs do not depend on where the work directory is.
+RELEASE_WINDOWS_DIR=/lataris-windows
 
 # The DLLs a Windows program of the release may import (release_pe_check): parts of Windows itself, by
 # lower-case name, and the API sets (api-ms-win-*, ext-ms-win-*), which the loader maps to them. Anything
@@ -97,7 +107,9 @@ release_browser_wallet_wanted() {
 # release_build_windows SRC TARGET_DIR: build RELEASE_WINDOWS_BINS of the tree in SRC for
 # RELEASE_WINDOWS_TRIPLE into TARGET_DIR/<triple>/release, with MinGW-w64. The paths are remapped as for
 # Linux, and the linker writes no time stamp into the PE header (--no-insert-timestamp; it would otherwise
-# write the build's time). With --target, RUSTFLAGS reach the target's crates only, not build scripts.
+# write the build's time). rustc makes the import libraries of raw-dylib crates with
+# scripts/release-dlltool.sh, which names them after the crate instead of a random directory (-C dlltool).
+# With --target, RUSTFLAGS reach the target's crates only, not build scripts.
 release_build_windows() {
   local src target cargo_home b bins=()
   src="$(cd "$1" && pwd -P)"
@@ -108,7 +120,7 @@ release_build_windows() {
   (
     cd "$src"
     CARGO_TARGET_DIR="$target" \
-      RUSTFLAGS="--remap-path-prefix=$src=/lataris --remap-path-prefix=$cargo_home=/cargo -C link-arg=-Wl,--no-insert-timestamp" \
+      RUSTFLAGS="--remap-path-prefix=$src=/lataris --remap-path-prefix=$cargo_home=/cargo -C link-arg=-Wl,--no-insert-timestamp -C dlltool=$src/scripts/release-dlltool.sh" \
       CFLAGS="${CFLAGS:+$CFLAGS }-ffile-prefix-map=$src=/lataris -ffile-prefix-map=$cargo_home=/cargo" \
       cargo build --release --locked --target "$RELEASE_WINDOWS_TRIPLE" "${bins[@]}"
   )

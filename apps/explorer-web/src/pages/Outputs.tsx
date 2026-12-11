@@ -1,25 +1,29 @@
-import { Amount, Digits, formatNumber, Ledger, NamePlate, Table } from "@ltr/ui-kit";
+import { Amount, Digits, Ledger, NamePlate } from "@ltr/ui-kit";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
 import { BarChart, ChartData } from "../chart";
 import { outputTypeName } from "../insight";
+import { useTexts } from "../i18n/use";
 import { usePageTitle } from "../layout";
-import { BlockLink, Figures, QueryView, Section } from "./common";
+import { BlockLink, DataTable, Figures, QueryView, Section } from "./common";
+import { rich } from "../i18n/parts";
 import { InsightsNav } from "./Insights";
 
 export function OutputsPage() {
-  usePageTitle("Outputs and signatures");
+  const x = useTexts();
+  const { t } = x;
+  usePageTitle(t("insights.outputs.name"));
   const outputs = useQuery({ queryKey: ["outputs"], queryFn: api.outputs });
   const mining = useQuery({ queryKey: ["mining", 120], queryFn: () => api.mining(120) });
 
   return (
     <>
       <div className="page-head">
-        <h1>Outputs and signatures</h1>
-        <p className="lede">What the chain’s outputs are locked with, and how many signatures blocks carry.</p>
+        <h1>{t("insights.outputs.name")}</h1>
+        <p className="lede">{t("outputs.lede")}</p>
       </div>
       <InsightsNav />
-      <QueryView query={outputs} what="output statistics">
+      <QueryView query={outputs} what="outputs">
         {(o) => {
           const most = Math.max(1, ...o.classes.map((c) => c.created.count));
           return (
@@ -29,39 +33,39 @@ export function OutputsPage() {
             <div className="grid-12 outputs-top">
               <div className="col-figure">
                 <NamePlate
-                  label="Signatures"
+                  label={t("block.signatures")}
                   value={<Digits value={o.signatures} />}
                   source={
                     o.height === null
-                      ? "Nothing is indexed yet."
-                      : <>In the inputs of blocks 1 to <BlockLink height={o.height} />, counted by this explorer as it indexed them.</>
+                      ? t("outputs.nothing")
+                      : rich(x, "outputs.counted", { block: <BlockLink height={o.height} /> })
                   }
                 />
               </div>
-              <Figures id="output-figures" title="Output figures" className="col-context">
+              <Figures id="output-figures" title={t("outputs.figures")} className="col-context">
                 <Ledger
                   rows={[
-                    { label: "Transactions", value: <Digits value={o.txs} /> },
-                    { label: "Inputs", value: <Digits value={o.inputs} /> },
-                    { label: "Unspent outputs", value: <Digits value={o.total.unspent.count} /> },
+                    { label: t("col.transactions"), value: <Digits value={o.txs} /> },
+                    { label: t("tx.inputs"), value: <Digits value={o.inputs} /> },
+                    { label: t("address.unspent"), value: <Digits value={o.total.unspent.count} /> },
                   ]}
                 />
               </Figures>
             </div>
-            <Section title="Outputs by type">
+            <Section title={t("outputs.by_type")}>
               {/* One table, its counts drawn as engraved bars beside them (the bar is the drawing; the numbers are
                   in the cells, so nothing is said only by the bar). */}
-              <Table
+              <DataTable
                 reflow={false}
-                caption="Outputs by lock type: created, spent and unspent, with each type’s share of the most created"
+                caption={t("outputs.type_caption")}
                 captionHidden
                 rows={o.classes}
                 rowKey={(c) => `${c.type}-${c.version ?? "m"}`}
                 columns={[
-                  { header: "Type", rowHeader: true, cell: (c) => outputTypeName(c.type, c.version) },
-                  { header: "Created", align: "end", cell: (c) => <Digits value={c.created.count} /> },
+                  { header: t("outputs.type"), rowHeader: true, cell: (c) => outputTypeName(c.type, c.version, x) },
+                  { header: t("outputs.created"), align: "end", cell: (c) => <Digits value={c.created.count} /> },
                   {
-                    header: "Share",
+                    header: t("col.share"),
                     hideNarrow: true,
                     cell: (c) => (
                       <span className="share" aria-hidden="true">
@@ -69,67 +73,59 @@ export function OutputsPage() {
                       </span>
                     ),
                   },
-                  { header: "Value created (LTR)", align: "end", hideNarrow: true, cell: (c) => <Amount units={c.created.value} mode="ledger" ticker={false} /> },
-                  { header: "Spent", align: "end", hideNarrow: true, cell: (c) => <Digits value={c.spent.count} /> },
-                  { header: "Unspent", align: "end", cell: (c) => <Digits value={c.unspent.count} /> },
-                  { header: "Value unspent (LTR)", align: "end", hideNarrow: true, cell: (c) => <Amount units={c.unspent.value} mode="ledger" ticker={false} /> },
+                  { header: t("outputs.value_created"), align: "end", hideNarrow: true, cell: (c) => <Amount units={c.created.value} mode="ledger" ticker={false} /> },
+                  { header: t("outputs.spent"), align: "end", hideNarrow: true, cell: (c) => <Digits value={c.spent.count} /> },
+                  { header: t("outputs.unspent"), align: "end", cell: (c) => <Digits value={c.unspent.count} /> },
+                  { header: t("outputs.value_unspent"), align: "end", hideNarrow: true, cell: (c) => <Amount units={c.unspent.value} mode="ledger" ticker={false} /> },
                 ]}
               />
               <p className="card-text">
-                Data carriers cannot be spent and hold no coins. The genesis block’s message is one.{" "}
-                {o.slh_dsa_active
-                  ? "On this network versions 0x03 and 0x04 are P2SLH and hybrid outputs. Spending a P2SLH output takes an SLH-DSA signature. Spending a hybrid output takes both an ML-DSA-65 and an SLH-DSA signature. Versions 0x05 to 0xFF are reserved for future upgrades. Consensus lets anyone spend them, and nodes do not relay them."
-                  : "Versions 0x03 to 0xFF are reserved on this network for future upgrades. Consensus lets anyone spend them, and nodes do not relay them. A proposed upgrade would make 0x03 and 0x04 P2SLH and hybrid outputs here. It has not been decided."}
+                {t(o.slh_dsa_active ? "outputs.note_active" : "outputs.note_reserved")}
               </p>
             </Section>
-            <Section title="Signatures per block">
+            <Section title={t("outputs.sigs_per_block")}>
               <p className="card-text">
-                Signatures in each block’s inputs. One ML-DSA-65 signature per P2PQH spend, one per signing key of a
-                multisig spend
-                {o.slh_dsa_active
-                  ? ", one SLH-DSA signature per P2SLH spend and two (ML-DSA-65 and SLH-DSA) per hybrid spend"
-                  : ""}
-                . Spends of reserved versions carry none that consensus checks.
+                {t(o.slh_dsa_active ? "outputs.sigs_note_active" : "outputs.sigs_note")}
               </p>
-              <QueryView query={mining} what="signature counts">
+              <QueryView query={mining} what="signatures">
                 {(m) => (
                   <>
                     <BarChart
-                      title="Signatures per block"
-                      summary={`Signatures in each of the last ${m.recent.length} blocks.`}
+                      title={t("outputs.sigs_per_block")}
+                      summary={x.n("outputs.sigs_summary", m.recent.length)}
                       bars={m.recent.map((r) => ({
-                        label: formatNumber(r.height),
+                        label: x.count(r.height),
                         value: r.sigs,
-                        text: `Block ${formatNumber(r.height)}: ${formatNumber(r.sigs)} ${r.sigs === 1 ? "signature" : "signatures"}, ${formatNumber(r.tx_count)} transactions`,
+                        text: t("outputs.bar_text", { height: x.count(r.height), sigs: x.n("signatures", r.sigs), txs: x.n("txs_full", r.tx_count) }),
                       }))}
-                      yLabel={(v) => formatNumber(Math.round(v))}
+                      yLabel={(v) => x.count(Math.round(v))}
                     />
                     <ChartData>
-                      <Table
+                      <DataTable
                         reflow={false}
-                        caption="Signatures and transactions per block"
+                        caption={t("outputs.table_caption")}
                         rows={[...m.recent].reverse()}
                         rowKey={(r) => String(r.height)}
                         columns={[
-                          { header: "Block", rowHeader: true, cell: (r) => <BlockLink height={r.height} /> },
-                          { header: "Transactions", align: "end", cell: (r) => formatNumber(r.tx_count) },
-                          { header: "Signatures", align: "end", cell: (r) => formatNumber(r.sigs) },
+                          { header: t("col.block"), rowHeader: true, cell: (r) => <BlockLink height={r.height} /> },
+                          { header: t("col.transactions"), align: "end", cell: (r) => x.count(r.tx_count) },
+                          { header: t("block.signatures"), align: "end", cell: (r) => x.count(r.sigs) },
                         ]}
                       />
                     </ChartData>
-                    <Table
+                    <DataTable
                       reflow={false}
-                      caption="Signatures per day of blocks"
+                      caption={t("outputs.per_day_caption")}
                       rows={[...m.history.buckets].reverse()}
                       rowKey={(b) => String(b.index)}
                       columns={[
                         {
-                          header: "Blocks",
+                          header: t("nav.blocks"),
                           rowHeader: true,
-                          cell: (b) => `${formatNumber(b.from_height)}–${formatNumber(b.to_height)}`,
+                          cell: (b) => `${x.count(b.from_height)}–${x.count(b.to_height)}`,
                         },
-                        { header: "Transactions", align: "end", cell: (b) => formatNumber(b.txs) },
-                        { header: "Signatures", align: "end", cell: (b) => formatNumber(b.sigs) },
+                        { header: t("col.transactions"), align: "end", cell: (b) => x.count(b.txs) },
+                        { header: t("block.signatures"), align: "end", cell: (b) => x.count(b.sigs) },
                       ]}
                     />
                   </>

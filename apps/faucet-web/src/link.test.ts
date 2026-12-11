@@ -75,13 +75,13 @@ describe("safeLink", () => {
 describe("walletLinks", () => {
   it("lists the wallet, then the download", () => {
     expect(walletLinks({ wallet_url: "https://wallet.example.org/", download_url: "https://example.org/download" })).toEqual([
-      { label: "Open the wallet", href: "https://wallet.example.org/" },
-      { label: "Download the desktop wallet", href: "https://example.org/download" },
+      { kind: "open", href: "https://wallet.example.org/" },
+      { kind: "download", href: "https://example.org/download" },
     ]);
   });
   it("leaves out what is missing or unsafe", () => {
     expect(walletLinks({ wallet_url: null, download_url: "https://example.org/download" })).toEqual([
-      { label: "Download the desktop wallet", href: "https://example.org/download" },
+      { kind: "download", href: "https://example.org/download" },
     ]);
     expect(walletLinks({ wallet_url: "javascript:alert(1)", download_url: "data:x" })).toEqual([]);
     expect(walletLinks({})).toEqual([]);

@@ -1,32 +1,38 @@
-import { Amount, Digits, formatCoins, formatNumber, formatTime, Ledger, NamePlate, NBSP, Sheet, Status, Table } from "@ltr/ui-kit";
+import { Amount, Digits, formatTime, Ledger, NamePlate, NBSP, Sheet, Status } from "@ltr/ui-kit";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { api, type HalvingCountdown, type Supply } from "../api";
 import { ChartData, useWidth } from "../chart";
+import { rich } from "../i18n/parts";
+import { type Texts } from "../i18n/text";
+import { useTexts } from "../i18n/use";
 import { formatDay, formatSeconds, ordinal } from "../insight";
 import { type Era, issuanceEras } from "../issuance";
 import { usePageTitle } from "../layout";
-import { BlockLink, Figures, QueryView, Section } from "./common";
+import { BlockLink, DataTable, Figures, QueryView, Section } from "./common";
 import { InsightsNav } from "./Insights";
 
 /** A small mono tag after a value that is worked out rather than read from the chain. */
 function Estimate() {
-  return <span className="label tag">estimate</span>;
+  const { t } = useTexts();
+  return <span className="label tag">{t("supply.estimate")}</span>;
 }
 
 function NodeCheck({ s }: { s: Supply }) {
+  const x = useTexts();
+  const { t } = x;
   const n = s.node;
   if (!n.compared) {
     return (
       <>
-        <p className="card-text">Not compared: {n.reason}.</p>
+        <p className="card-text">{t("supply.not_compared", { reason: n.reason })}</p>
         {n.utxo_value !== undefined && n.height !== undefined && (
           <Sheet className="figures-sheet">
           <Ledger
             rows={[
-              { label: "Node’s count, at block", value: <Digits value={n.height} /> },
-              { label: "Unspent value there", value: <Amount units={n.utxo_value} mode="ledger" /> },
-              { label: "Unspent outputs there", value: <Digits value={n.utxo_count ?? 0} /> },
+              { label: t("supply.node_count"), value: <Digits value={n.height} /> },
+              { label: t("supply.value_there"), value: <Amount units={n.utxo_value} mode="ledger" /> },
+              { label: t("supply.outputs_there"), value: <Digits value={n.utxo_count ?? 0} /> },
             ]}
           />
           </Sheet>
@@ -39,19 +45,18 @@ function NodeCheck({ s }: { s: Supply }) {
     <Split
       note={
         <p className="card-text">
-          {same ? <Status kind="done">Matches</Status> : <Status kind="failed">Does not match</Status>} The node&rsquo;s own
-          count at block {formatNumber(n.height)}, asked at {formatTime(n.fetched_at)}. Counting takes the node a while, so
-          the explorer asks every few minutes at most.
+          {same ? <Status kind="done">{t("supply.matches")}</Status> : <Status kind="failed">{t("supply.differs")}</Status>}{" "}
+          {t("supply.node_text", { height: x.count(n.height), time: x.iso(formatTime(n.fetched_at)) })}
         </p>
       }
     >
       <Sheet className="figures-sheet">
         <Ledger
           rows={[
-            { label: "Unspent value (node)", value: <Amount units={n.utxo_value} mode="ledger" /> },
-            { label: "Unspent outputs (node)", value: <Digits value={n.utxo_count} /> },
-            { label: "Index minus node, value", value: <Amount units={n.difference} signed mode="ledger" /> },
-            { label: "Index minus node, outputs", value: <Digits value={n.count_difference} /> },
+            { label: t("supply.value_node"), value: <Amount units={n.utxo_value} mode="ledger" /> },
+            { label: t("supply.outputs_node"), value: <Digits value={n.utxo_count} /> },
+            { label: t("supply.diff_value"), value: <Amount units={n.difference} signed mode="ledger" /> },
+            { label: t("supply.diff_outputs"), value: <Digits value={n.count_difference} /> },
           ]}
         />
       </Sheet>
@@ -61,6 +66,8 @@ function NodeCheck({ s }: { s: Supply }) {
 
 /** The next halving and the launch's free period, counted from the tip. */
 function Countdown({ c }: { c: HalvingCountdown }) {
+  const x = useTexts();
+  const { t } = x;
   const next = c.next_halving;
   const launch = c.launch_period;
   const note = (
@@ -69,55 +76,55 @@ function Countdown({ c }: { c: HalvingCountdown }) {
         <p className="card-text">
           {launch.ended ? (
             <>
-              The launch period is over. Blocks 1 to {formatNumber(launch.last_free_height)} paid no subsidy, and
-              block {formatNumber(launch.first_paid_height)} was the first to pay one.
+              {t("supply.launch_over", { last: x.count(launch.last_free_height), first: x.count(launch.first_paid_height) })}
             </>
           ) : (
             <>
-              The launch period is still running. Blocks 1 to {formatNumber(launch.last_free_height)} pay no subsidy.
-              Block {formatNumber(launch.first_paid_height)}, {formatNumber(launch.blocks_left)}{" "}
-              {launch.blocks_left === 1 ? "block" : "blocks"} away, will be the first to pay{" "}
-              <Amount units={launch.first_subsidy} />
-              {launch.estimated_time === null ? "." : <>, around {formatDay(launch.estimated_time)}.</>}
+              {rich(
+                x,
+                launch.estimated_time === null ? "supply.launch_running" : "supply.launch_running_date",
+                { subsidy: <Amount units={launch.first_subsidy} /> },
+                {
+                  last: x.count(launch.last_free_height),
+                  first: x.count(launch.first_paid_height),
+                  blocks: x.n("blocks", launch.blocks_left),
+                  date: launch.estimated_time === null ? "" : formatDay(launch.estimated_time),
+                },
+              )}
             </>
           )}
         </p>
       )}
       <p className="card-text estimate-note">
-        <Estimate /> Dates assume one block every {formatSeconds(c.target_spacing)}, the target interval, from the
-        tip&rsquo;s time. Blocks arrive by luck, so a halving comes with its block, not on a date.
+        <Estimate /> {t("supply.dates_note", { interval: formatSeconds(c.target_spacing, x) })}
       </p>
     </>
   );
   return (
-    <Section title="Next halving">
+    <Section title={t("supply.next_halving")}>
       <Split note={note}>
         {next ? (
           <Sheet className="figures-sheet">
           <Ledger
             rows={[
-              { label: "At block", value: <Digits value={next.height} /> },
+              { label: t("supply.at_block"), value: <Digits value={next.height} /> },
               {
-                label: "Blocks to go",
+                label: t("supply.to_go"),
                 value: <Digits value={next.blocks_left} />,
-                sub: (
-                  <>
-                    after block <Digits value={c.tip_height} />
-                  </>
-                ),
+                sub: rich(x, "supply.after_block", { block: <Digits value={c.tip_height} /> }),
               },
               {
-                label: "Subsidy",
+                label: t("supply.subsidy"),
                 // One line: "50 → 25 LTR", the ticker once.
                 value: (
                   <span className="nowrap">
                     <Amount units={next.subsidy_before} ticker={false} /> → <Amount units={next.subsidy_after} />
                   </span>
                 ),
-                sub: `a block, now and after the ${ordinal(next.number)} halving`,
+                sub: t("supply.subsidy_sub", { ordinal: ordinal(next.number, x) }),
               },
               {
-                label: "Estimated date",
+                label: t("supply.est_date"),
                 value:
                   next.estimated_time === null ? (
                     "—"
@@ -131,7 +138,7 @@ function Countdown({ c }: { c: HalvingCountdown }) {
           />
           </Sheet>
         ) : (
-          <p className="card-text">No halvings are left. Blocks now pay fees only.</p>
+          <p className="card-text">{t("supply.no_halvings")}</p>
         )}
       </Split>
     </Section>
@@ -142,26 +149,28 @@ const DRAW_H = 160;
 const AXIS = 26;
 
 /** Three significant figures of a share, in per cent: `0.000762`, `12.5`, `100`. */
-function percent(part: number, whole: number): string {
+function percent(part: number, whole: number, x: Texts): string {
   if (whole <= 0) return "—";
   const p = (part / whole) * 100;
   if (p === 0) return "0";
-  return String(Number(p.toPrecision(3)));
+  return x.dec(String(Number(p.toPrecision(3))));
 }
 
 /** The schedule drawn: what it has issued by each height, era by era, with the tip marked. An engraved ink line
  * on a recessed sheet, as the overview's strip; its sentence and its table say the same in words and numbers. */
 function IssuanceDrawing({ eras, s, tip }: { eras: Era[]; s: Supply; tip: number }) {
+  const x = useTexts();
+  const { t } = x;
   const [ref, width] = useWidth();
   const [hover, setHover] = useState<Era | null>(null);
   const end = (eras.at(-1) as Era).to;
   const most = s.schedule.most_ever;
-  const x = (height: number) => (height / end) * width;
+  const px = (height: number) => (height / end) * width;
   const y = (units: number) => DRAW_H - (units / most) * (DRAW_H - 8);
   let path = `M0,${DRAW_H}`;
   let before = 0;
   for (const e of eras) {
-    path += `L${x(e.from).toFixed(1)},${y(before).toFixed(1)}L${x(e.to + 1).toFixed(1)},${y(e.issuedAtEnd).toFixed(1)}`;
+    path += `L${px(e.from).toFixed(1)},${y(before).toFixed(1)}L${px(e.to + 1).toFixed(1)},${y(e.issuedAtEnd).toFixed(1)}`;
     before = e.issuedAtEnd;
   }
   const halfway = eras.find((e) => e.issuedAtEnd * 2 >= most);
@@ -169,7 +178,7 @@ function IssuanceDrawing({ eras, s, tip }: { eras: Era[]; s: Supply; tip: number
   const eraWidth = width / Math.max(1, eras.length);
   const step = [4, 8, 16].find((n) => n * eraWidth >= 84) ?? 32;
   const ticks = eras.filter((e) => e.index % step === 0 && e.index > 0);
-  const tipX = Math.max(0.5, Math.round(x(tip)) + 0.5);
+  const tipX = Math.max(0.5, Math.round(px(tip)) + 0.5);
   return (
     <div className="issuance">
       <div className="sheet chart-sheet">
@@ -191,23 +200,23 @@ function IssuanceDrawing({ eras, s, tip }: { eras: Era[]; s: Supply; tip: number
             >
               <line className="issuance-cap" x1={0} x2={width} y1={y(most) + 0.5} y2={y(most) + 0.5} />
               <path className="issuance-line" d={path} />
-              {hover && <line className="strip-cross" x1={x(hover.to + 1)} x2={x(hover.to + 1)} y1={0} y2={DRAW_H} />}
+              {hover && <line className="strip-cross" x1={px(hover.to + 1)} x2={px(hover.to + 1)} y1={0} y2={DRAW_H} />}
               <line className="issuance-tip" x1={tipX} x2={tipX} y1={4} y2={DRAW_H} />
               <text className="issuance-tip-label" x={tipX + 6} y={DRAW_H - 10}>
-                block {formatNumber(tip)}, the tip
+                {t("supply.tip_label", { height: x.count(tip) })}
               </text>
               <text className="issuance-cap-label" x={width - 4} y={y(most) + 16} textAnchor="end">
-                the most that can ever be issued
+                {t("supply.cap_label")}
               </text>
               <line className="strip-axis" x1={0} x2={width} y1={DRAW_H + 0.5} y2={DRAW_H + 0.5} />
               {ticks.map((e) => {
-                const tx = Math.round(x(e.from)) + 0.5;
+                const tx = Math.round(px(e.from)) + 0.5;
                 return (
                   <g key={e.index} className="strip-tick">
                     <line x1={tx} x2={tx} y1={DRAW_H} y2={DRAW_H + 5} />
                     {tx < width - 44 && (
                       <text x={tx} y={DRAW_H + 19} textAnchor="middle">
-                        {formatNumber(e.from)}
+                        {x.count(e.from)}
                       </text>
                     )}
                   </g>
@@ -218,27 +227,36 @@ function IssuanceDrawing({ eras, s, tip }: { eras: Era[]; s: Supply; tip: number
       </div>
       <p className="strip-readout" aria-hidden="true">
         {hover
-          ? `Era ${hover.index + 1}: blocks ${formatNumber(hover.from)}–${formatNumber(hover.to)} pay ${formatCoins(hover.subsidy)} LTR each. ${percent(hover.issuedAtEnd, most)}${NBSP}% issued by its end.`
+          ? t("supply.era_readout", { era: x.count(hover.index + 1), from: x.count(hover.from), to: x.count(hover.to), subsidy: x.ltr(hover.subsidy), percent: percent(hover.issuedAtEnd, most, x) })
           : " "}
       </p>
       </div>
       <p className="issuance-summary">
-        By block {formatNumber(tip)} the schedule has issued <Amount units={s.schedule.issued} />, {percent(s.schedule.issued, most)}{NBSP}% of
-        the most it ever can. The subsidy halves every {formatNumber(s.schedule.halving_interval)} blocks, so half of it is issued
-        by block {halfway ? formatNumber(halfway.to) : "—"} and the last of it in block {formatNumber(end)}, the end of era{" "}
-        {formatNumber(eras.length)}.
+        {rich(
+          x,
+          "supply.summary",
+          { issued: <Amount units={s.schedule.issued} /> },
+          {
+            tip: x.count(tip),
+            percent: percent(s.schedule.issued, most, x),
+            interval: x.count(s.schedule.halving_interval),
+            half: halfway ? x.count(halfway.to) : "—",
+            end: x.count(end),
+            eras: x.count(eras.length),
+          },
+        )}
       </p>
       <ChartData>
-        <Table
-          caption="The subsidy schedule, era by era"
+        <DataTable
+          caption={t("supply.eras_caption")}
           reflow={false}
           rows={eras}
           rowKey={(e) => String(e.index)}
           columns={[
-            { header: "Era", rowHeader: true, cell: (e) => <Digits value={e.index + 1} /> },
-            { header: "Blocks", cell: (e) => `${formatNumber(e.from)}–${formatNumber(e.to)}` },
-            { header: "Subsidy (LTR)", align: "end", cell: (e) => <Amount units={e.subsidy} mode="ledger" ticker={false} /> },
-            { header: "Issued by its end (LTR)", align: "end", hideNarrow: true, cell: (e) => <Amount units={e.issuedAtEnd} mode="ledger" ticker={false} /> },
+            { header: t("supply.era"), rowHeader: true, cell: (e) => <Digits value={e.index + 1} /> },
+            { header: t("nav.blocks"), cell: (e) => `${x.count(e.from)}–${x.count(e.to)}` },
+            { header: t("supply.subsidy_ltr"), align: "end", cell: (e) => <Amount units={e.subsidy} mode="ledger" ticker={false} /> },
+            { header: t("supply.issued_end"), align: "end", hideNarrow: true, cell: (e) => <Amount units={e.issuedAtEnd} mode="ledger" ticker={false} /> },
           ]}
         />
       </ChartData>
@@ -247,17 +265,19 @@ function IssuanceDrawing({ eras, s, tip }: { eras: Era[]; s: Supply; tip: number
 }
 
 export function SupplyPage() {
-  usePageTitle("Supply check");
+  const x = useTexts();
+  const { t } = x;
+  usePageTitle(t("insights.supply.name"));
   const supply = useQuery({ queryKey: ["supply"], queryFn: api.supply });
 
   return (
     <>
       <div className="page-head">
-        <h1>Supply check</h1>
-        <p className="lede">Does what exists add up to what the schedule allows?</p>
+        <h1>{t("insights.supply.name")}</h1>
+        <p className="lede">{t("supply.lede")}</p>
       </div>
       <InsightsNav />
-      <QueryView query={supply} what="supply check">
+      <QueryView query={supply} what="supply">
         {(s) => {
           const h = s.height ?? 0;
           const ok = s.check.ok;
@@ -270,48 +290,39 @@ export function SupplyPage() {
               <div className="grid-12 supply-top">
                 <div className="col-figure">
                   <NamePlate
-                    label="Most that can ever be issued"
+                    label={t("supply.most")}
                     units={s.schedule.most_ever}
                     source={
-                      <>
-                        Every era added up, less{" "}
-                        {free
-                          ? "the genesis block and the launch period, which issue nothing"
-                          : "the genesis block, which issues nothing"}
-                        .
-                      </>
+                      t(free ? "supply.most_source_free" : "supply.most_source")
                     }
                   />
                 </div>
-                <Figures id="supply-check" title="The check" className="col-context">
+                <Figures id="supply-check" title={t("supply.check")} className="col-context">
                   <Ledger
                     rows={[
-                      { label: "At block", value: s.height === null ? "—" : <BlockLink height={h} /> },
-                      { label: "Issued by the schedule", value: <Amount units={s.schedule.issued} mode="ledger" /> },
-                      { label: "In unspent outputs", value: <Amount units={s.index.utxo_value} mode="ledger" /> },
+                      { label: t("supply.at_block"), value: s.height === null ? "—" : <BlockLink height={h} /> },
+                      { label: t("supply.issued"), value: <Amount units={s.schedule.issued} mode="ledger" /> },
+                      { label: t("supply.in_utxo"), value: <Amount units={s.index.utxo_value} mode="ledger" /> },
                       {
-                        label: "Unexplained difference",
+                        label: t("supply.unexplained"),
                         value: <Amount units={s.check.difference} signed mode="ledger" />,
-                        sub: ok ? <Status kind="done">none</Status> : <Status kind="failed">check failed</Status>,
+                        sub: ok ? <Status kind="done">{t("supply.none")}</Status> : <Status kind="failed">{t("supply.failed")}</Status>,
                       },
                     ]}
                   />
                 </Figures>
               </div>
               {eras && s.height !== null && (
-                <Section title="Issuance, era by era">
+                <Section title={t("supply.issuance")}>
                   <IssuanceDrawing eras={eras} s={s} tip={h} />
                 </Section>
               )}
-              <Section title="How it adds up">
+              <Section title={t("supply.adds_up")}>
                 <Split
                   note={
                     <p className="card-text">
-                      {ok
-                        ? "The unspent outputs hold exactly what the schedule allows, less what coinbases left unclaimed."
-                        : "The unspent outputs do not match the schedule. This should never happen. Please tell whoever runs this explorer."}{" "}
-                      Coinbases claimed <Amount units={s.index.claimed} /> in all, and transactions paid{" "}
-                      <Amount units={s.index.fees} /> in fees.
+                      {t(ok ? "supply.ok_text" : "supply.bad_text")}{" "}
+                      {rich(x, "supply.claimed_text", { claimed: <Amount units={s.index.claimed} />, fees: <Amount units={s.index.fees} /> })}
                     </p>
                   }
                 >
@@ -319,11 +330,11 @@ export function SupplyPage() {
                       issued, is what the unspent outputs must hold; the index's own count is set under it. */}
                   <Sheet className="figures-sheet reconcile">
                   <Ledger
-                    label="From the subsidy the schedule allows to the value of the unspent outputs"
+                    label={t("supply.recon")}
                     rows={[
                       {
                         label: (
-                          <Why what={`Subsidy the schedule allows for blocks 1 to ${formatNumber(h)}`} why="The genesis block pays nothing. Its one output is a message." />
+                          <Why what={t("supply.allows", { height: x.count(h) })} why={t("supply.allows_why")} />
                         ),
                         value: <Amount units={s.schedule.issued} mode="ledger" />,
                         key: "allows",
@@ -331,21 +342,21 @@ export function SupplyPage() {
                       {
                         label: (
                           <Why
-                            what={`Left unclaimed by ${formatNumber(s.index.unclaimed_blocks)} coinbase${s.index.unclaimed_blocks === 1 ? "" : "s"}`}
-                            why="A coinbase may claim the subsidy plus the block’s fees. What it leaves is never issued, and unclaimed fees are destroyed."
+                            what={x.n("supply.left_by", s.index.unclaimed_blocks)}
+                            why={t("supply.left_why")}
                           />
                         ),
                         value: <Amount units={-s.index.unclaimed} signed={s.index.unclaimed > 0} mode="ledger" />,
                         key: "unclaimed",
                       },
                       {
-                        label: <Why what="Held by data carriers" why="They cannot be spent, and their value is always 0." />,
+                        label: <Why what={t("supply.carriers")} why={t("supply.carriers_why")} />,
                         value: <Amount units={-s.index.data_carrier_value} signed={s.index.data_carrier_value > 0} mode="ledger" />,
                         key: "data",
                       },
                     ]}
                     total={{
-                      label: <Why what="Expected in unspent outputs" why="Fees only move coins that exist, so they cancel out." />,
+                      label: <Why what={t("supply.expected")} why={t("supply.expected_why")} />,
                       value: <Amount units={s.check.expected_utxo_value} mode="ledger" />,
                       key: "expected",
                     }}
@@ -355,8 +366,8 @@ export function SupplyPage() {
                       {
                         label: (
                           <Why
-                            what={`Unspent outputs in this explorer’s index (${formatNumber(s.index.utxo_count)})`}
-                            why="Added up output by output as blocks are indexed."
+                            what={t("supply.index_utxo", { n: x.count(s.index.utxo_count) })}
+                            why={t("supply.index_why")}
                           />
                         ),
                         value: <Amount units={s.index.utxo_value} mode="ledger" />,
@@ -367,40 +378,40 @@ export function SupplyPage() {
                   </Sheet>
                 </Split>
               </Section>
-              <Section title="Against the node">
+              <Section title={t("supply.against")}>
                 <NodeCheck s={s} />
               </Section>
               {s.halving && <Countdown c={s.halving} />}
-              <Section title="Coinbases that claimed less">
+              <Section title={t("supply.claimed_less")}>
                 <Split>
-                  <Table
-                    caption={`The latest ${s.unclaimed.length} blocks whose coinbase claimed less than it could`}
+                  <DataTable
+                    caption={x.n("supply.latest_caption", s.unclaimed.length)}
                     captionHidden
                     reflow={false}
                     rows={s.unclaimed}
                     rowKey={(r) => String(r.height)}
-                    empty="Every coinbase claimed all it could."
+                    empty={t("supply.all_claimed")}
                     columns={[
-                      { header: "Block", rowHeader: true, cell: (r) => <BlockLink height={r.height} /> },
-                      { header: "Left unclaimed (LTR)", align: "end", cell: (r) => <Amount units={r.unclaimed} mode="ledger" ticker={false} /> },
+                      { header: t("col.block"), rowHeader: true, cell: (r) => <BlockLink height={r.height} /> },
+                      { header: t("supply.unclaimed_ltr"), align: "end", cell: (r) => <Amount units={r.unclaimed} mode="ledger" ticker={false} /> },
                     ]}
                   />
                 </Split>
               </Section>
-              <Section title="The schedule">
+              <Section title={t("supply.schedule")}>
                 <Split>
                   <Sheet className="figures-sheet">
                   <Ledger
                     rows={[
-                      { label: "First subsidy", value: <Amount units={s.schedule.initial_subsidy} mode="ledger" /> },
-                      { label: "Halves every", value: <>{formatNumber(s.schedule.halving_interval)} blocks</> },
+                      { label: t("supply.first"), value: <Amount units={s.schedule.initial_subsidy} mode="ledger" /> },
+                      { label: t("supply.halves"), value: x.n("blocks", s.schedule.halving_interval) },
                       {
-                        label: "Launch period",
-                        value: free ? <>blocks 1 to {formatNumber(s.schedule.launch_free_blocks)}</> : "none on this network",
-                        sub: free ? "pay no subsidy" : undefined,
+                        label: t("supply.launch"),
+                        value: free ? t("supply.launch_value", { last: x.count(s.schedule.launch_free_blocks) }) : t("supply.launch_none"),
+                        sub: free ? t("supply.launch_sub") : undefined,
                       },
                       {
-                        label: "Next block’s subsidy",
+                        label: t("supply.next_subsidy"),
                         value: s.schedule.next_subsidy === null ? "—" : <Amount units={s.schedule.next_subsidy} mode="ledger" />,
                       },
                     ]}

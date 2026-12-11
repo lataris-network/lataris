@@ -1,4 +1,4 @@
-import { formatNumber, formatTime, Hash, Ledger, NamePlate, Table } from "@ltr/ui-kit";
+import { formatTime, Hash, Ledger, NamePlate, NBSP } from "@ltr/ui-kit";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router";
 import { api } from "../api";
@@ -13,8 +13,9 @@ import {
   intervalRange,
   trimDecimal,
 } from "../insight";
+import { useTexts } from "../i18n/use";
 import { usePageTitle } from "../layout";
-import { BlockLink, Figures, QueryView, Section } from "./common";
+import { BlockLink, DataTable, Figures, QueryView, Section } from "./common";
 import { InsightsNav } from "./Insights";
 
 /** Windows offered, in blocks. */
@@ -26,10 +27,11 @@ function windowParam(params: URLSearchParams): number {
 }
 
 function WindowPicker({ value }: { value: number }) {
+  const x = useTexts();
   const navigate = useNavigate();
   return (
     <form className="window-picker" onSubmit={(e) => e.preventDefault()}>
-      <label htmlFor="window">Blocks to look back over</label>
+      <label htmlFor="window">{x.t("mining.window")}</label>
       <select
         id="window"
         value={value}
@@ -37,7 +39,7 @@ function WindowPicker({ value }: { value: number }) {
       >
         {WINDOWS.map((w) => (
           <option key={w} value={w}>
-            {formatNumber(w)}
+            {x.count(w)}
           </option>
         ))}
       </select>
@@ -46,73 +48,71 @@ function WindowPicker({ value }: { value: number }) {
 }
 
 function Reorgs() {
+  const x = useTexts();
+  const { t } = x;
   const reorgs = useQuery({ queryKey: ["reorgs"], queryFn: api.reorgs });
   return (
-    <Section title="Reorganisations seen by this explorer">
-      <QueryView query={reorgs} what="reorganisations">
+    <Section title={t("mining.reorgs_title")}>
+      <QueryView query={reorgs} what="reorgs">
         {(r) => (
           <>
             <p className="card-text">
-              Blocks this explorer indexed and then undid when its node switched to another chain. Other nodes may have
-              seen different ones. {formatNumber(r.recorded)} recorded since this index began, and the latest{" "}
-              {formatNumber(r.kept)} are kept. The explorer undoes at most {formatNumber(r.max_reorg)} blocks at once.
+              {t("mining.reorgs_text", { recorded: x.count(r.recorded), kept: x.count(r.kept), max: x.n("blocks", r.max_reorg) })}
             </p>
-            <h3 className="card-subhead">By depth</h3>
+            <h3 className="card-subhead">{t("mining.by_depth")}</h3>
             {/* No chart of nine empty bars: with nothing kept there is nothing to count. */}
             {r.histogram.entries === 0 ? (
               <p className="card-text">
-                No reorganisations yet, so no depths to count.
+                {t("mining.no_reorgs")}
               </p>
             ) : (
               <>
                 <p className="card-text">
-                  How many blocks each of the {formatNumber(r.histogram.entries)} kept{" "}
-                  {r.histogram.entries === 1 ? "reorganisation" : "reorganisations"} undid. Deep ones are rare on a healthy
-                  network. One deeper than a few blocks is worth a look at the node.
+                  {x.n("mining.depth_text", r.histogram.entries)}
                 </p>
                 <BarChart
-                  title="Reorganisations by depth"
-                  summary={`How many of the ${r.histogram.entries} kept reorganisations undid each number of blocks.`}
+                  title={t("mining.depth_title")}
+                  summary={x.n("mining.depth_summary", r.histogram.entries)}
                   bars={r.histogram.buckets.map((b) => ({
                     label: b.max === null ? `${b.min}+` : b.min === b.max ? String(b.min) : `${b.min}–${b.max}`,
                     value: b.count,
-                    text: `${depthRange(b.min, b.max)}: ${formatNumber(b.count)}`,
+                    text: `${depthRange(b.min, b.max, x)}: ${x.count(b.count)}`,
                   }))}
-                  yLabel={(v) => formatNumber(Math.round(v))}
+                  yLabel={(v) => x.count(Math.round(v))}
                 />
                 <ChartData>
-                  <Table
+                  <DataTable
                     reflow={false}
-                    caption="Reorganisations by depth"
+                    caption={t("mining.depth_title")}
                     rows={r.histogram.buckets}
                     rowKey={(b) => String(b.min)}
                     columns={[
-                      { header: "Blocks undone", rowHeader: true, cell: (b) => depthRange(b.min, b.max) },
-                      { header: "Reorganisations", align: "end", cell: (b) => formatNumber(b.count) },
+                      { header: t("mining.undone"), rowHeader: true, cell: (b) => depthRange(b.min, b.max, x) },
+                      { header: t("mining.reorgs"), align: "end", cell: (b) => x.count(b.count) },
                     ]}
                   />
                 </ChartData>
               </>
             )}
-            <h3 className="card-subhead">The latest</h3>
-            <Table
+            <h3 className="card-subhead">{t("mining.latest")}</h3>
+            <DataTable
               reflow={false}
-              caption="Reorganisations, newest first"
+              caption={t("mining.reorgs_caption")}
               captionHidden
               rows={r.reorgs}
-              rowKey={(x) => String(x.seq)}
-              empty="None so far."
+              rowKey={(e) => String(e.seq)}
+              empty={t("mining.none")}
               columns={[
-                { header: "When", rowHeader: true, cell: (x) => formatTime(x.time) },
-                { header: "Depth", align: "end", cell: (x) => `${formatNumber(x.depth)} ${x.depth === 1 ? "block" : "blocks"}` },
-                { header: "Forked after", hideNarrow: true, cell: (x) => <BlockLink height={x.fork_height} /> },
+                { header: t("mining.when"), rowHeader: true, cell: (e) => formatTime(e.time) },
+                { header: t("mining.depth"), align: "end", cell: (e) => x.n("blocks", e.depth) },
+                { header: t("mining.forked"), hideNarrow: true, cell: (e) => <BlockLink height={e.fork_height} /> },
                 {
-                  header: "Blocks undone",
-                  cell: (x) => (
+                  header: t("mining.undone"),
+                  cell: (e) => (
                     <ul className="plain-list">
-                      {x.blocks.map((b) => (
+                      {e.blocks.map((b) => (
                         <li key={b.hash}>
-                          {formatNumber(b.height)} · <Hash value={b.hash} keep={8} />
+                          {x.count(b.height)} · <Hash value={b.hash} keep={8} />
                         </li>
                       ))}
                     </ul>
@@ -140,7 +140,9 @@ function FigureRate({ text }: { text: string }) {
 }
 
 export function MiningPage() {
-  usePageTitle("Mining and security");
+  const x = useTexts();
+  const { t } = x;
+  usePageTitle(t("insights.mining.name"));
   const [params] = useSearchParams();
   const win = windowParam(params);
   const mining = useQuery({
@@ -152,11 +154,11 @@ export function MiningPage() {
   return (
     <>
       <div className="page-head">
-        <h1>Mining and security</h1>
-        <p className="lede">How much work the chain gets, and how much stands behind a confirmation.</p>
+        <h1>{t("insights.mining.name")}</h1>
+        <p className="lede">{t("mining.lede")}</p>
       </div>
       <InsightsNav />
-      <QueryView query={mining} what="mining figures">
+      <QueryView query={mining} what="mining">
         {(m) => {
           const rate = m.hashrate;
           const iv = m.intervals;
@@ -167,133 +169,131 @@ export function MiningPage() {
               <div className="grid-12 mining-top">
                 <div className="col-figure">
                   <NamePlate
-                    label="Hash rate (estimate)"
-                    value={rate ? <FigureRate text={formatRate(rate.hashes_per_second)} /> : "—"}
+                    label={t("mining.rate_label")}
+                    value={rate ? <FigureRate text={formatRate(rate.hashes_per_second, x)} /> : "—"}
                     source={
                       rate
-                        ? `The work of the last ${formatNumber(rate.blocks)} blocks (${formatHashes(rate.work)}) divided by the ${formatDuration(rate.seconds)} they took. Block times and intervals vary, so it is an estimate.`
-                        : "Not enough blocks yet to estimate a hash rate."
+                        ? t("mining.rate_source", { count: rate.blocks, n: x.count(rate.blocks), work: formatHashes(rate.work, x), duration: formatDuration(rate.seconds, x) })
+                        : t("mining.rate_few")
                     }
                   />
                 </div>
-                <Figures id="mining-figures" title="Mining figures" className="col-context" after={<WindowPicker value={win} />}>
+                <Figures id="mining-figures" title={t("mining.figures")} className="col-context" after={<WindowPicker value={win} />}>
                   <Ledger
                     rows={[
-                      { label: "Difficulty", value: trimDecimal(m.difficulty) },
-                      { label: "Median interval", value: iv.median === null ? "—" : formatSeconds(iv.median) },
-                      { label: "Target interval", value: formatSeconds(m.target_spacing) },
+                      { label: t("col.difficulty"), value: trimDecimal(m.difficulty, x) },
+                      { label: t("mining.median"), value: iv.median === null ? "—" : formatSeconds(iv.median, x) },
+                      { label: t("mining.target"), value: formatSeconds(m.target_spacing, x) },
                     ]}
                   />
                 </Figures>
               </div>
-              <Section title={`Difficulty, last ${formatNumber(m.recent.length)} blocks`}>
+              <Section title={x.n("mining.diff_title", m.recent.length)}>
                 <LineChart
-                  title="Difficulty by block height"
-                  summary={`Difficulty from block ${m.recent[0]?.height ?? 0} to ${m.recent.at(-1)?.height ?? 0}; now ${trimDecimal(m.difficulty)}.`}
+                  title={t("mining.diff_chart")}
+                  summary={t("mining.diff_summary", { from: x.count(m.recent[0]?.height ?? 0), to: x.count(m.recent.at(-1)?.height ?? 0), now: trimDecimal(m.difficulty, x) })}
                   points={m.recent.map((r) => ({
                     x: r.height,
                     y: Number(r.difficulty),
-                    text: `Block ${formatNumber(r.height)}: difficulty ${trimDecimal(r.difficulty)}`,
+                    text: t("mining.diff_point", { height: x.count(r.height), value: trimDecimal(r.difficulty, x) }),
                   }))}
-                  xLabel={(x) => `block ${formatNumber(x)}`}
-                  yLabel={formatTick}
+                  xLabel={(v) => t("mining.x_block", { height: x.count(v) })}
+                  yLabel={(v) => formatTick(v, x)}
                 />
                 <ChartData>
-                  <Table
+                  <DataTable
                     reflow={false}
-                    caption="Difficulty, interval and transactions per block"
+                    caption={t("mining.diff_table")}
                     rows={[...m.recent].reverse()}
                     rowKey={(r) => String(r.height)}
                     columns={[
-                      { header: "Block", rowHeader: true, cell: (r) => <BlockLink height={r.height} /> },
-                      { header: "Mined", hideNarrow: true, cell: (r) => formatTime(r.time) },
-                      { header: "Interval", align: "end", cell: (r) => formatSeconds(r.interval) },
-                      { header: "Difficulty", align: "end", cell: (r) => trimDecimal(r.difficulty) },
-                      { header: "Transactions", align: "end", cell: (r) => formatNumber(r.tx_count) },
+                      { header: t("col.block"), rowHeader: true, cell: (r) => <BlockLink height={r.height} /> },
+                      { header: t("col.mined"), hideNarrow: true, cell: (r) => formatTime(r.time) },
+                      { header: t("col.interval"), align: "end", cell: (r) => formatSeconds(r.interval, x) },
+                      { header: t("col.difficulty"), align: "end", cell: (r) => trimDecimal(r.difficulty, x) },
+                      { header: t("col.transactions"), align: "end", cell: (r) => x.count(r.tx_count) },
                     ]}
                   />
                 </ChartData>
               </Section>
-              <Section title="Block intervals">
+              <Section title={t("mining.intervals")}>
                 <p className="card-text">
-                  Time between consecutive blocks over the last {formatNumber(iv.count)}. Mean{" "}
-                  {iv.mean === null ? "—" : formatSeconds(iv.mean)}, shortest {iv.min === null ? "—" : formatSeconds(iv.min)},
-                  longest {iv.max === null ? "—" : formatSeconds(iv.max)}. A block&rsquo;s time only has to be later than the
-                  median of the eleven before it, so an interval can be 0 or less.
+                  {t("mining.intervals_text", {
+                    count: iv.count,
+                    n: x.count(iv.count),
+                    mean: iv.mean === null ? "—" : formatSeconds(iv.mean, x),
+                    min: iv.min === null ? "—" : formatSeconds(iv.min, x),
+                    max: iv.max === null ? "—" : formatSeconds(iv.max, x),
+                  })}
                 </p>
                 <BarChart
-                  title="Blocks by interval"
-                  summary={`How many of the last ${iv.count} intervals fall in each range of seconds.`}
+                  title={t("mining.by_interval")}
+                  summary={x.n("mining.interval_summary", iv.count)}
                   bars={iv.buckets.map((b) => ({
-                    label: intervalRange(b.min, b.max),
+                    label: intervalRange(b.min, b.max, x),
                     value: b.count,
-                    text: `${intervalRange(b.min, b.max)}: ${formatNumber(b.count)} ${b.count === 1 ? "block" : "blocks"}`,
+                    text: `${intervalRange(b.min, b.max, x)}: ${x.n("blocks", b.count)}`,
                   }))}
-                  yLabel={(v) => formatNumber(Math.round(v))}
+                  yLabel={(v) => x.count(Math.round(v))}
                 />
                 <ChartData>
-                  <Table
+                  <DataTable
                     reflow={false}
-                    caption="Intervals by range"
+                    caption={t("mining.interval_table")}
                     rows={iv.buckets}
                     rowKey={(b) => b.label}
                     columns={[
-                      { header: "Interval", rowHeader: true, cell: (b) => intervalRange(b.min, b.max) },
-                      { header: "Relative to the target", cell: (b) => b.label },
-                      { header: "Blocks", align: "end", cell: (b) => formatNumber(b.count) },
+                      { header: t("col.interval"), rowHeader: true, cell: (b) => intervalRange(b.min, b.max, x) },
+                      { header: t("mining.relative"), cell: (b) => b.label },
+                      { header: t("nav.blocks"), align: "end", cell: (b) => x.count(b.count) },
                     ]}
                   />
                 </ChartData>
               </Section>
-              <Section title="Hash rate by day (estimate)">
+              <Section title={t("mining.by_day")}>
                 <p className="card-text">
-                  Each bar is {formatNumber(m.history.bucket_blocks)} blocks, a day at the target interval. Its height is
-                  their work divided by the time they took. The first starts at block 1, because the genesis block&rsquo;s
-                  time is set before launch.{" "}
+                  {t("mining.by_day_text", { count: m.history.bucket_blocks, n: x.count(m.history.bucket_blocks) })}
                   {m.history.days > m.history.buckets.length
-                    ? `The latest ${formatNumber(m.history.buckets.length)} of ${formatNumber(m.history.days)} days.`
+                    ? ` ${t("mining.latest_days", { count: m.history.days, shown: x.count(m.history.buckets.length), total: x.count(m.history.days) })}`
                     : ""}
                 </p>
                 <BarChart
-                  title="Estimated hash rate per day of blocks"
-                  summary={`${m.history.buckets.length} days of blocks.`}
+                  title={t("mining.by_day_chart")}
+                  summary={x.n("mining.days_of_blocks", m.history.buckets.length)}
                   bars={m.history.buckets.map((b) => ({
-                    label: `${formatNumber(b.from_height)}`,
+                    label: x.count(b.from_height),
                     value: Number(b.hashes_per_second),
-                    text: `Blocks ${formatNumber(b.from_height)}–${formatNumber(b.to_height)}: ${formatRate(b.hashes_per_second)}`,
+                    text: t("mining.bar_text", { from: x.count(b.from_height), to: x.count(b.to_height), rate: formatRate(b.hashes_per_second, x) }),
                   }))}
-                  yLabel={(v) => (v >= 1000 ? formatRate(v.toFixed(3)) : `${formatTick(v)} H/s`)}
+                  yLabel={(v) => (v >= 1000 ? formatRate(v.toFixed(3), x) : `${formatTick(v, x)}${NBSP}H/s`)}
                 />
                 <ChartData>
-                  <Table
+                  <DataTable
                     reflow={false}
-                    caption="Blocks per day bucket"
+                    caption={t("mining.day_table")}
                     rows={[...m.history.buckets].reverse()}
                     rowKey={(b) => String(b.index)}
                     columns={[
                       {
-                        header: "Blocks",
+                        header: t("nav.blocks"),
                         rowHeader: true,
-                        cell: (b) => `${formatNumber(b.from_height)}–${formatNumber(b.to_height)}`,
+                        cell: (b) => `${x.count(b.from_height)}–${x.count(b.to_height)}`,
                       },
-                      { header: "Ended", hideNarrow: true, cell: (b) => formatTime(b.last_time) },
-                      { header: "Took", align: "end", cell: (b) => formatDuration(b.seconds) },
-                      { header: "Hash rate", align: "end", cell: (b) => formatRate(b.hashes_per_second) },
-                      { header: "Difficulty at the end", align: "end", hideNarrow: true, cell: (b) => trimDecimal(b.difficulty) },
-                      { header: "Transactions", align: "end", cell: (b) => formatNumber(b.txs) },
+                      { header: t("mining.ended"), hideNarrow: true, cell: (b) => formatTime(b.last_time) },
+                      { header: t("mining.took"), align: "end", cell: (b) => formatDuration(b.seconds, x) },
+                      { header: t("col.hashrate"), align: "end", cell: (b) => formatRate(b.hashes_per_second, x) },
+                      { header: t("mining.diff_end"), align: "end", hideNarrow: true, cell: (b) => trimDecimal(b.difficulty, x) },
+                      { header: t("col.transactions"), align: "end", cell: (b) => x.count(b.txs) },
                     ]}
                   />
                 </ChartData>
               </Section>
-              <Section title="Work behind a confirmation">
+              <Section title={t("mining.work_title")}>
                 <p className="card-text">
-                  A confirmation is as strong as the work on top of it. To undo a block, an attacker must redo that work
-                  and overtake the chain. Each block and transaction page shows this work, in hashes and in time at the
-                  network&rsquo;s hash rate. Hash power can be rented, so on a young network, wait longer for large
-                  amounts.
+                  {t("mining.work_text")}
                 </p>
                 <p className="card-text">
-                  The whole chain to block {m.tip ? formatNumber(m.tip.height) : "—"}: {formatHashes(m.chain_work)}.
+                  {t("mining.chain", { height: m.tip ? x.count(m.tip.height) : "—", work: formatHashes(m.chain_work, x) })}
                 </p>
               </Section>
               <Reorgs />

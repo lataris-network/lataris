@@ -11,6 +11,9 @@
     "wallet_window": "Lataris Wallet",
     "dialog_save_diagnostics": "Save diagnostics",
     "dialog_text_files": "Text",
+    "link_replace_send": "Opening this payment link replaces the payment you are writing in the wallet window.",
+    "link_open": "Open the link",
+    "link_keep": "Keep my payment",
     "decimal_mark": "."
   },
   "es": {
@@ -25,6 +28,9 @@
     "wallet_window": "Billetera Lataris",
     "dialog_save_diagnostics": "Guardar diagnóstico",
     "dialog_text_files": "Texto",
+    "link_replace_send": "Al abrir este enlace de pago, se sustituirá el pago que estás redactando en la ventana de la cartera.",
+    "link_open": "Abrir el enlace",
+    "link_keep": "Conservar mi pago",
     "decimal_mark": ","
   },
   "pt-BR": {
@@ -39,6 +45,9 @@
     "wallet_window": "Carteira Lataris",
     "dialog_save_diagnostics": "Salvar diagnóstico",
     "dialog_text_files": "Texto",
+    "link_replace_send": "Ao abrir este link de pagamento, o pagamento que você está preparando na janela da carteira será substituído.",
+    "link_open": "Abrir link",
+    "link_keep": "Manter meu pagamento",
     "decimal_mark": ","
   },
   "fr": {
@@ -53,6 +62,9 @@
     "wallet_window": "Portefeuille Lataris",
     "dialog_save_diagnostics": "Enregistrer le diagnostic",
     "dialog_text_files": "Texte",
+    "link_replace_send": "L’ouverture de ce lien de paiement remplacera le paiement que vous préparez dans la fenêtre du portefeuille.",
+    "link_open": "Ouvrir le lien",
+    "link_keep": "Garder mon paiement",
     "decimal_mark": ","
   },
   "de": {
@@ -67,6 +79,9 @@
     "wallet_window": "Lataris Wallet",
     "dialog_save_diagnostics": "Diagnose speichern",
     "dialog_text_files": "Text",
+    "link_replace_send": "Wenn Sie diesen Zahlungslink öffnen, wird die Zahlung ersetzt, die Sie gerade im Wallet-Fenster erstellen.",
+    "link_open": "Link öffnen",
+    "link_keep": "Zahlung behalten",
     "decimal_mark": ","
   },
   "zh-CN": {
@@ -81,6 +96,9 @@
     "wallet_window": "Lataris 钱包",
     "dialog_save_diagnostics": "保存诊断信息",
     "dialog_text_files": "文本",
+    "link_replace_send": "打开此付款链接会替换你正在钱包窗口中填写的付款。",
+    "link_open": "打开链接",
+    "link_keep": "保留我的付款",
     "decimal_mark": "."
   },
   "ja": {
@@ -95,6 +113,9 @@
     "wallet_window": "Lataris ウォレット",
     "dialog_save_diagnostics": "診断情報を保存",
     "dialog_text_files": "テキスト",
+    "link_replace_send": "この支払いリンクを開くと、ウォレットウィンドウで作成中の支払いが置き換えられます。",
+    "link_open": "リンクを開く",
+    "link_keep": "支払いを保持",
     "decimal_mark": "."
   },
   "it": {
@@ -109,6 +130,9 @@
     "wallet_window": "Portafoglio Lataris",
     "dialog_save_diagnostics": "Salva la diagnostica",
     "dialog_text_files": "Testo",
+    "link_replace_send": "Aprendo questo link di pagamento, sostituirai il pagamento che stai preparando nella finestra del wallet.",
+    "link_open": "Apri il link",
+    "link_keep": "Mantieni il pagamento",
     "decimal_mark": ","
   },
   "tr": {
@@ -123,6 +147,9 @@
     "wallet_window": "Lataris Cüzdan",
     "dialog_save_diagnostics": "Tanılamayı kaydet",
     "dialog_text_files": "Metin",
+    "link_replace_send": "Bu ödeme bağlantısını açarsanız cüzdan penceresinde hazırladığınız ödeme değiştirilir.",
+    "link_open": "Bağlantıyı aç",
+    "link_keep": "Ödememi koru",
     "decimal_mark": ","
   },
   "ko": {
@@ -137,6 +164,9 @@
     "wallet_window": "Lataris 지갑",
     "dialog_save_diagnostics": "진단 정보 저장",
     "dialog_text_files": "텍스트",
+    "link_replace_send": "이 결제 링크를 열면 지갑 창에서 작성 중인 결제가 대체됩니다.",
+    "link_open": "링크 열기",
+    "link_keep": "결제 유지",
     "decimal_mark": "."
   },
   "ru": {
@@ -151,6 +181,9 @@
     "wallet_window": "Кошелёк Lataris",
     "dialog_save_diagnostics": "Сохранить диагностику",
     "dialog_text_files": "Текст",
+    "link_replace_send": "При открытии этой платежной ссылки платеж, который вы оформляете в окне кошелька, будет заменен.",
+    "link_open": "Открыть ссылку",
+    "link_keep": "Сохранить платеж",
     "decimal_mark": ","
   },
   "ar": {
@@ -165,6 +198,9 @@
     "wallet_window": "محفظة Lataris",
     "dialog_save_diagnostics": "حفظ التشخيصات",
     "dialog_text_files": "نص",
+    "link_replace_send": "سيؤدي فتح رابط الدفع هذا إلى استبدال الدفعة التي تعدّها في نافذة المحفظة.",
+    "link_open": "فتح الرابط",
+    "link_keep": "الاحتفاظ بدفعتي",
     "decimal_mark": "."
   },
   "sq": {
@@ -179,6 +215,9 @@
     "wallet_window": "Portofoli Lataris",
     "dialog_save_diagnostics": "Ruaj diagnostikimin",
     "dialog_text_files": "Tekst",
+    "link_replace_send": "Hapja e kësaj lidhjeje pagese do të zëvendësojë pagesën që po përgatitni në dritaren e portofolit.",
+    "link_open": "Hap lidhjen",
+    "link_keep": "Mbaj pagesën time",
     "decimal_mark": ","
   }
 }

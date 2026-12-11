@@ -32,6 +32,10 @@ pub enum SwapError {
     /// The swap store failed.
     #[error("store: {0}")]
     Store(String),
+    /// The record changed since it was read (another step or an abort moved it on): nothing
+    /// was written, and nothing must be sent.
+    #[error("stale record: {0}")]
+    Stale(String),
     /// An HTTP request failed.
     #[error("http: {0}")]
     Http(String),

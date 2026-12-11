@@ -4,6 +4,7 @@ import { useAnnounce } from "@ltr/ui-kit";
 import { useQueryClient } from "@tanstack/react-query";
 import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
 import { liveRetryDelayMs } from "./connection";
+import { useTexts } from "./i18n/use";
 
 interface Live {
   connected: boolean;
@@ -29,6 +30,7 @@ function parse(e: MessageEvent<string>): Record<string, unknown> {
 export function LiveProvider({ children }: { children: ReactNode }) {
   const client = useQueryClient();
   const announce = useAnnounce();
+  const { t } = useTexts();
   const [live, setLive] = useState<Live>({ connected: false, lastBlock: null });
 
   useEffect(() => {
@@ -65,11 +67,11 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       s.addEventListener("block", (e) => {
         const height = Number(parse(e).height);
         setLive((l) => ({ ...l, lastBlock: height }));
-        announce(`New block ${height}`);
+        announce(t("announce.block", { height }));
         void client.invalidateQueries();
       });
       s.addEventListener("reorg", (e) => {
-        announce(`Chain reorganised after block ${Number(parse(e).height)}`);
+        announce(t("announce.reorg", { height: Number(parse(e).height) }));
         void client.invalidateQueries();
       });
       s.addEventListener("lagged", () => void client.invalidateQueries());
@@ -84,7 +86,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       if (retry !== undefined) clearTimeout(retry);
       source?.close();
     };
-  }, [client, announce]);
+  }, [client, announce, t]);
 
   return <LiveContext.Provider value={live}>{children}</LiveContext.Provider>;
 }

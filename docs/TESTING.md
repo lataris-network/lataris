@@ -239,7 +239,8 @@ off after `cargo fetch --locked`, and requires every binary to be identical. The
 
 ### The whole release in the pinned image
 `scripts/repro_release.sh [COMMIT]` builds the whole release twice with `scripts/release.sh --in-image`, from empty
-work directories mounted at different paths and with different host names, and compares every file: the program
+work directories mounted at different paths and with different host names (the Windows files are built from one
+fixed directory, `/lataris-windows`, in both: docs/RELEASE.md, "What makes the bytes repeatable"), and compares every file: the program
 tarball, the point of sale, the Windows program zip, the `.deb`, the AppImage, the Windows installer, the SBOM,
 `latest.json` and `SHA256SUMS`. The report is `target/repro-release/report.txt`. What it cannot show on its own is
 that another machine gets the same bytes: that takes two builders comparing their `SHA256SUMS`

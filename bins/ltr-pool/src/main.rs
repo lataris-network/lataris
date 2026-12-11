@@ -69,6 +69,11 @@ struct Args {
     /// marked unchecked.
     #[arg(long, requires = "balances")]
     unchecked: bool,
+    /// Run the automatic payouts and nothing else (docs/POOL.md §8.4): no miner port, no metrics.
+    /// The pool that miners reach never pays and never holds the wallet's login; this process,
+    /// run as a user of its own, does.
+    #[arg(long, conflicts_with_all = ["listen", "metrics", "balances", "stats_worker_names"])]
+    payouts_only: bool,
     /// Pool fee, basis points (100 = 1%).
     #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=10_000))]
     fee_bps: u32,
@@ -106,9 +111,9 @@ struct Args {
     )]
     #[arg(long, env = "LTR_DATADIR")]
     datadir: Option<PathBuf>,
-    /// Automatic payouts (docs/POOL.md §8.4): `off` (the default), `dry-run` (work out each batch
-    /// and record it in the payout journal, send nothing) or `on`. Paying needs the pool's own
-    /// wallet service (--payout-wallet-*).
+    /// Automatic payouts (docs/POOL.md §8.4), with --payouts-only: `off` (the default), `dry-run`
+    /// (work out each batch and record it in the payout journal, send nothing) or `on`. Paying
+    /// needs the pool's own wallet service (--payout-wallet-*).
     #[arg(long, env = "LTR_POOL_AUTO_PAYOUT", default_value = "off")]
     auto_payout: Mode,
     /// An address is paid once it is owed at least this much (base units; 1 LTR = 100000000).
@@ -391,32 +396,65 @@ fn print_balances(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
-/// Start the payout rounds when `--auto-payout` asks for them.
-fn spawn_payouts(args: &Args, pool_address: &str) -> Result<(), String> {
-    if args.auto_payout == Mode::Off {
-        if args.payout_wallet_cookie.is_some() {
-            tracing::warn!(
-                "--payout-wallet-cookie is set but --auto-payout is off: nothing is paid"
-            );
+/// Which process this is, and whether the options fit it. The pool that miners reach (internet
+/// facing) neither pays nor is given the wallet's login: code run in it could otherwise pay past
+/// the caps. `--payouts-only`, a process with no listener, does both.
+fn check_role(args: &Args) -> Result<(), String> {
+    if args.balances {
+        return Ok(());
+    }
+    if args.payouts_only {
+        if args.auto_payout == Mode::Off {
+            return Err("--payouts-only needs --auto-payout dry-run or on".into());
         }
         return Ok(());
     }
-    let p = payer(args, pool_address, client(args)?)?;
-    tokio::spawn(pay_loop(
-        p,
-        args.ledger.clone(),
-        Duration::from_secs(args.payout_interval_secs),
-    ));
+    if args.auto_payout != Mode::Off {
+        return Err(
+            "automatic payouts run in a process of their own, with no listener: ltr-pool \
+             --payouts-only (docs/POOL.md §8.4); the pool that miners reach never pays"
+                .into(),
+        );
+    }
+    if args.payout_wallet_cookie.is_some()
+        || args.payout_wallet_password_file.is_some()
+        || args.payout_wallet_url.is_some()
+    {
+        return Err(
+            "the wallet's login is for ltr-pool --payouts-only alone (docs/POOL.md §8.4): give the \
+             pool that miners reach no --payout-wallet-* option"
+                .into(),
+        );
+    }
     Ok(())
+}
+
+/// `--payouts-only`: payout rounds until the process is told to stop; nothing listens.
+async fn run_payouts(args: &Args, pool_address: &str) -> Result<(), String> {
+    let p = payer(args, pool_address, client(args)?)?;
+    tracing::info!(
+        mode = ?args.auto_payout,
+        "payouts only: no miner port, no metrics"
+    );
+    tokio::select! {
+        () = pay_loop(p, args.ledger.clone(), Duration::from_secs(args.payout_interval_secs)) => {
+            Err("the payout rounds stopped".into())
+        }
+        () = ltr_rpc::shutdown::signal() => Ok(()),
+    }
 }
 
 async fn run(args: Args) -> Result<(), String> {
     if args.balances {
         return print_balances(&args);
     }
+    check_role(&args)?;
     let address = args.address.as_deref().ok_or("--address is required")?;
     let address =
         Address::parse_for(address, args.network).map_err(|e| format!("invalid --address: {e}"))?;
+    if args.payouts_only {
+        return run_payouts(&args, &address.to_string()).await;
+    }
     if args.tag.len() > MAX_TAG_LEN {
         return Err(format!("--tag is longer than {MAX_TAG_LEN} bytes"));
     }
@@ -476,7 +514,6 @@ async fn run(args: Args) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
-    spawn_payouts(&args, &address.to_string())?;
     let pool = Pool::new(cfg, templates, node, ledger, Arc::clone(&metrics))
         .map_err(|e| format!("cannot start the ledger thread: {e}"))?;
     let stats_pool = Arc::clone(&pool);
@@ -536,6 +573,58 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(extra: &[&str]) -> Result<Args, clap::Error> {
+        let base = [
+            "ltr-pool",
+            "--address",
+            "tlt1qexample",
+            "--ledger",
+            "/x/ledger.jsonl",
+        ];
+        Args::try_parse_from(base.iter().chain(extra))
+    }
+
+    #[test]
+    fn the_pool_that_miners_reach_never_holds_the_wallet() {
+        // The internet-facing pool neither pays nor reads the wallet's login: that is the payer's,
+        // a process of its own with no listener.
+        let wallet = [
+            "--payout-wallet-cookie",
+            "/x/cookie",
+            "--payout-wallet-password-file",
+            "/x/pw",
+        ];
+        for extra in [
+            &["--auto-payout", "on"][..],
+            &["--auto-payout", "dry-run"],
+            &wallet[..2],
+            &wallet[2..],
+        ] {
+            let e = check_role(&parse(extra).unwrap()).unwrap_err();
+            assert!(e.contains("--payouts-only"), "{extra:?}: {e}");
+        }
+        assert_eq!(check_role(&parse(&[]).unwrap()), Ok(()));
+        // The payer: payouts on, the wallet's login, and nothing that listens.
+        let payer: Vec<&str> = ["--payouts-only", "--auto-payout", "on"]
+            .into_iter()
+            .chain(wallet)
+            .collect();
+        assert_eq!(check_role(&parse(&payer).unwrap()), Ok(()));
+        let e = check_role(&parse(&["--payouts-only"]).unwrap()).unwrap_err();
+        assert!(e.contains("--auto-payout"), "{e}");
+        for listens in [
+            &["--listen", "0.0.0.0:47450"][..],
+            &["--metrics", "127.0.0.1:47451"],
+        ] {
+            let args: Vec<&str> = payer
+                .iter()
+                .copied()
+                .chain(listens.iter().copied())
+                .collect();
+            assert!(parse(&args).is_err(), "{listens:?}");
+        }
+    }
 
     #[test]
     fn testnet_is_accepted_wherever_devnet_is() {

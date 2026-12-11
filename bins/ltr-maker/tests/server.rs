@@ -154,3 +154,26 @@ fn per_ip_limit() {
             .contains("too many")
     );
 }
+
+#[test]
+fn every_route_is_rate_limited() {
+    let k = kit(2);
+    assert!(k.api.info().is_ok());
+    assert!(k.api.info().is_ok());
+    assert!(
+        k.api.info().unwrap_err().to_string().contains("too many"),
+        "info"
+    );
+    let k = kit(2);
+    for _ in 0..2 {
+        let _ = k.api.status(&[0; 16]);
+    }
+    assert!(
+        k.api
+            .status(&[0; 16])
+            .unwrap_err()
+            .to_string()
+            .contains("too many"),
+        "status"
+    );
+}

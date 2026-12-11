@@ -273,9 +273,17 @@ address (they still do the work), and someone on the path can read or change job
 rejected shares. Tell miners: use a tunnel over untrusted networks; the pool's operator holds the coins and
 pays the ledger by hand (`ltr-pool --balances --ledger /var/lib/lataris-pool/ledger.jsonl`, docs/POOL.md
 §8). https://pool.lataris.com/ is the pool's own read-only dashboard; its metrics reach Prometheus only.
-The pool's RPC user has the role `mining`. **Automatic payouts are off** (`--auto-payout off`, the default):
-the pool's own wallet service, a threshold, caps, a dry run and a kill switch are in docs/POOL.md §8.4; the kit
-does not enable them, because the pool's wallet would then live on the pool's machine.
+The pool's RPC user has the role `mining`. **Automatic payouts are off**: the pool's own wallet service, a
+threshold, caps, a dry run and a kill switch are in docs/POOL.md §8.4; the kit does not enable them, because the
+pool's wallet would then live on the pool's machine. They never run in the pool miners reach: `ltr-pool`
+refuses `--auto-payout` and the wallet's options there. `provision.sh` installs, without enabling,
+`lataris-pool-payouts.service`: `ltr-pool --payouts-only`, which listens on nothing and reaches loopback only,
+runs as `lataris-pool-payouts` (in the group `lataris-pool`, to read the ledger, which the pool now writes
+group-readable: on a machine provisioned before, `chmod g+r /var/lib/lataris-pool/ledger.jsonl` once), and alone
+loads the wallet's login from `/etc/lataris/pool-wallet/cookie` and `password` (root, 0600). Code run in the
+pool therefore cannot pay past the caps. To use it: the pool's `ltr-walletd` on this machine's loopback, those
+two files, `systemctl edit lataris-pool-payouts` to `--auto-payout=dry-run` first, then `systemctl enable --now
+lataris-pool-payouts`; the kill file is `/var/lib/lataris-pool-payouts/payouts.stop`.
 
 ## SSH
 - **Keys only.** `provision.sh` installs `ssh/10-lataris.conf` as `/etc/ssh/sshd_config.d/10-lataris.conf`:

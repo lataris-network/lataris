@@ -1,20 +1,24 @@
-import { Amount, Digits, EmptyState, formatBytes, formatFeeRate, formatNumber, Ledger, NamePlate, NBSP, Table, Time, useTick } from "@ltr/ui-kit";
+import { Amount, Digits, EmptyState, formatFeeRate, Ledger, NamePlate, NBSP, useTick } from "@ltr/ui-kit";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { api } from "../api";
+import { TimeText } from "../i18n/parts";
+import { useTexts } from "../i18n/use";
 import { usePageTitle } from "../layout";
-import { Figures, QueryView, Section, TxLink } from "./common";
+import { DataTable, Figures, QueryView, Section, TxLink } from "./common";
 
 export function MempoolPage() {
-  usePageTitle("Mempool");
+  const x = useTexts();
+  const { t } = x;
+  usePageTitle(t("nav.mempool"));
   useTick(15_000);
   const pool = useQuery({ queryKey: ["mempool"], queryFn: api.mempool });
 
   return (
     <>
       <div className="page-head">
-        <h1>Mempool</h1>
-        <p className="lede">Transactions waiting to be mined.</p>
+        <h1>{t("nav.mempool")}</h1>
+        <p className="lede">{t("mempool.lede")}</p>
       </div>
       <QueryView query={pool} what="mempool">
         {(m) => {
@@ -27,54 +31,54 @@ export function MempoolPage() {
               <div className="grid-12 pool-top">
                 <div className="col-figure">
                   <NamePlate
-                    label="Waiting"
+                    label={t("mempool.waiting")}
                     value={<Digits value={m.count} />}
                     source={
                       m.count === 0
-                        ? "Nothing is waiting. Every transaction this node knows of is in a block."
-                        : "Transactions this node knows of that are not in a block yet."
+                        ? t("mempool.none")
+                        : t("mempool.some")
                     }
                   />
                 </div>
-                <Figures id="pool-totals" title="Mempool totals" className="col-context">
+                <Figures id="pool-totals" title={t("mempool.totals")} className="col-context">
                   <Ledger
                     rows={[
                       {
-                        label: "Size",
+                        label: t("col.size"),
                         value: (
                           <>
-                            {formatNumber(m.vsize)}
+                            {x.count(m.vsize)}
                             {NBSP}vB
                           </>
                         ),
                       },
-                      { label: "Fees", value: <Amount units={m.fees} mode="ledger" /> },
+                      { label: t("block.fees"), value: <Amount units={m.fees} mode="ledger" /> },
                     ]}
                   />
                 </Figures>
               </div>
               {m.count === 0 ? (
                 <div className="sheet empty-sheet">
-                  <EmptyState action={<Link className="button button-quiet" to="/blocks">See the latest blocks</Link>}>
-                    The mempool is empty. A payment appears here as soon as this node sees it, and leaves once it is mined.
+                  <EmptyState action={<Link className="button button-quiet" to="/blocks">{t("search.latest")}</Link>}>
+                    {t("mempool.empty")}
                   </EmptyState>
                 </div>
               ) : (
                 <>
-                  <Section title="By fee rate" className="fee-rates">
-                      <Table
-                        caption="Mempool transactions grouped by fee rate, with each group’s share of the busiest"
+                  <Section title={t("mempool.by_rate")} className="fee-rates">
+                      <DataTable
+                        caption={t("mempool.rate_caption")}
                         captionHidden
                         reflow={false}
                         rows={buckets}
                         rowKey={(b) => String(b.min_fee_rate)}
-                        empty="The mempool is empty."
+                        empty={t("mempool.empty_short")}
                         columns={[
-                          { header: "Fee rate", rowHeader: true, cell: (b) => `from ${formatFeeRate(b.min_fee_rate * 1000)}` },
-                          { header: "Transactions", align: "end", cell: (b) => <Digits value={b.count} /> },
-                          { header: "Size", align: "end", cell: (b) => formatBytes(b.vsize) },
+                          { header: t("tx.fee_rate"), rowHeader: true, cell: (b) => t("mempool.from", { rate: x.dec(formatFeeRate(b.min_fee_rate * 1000)) }) },
+                          { header: t("col.transactions"), align: "end", cell: (b) => <Digits value={b.count} /> },
+                          { header: t("col.size"), align: "end", cell: (b) => x.si(b.vsize, "B") },
                           {
-                            header: "Share",
+                            header: t("col.share"),
                             hideNarrow: true,
                             cell: (b) => (
                               <span className="share" aria-hidden="true">
@@ -85,26 +89,26 @@ export function MempoolPage() {
                         ]}
                       />
                   </Section>
-                  <Section title="Newest transactions">
-                    <Table
-                      caption={`The newest ${m.txs.length} transactions`}
+                  <Section title={t("mempool.newest")}>
+                    <DataTable
+                      caption={t("mempool.newest_caption", { count: m.txs.length, n: x.count(m.txs.length) })}
                       captionHidden
                       reflow={false}
                       rows={m.txs}
-                      rowKey={(t) => t.txid}
-                      empty="Nothing is waiting."
+                      rowKey={(r) => r.txid}
+                      empty={t("mempool.nothing")}
                       columns={[
-                        { header: "Transaction", rowHeader: true, cell: (t) => <TxLink txid={t.txid} /> },
-                        { header: "Seen", cell: (t) => <Time unix={t.time} /> },
-                        { header: "Fee rate", align: "end", hideNarrow: true, cell: (t) => formatFeeRate(t.fee_rate) },
-                        { header: "Fee (LTR)", align: "end", cell: (t) => <Amount units={t.fee} mode="ledger" ticker={false} /> },
+                        { header: t("col.transaction"), rowHeader: true, cell: (r) => <TxLink txid={r.txid} /> },
+                        { header: t("col.seen"), cell: (r) => <TimeText x={x} unix={r.time} /> },
+                        { header: t("tx.fee_rate"), align: "end", hideNarrow: true, cell: (r) => x.dec(formatFeeRate(r.fee_rate)) },
+                        { header: t("col.fee"), align: "end", cell: (r) => <Amount units={r.fee} mode="ledger" ticker={false} /> },
                         {
-                          header: "Size",
+                          header: t("col.size"),
                           align: "end",
                           hideNarrow: true,
-                          cell: (t) => (
+                          cell: (r) => (
                             <>
-                              {formatNumber(t.vsize)}
+                              {x.count(r.vsize)}
                               {NBSP}vB
                             </>
                           ),

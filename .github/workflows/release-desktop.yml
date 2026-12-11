@@ -24,6 +24,14 @@
 # GitHub does not allow `secrets` in a step's `if:`, so the job turns "is it set" into an environment
 # variable (HAS_*) and the signing steps test that. Secrets reach only the step that uses them, in its own
 # environment: never $GITHUB_ENV, which every later step would read.
+#
+# The Developer ID key. The job builds with third-party code (npm packages, crates' build scripts, Tauri), any
+# of which could be hostile and stay running. So the certificate is imported first, before any of that runs,
+# with its private key non-extractable (`security import -x`: no later step can export it), into a keychain of
+# its own that is locked at once. Everything is compiled next (`tauri build --no-bundle`); the keychain is
+# unlocked only for the signing steps and Tauri's bundling, then locked and deleted, also when a step fails.
+# The tag must point at a commit on main. The tag's own copy of this file runs: the release Environment's
+# reviewers remain the gate for a tag pushed with a changed workflow.
 name: release-desktop
 
 on:
@@ -68,6 +76,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: the tagged commit is on main
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_REF ($GITHUB_SHA) is not on main" >&2; exit 1; }
+      # Before any third-party code runs: see "The Developer ID key" above.
+      - name: import the signing certificate (APPLE_CERTIFICATE), non-extractable, and lock it away
+        if: env.HAS_APPLE_CERT == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -eu
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          kpw="$(openssl rand -hex 24)"
+          (umask 077; printf '%s' "$kpw" > "$RUNNER_TEMP/signing.kpw")
+          (umask 077; printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12")
+          trap 'rm -f "$RUNNER_TEMP/cert.p12"' EXIT
+          security create-keychain -p "$kpw" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$kpw" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -x
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kpw" "$keychain"
+          # The existing keychains, one word each: split on purpose.
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk -F'"' '/Developer ID Application/ {print $2; exit}')"
+          test -n "$identity"
+          echo "APPLE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+          security lock-keychain "$keychain"
       - name: Rust toolchain from rust-toolchain.toml, and the target
         run: rustup toolchain install && rustup target add ${{ matrix.target }} && rustc -vV
       # The crates' sources only (each checked against Cargo.lock when used); no build output.
@@ -111,28 +148,14 @@ jobs:
             (cd "$res" && find bin wallet-web -type f | LC_ALL=C sort | xargs shasum -a 256)
           } > "$res/BUILD-INFO.txt"
           cat "$res/BUILD-INFO.txt"
-      - name: import the signing certificate (APPLE_CERTIFICATE)
+      # Everything compiled and the screen built, unsigned, while the keychain is locked: the signed build
+      # below only bundles.
+      - name: tauri build --no-bundle (compile everything before the keychain is unlocked)
+        working-directory: apps/desktop
+        run: pnpm exec tauri build --target ${{ matrix.target }} --config src-tauri/tauri.bundle.macos.conf.json --no-bundle -- --locked
+      - name: unlock the signing keychain
         if: env.HAS_APPLE_CERT == 'true'
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-        run: |
-          set -eu
-          keychain="$RUNNER_TEMP/signing.keychain-db"
-          kpw="$(openssl rand -hex 24)"
-          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security create-keychain -p "$kpw" "$keychain"
-          security set-keychain-settings -lut 3600 "$keychain"
-          security unlock-keychain -p "$kpw" "$keychain"
-          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$kpw" "$keychain"
-          # The existing keychains, one word each: split on purpose.
-          # shellcheck disable=SC2046
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          rm -f "$RUNNER_TEMP/cert.p12"
-          identity="$(security find-identity -v -p codesigning "$keychain" | awk -F'"' '/Developer ID Application/ {print $2; exit}')"
-          test -n "$identity"
-          echo "APPLE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+        run: security unlock-keychain -p "$(cat "$RUNNER_TEMP/signing.kpw")" "$RUNNER_TEMP/signing.keychain-db"
       # Tauri signs the app itself; the programs it runs are resources, which it seals but does not
       # sign. Notarisation wants every executable signed with the hardened runtime and a timestamp.
       - name: sign the programs (hardened runtime)
@@ -168,6 +191,12 @@ jobs:
           fi
           unset NOTARY_APPLE_ID NOTARY_APPLE_PASSWORD NOTARY_APPLE_TEAM_ID NOTARY_API_ISSUER NOTARY_API_KEY NOTARY_API_PRIVATE_KEY
           pnpm exec tauri build --target ${{ matrix.target }} --config src-tauri/tauri.bundle.macos.conf.json -- --locked
+      - name: lock and delete the signing keychain
+        if: always() && env.HAS_APPLE_CERT == 'true'
+        run: |
+          security lock-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/signing.kpw"
       # Stable names, signed or not (the website links to them): Lataris_<version>_<arch>.dmg as Tauri names
       # it (aarch64, x64), and the app zipped beside it as Lataris_<version>_<arch>.app.zip.
       - name: collect the app and the dmg

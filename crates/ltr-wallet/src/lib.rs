@@ -64,3 +64,9 @@ pub use wallet::{
 pub fn genesis_hash(network: ltr_primitives::Network) -> ltr_primitives::BlockHash {
     ltr_consensus::params(network).genesis_hash
 }
+
+/// Whether policy-tree outputs ([PT-TREE]) are active in a block of `network` at `height`:
+/// before that a version 0x05 output is anyone-can-spend, and no wallet may create one.
+pub fn policy_tree_active(network: ltr_primitives::Network, height: u32) -> bool {
+    ltr_consensus::params(network).policy_tree_active(height)
+}

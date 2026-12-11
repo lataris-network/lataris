@@ -10,7 +10,8 @@
 //! unlock, ADR 0008, or by a wider window) from genesis. The service names the lowest of the
 //! wallet's anchors (recent tips it recorded) that is off its active chain, and the wallet rolls
 //! back to below it. Transactions are fetched by txid, checked against their bytes, and kept only
-//! when they pay or spend the wallet. A round ends by recording the lowest tip its answers were
+//! when they pay or spend the wallet; one that spends the wallet's coins only with the wallet's
+//! valid signatures for them, or it would mark a payment still pending as dropped. A round ends by recording the lowest tip its answers were
 //! taken at, and dropping pending transactions the service no longer lists (the wallet's own
 //! broadcasts are kept for [`OWN_BROADCAST_GRACE_SECS`]).
 //!

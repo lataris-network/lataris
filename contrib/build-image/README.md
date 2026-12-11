@@ -111,8 +111,8 @@ diff their-SHA256SUMS my-SHA256SUMS && echo "same release"
 
 ## The checks in this repository
 - `scripts/repro_release.sh [COMMIT]`: the whole release twice (`release.sh --in-image`, from empty work
-  directories mounted at different paths in the container, with different host names), every file
-  compared. The report is `target/repro-release/report.txt`. docs/TESTING.md, "The whole release in the
+  directories mounted at different paths in the container, with different host names; the Windows files
+  are built from `/lataris-windows` in both), every file compared. The report is `target/repro-release/report.txt`. docs/TESTING.md, "The whole release in the
   pinned image", describes what it shows.
 - `scripts/repro_containers.sh --pinned [COMMIT]`: the release binaries twice, in two containers that also
   differ in user ID; on a difference it lists which ELF sections differ. The report is

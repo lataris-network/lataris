@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use ltr_primitives::{BlockHash, Transaction, Txid, decode};
+use ltr_consensus::WitnessRules;
+use ltr_consensus::validation::verify_input;
+use ltr_primitives::{BlockHash, SighashCache, Transaction, TxOut, Txid, decode};
 
 use super::{Batch, Wallet, now, rand_u64, shuffle, stage_meta};
 use crate::addrsync::{
@@ -62,6 +64,56 @@ fn batches(mut keys: Vec<[u8; 32]>, since: Option<u32>) -> Vec<Ask> {
 }
 
 impl Wallet {
+    /// Whether `tx`'s spends of this wallet's coins carry valid witnesses. The wallet service is not
+    /// trusted: taken unchecked, a transaction the wallet never signed, spending the coin of a payment
+    /// still pending, would make that payment read as dropped while it can still confirm, and the user
+    /// would pay again. `Ok(true)`: every input spending an output this wallet holds verifies (the
+    /// wallet knows every output it spends, which the signature message covers), or it spends none
+    /// the wallet knows of. `Ok(false)`: it spends this wallet's coins but an output it spends is not
+    /// known yet, so it cannot be checked. `Err`: a witness that does not verify.
+    fn own_spends_verified(&self, tx: &Transaction) -> Result<bool> {
+        if tx.is_coinbase() {
+            return Ok(true);
+        }
+        let spent: Vec<Option<TxOut>> = tx
+            .inputs
+            .iter()
+            .map(|i| {
+                self.txs
+                    .get(&i.prevout.txid)
+                    .and_then(|r| r.tx.outputs.get(i.prevout.vout as usize))
+                    .cloned()
+            })
+            .collect();
+        if !spent.iter().flatten().any(|o| self.is_mine(&o.lock)) {
+            return Ok(true);
+        }
+        let Some(spent) = spent.into_iter().collect::<Option<Vec<TxOut>>>() else {
+            return Ok(false);
+        };
+        let forged = || {
+            WalletError::Invalid(format!(
+                "the wallet service sent {}, which spends this wallet's coins without a valid \
+                 signature of this wallet",
+                tx.txid()
+            ))
+        };
+        let cache =
+            SighashCache::new(tx, &spent, self.params.genesis_hash).map_err(|_| forged())?;
+        // Every rule there is: a lock of a newer kind is checked as what it is, never as
+        // anyone-can-spend, whatever height the service claims.
+        let rules = WitnessRules {
+            slh_dsa: true,
+            policy_tree: true,
+        };
+        for (i, out) in spent.iter().enumerate() {
+            if self.is_mine(&out.lock) && verify_input(tx, i, out, &cache, rules).is_err() {
+                return Err(forged());
+            }
+        }
+        Ok(true)
+    }
+
     /// The index key of the pool key with `program`.
     fn index_key_of(&self, program: &[u8; 32]) -> [u8; 32] {
         index_key(&self.lock_for(program))
@@ -176,6 +228,16 @@ impl Wallet {
                 Some(_) => {
                     let tx = self.txs.get(&e.txid).map(|r| r.tx.clone());
                     if let Some(tx) = tx {
+                        // Kept before the outputs it spends were known: checked now, before it
+                        // drops anything.
+                        match self.own_spends_verified(&tx) {
+                            Ok(true) => {}
+                            Ok(false) => continue,
+                            Err(e) => {
+                                self.store.commit(&batch)?;
+                                return Err(e);
+                            }
+                        }
                         self.drop_conflicts(&tx, &mut batch);
                     }
                     if let Some(r) = self.txs.get_mut(&e.txid) {
@@ -222,8 +284,10 @@ impl Wallet {
     }
 
     /// Take fetched transactions. Each must be the transaction asked for (its txid is that of
-    /// its bytes), or the whole answer is refused; those that neither pay nor spend the wallet are
-    /// not kept. [`SyncStep::More`] when the window grew: the new keys are asked this round.
+    /// its bytes), and one that spends this wallet's coins must carry the wallet's valid
+    /// signatures for them, or the whole answer is refused; those that neither pay nor spend the
+    /// wallet are not kept, nor one whose spent outputs the wallet cannot check. [`SyncStep::More`]
+    /// when the window grew: the new keys are asked this round.
     pub fn addr_sync_apply_txs(&mut self, fetched: &[FetchedTx]) -> Result<SyncStep> {
         let mut items = Vec::with_capacity(fetched.len());
         for f in fetched {
@@ -267,6 +331,19 @@ impl Wallet {
                 if !self.is_relevant(&tx) {
                     rest.push((tx, status));
                     continue;
+                }
+                // Its spends of this wallet's coins are checked before it is kept; one whose spent
+                // outputs are not all known waits for them (a parent later in this answer).
+                match self.own_spends_verified(&tx) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        rest.push((tx, status));
+                        continue;
+                    }
+                    Err(e) => {
+                        self.store.commit(&batch)?;
+                        return Err(e);
+                    }
                 }
                 let status = match status {
                     FetchedStatus::Confirmed { height, pos } => {

@@ -472,6 +472,63 @@ fn bytes_that_are_not_the_txid_asked_for_are_refused() {
 }
 
 #[test]
+fn a_spend_of_the_wallets_coins_it_did_not_sign_is_refused() {
+    // covers: [WAL-14]
+    // A lying service "confirms" a transaction spending the coin the wallet's pending payment
+    // spends, with a signature over another transaction. Accepting it would mark the payment
+    // dropped while it can still confirm, and the user would pay again.
+    let mut w = wallet(false);
+    let mut svc = Service::new();
+    let a = receive(&mut w, 0);
+    let funding = pay(&a.lock(), 50_000_000, 1);
+    svc.mine(vec![funding.clone()]);
+    round(&mut w, &svc);
+    let stranger = Address::from_lock(
+        &OutputLock {
+            version: 1,
+            program: vec![0x42; 32],
+        },
+        NET,
+    )
+    .unwrap();
+    let mut p = w
+        .create_pslt(&[(stranger, Amount::from_units(10_000_000))], 1)
+        .unwrap();
+    w.sign_pslt(&mut p).unwrap();
+    let payment = p.finalize().unwrap();
+    w.record_sent(&payment).unwrap();
+    svc.mempool.push(payment.clone());
+    let thief = OutputLock {
+        version: 1,
+        program: vec![0x66; 32],
+    };
+    let mut forged = spend(
+        &[payment.inputs[0].prevout],
+        vec![TxOut {
+            value: Amount::from_units(49_000_000),
+            lock: thief,
+        }],
+    );
+    forged.inputs[0].witness = payment.inputs[0].witness.clone();
+    svc.mine(vec![forged.clone()]);
+    let e = round_at(&mut w, &svc, ltr_wallet::wallet::now()).err();
+    assert!(matches!(e, Some(WalletError::Invalid(_))), "{e:?}");
+    assert_eq!(status(&w, &payment), Some(TxStatus::Pending));
+    assert_eq!(status(&w, &forged), None);
+
+    // The payment itself, signed by the wallet, is taken when a restored copy finds it confirmed.
+    let mut svc = Service::new();
+    svc.mine(vec![funding.clone()]);
+    svc.mine(vec![payment.clone()]);
+    let mut restored = wallet(true);
+    round(&mut restored, &svc);
+    assert_eq!(
+        status(&restored, &payment),
+        Some(TxStatus::Confirmed { height: 2, pos: 1 })
+    );
+}
+
+#[test]
 fn a_transaction_that_does_not_touch_the_wallet_is_not_kept() {
     // covers: [WAL-14]
     let mut w = wallet(false);

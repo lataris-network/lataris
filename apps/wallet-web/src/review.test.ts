@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Decoded } from "./api";
-import { type DecodedOutput, reviewPayment, samePayment } from "./review";
+import { type DecodedOutput, reviewPayment, samePayment, signReviewed } from "./review";
 
 const out = (
   address: string,
@@ -64,5 +64,36 @@ describe("a payment that came back signed", () => {
     expect(samePayment(base, decoded([out("lt1qbob", 7_001, "payment", null), outputs[1] as DecodedOutput]))).toBe(false);
     expect(samePayment(base, decoded(outputs, { fee_units: 101 }))).toBe(false);
     expect(samePayment(base, decoded(outputs.slice(0, 1)))).toBe(false);
+  });
+});
+
+describe("a reviewed payment signed for broadcast (Cancel, Speed up)", () => {
+  const outputs = [out("lt1qbob", 7_000, "payment", null), out("lt1qc", 2_900, "change", "change")];
+  const text = { incomplete: "not every input signed", changed: "not the payment reviewed" };
+  const signer = (signed: Decoded, complete = true) => {
+    const asked: string[] = [];
+    return {
+      asked,
+      sign: (pslt: string, allowHighFee?: boolean) => {
+        asked.push(`sign ${pslt} ${allowHighFee === true}`);
+        return Promise.resolve({ pslt: "signed-pslt", complete });
+      },
+      decode: (pslt: string) => {
+        asked.push(`decode ${pslt}`);
+        return Promise.resolve(signed);
+      },
+    };
+  };
+  it("gives back the signed PSLT when it still reads as the payment reviewed", async () => {
+    const w = signer(decoded(outputs, { complete: true }));
+    await expect(signReviewed(w, "pslt", decoded(outputs), true, text)).resolves.toBe("signed-pslt");
+    expect(w.asked).toEqual(["sign pslt true", "decode signed-pslt"]);
+  });
+  it("refuses a signed PSLT that pays someone else, or one not fully signed", async () => {
+    const swapped = decoded([out("lt1qeve", 7_000, "payment", null), outputs[1] as DecodedOutput]);
+    await expect(signReviewed(signer(swapped), "pslt", decoded(outputs), false, text)).rejects.toThrow(text.changed);
+    await expect(signReviewed(signer(decoded(outputs), false), "pslt", decoded(outputs), false, text)).rejects.toThrow(
+      text.incomplete,
+    );
   });
 });

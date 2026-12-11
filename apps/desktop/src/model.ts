@@ -742,5 +742,8 @@ export function nativeText(): NativeText {
     dialog_save_diagnostics: t("native.dialog_save_diagnostics"),
     dialog_text_files: t("native.dialog_text_files"),
     decimal_mark: LOCALE_INFO[language()].decimal,
+    link_replace_send: t("native.link_replace_send"),
+    link_open: t("native.link_open"),
+    link_keep: t("native.link_keep"),
   };
 }

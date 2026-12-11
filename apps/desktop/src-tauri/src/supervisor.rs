@@ -53,6 +53,13 @@ pub trait Ui: Send + 'static {
     /// A payment arrived or was confirmed (the app turns it into a notification if the person
     /// wants them).
     fn payment(&self, _event: &payments::Event) {}
+    /// The path of the page the open wallet window shows (`/send`), if it can tell.
+    fn wallet_page(&self) -> Option<String> {
+        None
+    }
+    /// Ask the person whether a `lataris:` link may replace the payment they are writing on the
+    /// wallet window's Send page; on yes, the app opens it with [`Supervisor::open_link_confirmed`].
+    fn ask_to_replace_send(&self, _path: String) {}
 }
 
 /// Where the app is in its life.
@@ -313,9 +320,11 @@ enum Cmd {
     OpenWallet {
         sign_in: bool,
     },
-    /// Open the wallet at a page (a `lataris:` link), signed in.
+    /// Open the wallet at a page (a `lataris:` link), signed in. `confirmed`: the person agreed to
+    /// replace the Send page open in the wallet window.
     OpenLink {
         path: String,
+        confirmed: bool,
     },
     SetMining {
         on: bool,
@@ -458,8 +467,21 @@ impl Supervisor {
 
     /// Open the wallet at `path` (a page of the web wallet, such as `/send?uri=…`), signed in with
     /// a new one-time token. Before the wallet service runs the page waits for it.
+    /// A payment being written on the wallet window's Send page is not replaced: the person is
+    /// asked first ([`Ui::ask_to_replace_send`]).
     pub fn open_link(&self, path: String) {
-        self.send(Cmd::OpenLink { path });
+        self.send(Cmd::OpenLink {
+            path,
+            confirmed: false,
+        });
+    }
+
+    /// [`Self::open_link`] once the person agreed to replace the Send page.
+    pub fn open_link_confirmed(&self, path: String) {
+        self.send(Cmd::OpenLink {
+            path,
+            confirmed: true,
+        });
     }
 
     /// Start or stop "Mine testnet coins", with `percent` of the cores.
@@ -603,7 +625,7 @@ impl Worker {
                     None => self.log("nothing to restart: no settings yet"),
                 },
                 Ok(Cmd::OpenWallet { sign_in }) => self.open_wallet(sign_in, false, None),
-                Ok(Cmd::OpenLink { path }) => self.open_link(path),
+                Ok(Cmd::OpenLink { path, confirmed }) => self.open_link(path, confirmed),
                 Ok(Cmd::SetMining { on, percent }) => self.set_mining(on, percent),
                 Ok(Cmd::LinkProblem(p)) => self.update(|s| s.link_problem = p),
                 Ok(Cmd::WalletCall {
@@ -1424,13 +1446,26 @@ impl Worker {
         self.publish_children();
     }
 
-    /// A `lataris:` link, checked: open the wallet at its page once the wallet service runs.
-    fn open_link(&mut self, path: String) {
+    /// A `lataris:` link, checked: open the wallet at its page once the wallet service runs. A
+    /// payment being written on the open window's Send page is replaced only once the person agrees
+    /// (`confirmed`).
+    fn open_link(&mut self, path: String, confirmed: bool) {
         if self.mode() == Mode::Cold {
             self.log("the offline signer has no wallet window: the payment link was not opened");
             return;
         }
         if self.stage == Stage::Running {
+            let sending = self.ui.wallet_open()
+                && self
+                    .ui
+                    .wallet_page()
+                    .is_some_and(|p| p.trim_end_matches('/') == "/send");
+            if sending && !confirmed {
+                self.log("a payment link arrived while a payment is being written: the person is asked first");
+                self.ui.focus_wallet();
+                self.ui.ask_to_replace_send(path);
+                return;
+            }
             self.open_wallet(false, false, Some(&path));
         } else {
             self.log("the payment link opens once the wallet service runs");
@@ -1794,11 +1829,21 @@ mod tests {
         navigations: Arc<Mutex<Vec<String>>>,
         closes: Arc<Mutex<u32>>,
         told: Arc<Mutex<Vec<payments::Event>>>,
+        /// The page the wallet window shows (its path).
+        page: Arc<Mutex<Option<String>>>,
+        /// Links the person was asked about.
+        asked: Arc<Mutex<Vec<String>>>,
     }
 
     impl Ui for FakeUi {
         fn payment(&self, event: &payments::Event) {
             lock(&self.told).push(event.clone());
+        }
+        fn wallet_page(&self) -> Option<String> {
+            lock(&self.page).clone()
+        }
+        fn ask_to_replace_send(&self, path: String) {
+            lock(&self.asked).push(path);
         }
         fn wallet_open(&self) -> bool {
             self.open.load(Ordering::SeqCst)
@@ -2970,6 +3015,65 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
         });
         sup.set_link_problem(None);
         wait_until(&sup, "no notice", |s| s.link_problem.is_none());
+        assert!(sup.quit(Duration::from_secs(30)));
+    }
+
+    static SEND_LINK_PORTS: std::sync::LazyLock<Ports> = std::sync::LazyLock::new(free_ports);
+
+    #[test]
+    fn a_payment_link_asks_before_it_replaces_a_payment_being_written() {
+        need_python();
+        let f = fixture("link-send", |_| *SEND_LINK_PORTS);
+        let ui = FakeUi::default();
+        let sup = Supervisor::launch(
+            f.env.clone(),
+            Box::new(ui.clone()),
+            Some(f.settings.clone()),
+            None,
+            &f.settings,
+        );
+        // The window opens once the wallet service runs.
+        wait_until(&sup, "the window", |s| s.wallet_window);
+        // The person is writing a payment on the Send page when a link arrives: it does not replace
+        // the page, the person is asked.
+        *lock(&ui.page) = Some("/send".to_owned());
+        let path = "/send?uri=lataris%3Atlt1xyz".to_owned();
+        sup.open_link(path.clone());
+        let end = Instant::now() + Duration::from_secs(10);
+        while lock(&ui.asked).is_empty() {
+            assert!(
+                lock(&ui.navigations).is_empty(),
+                "the Send page was replaced without asking"
+            );
+            assert!(Instant::now() < end, "never asked");
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(lock(&ui.asked).as_slice(), std::slice::from_ref(&path));
+        assert!(lock(&ui.navigations).is_empty());
+        // The person said yes: the window goes to the link's page.
+        sup.open_link_confirmed(path);
+        let end = Instant::now() + Duration::from_secs(10);
+        while lock(&ui.navigations).is_empty() {
+            assert!(Instant::now() < end, "no navigation after yes");
+            thread::sleep(Duration::from_millis(50));
+        }
+        let port = SEND_LINK_PORTS.wallet;
+        let token = "ab".repeat(32);
+        assert_eq!(
+            lock(&ui.navigations).as_slice(),
+            [format!(
+                "http://127.0.0.1:{port}/send?uri=lataris%3Atlt1xyz#token={token}"
+            )]
+        );
+        // Any other page is replaced at once, as before.
+        *lock(&ui.page) = Some("/history".to_owned());
+        sup.open_link("/send?uri=lataris%3Atlt1abc".to_owned());
+        let end = Instant::now() + Duration::from_secs(10);
+        while lock(&ui.navigations).len() < 2 {
+            assert!(Instant::now() < end, "no navigation from another page");
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(lock(&ui.asked).len(), 1);
         assert!(sup.quit(Duration::from_secs(30)));
     }
 

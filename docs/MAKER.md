@@ -32,8 +32,10 @@ Fund the LTR wallet (the seed's first receive address) and the `bitcoind` wallet
 
 ## Limits
 `[risk]` caps open swaps, swaps accepted but not yet locked, what is locked per asset, what is given per day,
-and requests per client IP per minute; `quote_ttl` (at most 60 s), `fund_by` and `lock_by` set the deadlines
-in the terms. The timeouts are the protocol's (LTR → BTC: D1 12 h, M 6 h, D2 6 h, R 3 h; BTC → LTR: D1 12 h,
+and requests per client per minute on every route (a client is an IPv4 address or an IPv6 /64; behind the
+proxy, the address the proxy appended last to `X-Forwarded-For`, believed only from a peer on this machine);
+`quote_ttl` (at most 60 s), `fund_by` (at most 600 s) and `lock_by` (at most 1,800 s) set the deadlines in the
+terms: takers refuse later ones. The timeouts are the protocol's (LTR → BTC: D1 12 h, M 6 h, D2 6 h, R 3 h; BTC → LTR: D1 12 h,
 M 8 h, D2 4 h, R 1 h).
 
 Rates: `rate_source = "fixed:<satoshis per LTR>"`, or `"file:<path>"` for a file your own price feed writes;

@@ -437,13 +437,20 @@ impl Mempool {
         if missing.is_empty() {
             return Ok(found);
         }
-        // Its own outputs in the UTXO set mean it is already confirmed.
-        if chain
-            .coin(&OutPoint::new(tx.txid(), 0))
-            .map_err(MempoolError::Chain)?
-            .is_some()
-        {
-            return Err(MempoolError::AlreadyConfirmed);
+        // Any of its own outputs in the UTXO set means it is already confirmed. Output 0 alone is not
+        // enough: once its payee spends it, a payer sending the same transaction again would read
+        // "missing inputs" as "never sent", and pay a second time.
+        let txid = tx.txid();
+        for vout in 0..tx.outputs.len() {
+            let vout =
+                u32::try_from(vout).map_err(|_| MempoolError::Chain("output index".into()))?;
+            if chain
+                .coin(&OutPoint::new(txid, vout))
+                .map_err(MempoolError::Chain)?
+                .is_some()
+            {
+                return Err(MempoolError::AlreadyConfirmed);
+            }
         }
         Err(MempoolError::MissingInputs(missing))
     }

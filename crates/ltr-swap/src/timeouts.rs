@@ -55,6 +55,10 @@ pub const I1_SLACK: u64 = 900;
 pub const I2_SLACK: u64 = 1_800;
 /// A device clock this far behind the newest tip time warns (10 minutes).
 pub const CLOCK_SKEW: u64 = 600;
+/// The most a signed refund time may lie past `MTP_c + D_c` as the taker sees chain c at
+/// acceptance (1 hour): sources may differ by 30 minutes, the maker read the tips a moment
+/// earlier, and the margins carry 1 hour of [BLK-8] drift.
+pub const TERMS_SLACK: u64 = HOUR;
 
 /// The freshness limit X of `chain` (design §3.3): Lataris 20 blocks, Bitcoin 2 hours.
 pub const fn freshness(chain: ChainId, networks: SwapNetworks) -> u64 {
@@ -98,6 +102,12 @@ pub enum Refusal {
     TimeLeft(ChainId),
     /// The gap between the refunds is below M.
     Margin,
+    /// The refund time on the chain's lock lies further ahead than D allows.
+    TooFar(ChainId),
+    /// The confirmations asked of the chain's lock are not the network's K.
+    Confirmations(ChainId),
+    /// `fund_by` or `lock_by` lies further ahead than the protocol allows.
+    Deadline,
 }
 
 impl std::fmt::Display for Refusal {
@@ -108,6 +118,11 @@ impl std::fmt::Display for Refusal {
             Self::LockByPassed => f.write_str("the time to lock has passed"),
             Self::TimeLeft(c) => write!(f, "too little time is left on the {c:?} lock"),
             Self::Margin => f.write_str("the refunds are too close together"),
+            Self::TooFar(c) => write!(f, "the refund time of the {c:?} lock is too far ahead"),
+            Self::Confirmations(c) => {
+                write!(f, "the confirmations asked on {c:?} are not the network's")
+            }
+            Self::Deadline => f.write_str("fund_by or lock_by is too far ahead"),
         }
     }
 }
@@ -171,6 +186,46 @@ fn fresh_both(v: &Views) -> Result<(), Refusal> {
     }
     if !is_fresh(&v.c2, v.now, v.fresh_c2) {
         return Err(Refusal::Stale(v.c2.chain));
+    }
+    Ok(())
+}
+
+/// The taker's bounds on signed terms at acceptance, from its own view of both chains (`v.c1`,
+/// `v.c2`) and its clock (`v.now`): on each chain `T_c − MTP_c,max ≤ D_c + 1 h`; each lock's
+/// confirmations exactly the network's K; `fund_by` at most 10 minutes and `lock_by` at most
+/// 30 minutes ahead (plus the clock tolerance), and `lock_by − fund_by` at most 30 minutes.
+/// Without them a maker could sign a refund time decades away and never lock, freezing the
+/// taker's coins or holding them for ransom against the abort signature.
+pub fn bounded(terms: &Terms, v: &Views) -> Result<(), Refusal> {
+    use crate::engine::{FUND_BY_SECS, LOCK_BY_SECS};
+    let w = Window::of(terms);
+    let too_far = |t: u64, mtp: u64, d: u64| t.saturating_sub(mtp) > d.saturating_add(TERMS_SLACK);
+    if too_far(w.t1, v.c1.mtp_max, w.timeouts.d1) {
+        return Err(Refusal::TooFar(v.c1.chain));
+    }
+    if too_far(w.t2, v.c2.mtp_max, w.timeouts.d2) {
+        return Err(Refusal::TooFar(v.c2.chain));
+    }
+    let (c1, c2) = (terms.direction.c1(), terms.direction.c2());
+    if terms.confirmations_c1 != confirmations(c1, terms.networks) {
+        return Err(Refusal::Confirmations(c1));
+    }
+    if terms.confirmations_c2 != confirmations(c2, terms.networks) {
+        return Err(Refusal::Confirmations(c2));
+    }
+    let fund_max = v
+        .now
+        .saturating_add(FUND_BY_SECS)
+        .saturating_add(CLOCK_SKEW);
+    let lock_max = v
+        .now
+        .saturating_add(LOCK_BY_SECS)
+        .saturating_add(CLOCK_SKEW);
+    if w.fund_by > fund_max
+        || w.lock_by > lock_max
+        || w.lock_by.saturating_sub(w.fund_by) > LOCK_BY_SECS
+    {
+        return Err(Refusal::Deadline);
     }
     Ok(())
 }
@@ -423,6 +478,47 @@ mod tests {
         assert_eq!(i3(&w, &c2, NOW, 600), Ok(()));
         c2.mtp_max = w.t2 - w.timeouts.r + 3_600;
         assert!(i3(&w, &c2, NOW, 600).is_err());
+    }
+
+    #[test]
+    fn bounded_refuses_far_refunds_other_k_and_late_deadlines() {
+        use crate::engine::LOCK_BY_SECS;
+        for d in [Direction::SellLtrForBtc, Direction::SellBtcForLtr] {
+            let t = crate::terms::tests::terms(d);
+            let to = Timeouts::for_direction(d);
+            let (mtp1, mtp2) = (t.t1 - to.d1, t.t2 - to.d2);
+            let v = Views {
+                now: NOW,
+                c1: view(d.c1(), mtp1, mtp1, NOW - 60),
+                c2: view(d.c2(), mtp2, mtp2, NOW - 60),
+                fresh_c1: 600,
+                fresh_c2: 600,
+            };
+            assert_eq!(bounded(&t, &v), Ok(()), "{d:?}");
+            let mut x = t.clone();
+            x.t1 += TERMS_SLACK;
+            assert_eq!(bounded(&x, &v), Ok(()), "at the bound");
+            x.t1 += 1;
+            assert_eq!(bounded(&x, &v), Err(Refusal::TooFar(d.c1())));
+            x.t1 = u64::from(u32::MAX);
+            assert_eq!(bounded(&x, &v), Err(Refusal::TooFar(d.c1())), "2106");
+            let mut x = t.clone();
+            x.t2 += TERMS_SLACK + 1;
+            assert_eq!(bounded(&x, &v), Err(Refusal::TooFar(d.c2())));
+            let mut x = t.clone();
+            x.confirmations_c2 += 1;
+            assert_eq!(bounded(&x, &v), Err(Refusal::Confirmations(d.c2())));
+            let mut x = t.clone();
+            x.confirmations_c1 = 0;
+            assert_eq!(bounded(&x, &v), Err(Refusal::Confirmations(d.c1())));
+            let mut x = t.clone();
+            x.lock_by = x.fund_by + LOCK_BY_SECS + 1;
+            assert_eq!(bounded(&x, &v), Err(Refusal::Deadline));
+            let mut x = t.clone();
+            x.fund_by = NOW + 600 + CLOCK_SKEW + 1;
+            x.lock_by = x.fund_by + 1;
+            assert_eq!(bounded(&x, &v), Err(Refusal::Deadline));
+        }
     }
 
     proptest! {

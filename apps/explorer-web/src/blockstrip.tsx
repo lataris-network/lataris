@@ -4,10 +4,12 @@
 // marginal note at 1024 px and up and after it below that. Pointer users can read one block by hovering and
 // open it by clicking; nothing here is needed to reach a block (the table links every one).
 
-import { Digits, formatNumber, formatTime, NBSP, Table } from "@ltr/ui-kit";
+import { Digits, formatTime, NBSP } from "@ltr/ui-kit";
 import { type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { BlockLink } from "./pages/common";
+import { useTexts } from "./i18n/use";
+import type { Texts } from "./i18n/text";
+import { BlockLink, DataTable } from "./pages/common";
 import { formatSpan, layoutStrip, type Mark, MAX_SIDE, type StripBlock, summarise } from "./strip";
 
 /** Height of the drawing above its time axis (px): room for about eight stacked squares. */
@@ -32,11 +34,11 @@ function useWidth() {
   return [ref, width] as const;
 }
 
-function describe(m: Mark): string {
+function describe(m: Mark, x: Texts): string {
   const b = m.block;
-  const parts = [`Block ${formatNumber(b.height)}`, formatTime(b.time)];
-  if (m.interval !== null) parts.push(`${formatSpan(m.interval)} after the previous block`);
-  parts.push(`${formatNumber(b.tx_count)} ${b.tx_count === 1 ? "transaction" : "transactions"}`, `${formatNumber(b.weight)}${NBSP}WU`);
+  const parts = [x.t("strip.block", { height: x.count(b.height) }), formatTime(b.time)];
+  if (m.interval !== null) parts.push(x.t("strip.after", { span: formatSpan(m.interval, x) }));
+  parts.push(x.n("txs_full", b.tx_count), `${x.count(b.weight)}${NBSP}WU`);
   return parts.join(" · ");
 }
 
@@ -59,10 +61,12 @@ export function StripDrawing({
   /** The note's sentences, which describe the drawing. */
   summaryId: string;
 }) {
+  const x = useTexts();
+  const { t } = x;
   const [ref, width] = useWidth();
   const [hover, setHover] = useState<Mark | null>(null);
   const navigate = useNavigate();
-  const layout = useMemo(() => layoutStrip(blocks, width, PLOT), [blocks, width]);
+  const layout = useMemo(() => layoutStrip(blocks, width, PLOT, x), [blocks, width, x]);
   const newestFirst = useMemo(() => [...blocks].sort((a, b) => b.height - a.height), [blocks]);
   const intervals = useMemo(() => intervalsOf(blocks), [blocks]);
 
@@ -85,7 +89,7 @@ export function StripDrawing({
   return (
     <section className="strip" aria-labelledby={labelId} aria-describedby={summaryId}>
       <h2 className="context-label strip-label" id={labelId}>
-        The last {blocks.length} blocks, placed by time
+        {x.n("strip.title", blocks.length)}
       </h2>
       {/* The plot is a recessed slot; the blocks are engraved into it (app.css: ink with the engraving's
           highlight), with seams at a quarter, half and three quarters of its height to read a stack against. */}
@@ -114,7 +118,7 @@ export function StripDrawing({
                 <g className="strip-gap">
                   <path d={`M${layout.gap.x1 + 3},${PLOT - 22}V${PLOT - 28}H${layout.gap.x2 - 3}V${PLOT - 22}`} />
                   <text x={(layout.gap.x1 + layout.gap.x2) / 2} y={PLOT - 34} textAnchor="middle">
-                    {formatSpan(layout.gap.seconds)} without a block
+                    {t("strip.gap", { span: formatSpan(layout.gap.seconds, x) })}
                   </text>
                 </g>
               )}
@@ -155,30 +159,30 @@ export function StripDrawing({
           )}
         </div>
         <p className="strip-readout" aria-hidden="true">
-          {hover ? describe(hover) : " "}
+          {hover ? describe(hover, x) : " "}
         </p>
       </div>
       <details className="strip-data">
-        <summary>The {blocks.length} blocks as a table</summary>
-        <Table
-          caption={`The last ${blocks.length} blocks, newest first`}
+        <summary>{x.n("strip.as_table", blocks.length)}</summary>
+        <DataTable
+          caption={x.n("strip.table_caption", blocks.length)}
           captionHidden
           reflow={false}
           rows={newestFirst}
           rowKey={(b) => b.hash}
           columns={[
-            { header: "Height", rowHeader: true, cell: (b) => <BlockLink height={b.height} hash={b.hash} /> },
-            { header: "Mined", cell: (b) => formatTime(b.time), hideNarrow: true },
+            { header: t("col.height"), rowHeader: true, cell: (b) => <BlockLink height={b.height} hash={b.hash} /> },
+            { header: t("col.mined"), cell: (b) => formatTime(b.time), hideNarrow: true },
             {
-              header: "Interval",
+              header: t("col.interval"),
               align: "end",
               cell: (b) => {
                 const v = intervals.get(b.height);
-                return v === null || v === undefined ? "—" : formatSpan(v);
+                return v === null || v === undefined ? "—" : formatSpan(v, x);
               },
             },
-            { header: "Transactions", align: "end", cell: (b) => <Digits value={b.tx_count} />, hideNarrow: true },
-            { header: "Weight (WU)", align: "end", cell: (b) => <Digits value={b.weight} /> },
+            { header: t("col.transactions"), align: "end", cell: (b) => <Digits value={b.tx_count} />, hideNarrow: true },
+            { header: t("col.weight"), align: "end", cell: (b) => <Digits value={b.weight} /> },
           ]}
         />
       </details>
@@ -196,7 +200,9 @@ export function StripNote({
   targetSpacing?: number | null;
   summaryId: string;
 }) {
-  const summary = useMemo(() => summarise(blocks, targetSpacing), [blocks, targetSpacing]);
+  const x = useTexts();
+  const { t } = x;
+  const summary = useMemo(() => summarise(blocks, targetSpacing, x), [blocks, targetSpacing, x]);
   return (
     <div className="strip-note">
       <p className="strip-summary" id={summaryId}>
@@ -207,15 +213,15 @@ export function StripNote({
           <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false">
             <rect className="mark" x="0" y="0" width="12" height="12" />
           </svg>
-          A block. Its area shows its weight.
+          {t("strip.key_block")}
         </span>{" "}
         <span className="strip-key">
           <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false">
             <rect className="mark mark-empty" x="0.5" y="0.5" width="11" height="11" />
           </svg>
-          A block with only its coinbase.
+          {t("strip.key_empty")}
         </span>{" "}
-        <span>Blocks found close together stack.</span>
+        <span>{t("strip.key_stack")}</span>
       </p>
     </div>
   );

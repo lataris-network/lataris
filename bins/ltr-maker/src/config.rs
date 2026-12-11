@@ -9,7 +9,7 @@
 //! passphrase_file = "/run/credentials/ltr-maker.service/passphrase"
 //! kill_switch = "/var/lib/ltr-maker/PAUSED"
 //! demo = true
-//! behind_proxy = true            # per-IP limits use X-Forwarded-For
+//! behind_proxy = true            # per-client limits use the proxy's X-Forwarded-For entry
 //!
 //! [bitcoind]
 //! url = "http://127.0.0.1:38332/wallet/maker"
@@ -155,7 +155,8 @@ pub struct Config {
     /// The demo maker: refuses to run anywhere but the test networks (no override).
     #[serde(default)]
     pub demo: bool,
-    /// Use `X-Forwarded-For` for per-IP limits (behind Caddy).
+    /// Use the entry the proxy (Caddy, on this machine) appended last to `X-Forwarded-For` for
+    /// per-client limits.
     #[serde(default)]
     pub behind_proxy: bool,
     /// Seconds between engine steps.
@@ -231,6 +232,15 @@ impl Config {
         }
         if r.fund_by == 0 || r.fund_by >= r.lock_by {
             return bad("risk: 0 < fund_by < lock_by".into());
+        }
+        // Takers refuse terms with later deadlines (`ltr_swap::timeouts::bounded`).
+        if r.fund_by > ltr_swap::engine::FUND_BY_SECS || r.lock_by > ltr_swap::engine::LOCK_BY_SECS
+        {
+            return bad(format!(
+                "risk: fund_by at most {} and lock_by at most {} seconds",
+                ltr_swap::engine::FUND_BY_SECS,
+                ltr_swap::engine::LOCK_BY_SECS
+            ));
         }
         if r.max_concurrent == 0 || r.max_reserved == 0 || r.per_ip_per_min == 0 {
             return bad("risk: limits must be above 0".into());
@@ -314,6 +324,7 @@ mod tests {
         for (from, to) in [
             ("quote_ttl = 60", "quote_ttl = 61"),
             ("fund_by = 600", "fund_by = 1800"),
+            ("lock_by = 1800", "lock_by = 1801"),
             (
                 "spread_bps = 100\nmin = 10000",
                 "spread_bps = 10000\nmin = 10000",

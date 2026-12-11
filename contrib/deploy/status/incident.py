@@ -14,13 +14,17 @@ at https://status.<domain>/incidents.json (readable by the website's origin) and
 
 FILE defaults to /var/lib/lataris-status/public/incidents.json (--file moves it). A change is written
 to a temporary file, checked and renamed into place, so a reader never sees half of it, and an
-invalid note is refused before anything is written. The text is plain: no markup is drawn, and no
+invalid note is refused before anything is written. The directory belongs to lataris-status and root
+runs the tool: a symbolic link in place of the file is refused, and the temporary file is set readable
+by its descriptor, never by its name. The text is plain: no markup is drawn, and no
 URL, address or credential should be in it (the file is public).
 """
 import argparse
+import errno
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 import time
@@ -79,10 +83,24 @@ def validate(doc):
     return doc
 
 
+def read_json(path):
+    """The JSON in `path`, a regular file and never a symbolic link: root runs this tool in a directory
+    another user owns, who could otherwise point the file anywhere."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise ValueError("it is a symbolic link, which is refused") from None
+        raise
+    with os.fdopen(fd, encoding="utf-8") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise ValueError("it is not a regular file")
+        return json.load(f)
+
+
 def load(path):
     try:
-        with open(path, encoding="utf-8") as f:
-            return validate(json.load(f))
+        return validate(read_json(path))
     except FileNotFoundError:
         return {"schema": SCHEMA, "updated_at": int(time.time()), "notes": []}
     except (OSError, ValueError) as e:
@@ -101,7 +119,13 @@ def save(path, doc):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(doc, f, indent=2, ensure_ascii=False)
             f.write("\n")
-        os.chmod(tmp, 0o644)
+            f.flush()
+            # By the descriptor: a name in a directory another user owns may by now be a link.
+            os.fchmod(f.fileno(), 0o644)
+            mine = os.fstat(f.fileno())
+            now = os.lstat(tmp)
+            if (now.st_dev, now.st_ino) != (mine.st_dev, mine.st_ino):
+                raise OSError(f"{tmp} was replaced while it was written: nothing is published")
         os.replace(tmp, path)
     except OSError as e:
         try:
@@ -144,8 +168,7 @@ def main(argv=None):
     if args.cmd == "check":
         target = args.path or path
         try:
-            with open(target, encoding="utf-8") as f:
-                validate(json.load(f))
+            validate(read_json(target))
         except (OSError, ValueError) as e:
             fail(f"{target}: {e}")
         print(f"{target}: valid")

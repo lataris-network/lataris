@@ -1,20 +1,37 @@
-import { Digits, EmptyState, ErrorMessage, formatNumber, Hash, Loading, Sheet, usePwa } from "@ltr/ui-kit";
+import { Digits, EmptyState, ErrorMessage, Hash, Loading, Sheet, Table, usePwa } from "@ltr/ui-kit";
 import type { UseQueryResult } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
 import { Link } from "react-router";
 import { ApiError, errorText, type WorkBehind } from "../api";
 import { slotView } from "../connection";
+import { useTexts } from "../i18n/use";
 import { formatDuration, formatHashes } from "../insight";
 
 /** Waiting for the connection: nothing received yet, and the explorer cannot be reached. One plain line on
  * the empty slot (the offline band above says why); the page fills in when the connection returns. */
-export function Waiting({ what }: { what: string }) {
+export function Waiting({ what }: { what: What }) {
+  const { t } = useTexts();
   return (
     <div className="sheet empty-sheet offline-wait">
-      <EmptyState>The {what} will appear when the connection returns.</EmptyState>
+      <EmptyState>{t(`what.${what}.waiting`)}</EmptyState>
     </div>
   );
 }
+
+/** What a query fetches: its sentences (waiting, loading, failed, and for a lookup, missing) are in the catalogue as
+ * `what.<id>.…`, whole, so each language writes them as it wants. */
+export type What =
+  | "overview"
+  | "blocks"
+  | "mempool"
+  | "block"
+  | "transaction"
+  | "address"
+  | "outputs"
+  | "signatures"
+  | "supply"
+  | "mining"
+  | "reorgs";
 
 /** Loading, error and not-found states around a query's data. A lookup that finds nothing is an empty slot with
  * the empty box; a failure is the kit's error plate. Without a connection (../connection.ts) the last data
@@ -26,13 +43,14 @@ export function QueryView<T>({
   children,
 }: {
   query: UseQueryResult<T>;
-  what: string;
+  what: What;
   children: (data: T) => ReactNode;
 }) {
   const { online } = usePwa();
+  const { t } = useTexts();
   const view = slotView(query, online);
   if (view === "waiting") return <Waiting what={what} />;
-  if (view === "loading") return <Loading what={what} />;
+  if (view === "loading") return <Loading what="" text={t(`what.${what}.loading`)} />;
   if (view === "data" && query.data !== undefined) return <>{children(query.data)}</>;
   if (query.isError) {
     const e = query.error;
@@ -40,15 +58,21 @@ export function QueryView<T>({
       return (
         <div className="sheet lookup-miss" role="alert">
           <EmptyState>
-            <span className="lookup-miss-title">No such {what}</span>
-            <span className="lookup-miss-detail">{errorText(e.message)}</span>
+            <span className="lookup-miss-title">{t(`what.${what}.missing`)}</span>
+            <span className="lookup-miss-detail">{errorText(e.message, t)}</span>
           </EmptyState>
         </div>
       );
     }
-    return <ErrorMessage title={`Could not load the ${what}`} detail={errorText(e.message)} />;
+    return <ErrorMessage title={t(`what.${what}.failed`)} detail={errorText(e.message, t)} />;
   }
-  return <Loading what={what} />;
+  return <Loading what="" text={t(`what.${what}.loading`)} />;
+}
+
+/** The kit's table with its "More columns" cue in the reader's language. */
+export function DataTable<R>(props: Parameters<typeof Table<R>>[0]) {
+  const { t } = useTexts();
+  return <Table {...props} moreLabel={props.moreLabel ?? t("table.more")} />;
 }
 
 /** A titled block of data on the wall: its heading and actions, then its content (a table brings its own
@@ -64,10 +88,7 @@ export function Section({
   className?: string;
   children: ReactNode;
 }) {
-  const id = `sec-${title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "")}`;
+  const id = `sec-${useId().replace(/:/g, "")}`;
   return (
     <section className={className ? `section ${className}` : "section"} aria-labelledby={id}>
       <div className="section-head">
@@ -131,19 +152,21 @@ export function AddressLink({ address, full = false }: { address: string; full?:
 
 /** The work behind a confirmation: hashes, and time at the current rate, with a link to what it means. */
 export function WorkBehindView({ work }: { work: WorkBehind | null }) {
+  const x = useTexts();
   if (!work) return <>—</>;
   const r = work.at_current_rate;
+  const hashes = formatHashes(work.hashes, x);
   return (
     <>
-      {formatHashes(work.hashes)} in {formatNumber(work.blocks)} {work.blocks === 1 ? "block" : "blocks"}
-      {r && (
-        <>
-          {" "}
-          · about {formatDuration(r.seconds)} at the network’s hash rate, estimated over the last{" "}
-          {formatNumber(r.window)} blocks
-        </>
-      )}
-      . <Link to="/mining">How confirmations work</Link>
+      {r
+        ? x.t("work.behind_rate", {
+            hashes,
+            blocks: x.n("blocks", work.blocks),
+            duration: formatDuration(r.seconds, x),
+            window: x.n("blocks", r.window),
+          })
+        : x.t("work.behind", { hashes, blocks: x.n("blocks", work.blocks) })}{" "}
+      <Link to="/mining">{x.t("work.how")}</Link>
     </>
   );
 }

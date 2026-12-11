@@ -1,4 +1,5 @@
-// The texts the system shows for the app (tray menu, notifications, the wallet window's title, the save dialog) are made in
+// The texts the system shows for the app (tray menu, notifications, the wallet window's title, the save dialog, the
+// question before a payment link replaces a payment being written) are made in
 // Rust. The app sends them from the screen's language, and before the screen has, Rust uses the system language's
 // from src-tauri/native-texts.json. That file is made from the catalogues' `native.…` keys: this test fails when it is
 // out of step. `WRITE_NATIVE_TEXTS=1 pnpm --filter @ltr/desktop test native-texts` writes it.
@@ -27,6 +28,9 @@ function made(): Record<string, Record<string, string>> {
       wallet_window: text("wallet_window"),
       dialog_save_diagnostics: text("dialog_save_diagnostics"),
       dialog_text_files: text("dialog_text_files"),
+      link_replace_send: text("link_replace_send"),
+      link_open: text("link_open"),
+      link_keep: text("link_keep"),
       decimal_mark: LOCALE_INFO[l].decimal,
     };
   }

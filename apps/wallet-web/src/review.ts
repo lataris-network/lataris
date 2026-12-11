@@ -61,3 +61,27 @@ export function samePayment(reviewed: Decoded, signed: Decoded): boolean {
     })
   );
 }
+
+/** What signing a reviewed payment needs of the wallet service (`wallet` in api.ts). */
+export interface Signer {
+  sign(pslt: string, allowHighFee?: boolean): Promise<{ pslt: string; complete: boolean }>;
+  decode(pslt: string): Promise<Decoded>;
+}
+
+/**
+ * Sign the PSLT the person reviewed as `reviewed`, and give back the signed PSLT only when every input is
+ * signed and it still reads as that payment ({@link samePayment}): Send, Cancel and Speed up broadcast
+ * nothing else. `text` is what the person reads when it is not.
+ */
+export async function signReviewed(
+  w: Signer,
+  pslt: string,
+  reviewed: Decoded,
+  allowHighFee: boolean,
+  text: { incomplete: string; changed: string },
+): Promise<string> {
+  const signed = await w.sign(pslt, allowHighFee);
+  if (!signed.complete) throw new Error(text.incomplete);
+  if (!samePayment(reviewed, await w.decode(signed.pslt))) throw new Error(text.changed);
+  return signed.pslt;
+}

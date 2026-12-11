@@ -1,15 +1,17 @@
-import { Amount, Digits, formatNumber, NBSP, Hash, Ledger, Loading, NamePlate, Table, Time, usePwa, useTick, Work } from "@ltr/ui-kit";
+import { Amount, Digits, Hash, Ledger, Loading, NamePlate, NBSP, usePwa, useTick } from "@ltr/ui-kit";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useRef } from "react";
 import { Link } from "react-router";
 import { api, type BlockListItem } from "../api";
 import { StripDrawing, StripNote } from "../blockstrip";
 import { slotView } from "../connection";
+import { rich, TimeText, WorkText } from "../i18n/parts";
+import { useTexts } from "../i18n/use";
 import { usePageTitle } from "../layout";
 import { formatRate } from "../insight";
 import { overviewLede } from "../network";
 import { hashesPerBlock } from "../work";
-import { BlockLink, Figures, QueryView, Section } from "./common";
+import { BlockLink, DataTable, Figures, QueryView, Section } from "./common";
 
 /** How many blocks the strip draws. */
 const STRIP_BLOCKS = 60;
@@ -19,7 +21,9 @@ const STRIP_BLOCKS = 60;
 const RATE_WINDOW = 120;
 
 export function HomePage() {
-  usePageTitle("Overview");
+  const x = useTexts();
+  const { t } = x;
+  usePageTitle(t("nav.overview"));
   useTick(15_000);
   const ids = useId();
   const summary = useQuery({ queryKey: ["summary"], queryFn: api.summary });
@@ -45,8 +49,8 @@ export function HomePage() {
   return (
     <>
       <div className="page-head overview-head">
-        <h1>Overview</h1>
-        {summary.data && <p className="lede">{overviewLede(summary.data.network)}</p>}
+        <h1>{t("nav.overview")}</h1>
+        {summary.data && <p className="lede">{overviewLede(summary.data.network, x)}</p>}
       </div>
       <QueryView query={summary} what="overview">
         {(s) => (
@@ -59,18 +63,20 @@ export function HomePage() {
                 <div className="overview-figure">
                   <NamePlate
                     id="tip"
-                    label="Tip height"
+                    label={t("home.tip")}
                     value={s.tip ? <Digits value={s.tip.height} /> : "—"}
                     source={
                       s.tip ? (
-                        <>
-                          Found <Time unix={s.tip.time} /> ·{" "}
-                          <Link to={`/block/${s.tip.hash}`}>
-                            <Hash value={s.tip.hash} />
-                          </Link>
-                        </>
+                        rich(x, "home.found", {
+                          when: <TimeText x={x} unix={s.tip.time} />,
+                          hash: (
+                            <Link to={`/block/${s.tip.hash}`}>
+                              <Hash value={s.tip.hash} />
+                            </Link>
+                          ),
+                        })
                       ) : (
-                        "No blocks yet."
+                        t("home.no_blocks")
                       )
                     }
                   />
@@ -81,49 +87,45 @@ export function HomePage() {
                   ) : (
                     <div className="sheet strip-wait">
                       {stripView === "waiting" ? (
-                        <p className="empty">Recent blocks will appear when the connection returns.</p>
+                        <p className="empty">{t("home.strip_waiting")}</p>
                       ) : strip.isError ? (
-                        <p className="empty">Recent blocks could not be loaded.</p>
+                        <p className="empty">{t("home.strip_failed")}</p>
                       ) : (
-                        <Loading what="recent blocks" />
+                        <Loading what="" text={t("home.strip_loading")} />
                       )}
                     </div>
                   )}
                 </div>
               </div>
               <div className="overview-side">
-                <Figures id="network-figures" title="Network figures" className="overview-context">
+                <Figures id="network-figures" title={t("home.figures")} className="overview-context">
                   <Ledger
                     rows={[
-                      { label: "Supply", value: <Amount units={s.supply} /> },
+                      { label: t("home.supply"), value: <Amount units={s.supply} /> },
                       {
-                        label: "Difficulty",
-                        value: work !== null ? <Work hashes={work} /> : s.difficulty,
-                        sub: work !== null ? `difficulty ${s.difficulty}` : undefined,
+                        label: t("col.difficulty"),
+                        value: work !== null ? <WorkText x={x} hashes={work} /> : s.difficulty,
+                        sub: work !== null ? t("home.difficulty_raw", { value: s.difficulty }) : undefined,
                       },
                       {
                         // The mining page's estimate, to the same three decimal places (the summary's whole
                         // hashes per second would read "—" on a network under 1 H/s); "—" only with its reason.
-                        label: "Hash rate",
-                        value: rate ? formatRate(rate.hashes_per_second) : "—",
+                        label: t("col.hashrate"),
+                        value: rate ? formatRate(rate.hashes_per_second, x) : "—",
                         sub: rate
-                          ? `estimate over ${formatNumber(rate.blocks)} blocks`
+                          ? t("home.rate_over", { blocks: x.n("blocks", rate.blocks) })
                           : slotView(mining, online) === "waiting"
-                            ? "appears when the connection returns"
+                            ? t("home.rate_waiting")
                             : mining.isError
-                            ? "could not be loaded"
+                            ? t("home.rate_failed")
                             : mining.isPending
-                              ? "loading…"
-                              : "not enough blocks yet",
+                              ? t("home.rate_loading")
+                              : t("home.rate_few"),
                       },
                       {
-                        label: "Mempool",
-                        value: (
-                          <Link to="/mempool">
-                            {formatNumber(s.mempool.count)} {s.mempool.count === 1 ? "tx" : "txs"}
-                          </Link>
-                        ),
-                        sub: s.mempool.count > 0 ? <>{formatNumber(s.mempool.vsize)}{NBSP}vB</> : undefined,
+                        label: t("nav.mempool"),
+                        value: <Link to="/mempool">{x.n("txs", s.mempool.count)}</Link>,
+                        sub: s.mempool.count > 0 ? <>{x.count(s.mempool.vsize)}{NBSP}vB</> : undefined,
                       },
                     ]}
                   />
@@ -135,22 +137,22 @@ export function HomePage() {
                 )}
               </div>
             </div>
-            <Section title="Latest blocks" className="latest-blocks" actions={<Link to="/blocks">All blocks</Link>}>
-              <Table
-                caption="The ten most recent blocks, newest first"
+            <Section title={t("home.latest")} className="latest-blocks" actions={<Link to="/blocks">{t("home.all_blocks")}</Link>}>
+              <DataTable
+                caption={t("home.latest_caption")}
                 captionHidden
                 reflow={false}
                 rows={s.blocks}
                 rowKey={(b) => b.hash}
                 rowClass={fresh}
-                empty="No blocks yet."
+                empty={t("home.no_blocks")}
                 columns={[
-                  { header: "Height", rowHeader: true, cell: (b) => <BlockLink height={b.height} hash={b.hash} /> },
-                  { header: "Hash", hideNarrow: true, cell: (b) => <Hash value={b.hash} /> },
-                  { header: "Mined", cell: (b) => <Time unix={b.time} /> },
-                  { header: "Transactions", align: "end", hideNarrow: true, cell: (b) => <Digits value={b.tx_count} /> },
-                  { header: "Weight (WU)", align: "end", hideNarrow: true, cell: (b) => <Digits value={b.weight} /> },
-                  { header: "Reward (LTR)", align: "end", cell: (b) => <Amount units={b.reward} mode="ledger" ticker={false} /> },
+                  { header: t("col.height"), rowHeader: true, cell: (b) => <BlockLink height={b.height} hash={b.hash} /> },
+                  { header: t("col.hash"), hideNarrow: true, cell: (b) => <Hash value={b.hash} /> },
+                  { header: t("col.mined"), cell: (b) => <TimeText x={x} unix={b.time} /> },
+                  { header: t("col.transactions"), align: "end", hideNarrow: true, cell: (b) => <Digits value={b.tx_count} /> },
+                  { header: t("col.weight"), align: "end", hideNarrow: true, cell: (b) => <Digits value={b.weight} /> },
+                  { header: t("col.reward"), align: "end", cell: (b) => <Amount units={b.reward} mode="ledger" ticker={false} /> },
                 ]}
               />
             </Section>

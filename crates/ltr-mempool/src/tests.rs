@@ -469,6 +469,23 @@ fn block_connect_and_reorg() {
 }
 
 #[test]
+fn a_confirmed_transaction_whose_first_output_is_spent_is_still_already_confirmed() {
+    // A payer that sends the same transaction again must hear "already confirmed", not "missing
+    // inputs", even after the payee of output 0 has spent it: a refusal reads as "never sent".
+    let mut h = harness(110);
+    let total = cb(&h, 1).1.value.units();
+    let payout = signed(
+        &h,
+        &[cb(&h, 1)],
+        vec![h.key.out(COIN), h.key.out(total - COIN - 10_000)],
+    );
+    mine(&mut h, vec![payout.clone()], 10_000);
+    let spend_first = with_fee(&h, coin(&payout, 0), 10_000);
+    mine(&mut h, vec![spend_first], 10_000);
+    assert_eq!(accept(&mut h, &payout), Err(MempoolError::AlreadyConfirmed));
+}
+
+#[test]
 fn dump_and_reload() {
     let mut h = harness(110);
     let p = with_fee(&h, cb(&h, 1), 10_000);

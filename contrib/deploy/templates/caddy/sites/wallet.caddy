@@ -19,17 +19,28 @@ ${WALLET_HOST} {
 	}
 	encode zstd gzip
 	# The wallet service and the region hint, passed to ltr-explorer; no other /api/ path of the explorer is
-	# reachable from this origin. A broadcast carries a transaction of up to 1 MiB in hex (2 MiB); every
-	# other request is far smaller, and the service refuses an oversized one itself. Caddy reads the body
-	# whole before the explorer sees the request.
-	@service path /api/wallet/v1/* /api/region
-	handle @service {
+	# reachable from this origin. Caddy reads each body whole, up to its route's cap, before the explorer
+	# sees the request. A broadcast carries one transaction in hex, and the node relays none above weight
+	# 400,000 (at most 400,000 bytes: 800,000 characters), so 820 KB; history (200 keys and 50 anchors)
+	# and txs (50 txids) fit in 64 KB, and the region hint has no body. Broadcasts are matched first.
+	@broadcast path /api/wallet/v1/broadcast
+	handle @broadcast {
 		request_body {
-			max_size 2200KB
+			max_size 820KB
 		}
 		header Cache-Control "no-store"
 		reverse_proxy ${EXPLORER_UPSTREAM} {
-			request_buffers 2200KB
+			request_buffers 820KB
+		}
+	}
+	@service path /api/wallet/v1/* /api/region
+	handle @service {
+		request_body {
+			max_size 64KB
+		}
+		header Cache-Control "no-store"
+		reverse_proxy ${EXPLORER_UPSTREAM} {
+			request_buffers 64KB
 		}
 	}
 	handle /api/* {

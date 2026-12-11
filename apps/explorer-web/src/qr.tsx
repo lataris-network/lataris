@@ -1,4 +1,5 @@
 import { encode } from "uqr";
+import { useTexts } from "./i18n/use";
 
 /**
  * A QR code's dark modules as one SVG path, or `null` when `text` does not fit in a QR code (about
@@ -20,13 +21,12 @@ export function qrModules(text: string): { size: number; path: string } | null {
   return { size: qr.size, path };
 }
 
-const TOO_LONG = "This is too long for a QR code. Copy it instead.";
-
 /** A QR code as inline SVG (dark modules on white in either colour scheme, as scanners need), with `label`
  * as its accessible name. Text too long for a QR code gets a note instead. */
 export function QrCode({ text, label, size = 160 }: { text: string; label: string; size?: number }) {
   const qr = qrModules(text);
-  if (!qr) return <p className="notice qr-none">{TOO_LONG}</p>;
+  const { t } = useTexts();
+  if (!qr) return <p className="notice qr-none">{t("qr.too_long")}</p>;
   const n = qr.size;
   return (
     <svg

@@ -525,7 +525,7 @@ impl Pslt {
             return Ok(removed);
         }
         let cache = SighashCache::new(&self.tx, &self.spent, self.genesis).map_err(pslt_err)?;
-        let rules = WitnessRules::for_genesis(self.genesis);
+        let rules = self.strictest_rules();
         if verify_input(&self.tx, i, &spent, &cache, rules).is_ok() {
             return Ok(false);
         }
@@ -876,11 +876,23 @@ impl Pslt {
         Ok(())
     }
 
-    /// The network transaction, once every witness verifies ([LOCK-2], [SIG-2]) under the rules
-    /// of the network at genesis ([`WitnessRules::for_genesis`]). A PSLT with policy-tree inputs
-    /// is finalized with [`Self::finalize_with`].
+    /// The network transaction, once every witness verifies ([LOCK-2], [SIG-2]) under the
+    /// strictest rules of its network: every activation it has scheduled, whatever the height
+    /// the transaction is spent at ([`strictest_rules`]). Each activation only tightens what a
+    /// witness must satisfy, so a transaction that passes is valid at any height; the rules of
+    /// genesis alone would skip the checks of an output kind activated later. A PSLT with a
+    /// version 1 policy-tree input is finalized with [`Self::finalize_with`] (its preimage).
     pub fn finalize(&self) -> Result<Transaction> {
-        self.finalize_with(WitnessRules::for_genesis(self.genesis), &[])
+        self.finalize_with(self.strictest_rules(), &[])
+    }
+
+    /// [`strictest_rules`] of this PSLT's network ([`WitnessRules::BASE`] for an unknown one).
+    fn strictest_rules(&self) -> WitnessRules {
+        ltr_primitives::Network::ALL
+            .iter()
+            .map(|&n| ltr_consensus::params(n))
+            .find(|p| p.genesis_hash == self.genesis)
+            .map_or(WitnessRules::BASE, strictest_rules)
     }
 
     /// The network transaction under the witness `rules` of the block it is for (the node's next
@@ -1222,6 +1234,12 @@ fn decode_savings_path(value: &[u8]) -> std::result::Result<SavingsPath, DecodeE
     }
     r.finish()?;
     SavingsPath::from_elements(e).ok_or(DecodeError::Invalid("PSLT savings path"))
+}
+
+/// The witness rules of `params` once every activation it schedules has passed: what a spend
+/// must satisfy to be valid at any height.
+pub fn strictest_rules(params: &ltr_consensus::Params) -> WitnessRules {
+    params.witness_rules(u32::MAX)
 }
 
 #[cfg(test)]
@@ -1679,6 +1697,24 @@ mod tests {
 
     fn regtest_rules() -> WitnessRules {
         ltr_consensus::params(Network::Regtest).witness_rules(1)
+    }
+
+    #[test]
+    fn finalize_checks_an_output_kind_activated_after_genesis() {
+        // The public testnet once policy trees activate at a later height: the rules at
+        // genesis do not check trees, the rules finalize uses do.
+        let mut later = ltr_consensus::params(Network::Devnet).clone();
+        later.policy_tree_activation = Some(20_160);
+        assert!(!later.witness_rules(0).policy_tree);
+        assert!(strictest_rules(&later).policy_tree);
+        later.policy_tree_activation = None;
+        assert_eq!(strictest_rules(&later), later.witness_rules(0));
+        // Where trees are active (regtest), finalize checks them: an unsigned claim is refused.
+        let c = tree_case(0, 0xFFFF_FFFF);
+        let mut f = c.pslt.clone();
+        f.set_tree_input(0, c.claim.clone()).unwrap();
+        assert!(f.finalize().is_err());
+        assert_eq!(f.strictest_rules(), regtest_rules());
     }
 
     #[test]

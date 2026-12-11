@@ -175,6 +175,10 @@ pub struct SwapRecord {
     pub attention: Vec<String>,
     /// History.
     pub log: Vec<LogEntry>,
+    /// How many times the record was stored: a store refuses a write that is not newer than
+    /// what it holds, so a step that read an older record never overwrites a newer one.
+    #[serde(default)]
+    pub version: u64,
 }
 
 impl SwapRecord {
