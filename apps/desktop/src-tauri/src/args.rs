@@ -77,6 +77,11 @@ pub fn wallet_args(s: &Settings, ports: Ports, web_dir: &Path) -> Vec<OsString> 
     }
     v.push("--web-dir".into());
     v.push(web_dir.as_os_str().to_owned());
+    // Swaps: Bitcoin through the Esplora servers the settings name (docs/SWAPS.md).
+    for u in &s.swap_esplora {
+        v.push("--swap-esplora".into());
+        v.push(u.into());
+    }
     v
 }
 
@@ -151,6 +156,7 @@ mod tests {
             remote: None,
             watch_only: false,
             accept_incoming: false,
+            swap_esplora: Vec::new(),
         }
     }
 
@@ -224,6 +230,34 @@ mod tests {
                 "--web-dir",
                 "/w/dist"
             ]
+        );
+    }
+
+    #[test]
+    fn swap_bitcoin_servers_go_to_the_wallet_service() {
+        let mut settings = s(Network::Regtest, 0);
+        settings.swap_esplora = vec![
+            "https://esplora-a.example/api".into(),
+            "https://esplora-b.example/api".into(),
+        ];
+        let a = strings(&wallet_args(
+            &settings,
+            Ports::of(Network::Regtest),
+            Path::new("/w/dist"),
+        ));
+        assert_eq!(
+            a[a.len() - 4..],
+            [
+                "--swap-esplora",
+                "https://esplora-a.example/api",
+                "--swap-esplora",
+                "https://esplora-b.example/api"
+            ]
+        );
+        // The node is never told.
+        assert!(
+            !strings(&node_args(&settings, Ports::of(Network::Regtest)))
+                .contains(&"--swap-esplora".to_owned())
         );
     }
 

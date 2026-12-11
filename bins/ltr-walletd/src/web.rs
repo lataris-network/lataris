@@ -70,6 +70,8 @@ pub const CHALLENGE_WORDS: usize = 3;
 /// `sendall`, `cancelpayment` and `sendmany`, which sign in the same call, stay with the command
 /// line. `getrecoverychallenge` and `checkrecoverywords` exist only here.
 pub const WEB_METHODS: &[&str] = &[
+    "addswapmaker",
+    "cancelswap",
     "changepassword",
     "checkrecoverywords",
     "createbumppslt",
@@ -95,6 +97,9 @@ pub const WEB_METHODS: &[&str] = &[
     "getrecoverychallenge",
     "getsavingsinfo",
     "getsavingslock",
+    "getswap",
+    "getswapinfo",
+    "getswapquotes",
     "gettransaction",
     "gettransactionwork",
     "getwallethealth",
@@ -104,15 +109,20 @@ pub const WEB_METHODS: &[&str] = &[
     "listinvoices",
     "listreceiveaddresses",
     "listrecipients",
+    "listswaps",
     "listtransactions",
     "listunspent",
     "listwalletevents",
     "lock",
     "migrate",
+    "refundswap",
+    "removeswapmaker",
     "rescan",
+    "restoreswaps",
     "setlabel",
     "signmessage",
     "signpslt",
+    "startswap",
     "unfreezecoins",
     "unlock",
     "validateaddress",
@@ -123,7 +133,15 @@ pub const WEB_METHODS: &[&str] = &[
 /// wallet is locked (they then refuse with -13) or unlocked by that same browser session, never on
 /// an unlock made from the command line or by another browser session ([`crate::methods::web_call`], [`crate::methods::web_rescan`];
 /// `migrate` only for a run, not a dry run or a cancel).
-pub const WEB_SIGNING_METHODS: &[&str] = &["migrate", "rescan", "signmessage", "signpslt"];
+pub const WEB_SIGNING_METHODS: &[&str] = &[
+    "cancelswap",
+    "migrate",
+    "rescan",
+    "restoreswaps",
+    "signmessage",
+    "signpslt",
+    "startswap",
+];
 
 /// How the web side is configured.
 #[derive(Clone, Debug, Default)]

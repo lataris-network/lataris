@@ -664,6 +664,14 @@ On Testnet only, "Get test coins" opens `https://faucet.lataris.com/?address=<a 
 wallet>`, and the payments list and the address link open `https://explorer.lataris.com/tx/<id>` and
 `/address/<address>`.
 
+### Swaps (testnet and regtest)
+The wallet window's Swap tab (docs/SWAPS.md) needs a way to read Bitcoin: two or more Esplora servers of
+independent operators, listed in `settings.json` as `"swap_esplora": ["https://…", "https://…"]` (edit the
+file; the first-run screen does not ask). The app passes each to `ltr-walletd` as `--swap-esplora`. The list
+is checked like the rest of the file (two to eight distinct `https://` addresses; plain `http://` only on
+this computer), kept when the screen saves the settings, and dropped when the network changes. Without it,
+and wherever the network has not activated the swap outputs, the tab does not show.
+
 ## Translations
 The app speaks the thirteen languages of docs/TRANSLATING.md (English, Spanish, Brazilian Portuguese, French, German,
 Simplified Chinese, Japanese, Italian, Turkish, Korean, Russian, Arabic, Albanian). Its screens keep their text in one

@@ -204,7 +204,7 @@ fn world() -> World {
     )))
     .with_pause(Arc::new(move || kill.exists()));
     let maker = Arc::new(maker);
-    let maker_pk = maker.maker_identity();
+    let maker_pk = maker.maker_identity().unwrap();
     let app = Arc::new(App {
         engine: maker.clone(),
         config,

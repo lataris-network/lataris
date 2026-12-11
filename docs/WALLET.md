@@ -766,6 +766,39 @@ are not active on that network yet (or that a watch-only wallet has none). On th
 sent: with coins chosen, the amount is checked against what they hold (plus the ordinary balance when other
 coins may be added), not against the ordinary balance alone.
 
+### Swaps (LTR ↔ BTC; testnet and regtest)
+The wallet service runs swaps for its wallet (docs/SWAPS.md): it asks makers for quotes, funds its own side
+with a PSLT of its own (the policy-tree lock and the swap's 78-byte memo beside it), keeps every swap in
+`wallet.redb` (swap rows, [WAL-13] kind 8, sealed when the database is encrypted), and steps open swaps on a
+thread of its own: claims, refunds and fee bumps go out by themselves. The browser wallet runs none of this
+and refuses these methods (-32601).
+
+- **Bitcoin** is read from at least two Esplora servers of independent operators (`--swap-esplora`, twice or
+  more), or from your own `bitcoind` (`--swap-bitcoind` with `--swap-bitcoind-auth-file`). Without either,
+  swaps are not available (`getswapinfo` says why). `--swap-maker` adds a maker beside the built-in list;
+  `--swap-step-secs` (default 20) is how often open swaps are stepped.
+- **Keys.** While the wallet is unlocked the service holds every swap key (Bitcoin BIP84 account 7', Lataris
+  `m/204'/coin'/4'/0'/n'`, secrets `m/206'/coin'/n'/j'`, all from the recovery words). When it locks, it keeps
+  only the keys of the swaps still open, so they claim and refund while locked; it holds no seed and can derive
+  no other key. Starting a swap and `restoreswaps` need an unlock; after a restart nothing runs that needs a
+  key until the first unlock (pre-signed Bitcoin refunds still go out). With an encrypted database, swaps wait
+  while the wallet is locked: their records are sealed with everything else.
+- Other wallets do not show the swap's Bitcoin addresses (account 7' is not one they scan). Each maker sees
+  this computer's IP address, the amounts and the swap's hashes.
+
+| Method | Params | Result |
+|---|---|---|
+| `getswapinfo` | | `available`, `reason` (`main_network`, `not_active`, `no_bitcoin_sources`, `no_wallet`, `watch_only`), `network`, `bitcoin_network`, `btc_hrp`, `pairs`, `makers` (`name`, `url`, `source`: `list` or `added`), `locked`, `encrypted_db`. Answers while an encrypted database is locked |
+| `getswapquotes` | `direction` (`sell_ltr_for_btc` or `sell_btc_for_ltr`), `amount` (what you lock: LTR or BTC) | `quotes`, best first by what you get after both networks' fees: `maker`, `quote` (pass it to `startswap`), `pay`, `pay_fee`, `maker_locks`, `get_fee`, `get`, `rate` and `effective_rate` (LTR per BTC, before and after the fees), `min`, `max`, `expires`, `expires_in`; `errors` (makers that gave none, and why) |
+| `startswap` | `quote`, `maker_url`, `btc_address`? (selling LTR: where the claimed BTC goes; else the swap's own address in account 7') | `id`, `state`: the terms are checked (both locks rebuilt), the swap stored and, selling LTR, the lock funded at once. Needs the wallet unlocked (-13) |
+| `getswap` | `id` | the swap as the screens show it: `state`, `step` (1 your lock, 2 the maker's, 3 your claim), `next` (the next automatic action, or `send_deposit`, `unlock`), `own_lock`, `maker_lock`, `claim`, `refund` (`chain`, `txid`, `confirmations`, `needed`), `refund_at`, `refund_in`, `refund_open`, `claim_window_in`, `fund_by`, `lock_by`, `deposit` (selling BTC: `address`, `at_least`, `received`), `payout_address`, `attention` (`code`, `detail`), `can_cancel`, `can_refund_now`, `keys_in_memory` |
+| `listswaps` | | every swap as `getswap` gives it, newest first |
+| `cancelswap` | `id` | `state`: before your lock the swap is dropped; selling LTR after your lock and before the maker's, the LTR come back at once through the joint leaf, which the maker co-signs |
+| `refundswap` | `id` | `state`: sends the refund now, once your lock's refund time has passed on its chain (the service would send it at its next step anyway) |
+| `restoreswaps` | | `restored` (count), `deposits` (`address`, `value`, `attached`): every swap rebuilt from the recovery words and the chains (design §4.4). Needs the wallet unlocked. The service does this once by itself, at a wallet's first unlock after its first scan, so a wallet restored from its words finds its swaps |
+| `addswapmaker` | `url` (`https://`, or `http://` on this computer), `name`? | the maker, pinned to the identity key it shows now |
+| `removeswapmaker` | `url` | null |
+
 ## Payment requests
 A payment request is a `lataris:` URI (SPEC [WAL-8]):
 ```

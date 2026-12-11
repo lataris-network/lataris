@@ -3,13 +3,14 @@
 // sheet, the address book beside it (after the activity on a phone) and a Swap card that points to the
 // desktop app. An empty wallet's one key tag is "Get test coins".
 
-import { Amount, Card, EmptyState, Hash, Icon, Loading, NamePlate, VisuallyHidden } from "@ltr/ui-kit";
+import { Amount, EmptyState, Hash, Icon, Loading, NamePlate, VisuallyHidden } from "@ltr/ui-kit";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { type BookEntry, type HistoryTx, wallet, type WalletTx } from "../../api";
 import { t } from "../../i18n/t";
 import { netUnits, StatusBadge, txKind } from "../../pages/Overview";
+import { SwapCard } from "../../pages/SwapCard";
 import { displayLabel } from "../../text";
 import { useLoaded } from "../../wallet";
 import { useBrowserTitle, useFocusHeading } from "../BrowserLayout";
@@ -27,7 +28,6 @@ export function markJustRestored(): void {
 }
 
 const FAUCET = "https://faucet.lataris.com/";
-const DOWNLOAD = "https://lataris.com/download";
 
 /** How many names of the address book the overview shows. */
 const BOOK_ROWS = 4;
@@ -305,15 +305,7 @@ export function Dashboard() {
           </div>
           <div className="dash-side">
             <AddressBook people={people} />
-            <Card title={t("dashboard.swap")} id="swap-h">
-              <p className="swap-line">{t("dashboard.swaps_run_in_the_lataris_desktop_app")}</p>
-              <p className="swap-action">
-                <a className="button button-secondary" href={DOWNLOAD} target="_blank" rel="noopener">
-                  {t("dashboard.get_the_desktop_app")}
-                  <VisuallyHidden>{t("dashboard.opens_in_a_new_tab")}</VisuallyHidden>
-                </a>
-              </p>
-            </Card>
+            <SwapCard />
           </div>
         </div>
         {empty && <ActivityBlock rows={rows} labels={labels} loading={recent.isPending} />}

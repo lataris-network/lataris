@@ -25,7 +25,7 @@ ltr-consensus.workspace = true
 ltr-primitives.workspace = true
 ltr-rpc.workspace = true
 ltr-wallet.workspace = true
-ltr-wallet-api.workspace = true
+ltr-wallet-api = { workspace = true, features = ["swap"] }
 axum.workspace = true
 clap.workspace = true
 getrandom = "0.4"
@@ -54,6 +54,7 @@ ltr-windows.workspace = true
 [dev-dependencies]
 ltr-consensus = { workspace = true, features = ["testkit"] }
 ltr-node.workspace = true
+ltr-swap.workspace = true
 tempfile.workspace = true
 ureq.workspace = true
 

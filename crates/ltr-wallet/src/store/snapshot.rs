@@ -353,6 +353,11 @@ impl SnapshotStore {
         for (program, key) in &b.savings {
             ordered.push(seal(RowKind::Savings, program, &key.encode())?);
         }
+        if !b.swaps.is_empty() {
+            return Err(WalletError::Invalid(
+                "swaps run in the Lataris desktop and Android apps, not in a browser vault".into(),
+            ));
+        }
         for (k, v) in &b.labels {
             ordered.push(match v {
                 Some(v) => seal(RowKind::Label, k.as_bytes(), v.as_bytes())?,

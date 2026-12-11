@@ -2,12 +2,15 @@
 //! never broadcast before the record that knows about it (design §4.2).
 //!
 //! [`FileStore`] keeps one JSON file per swap and a counter file, each replaced atomically (write
-//! a temporary file, fsync it, rename it over the old one, fsync the directory). The wallet's own
-//! database ([WAL-13] kind 6) can implement [`SwapStore`] the same way; the maker kit uses redb.
+//! a temporary file, fsync it, rename it over the old one, fsync the directory). [`WalletStore`]
+//! keeps them in the wallet's own database (swap rows, [WAL-13] kind 8: kinds 6 and 7 are the
+//! browser vault's), sealed with the rest of an encrypted database; the maker kit uses redb.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use ltr_wallet::{Wallet, WalletError};
 
 use crate::error::{Result, SwapError};
 use crate::record::SwapRecord;
@@ -174,6 +177,84 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Records in the wallet's database: each record's JSON in a swap row, written durably (redb
+/// commits are fsynced) before [`SwapStore::put`] returns. While an encrypted database is locked
+/// the rows are sealed: every call fails with [`SwapError::Locked`].
+pub struct WalletStore {
+    wallet: Arc<Mutex<Wallet>>,
+}
+
+impl WalletStore {
+    /// The store of `wallet`.
+    pub const fn new(wallet: Arc<Mutex<Wallet>>) -> Self {
+        Self { wallet }
+    }
+
+    fn wallet(&self) -> MutexGuard<'_, Wallet> {
+        self.wallet.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the records can be read now (not a locked, encrypted database).
+    pub fn readable(&self) -> bool {
+        !self.wallet().is_db_sealed()
+    }
+}
+
+fn wallet_err(e: WalletError) -> SwapError {
+    match e {
+        WalletError::DbLocked => {
+            SwapError::Locked("the wallet database is encrypted: unlock it to read swaps".into())
+        }
+        other => SwapError::Store(other.to_string()),
+    }
+}
+
+fn parse(id: &[u8; 16], bytes: &[u8]) -> Result<SwapRecord> {
+    serde_json::from_slice(bytes)
+        .map_err(|e| SwapError::Store(format!("swap {}: {e}", hex::encode(id))))
+}
+
+impl SwapStore for WalletStore {
+    fn next_index(&self) -> Result<u32> {
+        self.wallet().next_swap_index().map_err(wallet_err)
+    }
+
+    fn bump_index_past(&self, n: u32) -> Result<()> {
+        self.wallet().bump_swap_index_past(n).map_err(wallet_err)
+    }
+
+    fn put(&self, record: &SwapRecord) -> Result<()> {
+        // Read, compare and write under one hold of the wallet: nothing can slip in between.
+        let mut w = self.wallet();
+        if w.is_db_sealed() {
+            return Err(wallet_err(WalletError::DbLocked));
+        }
+        let stored = w
+            .swap_row(&record.id)
+            .map(|b| parse(&record.id, &b))
+            .transpose()?;
+        check_newer(stored.as_ref(), record)?;
+        let bytes = serde_json::to_vec(record).map_err(|e| SwapError::Store(e.to_string()))?;
+        w.put_swap_row(record.id, bytes).map_err(wallet_err)
+    }
+
+    fn get(&self, id: &[u8; 16]) -> Result<Option<SwapRecord>> {
+        let mut w = self.wallet();
+        if w.is_db_sealed() {
+            return Err(wallet_err(WalletError::DbLocked));
+        }
+        w.swap_row(id).map(|b| parse(id, &b)).transpose()
+    }
+
+    fn list(&self) -> Result<Vec<SwapRecord>> {
+        let mut w = self.wallet();
+        if w.is_db_sealed() {
+            return Err(wallet_err(WalletError::DbLocked));
+        }
+        w.swap_rows().iter().map(|(id, b)| parse(id, b)).collect()
+    }
+}
+
 /// The counter and the records of a [`MemStore`].
 type MemInner = (u32, BTreeMap<[u8; 16], SwapRecord>);
 
@@ -313,6 +394,50 @@ mod tests {
     }
 
     #[test]
+    fn wallet_store_round_trip_and_counter() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("w");
+        let options = ltr_wallet::WalletOptions {
+            kdf: ltr_wallet::file::KdfParams::INSECURE_TEST,
+            encrypt_db: true,
+            ..ltr_wallet::WalletOptions::default()
+        };
+        let m = ltr_wallet::Mnemonic::from_entropy(&[3; 32]);
+        let w = Wallet::create(
+            &path,
+            ltr_primitives::Network::Regtest,
+            "pw for tests",
+            &m,
+            "",
+            0,
+            options,
+        )
+        .unwrap();
+        let wallet = Arc::new(Mutex::new(w));
+        let s = WalletStore::new(wallet.clone());
+        assert!(s.readable());
+        assert_eq!(s.next_index().unwrap(), 0);
+        let mut r = record(1, 0);
+        s.put(&r).unwrap();
+        r.state = State::Locked;
+        r.version = 1;
+        s.put(&r).unwrap();
+        s.put(&record(2, 1)).unwrap();
+        assert_eq!(s.get(&[1; 16]).unwrap(), Some(r));
+        assert_eq!(s.list().unwrap().len(), 2);
+        s.bump_index_past(7).unwrap();
+        assert_eq!(s.next_index().unwrap(), 8);
+        // Locked, an encrypted database's rows are sealed: nothing reads, nothing writes.
+        wallet.lock().unwrap().lock();
+        assert!(!s.readable());
+        assert!(matches!(s.list(), Err(SwapError::Locked(_))));
+        assert!(matches!(s.put(&record(3, 2)), Err(SwapError::Locked(_))));
+        wallet.lock().unwrap().unlock("pw for tests", None).unwrap();
+        assert_eq!(s.list().unwrap().len(), 2);
+        assert_eq!(s.next_index().unwrap(), 9);
+    }
+
+    #[test]
     fn a_corrupt_record_is_an_error_not_a_loss() {
         let dir = tempfile::tempdir().unwrap();
         let s = FileStore::open(dir.path()).unwrap();
@@ -358,5 +483,25 @@ mod tests {
     #[test]
     fn mem_store_refuses_stale_overwrites() {
         refuses_stale_overwrites(&MemStore::default());
+    }
+
+    #[test]
+    fn wallet_store_refuses_stale_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = ltr_wallet::WalletOptions {
+            kdf: ltr_wallet::file::KdfParams::INSECURE_TEST,
+            ..ltr_wallet::WalletOptions::default()
+        };
+        let w = Wallet::create(
+            &dir.path().join("w"),
+            ltr_primitives::Network::Regtest,
+            "pw for tests",
+            &ltr_wallet::Mnemonic::from_entropy(&[4; 32]),
+            "",
+            0,
+            options,
+        )
+        .unwrap();
+        refuses_stale_overwrites(&WalletStore::new(Arc::new(Mutex::new(w))));
     }
 }

@@ -69,6 +69,9 @@ pub(crate) enum RowKind {
     Block = 6,
     /// A browser vault's epoch and row sum ([`crate::store::snapshot`]).
     Epoch = 7,
+    /// A swap's record (by its 16-byte id) or the swap counter (key `counter`), docs/SWAPS.md.
+    /// Native wallets only: a browser vault runs no swaps.
+    Swap = 8,
 }
 
 impl RowKind {
@@ -81,6 +84,7 @@ impl RowKind {
             5 => Some(Self::Savings),
             6 => Some(Self::Block),
             7 => Some(Self::Epoch),
+            8 => Some(Self::Swap),
             _ => None,
         }
     }

@@ -51,6 +51,7 @@ mod rescue;
 mod restored;
 mod sealed;
 mod sign;
+mod swaps;
 mod vault;
 mod verify;
 mod watched;
@@ -467,6 +468,12 @@ pub struct Wallet {
     own_keys_verified: [usize; 2],
     /// Address sync ([`crate::addrsync`]): the round under way, and the keys asked so far.
     addr_sync: addrsync::AddrSync,
+    /// Swap records by id, as the swap engine wrote them (docs/SWAPS.md; [`swaps`]).
+    swaps: BTreeMap<[u8; 16], Vec<u8>>,
+    /// The next unused swap index `n`.
+    swap_next: u32,
+    /// Swap settings by name (the makers a user added).
+    swap_settings: BTreeMap<String, Vec<u8>>,
 }
 
 /// The meta key prefix of stored invoices ([WAL-8]).
@@ -886,6 +893,9 @@ impl Wallet {
             verified: HashSet::new(),
             own_keys_verified: [0, 0],
             addr_sync: addrsync::AddrSync::default(),
+            swaps: BTreeMap::new(),
+            swap_next: 0,
+            swap_settings: BTreeMap::new(),
         }
     }
 
@@ -1460,6 +1470,7 @@ impl Wallet {
         for (program, key) in loaded.savings {
             w.insert_savings(program, key);
         }
+        w.load_swap_rows(loaded.swaps)?;
         w.blocks = loaded.blocks.into_iter().collect();
         w.labels = loaded.labels.into_iter().collect();
         let mut txs: Vec<TxRecord> = loaded.txs;
@@ -3044,10 +3055,20 @@ impl Wallet {
                     self.savings_inactive_reason()
                 )));
             }
-            let dust = savings.map_or(DUST_LIMIT, SavingsKind::dust_limit);
+            // A policy-tree output only where the rule is active for the next block (before
+            // that, version 0x05 is anyone-can-spend: swaps design §2.4).
+            let tree = addr.kind() == ltr_primitives::AddressKind::PolicyTree;
+            if tree {
+                self.check_policy_tree_active()?;
+            }
+            let dust = if tree {
+                swaps::DUST_LIMIT_POLICY_TREE
+            } else {
+                savings.map_or(DUST_LIMIT, SavingsKind::dust_limit)
+            };
             if amount.units() < dust {
                 return Err(WalletError::Invalid(match savings {
-                    None => format!("{amount} is below the dust limit of {DUST_LIMIT} units"),
+                    None => format!("{amount} is below the dust limit of {dust} units"),
                     Some(k) => format!(
                         "{amount} is below the dust limit of {dust} units for a {} savings \
                          address",
@@ -3084,10 +3105,24 @@ impl Wallet {
         options: &SpendOptions,
     ) -> Result<Pslt> {
         check_spend(payments, fee_rate, options)?;
+        if self.synced_height().is_none() {
+            return Err(WalletError::Invalid("the wallet has not synced yet".into()));
+        }
+        let outputs = self.payment_outputs(payments)?;
+        self.create_pslt_for(outputs, fee_rate, options)
+    }
+
+    /// [`Self::create_pslt_with`] for outputs already checked ([`Self::payment_outputs`] and, for
+    /// a swap's funding, its data carrier): coin selection, change and the PSLT.
+    fn create_pslt_for(
+        &mut self,
+        mut outputs: Vec<(TxOut, OutputRole)>,
+        fee_rate: u64,
+        options: &SpendOptions,
+    ) -> Result<Pslt> {
         let tip = self
             .synced_height()
             .ok_or_else(|| WalletError::Invalid("the wallet has not synced yet".into()))?;
-        let mut outputs = self.payment_outputs(payments)?;
         let amount = Amount::checked_sum(outputs.iter().map(|(o, _)| o.value))
             .ok_or_else(|| WalletError::Invalid("amount overflow".into()))?;
 

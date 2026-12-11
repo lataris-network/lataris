@@ -23,6 +23,7 @@ import { displayLabel } from "../text";
 import { useLoaded } from "../wallet";
 import { Block, QueryView } from "./common";
 import { GetTestCoins } from "./GetTestCoins";
+import { SwapCard } from "./SwapCard";
 import { t as tr } from "../i18n/t";
 
 /** The kit's status glyph for a tone: done, failed, or (anything else) pending. */
@@ -265,6 +266,7 @@ export function OverviewPage() {
             {(rows) => <HistoryTable rows={rows} caption={tr("overview.the_five_most_recent_transactions")} />}
           </QueryView>
         </Block>
+        <SwapCard />
         <QueryView query={health} what={tr("overview.wallet_health_2")}>
           {(h) => <HealthCard h={h} />}
         </QueryView>

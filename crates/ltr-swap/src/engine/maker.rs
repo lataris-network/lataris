@@ -41,8 +41,8 @@ impl Engine {
     }
 
     /// The maker's identity public key.
-    pub fn maker_identity(&self) -> PublicKey {
-        self.keys.maker_identity().public_key()
+    pub fn maker_identity(&self) -> Result<PublicKey> {
+        Ok(self.keys.maker_identity()?.public_key())
     }
 
     /// A signed quote: the taker locks `amount_c1`, the maker `amount_c2`; valid `ttl` seconds.
@@ -71,14 +71,14 @@ impl Engine {
             lataris_tip,
             bitcoin_tip,
         };
-        Signed::sign(&self.keys.maker_identity(), &self.genesis, q.encode())
+        Signed::sign(&self.keys.maker_identity()?, &self.genesis, q.encode())
     }
 
     /// Accept a taker's acceptance of one of this maker's quotes: sign terms with
     /// `T_c = MTP_c + D_c` and store the swap. Nothing is locked until the taker's lock has K
     /// confirmations.
     pub fn maker_accept(&self, req: &AcceptRequest) -> Result<Signed> {
-        let identity = self.keys.maker_identity();
+        let identity = self.keys.maker_identity()?;
         if !req.quote.verify(&identity.public_key(), &self.genesis) {
             return Err(SwapError::Refused("not a quote of this maker".into()));
         }

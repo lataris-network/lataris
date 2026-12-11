@@ -347,6 +347,11 @@ pub struct Settings {
     /// port). Off by default: the node then only connects out, and the router needs nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub accept_incoming: bool,
+    /// Swaps (docs/SWAPS.md; testnet and regtest): the Esplora servers the wallet service reads
+    /// Bitcoin from (`--swap-esplora`), at least two of independent operators. Set by editing the
+    /// file; the screen does not ask. None: the wallet offers no swaps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub swap_esplora: Vec<String>,
 }
 
 impl Settings {
@@ -363,6 +368,7 @@ impl Settings {
             remote: None,
             watch_only: false,
             accept_incoming: false,
+            swap_esplora: Vec::new(),
         }
     }
 
@@ -430,6 +436,7 @@ impl Settings {
         for p in &self.peers {
             check_peer(p)?;
         }
+        check_swap_esplora(&self.swap_esplora)?;
         if let Some(d) = &self.bin_dir {
             check_dir("program directory (bin_dir)", d)?;
         }
@@ -449,6 +456,46 @@ impl Settings {
         }
         Ok(())
     }
+}
+
+/// The most Esplora servers swaps read Bitcoin from.
+pub const MAX_SWAP_ESPLORA: usize = 8;
+
+/// The swap Esplora servers ([`Settings::swap_esplora`]): none, or two to
+/// [`MAX_SWAP_ESPLORA`] distinct `https://` URLs (plain `http://` only on this computer).
+pub fn check_swap_esplora(urls: &[String]) -> Result<(), String> {
+    if urls.is_empty() {
+        return Ok(());
+    }
+    if urls.len() < 2 || urls.len() > MAX_SWAP_ESPLORA {
+        return Err(format!(
+            "swap_esplora needs 2 to {MAX_SWAP_ESPLORA} Esplora servers of independent operators"
+        ));
+    }
+    for (i, u) in urls.iter().enumerate() {
+        let host = |rest: &str| {
+            rest.split(['/', ':', '?', '#'])
+                .next()
+                .unwrap_or("")
+                .to_owned()
+        };
+        let ok = if let Some(rest) = u.strip_prefix("https://") {
+            !host(rest).is_empty()
+        } else if let Some(rest) = u.strip_prefix("http://") {
+            rest.starts_with("[::1]") || matches!(host(rest).as_str(), "127.0.0.1" | "localhost")
+        } else {
+            false
+        };
+        if !ok || u.chars().any(char::is_whitespace) {
+            return Err(format!(
+                "'{u}' is not an Esplora server's address: use https:// (plain http:// only on this computer)"
+            ));
+        }
+        if urls.iter().take(i).any(|x| x == u) {
+            return Err(format!("'{u}' is listed twice in swap_esplora"));
+        }
+    }
+    Ok(())
 }
 
 /// A peer address as `--addnode` takes it here: `ip` or `ip:port` (`[v6]:port` for IPv6).
@@ -1103,6 +1150,7 @@ mod tests {
             remote: None,
             watch_only: false,
             accept_incoming: false,
+            swap_esplora: Vec::new(),
         }
     }
 
@@ -1510,6 +1558,38 @@ mod tests {
             0o700
         );
         create_datadir(&d).unwrap();
+    }
+
+    #[test]
+    fn swap_bitcoin_servers_are_checked() {
+        let mut s = settings(Network::Regtest, 0);
+        s.validate().unwrap();
+        s.swap_esplora = vec!["https://a.example/api".into()];
+        assert!(
+            s.validate().unwrap_err().contains("2 to 8"),
+            "one is no quorum"
+        );
+        s.swap_esplora.push("https://b.example/api".into());
+        s.validate().unwrap();
+        s.swap_esplora.push("http://esplora.example/api".into());
+        assert!(s.validate().unwrap_err().contains("https://"));
+        s.swap_esplora = vec![
+            "http://127.0.0.1:3002".into(),
+            "http://localhost:3003/api".into(),
+        ];
+        s.validate().unwrap();
+        s.swap_esplora = vec![
+            "http://127.0.0.1.evil.example".into(),
+            "https://b.example".into(),
+        ];
+        assert!(s.validate().is_err());
+        s.swap_esplora = vec!["https://a.example".into(), "https://a.example".into()];
+        assert!(s.validate().unwrap_err().contains("twice"));
+        // Not written when empty, and a file without it reads as none.
+        let v = serde_json::to_value(settings(Network::Regtest, 0)).unwrap();
+        assert!(v.get("swap_esplora").is_none());
+        let back: Settings = serde_json::from_value(v).unwrap();
+        assert!(back.swap_esplora.is_empty());
     }
 
     fn private_settings(dir: &Path) -> Settings {

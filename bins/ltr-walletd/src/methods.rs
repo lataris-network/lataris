@@ -88,7 +88,10 @@ pub fn lock_web_unlock(svc: &Service) -> bool {
 pub fn web_call(svc: &Service, session: &str, method: &str, params: &Value) -> R {
     let p = Params(params);
     match method {
-        "signpslt" | "signmessage" => refuse_keys_unlocked_elsewhere(svc, session)?,
+        // Starting a swap signs its lock; a restore and an early abort derive and use its keys.
+        "signpslt" | "signmessage" | "startswap" | "restoreswaps" | "cancelswap" => {
+            refuse_keys_unlocked_elsewhere(svc, session)?;
+        }
         "migrate"
             if p.opt_bool(0, "dry_run")? == Some(false)
                 && p.opt_bool(7, "cancel")? != Some(true) =>

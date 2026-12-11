@@ -279,7 +279,7 @@ fn world_with(wrap: impl FnOnce(SimFunder) -> Arc<dyn BtcFunder>) -> World {
     }))
     .with_pause(Arc::new(move || p.load(Ordering::SeqCst)));
     let maker = Arc::new(maker);
-    let maker_pk = maker.maker_identity();
+    let maker_pk = maker.maker_identity().unwrap();
     World {
         api: LocalMaker {
             engine: maker.clone(),
@@ -1026,7 +1026,7 @@ impl MakerApi for BentMaker {
         let mut t = crate::terms::Terms::decode(&signed.bytes)?;
         (self.bend)(&mut t);
         t.seal_locks(&SpecTreeRules)?;
-        let identity = SwapKeys::from_seed(&[2u8; 64], NETS)?.maker_identity();
+        let identity = SwapKeys::from_seed(&[2u8; 64], NETS)?.maker_identity()?;
         Signed::sign(&identity, &self.engine.genesis(), t.encode())
     }
     fn status(&self, id: &[u8; 16]) -> Result<StatusResponse> {

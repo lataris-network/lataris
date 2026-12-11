@@ -76,6 +76,11 @@ pub trait Host: Send + Sync {
     fn wait_for_restore_scan(&self, w: &Mutex<Wallet>) {
         let _ = w;
     }
+    /// The swaps of this host's wallet (docs/SWAPS.md); `None` where swaps do not run.
+    #[cfg(feature = "swap")]
+    fn swaps(&self) -> Option<&crate::swap::SwapRuntime> {
+        None
+    }
     /// The wallet directory, where `createwallet` and its kin make a wallet.
     #[cfg(feature = "native")]
     fn dir(&self) -> &Path;

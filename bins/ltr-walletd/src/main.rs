@@ -13,6 +13,7 @@ use ltr_primitives::Network;
 use ltr_rpc::Auth;
 use ltr_rpc::client::Client;
 use ltr_wallet::WalletOptions;
+use ltr_wallet_api::swap::{BitcoinSources, SwapConfig};
 use ltr_walletd::node::{NodeApi, NodeClient};
 use ltr_walletd::service::{Service, ServiceConfig};
 use ltr_walletd::web::WebConfig;
@@ -126,6 +127,28 @@ struct Args {
     /// checked.
     #[arg(long)]
     allow_weak_kdf: bool,
+    /// Swaps (docs/SWAPS.md, testnet and regtest only): an Esplora server to read Bitcoin from
+    /// (repeat; at least two of independent operators, checked against each other).
+    #[arg(
+        long = "swap-esplora",
+        value_name = "URL",
+        conflicts_with = "swap_bitcoind"
+    )]
+    swap_esplora: Vec<String>,
+    /// Swaps: your own `bitcoind` (`txindex=1`, `blockfilterindex=1`) instead of Esplora, with
+    /// --swap-bitcoind-auth-file.
+    #[arg(long, value_name = "URL", requires = "swap_bitcoind_auth_file")]
+    swap_bitcoind: Option<String>,
+    /// Swaps: a file holding `user:password` of --swap-bitcoind (its first line).
+    #[arg(long, value_name = "PATH", requires = "swap_bitcoind")]
+    swap_bitcoind_auth_file: Option<PathBuf>,
+    /// Swaps: a maker to ask for quotes besides the built-in list and those added in the wallet
+    /// (repeat; https, or http on this computer).
+    #[arg(long = "swap-maker", value_name = "URL")]
+    swap_makers: Vec<String>,
+    /// Swaps: step open swaps this often (seconds).
+    #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u64).range(1..=3_600))]
+    swap_step_secs: u64,
     /// Log filter.
     #[arg(long, env = "LTR_LOG", default_value = "info")]
     log: String,
@@ -308,6 +331,11 @@ async fn start(
     };
     let service =
         Arc::new(tokio::task::spawn_blocking(move || Service::open(config, node)).await??);
+    let swaps = swap_config(&args)?;
+    service.attach_swaps(swaps);
+    if let Some(why) = service.swaps().and_then(|s| s.unavailable()) {
+        tracing::info!(why, "swaps not available");
+    }
     if let Some(target) = webhook {
         let hub = webhook::start(
             &service,
@@ -405,7 +433,40 @@ fn spawn_threads(service: &Arc<Service>) -> std::io::Result<std::thread::JoinHan
     std::thread::Builder::new()
         .name("wallet-unlock-timer".into())
         .spawn(move || s.run_unlock_timer())?;
+    let s = Arc::clone(service);
+    std::thread::Builder::new()
+        .name("wallet-swaps".into())
+        .spawn(move || s.run_swap_loop())?;
     Ok(syncer)
+}
+
+/// The swap settings from the command line: Bitcoin sources, extra makers, the step interval.
+fn swap_config(args: &Args) -> Result<SwapConfig, BoxError> {
+    let bitcoin = if let (Some(url), Some(file)) =
+        (&args.swap_bitcoind, &args.swap_bitcoind_auth_file)
+    {
+        let text = std::fs::read_to_string(file)
+            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let auth = text.lines().next().unwrap_or("").trim().to_owned();
+        if !auth.contains(':') {
+            return Err(format!("{} must hold user:password", file.display()).into());
+        }
+        BitcoinSources::Bitcoind {
+            url: url.clone(),
+            auth,
+        }
+    } else if args.swap_esplora.is_empty() {
+        BitcoinSources::None
+    } else if args.swap_esplora.len() < 2 {
+        return Err("--swap-esplora needs at least two servers of independent operators (or your own --swap-bitcoind)".into());
+    } else {
+        BitcoinSources::Esplora(args.swap_esplora.clone())
+    };
+    Ok(SwapConfig {
+        bitcoin,
+        makers: args.swap_makers.clone(),
+        step_every: Duration::from_secs(args.swap_step_secs),
+    })
 }
 
 /// Wait for the sync thread, then for the webhook scan (which waits for a sync under way), so a

@@ -60,10 +60,30 @@ pub const WALLET_UNECONOMIC_OUTPUT: i64 = -51;
 pub const DEFAULT_UNLOCK_SECS: u64 = 600;
 const MAX_UNLOCK_SECS: u64 = 100_000_000;
 
+/// The swap methods (docs/WALLET.md, "Swaps"): answered only where swaps run (the desktop and
+/// Android apps' wallet service); the browser wallet refuses them.
+pub const SWAP_METHODS: &[&str] = &[
+    "addswapmaker",
+    "cancelswap",
+    "getswap",
+    "getswapinfo",
+    "getswapquotes",
+    "listswaps",
+    "refundswap",
+    "removeswapmaker",
+    "restoreswaps",
+    "startswap",
+];
+
+/// Why a host without swaps refuses a swap method.
+pub const SWAPS_ELSEWHERE: &str = "swaps run in the Lataris desktop and Android apps";
+
 /// Every method, for `help`.
 pub const METHODS: &[&str] = &[
+    "addswapmaker",
     "bumpfee",
     "cancelpayment",
+    "cancelswap",
     "changepassword",
     "combinepslt",
     "cpfp",
@@ -95,6 +115,9 @@ pub const METHODS: &[&str] = &[
     "getrecoverycard",
     "getsavingsinfo",
     "getsavingslock",
+    "getswap",
+    "getswapinfo",
+    "getswapquotes",
     "gettransaction",
     "gettransactionwork",
     "getwallethealth",
@@ -110,12 +133,16 @@ pub const METHODS: &[&str] = &[
     "listlabels",
     "listreceiveaddresses",
     "listrecipients",
+    "listswaps",
     "listtransactions",
     "listunspent",
     "listwalletevents",
     "lock",
     "migrate",
+    "refundswap",
+    "removeswapmaker",
     "rescan",
+    "restoreswaps",
     "revealmnemonic",
     "send",
     "sendall",
@@ -123,6 +150,7 @@ pub const METHODS: &[&str] = &[
     "setlabel",
     "signmessage",
     "signpslt",
+    "startswap",
     "stop",
     "testrestore",
     "unfreezecoins",
@@ -321,6 +349,7 @@ pub const OPEN_WHILE_DB_LOCKED: &[&str] = &[
     "createwallet",
     "createwatchonly",
     "decryptwalletdb",
+    "getswapinfo",
     "getwalletinfo",
     "help",
     "lock",
@@ -341,6 +370,23 @@ pub fn refuse_while_db_locked(svc: &dyn Host, method: &str) -> Result<(), RpcErr
     }
 }
 
+/// A swap method: where this host runs swaps, its answer; elsewhere (the browser wallet) a
+/// refusal that says where swaps run.
+#[cfg(feature = "swap")]
+fn swap_call(svc: &dyn Host, method: &str, params: &Value) -> R {
+    match svc.swaps() {
+        Some(rt) => crate::swap::methods::call(rt, method, params),
+        None => Err(RpcError::new(METHOD_NOT_FOUND, SWAPS_ELSEWHERE)),
+    }
+}
+
+/// A swap method where swaps do not run (the browser wallet).
+#[cfg(not(feature = "swap"))]
+fn swap_call(svc: &dyn Host, method: &str, params: &Value) -> R {
+    let _ = (svc, method, params);
+    Err(RpcError::new(METHOD_NOT_FOUND, SWAPS_ELSEWHERE))
+}
+
 /// Run `method` (every one but the host's own: [`METHODS`] lists those too).
 #[allow(clippy::too_many_lines)] // the dispatch table: one short arm per method
 pub fn call(svc: &dyn Host, method: &str, params: &Value) -> R {
@@ -349,6 +395,7 @@ pub fn call(svc: &dyn Host, method: &str, params: &Value) -> R {
     match method {
         "help" => Ok(json!(METHODS)),
         "getwalletinfo" => Ok(wallet_info(svc)),
+        m if SWAP_METHODS.contains(&m) => swap_call(svc, m, params),
         #[cfg(feature = "native")]
         "createwallet" => create_wallet(svc, &p),
         #[cfg(feature = "native")]

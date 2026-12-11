@@ -9,6 +9,7 @@ use ltr_light::{Light, LightConfig, LightNode};
 use ltr_primitives::Network;
 use ltr_rpc::Auth;
 use ltr_wallet::WalletOptions;
+use ltr_wallet_api::swap::SwapConfig;
 use ltr_walletd::service::{Service, ServiceConfig};
 use ltr_walletd::web::WebConfig;
 
@@ -105,6 +106,7 @@ pub fn start(files: &Path, target: &Target) -> Result<Running, String> {
         poll: POLL,
     };
     let service = Arc::new(Service::open(config, node.clone())?);
+    service.attach_swaps(swap_config());
     let weak = Arc::downgrade(&service);
     node.follow_wallet(move || weak.upgrade()?.wallet());
     spawn_threads(&service).map_err(|e| format!("threads: {e}"))?;
@@ -129,7 +131,14 @@ pub fn start(files: &Path, target: &Target) -> Result<Running, String> {
     })
 }
 
-/// The service's sync thread, the node's event follower and the unlock timer.
+/// Swaps (docs/SWAPS.md): the desktop wallet service's runtime, here too. The app names no Bitcoin
+/// source yet, so swaps say "no Bitcoin sources" and the Swap tab stays hidden until a release gives the
+/// app two Esplora servers of independent operators.
+fn swap_config() -> SwapConfig {
+    SwapConfig::none()
+}
+
+/// The service's sync thread, the node's event follower, the unlock timer and the swaps' steps.
 fn spawn_threads(service: &Arc<Service>) -> std::io::Result<()> {
     let s = Arc::clone(service);
     std::thread::Builder::new()
@@ -143,6 +152,10 @@ fn spawn_threads(service: &Arc<Service>) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("wallet-unlock-timer".into())
         .spawn(move || s.run_unlock_timer())?;
+    let s = Arc::clone(service);
+    std::thread::Builder::new()
+        .name("wallet-swaps".into())
+        .spawn(move || s.run_swap_loop())?;
     Ok(())
 }
 
@@ -159,6 +172,14 @@ mod tests {
         let _ = t;
         assert_eq!(Target::release().network, Network::Devnet);
         assert_eq!(Target::release().peers.len(), 0);
+    }
+
+    #[test]
+    fn swaps_run_here_with_no_bitcoin_source_yet() {
+        assert_eq!(
+            swap_config().bitcoin,
+            ltr_wallet_api::swap::BitcoinSources::None
+        );
     }
 
     #[cfg(feature = "smoke")]

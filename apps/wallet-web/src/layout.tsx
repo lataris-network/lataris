@@ -3,6 +3,8 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, NavLink, useLocation } from "react-router";
 import { wallet } from "./api";
+import "./pages/Swap.css";
+import { useSwapInfo } from "./pages/SwapApi";
 import { useSession } from "./session";
 import { useLoaded, useWalletInfo } from "./wallet";
 import { t } from "./i18n/t";
@@ -75,12 +77,14 @@ function LockStatus() {
   );
 }
 
+type Group = { to: string; label: string; pages: [string, string][]; also?: string[] };
+
 /**
  * The navigation in five groups: each group's first page is in the header rail; a
  * group with more than one page shows its pages in a strip of the rail, under a seam, while one of them
  * is open.
  */
-const GROUPS: { to: string; label: string; pages: [string, string][]; also?: string[] }[] = [
+const GROUPS: Group[] = [
   { to: "/", label: t("layout.overview"), pages: [["/", t("layout.overview")], ["/savings", t("layout.savings")]] },
   {
     to: "/send",
@@ -100,8 +104,16 @@ const GROUPS: { to: string; label: string; pages: [string, string][]; also?: str
   },
 ];
 
-function groupOf(pathname: string) {
-  return GROUPS.find(
+/** Swap, between Receive and History: only where the wallet service runs swaps (getswapinfo says so). */
+const SWAP_GROUP: Group = {
+  to: "/swap",
+  label: t("swap.swap"),
+  pages: [["/swap", t("swap.new_swap")], ["/swaps", t("swap.your_swaps")]],
+};
+const GROUPS_WITH_SWAP: Group[] = [...GROUPS.slice(0, 3), SWAP_GROUP, ...GROUPS.slice(3)];
+
+function groupOf(pathname: string, groups: Group[]) {
+  return groups.find(
     (g) =>
       g.pages.some(([to]) => (to === "/" ? pathname === "/" : pathname === to || pathname.startsWith(`${to}/`))) ||
       g.also?.some((p) => pathname.startsWith(p)),
@@ -114,6 +126,9 @@ export function Layout({ children, nav = true }: { children: ReactNode; nav?: bo
   const first = useRef(true);
   const { state } = useSession();
   const info = useWalletInfo().data;
+  // The browser wallet never asks (useSwapInfo); an error or "not available" leaves the group out.
+  const swapInfo = useSwapInfo(nav && state.status === "ready" && info?.loaded === true);
+  const groups = swapInfo.data?.available === true ? GROUPS_WITH_SWAP : GROUPS;
 
   // After client-side navigation, move focus to the new content (as a page load would).
   useEffect(() => {
@@ -127,7 +142,7 @@ export function Layout({ children, nav = true }: { children: ReactNode; nav?: bo
 
   const network = state.status === "ready" ? state.network : undefined;
   // A test network: the kit's network tag beside the lockup, nothing else; main has none.
-  const group = nav ? groupOf(pathname) : undefined;
+  const group = nav ? groupOf(pathname, groups) : undefined;
   return (
     <div className="shell">
       <SkipLink label={t("layout.skip_to_content")} />
@@ -141,8 +156,8 @@ export function Layout({ children, nav = true }: { children: ReactNode; nav?: bo
           </Link>
           <NetworkMark network={network} />
           {nav && (
-            <nav className="nav" aria-label={t("layout.main")}>
-              {GROUPS.map((g) => (
+            <nav className="nav" aria-label={t("layout.main")} data-groups={groups.length}>
+              {groups.map((g) => (
                 <Link key={g.to} to={g.to} aria-current={group === g ? "page" : undefined}>
                   {g.label}
                 </Link>

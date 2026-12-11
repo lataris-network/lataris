@@ -7,7 +7,11 @@
 //!   `k_memo = ξ_3`, `H = SHA256(x)`.
 //! - A maker's identity key (signs quotes and terms): ML-DSA-65 from `ξ(m/207'/coin'/0')`.
 //!
-//! `n` is one counter for every chain. Nothing here is stored: everything is derived again.
+//! `n` is one counter for every chain. Nothing here is stored: everything is derived again. A
+//! locked wallet keeps only the keys of its open swaps ([`SwapKeys::retain`]): no seed, so no
+//! other key can be derived until it is unlocked.
+
+use std::collections::BTreeMap;
 
 use k256::SecretKey as BtcSecret;
 use ltr_crypto::mldsa::SecretKey;
@@ -69,11 +73,34 @@ impl BtcKey {
     }
 }
 
-/// Every swap key of one wallet.
+/// Every swap key of one wallet: from its seed, or (a locked wallet) only those of some swaps.
 pub struct SwapKeys {
-    seed: Zeroizing<[u8; 64]>,
     networks: SwapNetworks,
-    account: ExtendedPrivKey,
+    source: Source,
+}
+
+/// Where the keys come from.
+enum Source {
+    /// The [WAL-1] seed and the Bitcoin account key `m/84'/c'/7'`: every key.
+    Seed {
+        seed: Zeroizing<[u8; 64]>,
+        account: ExtendedPrivKey,
+    },
+    /// The keys of some swaps, by index, and nothing else ([`SwapKeys::retain`]).
+    Retained(BTreeMap<u32, Retained>),
+}
+
+/// One swap's keys and secrets, kept while the wallet is locked.
+#[derive(Clone)]
+struct Retained {
+    deposit: BtcKey,
+    htlc: BtcKey,
+    /// The ξ the Lataris leaf key is made from.
+    lataris: Zeroizing<[u8; 32]>,
+    /// ξ of `m/206'/coin'/n'/2'` (the preimage's secret).
+    preimage: Zeroizing<[u8; 32]>,
+    /// The memo key.
+    memo: Zeroizing<[u8; 32]>,
 }
 
 impl SwapKeys {
@@ -85,9 +112,11 @@ impl SwapKeys {
             ChildNumber::Hardened(BTC_SWAP_ACCOUNT),
         ])?;
         Ok(Self {
-            seed: Zeroizing::new(*seed),
             networks,
-            account,
+            source: Source::Seed {
+                seed: Zeroizing::new(*seed),
+                account,
+            },
         })
     }
 
@@ -100,22 +129,78 @@ impl SwapKeys {
         Self::from_seed(&mnemonic.to_seed(passphrase), networks)
     }
 
+    /// Only the keys of swaps `ns`: no seed and no account key, so nothing else can be derived.
+    /// What a wallet keeps while it is locked, so its open swaps can still claim and refund.
+    pub fn retain(&self, ns: &[u32]) -> Result<Self> {
+        let mut kept = BTreeMap::new();
+        for &n in ns {
+            kept.insert(n, self.retained(n)?);
+        }
+        Ok(Self {
+            networks: self.networks,
+            source: Source::Retained(kept),
+        })
+    }
+
+    /// No key at all: a wallet that is locked and holds no open swap's keys (after a restart).
+    /// The engine can still send what its records hold (pre-signed refunds).
+    pub fn without_keys(networks: SwapNetworks) -> Self {
+        Self {
+            networks,
+            source: Source::Retained(BTreeMap::new()),
+        }
+    }
+
+    /// True when these are only some swaps' keys ([`Self::retain`]).
+    pub const fn is_retained(&self) -> bool {
+        matches!(self.source, Source::Retained(_))
+    }
+
+    fn retained(&self, n: u32) -> Result<Retained> {
+        match &self.source {
+            Source::Retained(m) => m.get(&n).cloned().ok_or_else(|| locked(n)),
+            Source::Seed { seed, .. } => Ok(Retained {
+                deposit: self.deposit_key(n)?,
+                htlc: self.htlc_key(n)?,
+                lataris: derive_xi(seed, &self.lataris_path(n)?.elements()),
+                preimage: self.secret(n, SECRET_PREIMAGE)?,
+                memo: self.secret(n, SECRET_MEMO)?,
+            }),
+        }
+    }
+
     /// The networks the keys are for.
     pub const fn networks(&self) -> SwapNetworks {
         self.networks
     }
 
-    /// The account key `m/84'/c'/7'` (exportable as `xprv`/`tprv` for a rescue with any tool).
-    pub fn account(&self) -> &ExtendedPrivKey {
-        &self.account
+    /// The account key `m/84'/c'/7'` (exportable as `xprv`/`tprv` for a rescue with any tool);
+    /// `None` for retained keys.
+    pub const fn account(&self) -> Option<&ExtendedPrivKey> {
+        match &self.source {
+            Source::Seed { account, .. } => Some(account),
+            Source::Retained(_) => None,
+        }
     }
 
     fn btc_key(&self, chain: u32, n: u32) -> Result<BtcKey> {
-        let k = self.account.derive(&[
-            ChildNumber::Normal(chain),
-            ChildNumber::Normal(check_index(n)?),
-        ])?;
-        Ok(BtcKey::new(k.secret_key().clone()))
+        match &self.source {
+            Source::Seed { account, .. } => {
+                let k = account.derive(&[
+                    ChildNumber::Normal(chain),
+                    ChildNumber::Normal(check_index(n)?),
+                ])?;
+                Ok(BtcKey::new(k.secret_key().clone()))
+            }
+            Source::Retained(m) => {
+                let r = m.get(&n).ok_or_else(|| locked(n))?;
+                Ok(if chain == DEPOSIT_CHAIN {
+                    r.deposit.clone()
+                } else {
+                    r.htlc.clone()
+                })
+            }
+        }
     }
 
     /// The deposit key `m/84'/c'/7'/0/n`.
@@ -128,27 +213,46 @@ impl SwapKeys {
         self.btc_key(HTLC_CHAIN, n)
     }
 
-    /// The Lataris leaf key `m/204'/coin'/4'/0'/n'`.
-    pub fn lataris_key(&self, n: u32) -> Result<SecretKey> {
-        let path = KeyPath {
+    fn lataris_path(&self, n: u32) -> Result<KeyPath> {
+        Ok(KeyPath {
             coin: self.networks.lataris_coin(),
             account: LATARIS_SWAP_ACCOUNT,
             chain: KeyChain::Receive,
             index: check_index(n)?,
-        };
-        Ok(derive_key(&self.seed, &path))
+        })
+    }
+
+    /// The Lataris leaf key `m/204'/coin'/4'/0'/n'`.
+    pub fn lataris_key(&self, n: u32) -> Result<SecretKey> {
+        match &self.source {
+            Source::Seed { seed, .. } => Ok(derive_key(seed, &self.lataris_path(n)?)),
+            Source::Retained(m) => {
+                let r = m.get(&n).ok_or_else(|| locked(n))?;
+                Ok(SecretKey::from_seed(&r.lataris))
+            }
+        }
     }
 
     fn secret(&self, n: u32, j: u32) -> Result<Zeroizing<[u8; 32]>> {
-        Ok(derive_xi(
-            &self.seed,
-            &[
-                SECRET_PURPOSE,
-                self.networks.lataris_coin(),
-                check_index(n)?,
-                j,
-            ],
-        ))
+        match &self.source {
+            Source::Seed { seed, .. } => Ok(derive_xi(
+                seed,
+                &[
+                    SECRET_PURPOSE,
+                    self.networks.lataris_coin(),
+                    check_index(n)?,
+                    j,
+                ],
+            )),
+            Source::Retained(m) => {
+                let r = m.get(&n).ok_or_else(|| locked(n))?;
+                Ok(if j == SECRET_PREIMAGE {
+                    r.preimage.clone()
+                } else {
+                    r.memo.clone()
+                })
+            }
+        }
     }
 
     /// The preimage `x` of swap `n`.
@@ -169,14 +273,23 @@ impl SwapKeys {
         self.secret(n, SECRET_MEMO)
     }
 
-    /// A maker's identity key.
-    pub fn maker_identity(&self) -> SecretKey {
-        let xi = derive_xi(
-            &self.seed,
-            &[MAKER_ID_PURPOSE, self.networks.lataris_coin(), 0],
-        );
-        SecretKey::from_seed(&xi)
+    /// A maker's identity key (needs the seed).
+    pub fn maker_identity(&self) -> Result<SecretKey> {
+        match &self.source {
+            Source::Seed { seed, .. } => {
+                let xi = derive_xi(seed, &[MAKER_ID_PURPOSE, self.networks.lataris_coin(), 0]);
+                Ok(SecretKey::from_seed(&xi))
+            }
+            Source::Retained(_) => Err(SwapError::Locked(
+                "the maker identity needs the words".into(),
+            )),
+        }
     }
+}
+
+/// The error for an index whose keys a locked wallet does not hold.
+fn locked(n: u32) -> SwapError {
+    SwapError::Locked(format!("unlock it to derive the keys of swap index {n}"))
 }
 
 /// Refuse an index of 2^31 or more.
@@ -268,8 +381,66 @@ mod tests {
         let keys = SwapKeys::from_seed(&seed(), REGTEST).unwrap();
         let xi = derive_xi(&seed(), &[207, 1, 0]);
         assert_eq!(
-            keys.maker_identity().public_key(),
+            keys.maker_identity().unwrap().public_key(),
             SecretKey::from_seed(&xi).public_key()
+        );
+    }
+
+    #[test]
+    fn retained_keys_answer_only_their_indices() {
+        let keys = SwapKeys::from_seed(&seed(), REGTEST).unwrap();
+        let kept = keys.retain(&[3, 9]).unwrap();
+        assert!(kept.is_retained() && !keys.is_retained());
+        assert_eq!(kept.networks(), REGTEST);
+        for n in [3, 9] {
+            assert_eq!(
+                kept.deposit_key(n).unwrap().public(),
+                keys.deposit_key(n).unwrap().public()
+            );
+            assert_eq!(
+                kept.htlc_key(n).unwrap().public(),
+                keys.htlc_key(n).unwrap().public()
+            );
+            assert_eq!(
+                kept.lataris_key(n).unwrap().public_key(),
+                keys.lataris_key(n).unwrap().public_key()
+            );
+            assert_eq!(*kept.preimage(n).unwrap(), *keys.preimage(n).unwrap());
+            assert_eq!(kept.hash_lock(n).unwrap(), keys.hash_lock(n).unwrap());
+            assert_eq!(*kept.memo_key(n).unwrap(), *keys.memo_key(n).unwrap());
+        }
+        // Any other index needs the words (an unlock).
+        for e in [
+            kept.deposit_key(4).map(|_| ()),
+            kept.htlc_key(4).map(|_| ()),
+            kept.lataris_key(4).map(|_| ()),
+            kept.preimage(4).map(|_| ()),
+            kept.memo_key(4).map(|_| ()),
+        ] {
+            assert!(matches!(e, Err(SwapError::Locked(_))), "{e:?}");
+        }
+        // Retaining again keeps a subset.
+        let fewer = kept.retain(&[9]).unwrap();
+        assert!(fewer.deposit_key(9).is_ok() && fewer.deposit_key(3).is_err());
+        assert!(
+            kept.retain(&[4]).is_err(),
+            "cannot retain what it does not hold"
+        );
+    }
+
+    #[test]
+    fn retained_keys_hold_no_seed() {
+        let kept = SwapKeys::from_seed(&seed(), REGTEST)
+            .unwrap()
+            .retain(&[0])
+            .unwrap();
+        assert!(kept.account().is_none());
+        assert!(matches!(kept.maker_identity(), Err(SwapError::Locked(_))));
+        assert!(
+            SwapKeys::from_seed(&seed(), REGTEST)
+                .unwrap()
+                .account()
+                .is_some()
         );
     }
 }

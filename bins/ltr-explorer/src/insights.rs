@@ -129,14 +129,16 @@ fn wide(v: U256) -> U512 {
 }
 
 /// The name of an output class; `slh_dsa`: ADR 0016 is active ([LOCK-6], [LOCK-7]), so versions
-/// 0x03 and 0x04 are P2SLH and hybrid rather than reserved ([LOCK-5]).
-fn type_name(class: u16, slh_dsa: bool) -> &'static str {
+/// 0x03 and 0x04 are P2SLH and hybrid rather than reserved ([LOCK-5]); `policy_tree`: ADR 0019 is
+/// active ([PT-TREE]), so version 0x05 is a policy tree (`p2pt`, its address kind's name).
+fn type_name(class: u16, slh_dsa: bool, policy_tree: bool) -> &'static str {
     match class {
         0 => "data",
         1 => "p2pqh",
         2 => "p2pqms",
         3 if slh_dsa => "p2slh",
         4 if slh_dsa => "p2hyb",
+        5 if policy_tree => "p2pt",
         CLASS_MALFORMED => "malformed",
         _ => "reserved",
     }
@@ -596,6 +598,7 @@ impl Explorer {
     pub fn outputs_from(&self, snap: &Snapshot) -> Result<Value> {
         let height = snap.tip()?.map(|t| t.0);
         let slh = self.params.slh_dsa_active(height.unwrap_or(0));
+        let tree = self.params.policy_tree_active(height.unwrap_or(0));
         let mut classes = snap.out_stats()?;
         let always: &[u16] = if slh { &[1, 2, 3, 4, 0] } else { &[1, 2, 0] };
         for always in always {
@@ -608,8 +611,9 @@ impl Explorer {
             2 => 1,
             3 if slh => 2,
             4 if slh => 3,
-            0 => 4,
-            other => u32::from(other) + 5,
+            5 if tree => 4,
+            0 => 5,
+            other => u32::from(other) + 6,
         });
         let mut total = OutStats::default();
         let mut rows = Vec::with_capacity(classes.len());
@@ -630,7 +634,7 @@ impl Explorer {
             };
             rows.push(json!({
                 "version": (*class != CLASS_MALFORMED).then_some(*class),
-                "type": type_name(*class, slh),
+                "type": type_name(*class, slh, tree),
                 "created": pair(s.created, s.created_value),
                 "unspent": pair(s.unspent, s.unspent_value),
                 "spent": pair(spent_count, spent_value),
@@ -692,12 +696,24 @@ mod tests {
 
     #[test]
     fn versions_3_and_4_are_named_where_adr_0016_is_active() {
-        assert_eq!(type_name(3, true), "p2slh");
-        assert_eq!(type_name(4, true), "p2hyb");
-        assert_eq!(type_name(3, false), "reserved");
-        assert_eq!(type_name(4, false), "reserved");
-        assert_eq!(type_name(5, true), "reserved");
-        assert_eq!(type_name(CLASS_MALFORMED, true), "malformed");
+        assert_eq!(type_name(3, true, false), "p2slh");
+        assert_eq!(type_name(4, true, false), "p2hyb");
+        assert_eq!(type_name(3, false, false), "reserved");
+        assert_eq!(type_name(4, false, false), "reserved");
+        assert_eq!(type_name(5, true, false), "reserved");
+        assert_eq!(type_name(CLASS_MALFORMED, true, true), "malformed");
+    }
+
+    #[test]
+    fn version_5_is_named_where_policy_trees_are_active() {
+        // covers: [PT-TREE] [ADDR-1] (the address kind's own name)
+        assert_eq!(type_name(5, false, true), "p2pt");
+        assert_eq!(
+            type_name(5, true, true),
+            ltr_primitives::AddressKind::PolicyTree.name()
+        );
+        assert_eq!(type_name(5, true, false), "reserved");
+        assert_eq!(type_name(6, true, true), "reserved");
     }
 
     fn brute(params: &Params, height: u32) -> u64 {

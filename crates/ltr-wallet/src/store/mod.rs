@@ -164,6 +164,8 @@ pub(crate) struct Loaded {
     pub(crate) txs: Vec<TxRecord>,
     pub(crate) labels: Vec<(String, String)>,
     pub(crate) savings: Vec<([u8; 32], SavingsKey)>,
+    /// Swap rows ([`RowKind::Swap`]): key → value.
+    pub(crate) swaps: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 /// Changes committed together.
@@ -181,6 +183,8 @@ pub(crate) struct Batch {
     pub(crate) txs: Vec<TxRecord>,
     pub(crate) labels: Vec<(String, Option<String>)>,
     pub(crate) savings: Vec<([u8; 32], SavingsKey)>,
+    /// Swap rows to write ([`RowKind::Swap`]): key → value.
+    pub(crate) swaps: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 impl Batch {
@@ -194,6 +198,7 @@ impl Batch {
             && self.txs.is_empty()
             && self.labels.is_empty()
             && self.savings.is_empty()
+            && self.swaps.is_empty()
     }
 }
 
@@ -409,6 +414,7 @@ impl Store {
                 .map(|(k, v)| (k, Some(v)))
                 .collect(),
             savings: loaded.savings,
+            swaps: loaded.swaps,
             ..Batch::default()
         };
         b.meta
@@ -444,6 +450,7 @@ impl Loaded {
                 String::from_utf8(key).map_err(|e| corrupt("label key", e))?,
                 String::from_utf8(value.to_vec()).map_err(|e| corrupt("label", e))?,
             )),
+            RowKind::Swap => self.swaps.push((key, value.to_vec())),
             RowKind::Block | RowKind::Epoch => {
                 return Err(corrupt(
                     "row",

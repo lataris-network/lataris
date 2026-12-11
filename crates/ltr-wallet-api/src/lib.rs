@@ -9,6 +9,8 @@ pub mod attempts;
 pub mod host;
 pub mod methods;
 pub mod node;
+#[cfg(feature = "swap")]
+pub mod swap;
 
 pub use host::{Host, SyncStatus, UnlockOrigin};
 pub use methods::{R, call};

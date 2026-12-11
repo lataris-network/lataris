@@ -3,7 +3,7 @@
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use ltr_primitives::Network;
@@ -11,6 +11,7 @@ use ltr_wallet::{SyncReport, Wallet, WalletError, WalletOptions};
 use tokio::sync::Notify;
 
 use ltr_wallet_api::Host;
+use ltr_wallet_api::swap::{SwapConfig, SwapRuntime};
 
 use crate::attempts::PasswordGuard;
 use crate::node::NodeApi;
@@ -79,6 +80,8 @@ pub struct Service {
     passwords: PasswordGuard,
     /// The current unlock's origin and deadline; the unlock timer waits on it.
     unlock: (Mutex<UnlockState>, Condvar),
+    /// Swaps (docs/SWAPS.md), when attached ([`Service::attach_swaps`]).
+    swaps: OnceLock<Arc<SwapRuntime>>,
     _lock: File,
 }
 
@@ -130,6 +133,7 @@ impl Service {
             resets: AtomicU64::new(0),
             passwords: PasswordGuard::default(),
             unlock: (Mutex::new(UnlockState::default()), Condvar::new()),
+            swaps: OnceLock::new(),
             _lock: lock,
         })
     }
@@ -149,10 +153,14 @@ impl Service {
         self.unlock.1.notify_all();
     }
 
-    /// Record that the wallet was locked (or is about to be unlocked again).
+    /// Record that the wallet was locked (or is about to be unlocked again). The swaps drop
+    /// every key but their open swaps' at once.
     pub fn note_lock(&self) {
         *guard(&self.unlock.0) = UnlockState::default();
         self.unlock.1.notify_all();
+        if let Some(s) = self.swaps.get() {
+            s.wake();
+        }
     }
 
     /// Who made the current unlock, if the wallet is unlocked. A browser session may sign and
@@ -287,6 +295,31 @@ impl Service {
         self.webhooks.get()
     }
 
+    /// The swaps, if they run here.
+    pub fn swaps(&self) -> Option<&Arc<SwapRuntime>> {
+        self.swaps.get()
+    }
+
+    /// Run swaps with `config` (once; false if they already run). Their thread is
+    /// [`Service::run_swap_loop`].
+    pub fn attach_swaps(self: &Arc<Self>, config: SwapConfig) -> bool {
+        let host: Weak<dyn Host> = Arc::downgrade(self) as Weak<Self>;
+        self.swaps
+            .set(Arc::new(SwapRuntime::new(
+                host,
+                self.config.network,
+                config,
+            )))
+            .is_ok()
+    }
+
+    /// The swap thread: step open swaps until the service stops.
+    pub fn run_swap_loop(&self) {
+        if let Some(s) = self.swaps.get() {
+            s.run(&|| self.stopping.load(Ordering::SeqCst));
+        }
+    }
+
     /// Attach the invoice webhooks (once; false if they already are).
     pub fn attach_webhooks(&self, hub: Arc<Hub>) -> bool {
         self.webhooks.set(hub).is_ok()
@@ -299,6 +332,9 @@ impl Service {
             h.stop();
         }
         self.wake();
+        if let Some(s) = self.swaps.get() {
+            s.wake();
+        }
         // Wake the unlock timer so it sees `stopping` (under its lock, so the wake is not lost).
         let _st = guard(&self.unlock.0);
         self.unlock.1.notify_all();
@@ -474,6 +510,9 @@ impl Host for Service {
     }
     fn install(&self, w: Wallet) {
         self.install(w);
+    }
+    fn swaps(&self) -> Option<&SwapRuntime> {
+        self.swaps.get().map(|s| &**s)
     }
 }
 
@@ -829,5 +868,141 @@ mod tests {
         assert!(reopened.wallet().is_some());
         assert_eq!(mode(&dir), 0o700);
         assert_eq!(mode(&dir.join("wallet.redb")), 0o600);
+    }
+
+    fn swap_record(n: u32, state: ltr_swap::record::State) -> ltr_swap::record::SwapRecord {
+        use ltr_swap::record::{Payout, Role, SwapRecord};
+        SwapRecord {
+            id: [u8::try_from(n).unwrap(); 16],
+            role: Role::Taker,
+            n,
+            terms: ltr_swap::terms::Signed {
+                bytes: vec![1],
+                signature: vec![],
+            },
+            maker_pk: vec![],
+            state,
+            own_lock: None,
+            own_outpoint: None,
+            other_outpoint: None,
+            claim: None,
+            refund_ladder: vec![],
+            refund: None,
+            cpfp: None,
+            bumped_at: None,
+            preimage: None,
+            payout: Payout {
+                btc_script: vec![0, 20],
+                ltr_address: String::new(),
+            },
+            memo_nonce: [0; 4],
+            maker_url: None,
+            sibling: None,
+            restored: false,
+            attention: vec![],
+            log: vec![],
+            version: 0,
+        }
+    }
+
+    #[test]
+    fn swap_methods_refused_without_a_runtime() {
+        // covers: docs/SWAPS.md (the browser wallet and any host without swaps refuse them)
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(&tmp.path().join("w"));
+        for m in ltr_wallet_api::methods::SWAP_METHODS {
+            let e = methods::call(&svc, m, &json!([])).unwrap_err();
+            assert_eq!(e.code, ltr_rpc::error::METHOD_NOT_FOUND, "{m}");
+            assert!(
+                e.message.contains("desktop and Android"),
+                "{m}: {}",
+                e.message
+            );
+        }
+    }
+
+    #[test]
+    fn swap_info_without_bitcoin_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(&tmp.path().join("w"));
+        assert!(svc.attach_swaps(SwapConfig::none()));
+        let v = methods::call(&svc, "getswapinfo", &json!([])).unwrap();
+        assert_eq!(v["available"], false);
+        assert_eq!(v["reason"], "no_bitcoin_sources");
+        assert_eq!(v["network"], "regtest");
+        assert_eq!(v["btc_hrp"], "bcrt");
+        assert_eq!(v["locked"], true);
+        // The other methods say why.
+        let e = methods::call(&svc, "listswaps", &json!([])).unwrap_err();
+        assert!(e.message.contains("no_bitcoin_sources"), "{}", e.message);
+    }
+
+    #[test]
+    fn swap_info_on_main_is_refused() {
+        // covers: swaps design §1 (the legal gate: main is refused in code)
+        let tmp = tempfile::tempdir().unwrap();
+        let node = NodeClient::new(Client::with_user(
+            "http://127.0.0.1:9/",
+            "u",
+            "p",
+            Duration::from_millis(100),
+        ));
+        let config = ServiceConfig {
+            network: Network::Main,
+            dir: tmp.path().join("w"),
+            options: WalletOptions::default(),
+            poll: Duration::from_secs(60),
+        };
+        let svc = Arc::new(Service::open(config, node).unwrap());
+        svc.attach_swaps(SwapConfig {
+            bitcoin: ltr_wallet_api::swap::BitcoinSources::Esplora(vec![
+                "https://a.example".into(),
+                "https://b.example".into(),
+            ]),
+            ..SwapConfig::none()
+        });
+        let v = methods::call(&svc, "getswapinfo", &json!([])).unwrap();
+        assert_eq!(v["available"], false);
+        assert_eq!(v["reason"], "main_network");
+    }
+
+    #[test]
+    fn locked_runtime_keeps_open_swap_keys_only() {
+        // covers: docs/SWAPS.md "Keys while locked"
+        use ltr_swap::record::State;
+        use ltr_swap::store::{SwapStore, WalletStore};
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(&tmp.path().join("w"));
+        svc.attach_swaps(SwapConfig {
+            bitcoin: ltr_wallet_api::swap::BitcoinSources::Esplora(vec![
+                "http://127.0.0.1:9".into(),
+                "http://127.0.0.1:10".into(),
+            ]),
+            ..SwapConfig::none()
+        });
+        let rt = svc.swaps().unwrap();
+        assert_eq!(rt.unavailable(), None);
+        // Locked from the start: no key at all.
+        assert_eq!(rt.keys_held().unwrap(), Some(vec![]));
+        let store = WalletStore::new(svc.wallet().unwrap());
+        store.put(&swap_record(5, State::Locked)).unwrap();
+        store.put(&swap_record(2, State::Done)).unwrap();
+        store.put(&swap_record(7, State::RefundPending)).unwrap();
+        methods::call(&svc, "unlock", &json!([PW, 60])).unwrap();
+        assert_eq!(rt.keys_held().unwrap(), None, "every key while unlocked");
+        methods::call(&svc, "lock", &json!([])).unwrap();
+        assert_eq!(
+            rt.keys_held().unwrap(),
+            Some(vec![5, 7]),
+            "locked: only the open swaps' keys"
+        );
+        // A swap finished while locked drops out at the next lock.
+        let mut done = swap_record(5, State::Done);
+        done.version = 1;
+        store.put(&done).unwrap();
+        methods::call(&svc, "unlock", &json!([PW, 60])).unwrap();
+        assert_eq!(rt.keys_held().unwrap(), None);
+        methods::call(&svc, "lock", &json!([])).unwrap();
+        assert_eq!(rt.keys_held().unwrap(), Some(vec![7]));
     }
 }

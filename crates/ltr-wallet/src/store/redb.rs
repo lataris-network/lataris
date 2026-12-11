@@ -19,6 +19,9 @@ const LABELS: TableDefinition<'_, &str, &str> = TableDefinition::new("labels");
 /// Savings keys ([WAL-12]) by program. A table of its own: wallets made before it have none,
 /// and the key pool's records keep their encoding.
 const SAVINGS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("savings");
+/// Swap rows (docs/SWAPS.md, [`RowKind::Swap`]) by key. A table of its own: wallets made before
+/// swaps have none.
+const SWAPS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("swaps");
 /// Sealed rows of an encrypted database ([WAL-13]), by row id.
 const SEALED: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("sealed");
 
@@ -177,16 +180,18 @@ impl RedbStore {
             out.labels
                 .push((k.value().to_owned(), v.value().to_owned()));
         }
-        // A wallet made before savings keys existed has no table yet.
-        match txn.open_table(SAVINGS) {
-            Ok(table) => {
-                for item in table.iter()? {
-                    let (k, v) = item?;
-                    out.push_row(RowKind::Savings, k.value().to_vec(), v.value())?;
+        // A wallet made before savings keys (or swaps) existed has no table yet.
+        for (table, kind) in [(SAVINGS, RowKind::Savings), (SWAPS, RowKind::Swap)] {
+            match txn.open_table(table) {
+                Ok(table) => {
+                    for item in table.iter()? {
+                        let (k, v) = item?;
+                        out.push_row(kind, k.value().to_vec(), v.value())?;
+                    }
                 }
+                Err(::redb::TableError::TableDoesNotExist(_)) => {}
+                Err(e) => return Err(e.into()),
             }
-            Err(::redb::TableError::TableDoesNotExist(_)) => {}
-            Err(e) => return Err(e.into()),
         }
         Ok(out)
     }
@@ -230,6 +235,9 @@ impl RedbStore {
                 }
                 for (program, key) in &b.savings {
                     put(RowKind::Savings, program, &key.encode())?;
+                }
+                for (key, value) in &b.swaps {
+                    put(RowKind::Swap, key, value)?;
                 }
                 // Labels in the batch's order, as for a plaintext database and in memory: the
                 // last change to an address wins (an import may clear one, then set it).
@@ -280,6 +288,12 @@ impl RedbStore {
                     let mut savings = txn.open_table(SAVINGS)?;
                     for (program, key) in &b.savings {
                         savings.insert(program.as_slice(), key.encode().as_slice())?;
+                    }
+                }
+                if !b.swaps.is_empty() {
+                    let mut swaps = txn.open_table(SWAPS)?;
+                    for (key, value) in &b.swaps {
+                        swaps.insert(key.as_slice(), value.as_slice())?;
                     }
                 }
             }

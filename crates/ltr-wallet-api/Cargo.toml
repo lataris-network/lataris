@@ -13,12 +13,18 @@ publish = false
 default = ["native"]
 # The methods that make a wallet in a directory (createwallet, createwatchonly, createmultisig).
 native = ["ltr-wallet/native"]
+# Swaps (docs/SWAPS.md): the swap engine, its chain clients and the swap methods. Native only: the
+# browser build has none of it, and refuses every swap method.
+swap = ["native", "dep:ltr-swap", "dep:ltr-crypto", "dep:serde"]
 
 [dependencies]
 ltr-consensus.workspace = true
 ltr-json.workspace = true
 ltr-primitives.workspace = true
 ltr-wallet = { path = "../ltr-wallet", default-features = false }
+ltr-crypto = { workspace = true, optional = true }
+ltr-swap = { workspace = true, optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
 hex.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
@@ -26,6 +32,7 @@ zeroize = "1"
 
 [dev-dependencies]
 ltr-consensus = { workspace = true, features = ["testkit"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

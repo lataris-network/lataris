@@ -15,6 +15,9 @@ import { isRestoring, restoredState, RestorePage } from "./pages/Restore";
 import { SavingsPage } from "./pages/Savings";
 import { SendPage } from "./pages/Send";
 import { SettingsPage } from "./pages/Settings";
+import { SwapPage } from "./pages/Swap";
+import { SwapListPage } from "./pages/SwapList";
+import { SwapProgressPage } from "./pages/SwapProgress";
 import { TransferPage } from "./pages/Transfer";
 import { TxPage } from "./pages/Tx";
 import { UnlockPage } from "./pages/Unlock";
@@ -77,6 +80,9 @@ function SignedIn() {
             <Route path="/receive" element={<ReceivePage />} />
             <Route path="/requests" element={<RequestsPage />} />
             <Route path="/requests/:id" element={<RequestPage />} />
+            <Route path="/swap" element={<SwapPage />} />
+            <Route path="/swaps" element={<SwapListPage />} />
+            <Route path="/swaps/:id" element={<SwapProgressPage />} />
             <Route path="/history" element={<HistoryPage />} />
             <Route path="/tx/:txid" element={<TxPage />} />
             <Route path="/contacts" element={<ContactsPage />} />

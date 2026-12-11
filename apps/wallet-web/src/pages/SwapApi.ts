@@ -1,0 +1,591 @@
+// Swaps with a maker (docs/plans: swaps-design.md §8): the wallet service's swap calls and the pure helpers
+// the swap screens share (countdowns, rates, the order of quotes, the Bitcoin address check, the words for
+// each state). Amounts come as decimal strings plus `<name>_units` integers; LTR and BTC both have 8
+// decimals, so the kit's amount helpers take either.
+
+import { amountParts, type AmountParts, formatCoins, formatNumber, NBSP } from "@ltr/ui-kit";
+import { useQuery } from "@tanstack/react-query";
+import { ApiError, Code, rpc } from "../api";
+import { parseCoins } from "../amount";
+import { t } from "../i18n/t";
+
+export type Direction = "sell_ltr_for_btc" | "sell_btc_for_ltr";
+export type Asset = "LTR" | "BTC";
+export type Chain = "lataris" | "bitcoin";
+
+export interface Maker {
+  name: string;
+  url: string;
+  source: "list" | "added";
+}
+
+export type UnavailableReason = "main_network" | "not_active" | "no_bitcoin_sources" | "no_wallet" | "watch_only";
+
+export interface Pair {
+  id: "btc" | "eth" | "usdc" | "usdt";
+  asset: string;
+  chain: string;
+  available: boolean;
+}
+
+/** `getswapinfo` */
+export interface SwapInfo {
+  available: boolean;
+  reason: UnavailableReason | null;
+  network: string;
+  bitcoin_network: "main" | "testnet" | "signet" | "regtest" | null;
+  pairs: Pair[];
+  makers: Maker[];
+  /** Starting a swap needs the wallet unlocked. */
+  locked: boolean;
+  /** The wallet's database is encrypted: swaps wait while the wallet is locked. */
+  encrypted_db: boolean;
+  /** The Bitcoin address prefix ("tb", "bcrt", "bc"). */
+  btc_hrp: string;
+}
+
+/** One maker's signed quote (`getswapquotes`). */
+export interface Quote {
+  maker: Maker;
+  quote: { bytes: string; signature: string };
+  pay_asset: Asset;
+  get_asset: Asset;
+  pay: string;
+  pay_units: number;
+  pay_fee: string;
+  pay_fee_units: number;
+  maker_locks: string;
+  maker_locks_units: number;
+  get_fee: string;
+  get_fee_units: number;
+  get: string;
+  get_units: number;
+  /** LTR per 1 BTC, before fees. */
+  rate: string;
+  rate_units: number;
+  /** LTR per 1 BTC after both networks' fees. */
+  effective_rate: string;
+  effective_rate_units: number;
+  expires: number;
+  /** Seconds left when the service answered. */
+  expires_in: number;
+  min: string;
+  min_units: number;
+  max: string;
+  max_units: number;
+}
+
+export interface Quotes {
+  direction: Direction;
+  amount: string;
+  amount_units: number;
+  quotes: Quote[];
+  errors: { maker: Maker; error: string }[];
+}
+
+export type SwapState = "accepted" | "locked" | "claiming" | "done" | "refund_pending" | "refunding" | "refunded" | "abandoned";
+export type Next =
+  | "send_deposit"
+  | "fund"
+  | "wait_maker_lock"
+  | "wait_confirmations"
+  | "claim"
+  | "wait_claim"
+  | "wait_refund_time"
+  | "wait_refund"
+  | "unlock"
+  | "none";
+export type AttentionCode =
+  | "sources_disagree"
+  | "tip_stale"
+  | "waiting_for_deposit"
+  | "maker_late"
+  | "not_sent"
+  | "lock_spent"
+  | "unlock_needed"
+  | "clock_off"
+  | "refund_stuck"
+  | "unattached_funds"
+  | "other";
+
+export interface Leg {
+  chain: Chain;
+  txid: string | null;
+  confirmations: number;
+  needed: number;
+}
+
+export interface Deposit {
+  address: string;
+  at_least: string;
+  at_least_units: number;
+  received: string;
+  received_units: number;
+}
+
+/** `getswap`, and each row of `listswaps`. */
+export interface SwapStatus {
+  id: string;
+  direction: Direction;
+  state: SwapState;
+  /** The step under way: 1 your lock, 2 the maker's lock, 3 your claim (done: 3). */
+  step: 1 | 2 | 3;
+  next: Next;
+  maker: Maker;
+  restored: boolean;
+  created: number | null;
+  pay_asset: Asset;
+  get_asset: Asset;
+  pay: string;
+  pay_units: number;
+  /** What the maker locks. */
+  get: string;
+  get_units: number;
+  own_lock: Leg | null;
+  /** Confirmations this wallet's lock needs before the maker locks. */
+  own_lock_needed: number;
+  maker_lock: Leg | null;
+  /** Confirmations the maker's lock needs before the claim (known before it is made). */
+  maker_lock_needed: number;
+  claim: (Leg & { to: string }) | null;
+  refund: Leg | null;
+  refund_at: number;
+  refund_in: number;
+  refund_open: boolean;
+  claim_window_in: number | null;
+  lock_by: number;
+  lock_by_in: number;
+  fund_by: number;
+  fund_by_in: number;
+  deposit: Deposit | null;
+  payout_address: string;
+  attention: { code: AttentionCode; detail: string }[];
+  can_cancel: boolean;
+  can_refund_now: boolean;
+  keys_in_memory: boolean;
+}
+
+export interface Restored {
+  restored: number;
+  deposits: { address: string; value: string; value_units: number; attached: boolean }[];
+}
+
+export const swaps = {
+  info: () => rpc<SwapInfo>("getswapinfo"),
+  quotes: (direction: Direction, amount: string) => rpc<Quotes>("getswapquotes", { direction, amount }),
+  /** `btcAddress`: where the claimed Bitcoin goes when selling LTR. */
+  start: (q: Quote, btcAddress?: string) =>
+    rpc<{ id: string; state: SwapState }>("startswap", {
+      quote: q.quote,
+      maker_url: q.maker.url,
+      ...(btcAddress ? { btc_address: btcAddress } : {}),
+    }),
+  get: (id: string) => rpc<SwapStatus>("getswap", { id }),
+  list: () => rpc<SwapStatus[]>("listswaps"),
+  cancel: (id: string) => rpc<{ state: SwapState }>("cancelswap", { id }),
+  refund: (id: string) => rpc<{ state: SwapState }>("refundswap", { id }),
+  restore: () => rpc<Restored>("restoreswaps"),
+  addMaker: (url: string, name?: string) => rpc<Maker>("addswapmaker", name ? { url, name } : { url }),
+  removeMaker: (url: string) => rpc<null>("removeswapmaker", { url }),
+};
+
+/** The browser wallet (keys in the page, no wallet service): it has no swaps, they run in the app. Read
+ * when called, so a test can set the build's variable. */
+export function isBrowserBuild(): boolean {
+  return import.meta.env.VITE_WALLET_BACKEND === "browser";
+}
+
+/** Where the browser wallet sends people for swaps. */
+export const DOWNLOAD_URL = "https://lataris.com/download";
+
+/** `getswapinfo`, once for the rail and the pages (never in the browser wallet). */
+export function useSwapInfo(enabled = true) {
+  return useQuery({ queryKey: ["swapinfo"], queryFn: swaps.info, enabled: enabled && !isBrowserBuild() });
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Directions and assets
+// ---------------------------------------------------------------------------------------------------
+
+export function payAssetOf(d: Direction): Asset {
+  return d === "sell_ltr_for_btc" ? "LTR" : "BTC";
+}
+
+export function getAssetOf(d: Direction): Asset {
+  return d === "sell_ltr_for_btc" ? "BTC" : "LTR";
+}
+
+export function flipped(d: Direction): Direction {
+  return d === "sell_ltr_for_btc" ? "sell_btc_for_ltr" : "sell_ltr_for_btc";
+}
+
+/** The chain an asset lives on. */
+export function chainOf(a: Asset): Chain {
+  return a === "LTR" ? "lataris" : "bitcoin";
+}
+
+/** A chain's name as people say it. */
+export function chainName(c: Chain): string {
+  return c === "lataris" ? t("swap.lataris") : t("swap.bitcoin");
+}
+
+/** An asset's name in full (for the ticker's title). */
+export function assetName(a: Asset): string {
+  return chainName(chainOf(a));
+}
+
+/** About how long a block takes, in seconds: Lataris one minute, Bitcoin ten. */
+export function blockSeconds(c: Chain): number {
+  return c === "lataris" ? 60 : 600;
+}
+
+/**
+ * How long after the start a swap's own lock comes back by itself if the maker never locks (D1 of the
+ * design's timeouts, 12 h in both directions). The service does not report it before the swap starts.
+ */
+export const REFUND_AFTER_HOURS = 12;
+
+// ---------------------------------------------------------------------------------------------------
+// Time
+// ---------------------------------------------------------------------------------------------------
+
+/** Seconds left of a countdown that had `left` seconds at `readAt` (ms), at `now` (ms); never below 0. */
+export function secondsLeft(left: number, readAt: number, now: number): number {
+  return Math.max(0, Math.ceil(left - (now - readAt) / 1000));
+}
+
+/** A countdown as a clock: `41` → `"0:41"`, `178` → `"2:58"`, `3725` → `"1:02:05"`. */
+export function clock(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
+/** A span of time in its two largest units: hours and minutes, else minutes and seconds, else seconds. */
+export function durationParts(seconds: number): { value: number; unit: "h" | "min" | "s" }[] {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s >= 3600) return [{ value: Math.floor(s / 3600), unit: "h" }, { value: Math.floor((s % 3600) / 60), unit: "min" }];
+  if (s >= 60) return [{ value: Math.floor(s / 60), unit: "min" }, { value: s % 60, unit: "s" }];
+  return [{ value: s, unit: "s" }];
+}
+
+/** A span of time as text: `"23 h 14 min"`, `"9 min 5 s"`, `"40 s"`. */
+export function durationText(seconds: number): string {
+  const [a, b] = durationParts(seconds);
+  if (a?.unit === "h") return t("swap.n_h_m", { h: formatNumber(a.value), m: b?.value ?? 0 });
+  if (a?.unit === "min") return t("swap.n_min_s", { m: a.value, s: b?.value ?? 0 });
+  return t("swap.n_s", { s: a?.value ?? 0 });
+}
+
+/** About how long the confirmations still missing take: `"about 10 minutes more"`. Null when none are. */
+export function timeMore(leg: Leg): string | null {
+  const missing = leg.needed - leg.confirmations;
+  if (missing <= 0) return null;
+  const minutes = Math.ceil((missing * blockSeconds(leg.chain)) / 60);
+  return minutes === 1 ? t("swap.about_a_minute_more") : t("swap.about_n_minutes_more", { n: formatNumber(minutes) });
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Rates and amounts
+// ---------------------------------------------------------------------------------------------------
+
+const COIN = 100_000_000n;
+
+/** LTR per 1 BTC, in LTR units, from two amounts in units (rounded to the nearest unit). */
+export function rateUnits(ltrUnits: number, btcUnits: number): number {
+  if (btcUnits <= 0) return 0;
+  const b = BigInt(btcUnits);
+  return Number((BigInt(ltrUnits) * COIN * 2n + b) / (2n * b));
+}
+
+/** A rate for display: whole LTR from 100 LTR up (`414 650`), else up to 8 decimals. */
+export function rateParts(units: number): AmountParts {
+  const u = BigInt(Math.max(0, Math.round(units)));
+  const shown = u >= 100n * COIN ? ((u + COIN / 2n) / COIN) * COIN : u;
+  return amountParts(shown);
+}
+
+/** An amount as text with its decimals in groups, as the comps show a computed one: `"0.001 916 93"`. */
+export function groupedCoins(units: number): string {
+  const p = amountParts(units, { decimals: "ledger" });
+  return p.sign + p.whole.join(NBSP) + (p.fraction.length ? `.${p.fraction.join(NBSP)}` : "");
+}
+
+/** The best quotes first: the most you get after fees. A guard over the service's own order. */
+export function bestFirst(quotes: readonly Quote[]): Quote[] {
+  return quotes
+    .map((q, i) => ({ q, i }))
+    .sort((a, b) => b.q.get_units - a.q.get_units || a.i - b.i)
+    .map((x) => x.q);
+}
+
+/** The quote chosen by its maker's address, or the best one. */
+export function chosenQuote(quotes: readonly Quote[], url: string | null): Quote | undefined {
+  return quotes.find((q) => q.maker.url === url) ?? quotes[0];
+}
+
+/** The amount typed into You pay, checked: up to 8 decimals, and no more than is available (LTR). */
+export function checkAmount(
+  text: string,
+  availableUnits: number | null,
+): { ok: true; units: number; text: string } | { ok: false; error: string } {
+  const p = parseCoins(text);
+  if (!p.ok) return p;
+  if (availableUnits !== null && p.units > BigInt(availableUnits)) return { ok: false, error: t("swap.that_is_more_than_you_have") };
+  return { ok: true, units: Number(p.units), text: p.text };
+}
+
+/** Whether `units` is outside the maker's limits for its quote. */
+export function outsideLimits(q: Quote, units: number): boolean {
+  return units < q.min_units || units > q.max_units;
+}
+
+/** A `bitcoin:` link for a deposit, with the amount to send. */
+export function bitcoinUri(address: string, amount: string): string {
+  return `bitcoin:${address}?amount=${amount}`;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The Bitcoin address the claim pays (BIP 173 and BIP 350: segwit addresses, bech32 and bech32m)
+// ---------------------------------------------------------------------------------------------------
+
+const CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+const BECH32 = 1;
+const BECH32M = 0x2bc830a3;
+
+function polymod(values: number[]): number {
+  const gen = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+  let chk = 1;
+  for (const v of values) {
+    const top = chk >>> 25;
+    chk = ((chk & 0x1ffffff) << 5) ^ v;
+    for (let i = 0; i < 5; i++) if ((top >>> i) & 1) chk ^= gen[i] ?? 0;
+  }
+  return chk;
+}
+
+function hrpExpand(hrp: string): number[] {
+  const codes = [...hrp].map((c) => c.charCodeAt(0));
+  return [...codes.map((c) => c >> 5), 0, ...codes.map((c) => c & 31)];
+}
+
+function fromFiveBits(data: number[]): number[] | null {
+  let acc = 0;
+  let bits = 0;
+  const out: number[] = [];
+  for (const v of data) {
+    acc = (acc << 5) | v;
+    bits += 5;
+    while (bits >= 8) {
+      bits -= 8;
+      out.push((acc >> bits) & 0xff);
+    }
+    acc &= (1 << bits) - 1;
+  }
+  if (bits >= 5 || acc !== 0) return null;
+  return out;
+}
+
+/** A segwit address's checksum constant and its data, or null when it is no bech32 string of `hrp`. */
+function decodeSegwit(address: string, hrp: string): { version: number; program: number[]; constant: number } | null {
+  if (address.length > 90) return null;
+  const s = address.toLowerCase();
+  const sep = s.lastIndexOf("1");
+  if (sep < 1 || sep + 7 > s.length || s.slice(0, sep) !== hrp) return null;
+  const data: number[] = [];
+  for (const c of s.slice(sep + 1)) {
+    const v = CHARSET.indexOf(c);
+    if (v < 0) return null;
+    data.push(v);
+  }
+  const constant = polymod([...hrpExpand(hrp), ...data]);
+  if (constant !== BECH32 && constant !== BECH32M) return null;
+  const [version, ...rest] = data.slice(0, -6);
+  if (version === undefined || version > 16) return null;
+  const program = fromFiveBits(rest);
+  if (!program) return null;
+  return { version, program, constant };
+}
+
+/**
+ * The Bitcoin address to claim to, checked against the network's prefix (`hrp`, from getswapinfo): a segwit
+ * address of that network, with a valid checksum. Gives the address in lower case.
+ */
+export function checkBtcAddress(text: string, hrp: string): { ok: true; address: string } | { ok: false; error: string } {
+  const a = text.trim();
+  if (a === "") return { ok: false, error: t("swap.enter_the_bitcoin_address") };
+  // Another network's address (or an old-style one) first: saying which prefix to use helps most.
+  if (!a.toLowerCase().startsWith(`${hrp}1`)) return { ok: false, error: t("swap.use_an_address_that_starts_with", { prefix: `${hrp}1` }) };
+  if (a !== a.toLowerCase() && a !== a.toUpperCase()) return { ok: false, error: t("swap.that_is_not_a_bitcoin_address") };
+  const d = decodeSegwit(a, hrp);
+  if (!d) return { ok: false, error: t("swap.that_is_not_a_bitcoin_address") };
+  const lengthOk = d.program.length >= 2 && d.program.length <= 40 && (d.version !== 0 || d.program.length === 20 || d.program.length === 32);
+  const checksumOk = d.version === 0 ? d.constant === BECH32 : d.constant === BECH32M;
+  if (!lengthOk || !checksumOk) return { ok: false, error: t("swap.that_is_not_a_bitcoin_address") };
+  return { ok: true, address: a.toLowerCase() };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------------------------------
+
+/** The wallet must be unlocked first (-13). */
+export function needsUnlock(e: unknown): boolean {
+  return e instanceof ApiError && e.code === Code.UNLOCK_NEEDED;
+}
+
+/** The maker's quote ran out before the swap started: ask for new quotes. */
+export function quoteExpired(e: unknown): boolean {
+  return e instanceof ApiError && /quote has expired/i.test(e.message);
+}
+
+/** A maker's refusal as the page says it: a stale chain tip in plain words, any other reason as given. */
+export function quoteErrorText(error: string): string {
+  return /\bstale\b/i.test(error) ? t("swap.refused_a_network_has_had_no_new_block") : error;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The words for each state
+// ---------------------------------------------------------------------------------------------------
+
+/** Why swaps cannot be used here, from `getswapinfo`'s reason. */
+export function reasonText(reason: UnavailableReason | null): string {
+  switch (reason) {
+    case "main_network":
+      return t("swap.swaps_are_not_available_on_the_main");
+    case "not_active":
+      return t("swap.swaps_are_not_active_on_this_network");
+    case "no_bitcoin_sources":
+      return t("swap.swaps_need_a_way_to_read_the_bitcoin");
+    case "watch_only":
+      return t("swap.a_watch_only_wallet_cannot_swap");
+    case "no_wallet":
+      return t("swap.open_a_wallet_to_swap");
+    default:
+      return t("swap.swaps_are_not_available_here");
+  }
+}
+
+/** The page's heading for a swap: `"800 LTR for Bitcoin"`. */
+export function headline(s: Pick<SwapStatus, "direction" | "pay_units">): string {
+  const amount = formatCoins(s.pay_units);
+  return s.direction === "sell_ltr_for_btc" ? t("swap.amount_ltr_for_bitcoin", { amount }) : t("swap.amount_btc_for_ltr", { amount });
+}
+
+export type Lamp = { kind: "done" | "pending" | "failed"; tone: "ok" | "warn" | "danger" | "muted"; text: string };
+
+/** Where a swap stands, as a lamp and a word: "In progress · step 2 of 3", "Done", "Needs attention". */
+export function stateLamp(s: Pick<SwapStatus, "state" | "step" | "attention">): Lamp {
+  if (s.attention.length > 0 && s.state !== "done" && s.state !== "refunded") {
+    return { kind: "pending", tone: "warn", text: t("swap.needs_attention") };
+  }
+  switch (s.state) {
+    case "accepted":
+    case "locked":
+    case "claiming":
+      return { kind: "pending", tone: "warn", text: t("swap.in_progress_step_n_of_3", { n: s.step }) };
+    case "done":
+      return { kind: "done", tone: "ok", text: t("swap.done") };
+    case "refund_pending":
+      return { kind: "pending", tone: "warn", text: t("swap.refund_pending") };
+    case "refunding":
+      return { kind: "pending", tone: "warn", text: t("swap.refunding") };
+    case "refunded":
+      return { kind: "done", tone: "ok", text: t("swap.refunded") };
+    case "abandoned":
+      return { kind: "failed", tone: "muted", text: t("swap.stopped") };
+  }
+}
+
+/** The next automatic action, or what the person must do: one sentence. Empty when there is nothing next. */
+export function nextText(s: Pick<SwapStatus, "next" | "maker">): string {
+  const maker = s.maker.name;
+  switch (s.next) {
+    case "send_deposit":
+      return t("swap.next_send_the_bitcoin_to_the_deposit");
+    case "fund":
+      return t("swap.next_your_wallet_locks_your_coins");
+    case "wait_maker_lock":
+      return t("swap.next_maker_locks_the_coins", { maker });
+    case "wait_confirmations":
+      return t("swap.next_the_locks_get_their_confirmations");
+    case "claim":
+      return t("swap.next_your_wallet_claims_the_coins");
+    case "wait_claim":
+      return t("swap.next_your_claim_gets_its_confirmations");
+    case "wait_refund_time":
+      return t("swap.next_the_refund_opens");
+    case "wait_refund":
+      return t("swap.next_the_refund_gets_its_confirmations");
+    case "unlock":
+      return t("swap.unlock_the_wallet_to_continue_this_swap");
+    case "none":
+      return "";
+  }
+}
+
+/** A notice's words, by its code (the service's own detail goes in a disclosure under it). */
+export function attentionText(code: AttentionCode, maker: string): string {
+  switch (code) {
+    case "sources_disagree":
+      return t("swap.attention_sources_disagree");
+    case "tip_stale":
+      return t("swap.attention_tip_stale");
+    case "waiting_for_deposit":
+      return t("swap.attention_waiting_for_deposit");
+    case "maker_late":
+      return t("swap.attention_maker_late", { maker });
+    case "not_sent":
+      return t("swap.attention_not_sent");
+    case "lock_spent":
+      return t("swap.attention_lock_spent");
+    case "unlock_needed":
+      return t("swap.unlock_the_wallet_to_continue_this_swap");
+    case "clock_off":
+      return t("swap.attention_clock_off");
+    case "refund_stuck":
+      return t("swap.attention_refund_stuck");
+    case "unattached_funds":
+      return t("swap.attention_unattached_funds");
+    case "other":
+      return t("swap.attention_other");
+  }
+}
+
+export type StepKind = "lock" | "maker" | "claim" | "refund";
+export type Phase = "done" | "now" | "next";
+
+/**
+ * The steps of a swap as its track shows them: your lock, the maker's lock, your claim, each done, under
+ * way or to come. A refund replaces what had not happened: after your lock (and the maker's, if it was
+ * made), the refund is the last step.
+ */
+export function track(s: Pick<SwapStatus, "state" | "step" | "maker_lock">): { kind: StepKind; phase: Phase }[] {
+  if (s.state === "refund_pending" || s.state === "refunding" || s.state === "refunded") {
+    const steps: { kind: StepKind; phase: Phase }[] = [{ kind: "lock", phase: "done" }];
+    if (s.maker_lock?.txid) steps.push({ kind: "maker", phase: "done" });
+    steps.push({ kind: "refund", phase: s.state === "refunded" ? "done" : "now" });
+    return steps;
+  }
+  const kinds: StepKind[] = ["lock", "maker", "claim"];
+  return kinds.map((kind, i) => {
+    const n = i + 1;
+    if (s.state === "done") return { kind, phase: "done" };
+    if (s.state === "abandoned") return { kind, phase: "next" };
+    return { kind, phase: n < s.step ? "done" : n === s.step ? "now" : "next" };
+  });
+}
+
+/** A leg's confirmations in words: `"46 confirmations"`, `"1 of 2 confirmations on Bitcoin"`. */
+export function confirmationsText(leg: Leg): string {
+  if (leg.confirmations >= leg.needed) {
+    return leg.confirmations === 1 ? t("swap.one_confirmation") : t("swap.n_confirmations", { n: formatNumber(leg.confirmations) });
+  }
+  return t("swap.n_of_needed_confirmations_on_chain", {
+    n: formatNumber(leg.confirmations),
+    needed: formatNumber(leg.needed),
+    chain: chainName(leg.chain),
+  });
+}

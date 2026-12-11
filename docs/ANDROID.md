@@ -109,8 +109,9 @@ surfaceflinger down every few seconds while the gesture navigation bar samples t
 three-button bar, which does not. The emulator package was updated to 37.3.10 for this (36.5.10 crashed the same way).
 
 Last clean run (one heavy job, from a fresh AVD): 2026-12-11, merged with main (light-client security fixes), exit 0,
-every check passed and 14 screenshots were taken. `Service::attach_swaps` does not exist on main yet, so the app does not
-wire swaps; that is for the swap integration.
+every check passed and 14 screenshots were taken. Since then the app's wallet service attaches the swap runtime
+(`Service::attach_swaps`, docs/SWAPS.md) and steps it on a thread of its own; the app names no Bitcoin source yet, so
+its Swap tab stays hidden until a release gives it two Esplora servers of independent operators.
 
 ## CI and release wiring (not done in this pass)
 

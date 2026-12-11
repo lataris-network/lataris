@@ -217,6 +217,12 @@ fn settings_from_choice(
     packaged: bool,
 ) -> Settings {
     let saved_remote = saved.as_ref().and_then(|s| s.remote.clone());
+    // The screen does not ask for the swaps' Bitcoin servers: kept while the network stays (another
+    // network's servers would serve another chain).
+    let swap_esplora = saved
+        .as_ref()
+        .filter(|s| s.network == choice.network)
+        .map_or_else(Vec::new, |s| s.swap_esplora.clone());
     // A development build keeps the program and web directories an operator wrote into the file;
     // a packaged app drops them, so saving here clears a refused bin_dir or web_dir.
     let (bin_dir, web_dir) = config::dev_dirs_to_keep(saved, packaged);
@@ -251,6 +257,7 @@ fn settings_from_choice(
         remote,
         watch_only: choice.watch_only,
         accept_incoming: choice.accept_incoming && choice.mode == Mode::Local,
+        swap_esplora,
     }
 }
 
@@ -1265,6 +1272,25 @@ mod tests {
             Some(&dev)
         ));
         assert!(!is_app_url(&u("http://127.0.0.1:47534/"), Some(&dev)));
+    }
+
+    #[test]
+    fn the_swap_servers_in_the_file_survive_a_save_from_the_screen() {
+        let home = Path::new("/home/ada");
+        let mut saved = settings_from_choice(choice(Mode::Local, None), None, home, true);
+        assert!(saved.swap_esplora.is_empty());
+        saved.swap_esplora = vec!["https://a.example".into(), "https://b.example".into()];
+        let again =
+            settings_from_choice(choice(Mode::Local, None), Some(saved.clone()), home, true);
+        assert_eq!(again.swap_esplora, saved.swap_esplora);
+        // Another network's servers serve another chain: dropped.
+        let mut other = choice(Mode::Local, None);
+        other.network = Network::Regtest;
+        assert!(
+            settings_from_choice(other, Some(saved), home, true)
+                .swap_esplora
+                .is_empty()
+        );
     }
 
     fn choice(mode: Mode, remote: Option<RemoteChoice>) -> Choice {

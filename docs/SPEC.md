@@ -1324,7 +1324,8 @@ Identifiers are `[WAL-n]`; they are tested like consensus rules.
   k_seal = HMAC-SHA256(master, "lataris wallet.redb seal v1")
   k_id   = HMAC-SHA256(master, "lataris wallet.redb row id v1")
   check  = XChaCha20-Poly1305(k_seal, nonce, "lataris wallet.redb key check v1", aad = the header's first 29 bytes)
-  row id = HMAC-SHA256(k_id, kind u8 ‖ key)                         kind: 1 meta, 2 key, 3 tx, 4 label, 5 savings
+  row id = HMAC-SHA256(k_id, kind u8 ‖ key)                         kind: 1 meta, 2 key, 3 tx, 4 label, 5 savings,
+                                                                    8 swap
   row    = nonce (24) ‖ XChaCha20-Poly1305(k_seal, nonce, kind u8 ‖ len u32 ‖ key ‖ len u32 ‖ value ‖ zeros,
                                            aad = "lataris wallet.redb row v1" ‖ row id)
   ```
@@ -1333,7 +1334,9 @@ Identifiers are `[WAL-n]`; they are tested like consensus rules.
   an encrypted database, so a reader that does not know this rule refuses it), `network`, `kind` and `dbcrypt`;
   the synced block hashes by height (public chain data, which show the wallet's birth height and how far it
   synced); the number of rows and each row's padded size. Every address, public key, transaction, label,
-  invoice, cursor and event is a sealed row. A reader refuses a header whose check does not open (wrong
+  invoice, cursor, event and swap is a sealed row. A swap row (kind 8, docs/SWAPS.md) holds one swap's record
+  under its 16-byte id, or the swap counter `n` (u32) under the key `counter`; a browser vault ([WAL-14])
+  holds none, and 6 and 7 are its own kinds. A reader refuses a header whose check does not open (wrong
   password), the same cost limits and, on main, the same floor as [WAL-3], and a row that does not open
   under its id or whose id is not that of its kind and key. While the wallet is locked nothing of the database
   is in memory and nothing is written to it: the wallet does not sync, and catches up from its last recorded

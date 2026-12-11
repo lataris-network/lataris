@@ -1,25 +1,31 @@
-//! The real Lataris side: a `latarisd` over JSON-RPC and a one-key wallet, with policy-tree
-//! outputs as the consensus code defines them (`ltr_primitives::ptree`, [PT-*]).
+//! The real Lataris side: a node (a [`LatarisNode`]) and a wallet (a [`LatarisWallet`]), with
+//! policy-tree outputs as the consensus code defines them (`ltr_primitives::ptree`, [PT-*]).
 //!
-//! The wallet is a single P2PQH key (ML-DSA-65): the desktop app's wallet takes its place when
-//! the swap screen lands; the maker kit uses its own seed's first receive key. The node is the one
-//! trusted source (design §6: the local node on desktop). Blocks are read whole (`getblock`
-//! verbosity 0) and indexed for the wallet's coins, every policy-tree output and every spend of
-//! one; the mempool is read on every call.
+//! The node is the one trusted source (design §6: the local node on desktop). Blocks are read
+//! whole and indexed for every policy-tree output and every spend of one (from a start height:
+//! the wallet's birth, or genesis); the mempool is read on every call. [`RpcNode`] reads
+//! `latarisd` over JSON-RPC; the apps read their wallet service's own node.
+//!
+//! The wallet funds the swap's lock and receives claims and refunds: the apps' own wallet (a
+//! [`LatarisWallet`] over its PSLT machinery, `ltr-wallet-api`), or for the maker kit a single
+//! P2PQH key ([`NodeLataris::new`]: its seed's first receive key). Leaf spends are assembled and
+//! finished as PSLTs ([WAL-4] records 3 and 4): every signature, the leaf's locks and the preimage
+//! are checked ([`Pslt::finalize_with`]) before anything is broadcast.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use ltr_crypto::TX_SIGNING_CONTEXT;
 use ltr_crypto::hash::Hash256;
 use ltr_crypto::mldsa::SecretKey;
 use ltr_primitives::encode::Encode;
 use ltr_primitives::lock::{LockKind, VERSION_POLICY_TREE};
-use ltr_primitives::ptree::{fold_path, leaf_hash, tree_message};
+use ltr_primitives::ptree::{PolicyLeaf, fold_path, leaf_hash, tree_message};
 use ltr_primitives::{
     Address, Amount, Block, BlockHash, Network, OutPoint, OutputLock, SEQUENCE_FINAL, SighashCache,
     Transaction, TxIn, TxOut, Witness, decode,
 };
+use ltr_wallet::{OutputRole, Pslt, TreeInput};
 use serde_json::{Value, json};
 
 use crate::chain::ChainTip;
@@ -29,6 +35,132 @@ use crate::lataris::{
     CarrierTx, LatarisChain, LeafSpendPlan, LtrOutPoint, LtrOutput, LtrSpend, MEMO_LEN,
     PreparedSpend, RawLtrTx,
 };
+
+/// What the index reads of a Lataris node, and the broadcast.
+pub trait LatarisNode: Send + Sync {
+    /// The tip, with its median time past.
+    fn tip(&self) -> Result<ChainTip>;
+    /// The tip's height.
+    fn height(&self) -> Result<u64>;
+    /// The hash of the active chain's block at `height`.
+    fn block_hash(&self, height: u64) -> Result<Option<[u8; 32]>>;
+    /// The block `hash`.
+    fn block(&self, hash: &[u8; 32]) -> Result<Block>;
+    /// The mempool's txids.
+    fn mempool(&self) -> Result<Vec<[u8; 32]>>;
+    /// A mempool transaction.
+    fn mempool_tx(&self, txid: &[u8; 32]) -> Result<Option<Transaction>>;
+    /// Send `tx` (one already known is not an error).
+    fn broadcast(&self, tx: &RawLtrTx) -> Result<()>;
+}
+
+/// The wallet that funds a swap's lock and receives its claims and refunds.
+pub trait LatarisWallet: Send + Sync {
+    /// A signed transaction paying `amount` to the tree `root`, with `memo` as a data carrier;
+    /// not broadcast (the engine stores it first), but its coins are no longer offered.
+    fn fund_tree(
+        &self,
+        root: &[u8; 32],
+        amount: u64,
+        memo: Option<&[u8; MEMO_LEN]>,
+    ) -> Result<RawLtrTx>;
+    /// A receive address of the wallet.
+    fn payout_address(&self) -> Result<String>;
+    /// The wallet's own transactions (a restore reads their memos, design §4.4).
+    fn transactions(&self) -> Result<Vec<Transaction>>;
+    /// The fee rate of leaf spends, units per virtual byte.
+    fn fee_rate(&self) -> u64;
+}
+
+/// `latarisd` over JSON-RPC.
+pub struct RpcNode {
+    rpc: JsonRpc,
+}
+
+impl RpcNode {
+    /// The node at `rpc`.
+    pub const fn new(rpc: JsonRpc) -> Self {
+        Self { rpc }
+    }
+}
+
+fn hex32(v: &Value, what: &str) -> Result<[u8; 32]> {
+    let mut h = [0u8; 32];
+    hex::decode_to_slice(v.as_str().ok_or_else(|| err(what))?, &mut h).map_err(err)?;
+    Ok(h)
+}
+
+impl LatarisNode for RpcNode {
+    fn tip(&self) -> Result<ChainTip> {
+        let v = self.rpc.call("getblockchaininfo", json!([]))?;
+        let num = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_u64)
+                .ok_or_else(|| err(format!("no {k}")))
+        };
+        Ok(ChainTip {
+            height: num("blocks")?,
+            hash: hex32(v.get("bestblockhash").unwrap_or(&Value::Null), "best block")?,
+            time: num("time")?,
+            mtp: num("mediantime")?,
+        })
+    }
+
+    fn height(&self) -> Result<u64> {
+        self.rpc
+            .call("getblockcount", json!([]))?
+            .as_u64()
+            .ok_or_else(|| err("block count"))
+    }
+
+    fn block_hash(&self, height: u64) -> Result<Option<[u8; 32]>> {
+        match self.rpc.call_raw("getblockhash", json!([height]))? {
+            Ok(v) => hex32(&v, "block hash").map(Some),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn block(&self, hash: &[u8; 32]) -> Result<Block> {
+        let v = self.rpc.call("getblock", json!([hex::encode(hash), 0]))?;
+        let bytes = hex::decode(v.as_str().ok_or_else(|| err("block"))?).map_err(err)?;
+        decode(&bytes).map_err(err)
+    }
+
+    fn mempool(&self) -> Result<Vec<[u8; 32]>> {
+        Ok(self
+            .rpc
+            .call("getrawmempool", json!([]))?
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| hex32(v, "txid").ok())
+            .collect())
+    }
+
+    fn mempool_tx(&self, txid: &[u8; 32]) -> Result<Option<Transaction>> {
+        let Ok(Ok(raw)) = self
+            .rpc
+            .call_raw("getrawtransaction", json!([hex::encode(txid), false]))
+        else {
+            return Ok(None);
+        };
+        let Some(bytes) = raw.as_str().and_then(|h| hex::decode(h).ok()) else {
+            return Ok(None);
+        };
+        Ok(decode::<Transaction>(&bytes).ok())
+    }
+
+    fn broadcast(&self, tx: &RawLtrTx) -> Result<()> {
+        match self
+            .rpc
+            .call_raw("sendrawtransaction", json!([hex::encode(&tx.bytes)]))?
+        {
+            Ok(_) => Ok(()),
+            Err((_, m)) if m.contains("already") => Ok(()),
+            Err((code, m)) => Err(SwapError::Refused(format!("latarisd: {code} {m}"))),
+        }
+    }
+}
 
 /// A transaction this adapter follows: the wallet's, a tree output's, a tree spend.
 struct Seen {
@@ -41,25 +173,38 @@ struct Index {
     /// Next height to read.
     next: u64,
     /// The hash of the last block read (a reorg starts the index again).
-    last: Option<String>,
+    last: Option<[u8; 32]>,
     txs: HashMap<[u8; 32], Seen>,
     trees: HashMap<[u8; 32], Vec<(LtrOutPoint, u64)>>,
     spends: HashMap<LtrOutPoint, [u8; 32]>,
+    /// The one-key wallet's coins.
     wallet: BTreeMap<LtrOutPoint, u64>,
+    /// The one-key wallet's transactions with a swap memo.
     carriers: Vec<[u8; 32]>,
     /// Mempool transactions read and found unrelated (not read again).
     unrelated: HashSet<[u8; 32]>,
 }
 
-/// `latarisd` and a one-key wallet.
+/// Who funds and receives.
+enum Funds {
+    /// The maker kit's single P2PQH key.
+    OneKey {
+        key: SecretKey,
+        lock: OutputLock,
+        fee_rate: u64,
+    },
+    /// A wallet.
+    Wallet(Arc<dyn LatarisWallet>),
+}
+
+/// A Lataris node and a wallet, as the swap engine needs them ([`LatarisChain`]).
 pub struct NodeLataris {
-    rpc: JsonRpc,
+    node: Arc<dyn LatarisNode>,
     network: Network,
     genesis: [u8; 32],
-    key: SecretKey,
-    lock: OutputLock,
-    /// Fee rate in units per virtual byte.
-    fee_rate: u64,
+    funds: Funds,
+    /// The first height indexed.
+    start: u64,
     index: Mutex<Index>,
 }
 
@@ -81,30 +226,110 @@ fn to_op(o: &LtrOutPoint) -> OutPoint {
     OutPoint::new(ltr_primitives::Txid(Hash256::from_bytes(o.txid)), o.vout)
 }
 
+/// The memo of `tx` (a 78-byte data carrier starting `0x01`) and its policy-tree outputs.
+fn carrier_of(tx: &Transaction) -> Option<CarrierTx> {
+    let txid = *tx.txid().as_bytes();
+    let mut memo = None;
+    let mut trees = Vec::new();
+    for (vout, o) in tx.outputs.iter().enumerate() {
+        let Ok(vout) = u32::try_from(vout) else {
+            continue;
+        };
+        if let LockKind::DataCarrier(d) = o.lock.kind()
+            && d.len() == MEMO_LEN
+            && d.first() == Some(&0x01)
+        {
+            memo = <[u8; MEMO_LEN]>::try_from(d).ok();
+        }
+        if o.lock.version == VERSION_POLICY_TREE
+            && let Ok(root) = <[u8; 32]>::try_from(o.lock.program.as_slice())
+        {
+            trees.push((LtrOutPoint { txid, vout }, root, o.value.units()));
+        }
+    }
+    memo.map(|memo| CarrierTx {
+        txid,
+        memo,
+        tree_outputs: trees,
+    })
+}
+
 impl NodeLataris {
-    /// The node at `rpc` on `network`, with the wallet key `key`, paying `fee_rate` units/vB.
+    /// The node at `rpc` on `network`, with the one-key wallet `key` (the maker kit), paying
+    /// `fee_rate` units/vB. The whole chain is indexed.
     pub fn new(rpc: JsonRpc, network: Network, key: SecretKey, fee_rate: u64) -> Self {
         let lock = OutputLock::p2pqh(&key.public_key());
+        Self::with_funds(
+            Arc::new(RpcNode::new(rpc)),
+            network,
+            Funds::OneKey {
+                key,
+                lock,
+                fee_rate: fee_rate.max(1),
+            },
+            0,
+        )
+    }
+
+    /// `node` and `wallet` on `network`, indexing tree outputs from `start_height` (no swap of
+    /// this wallet locked anything before it was made).
+    pub fn with_wallet(
+        node: Arc<dyn LatarisNode>,
+        network: Network,
+        wallet: Arc<dyn LatarisWallet>,
+        start_height: u64,
+    ) -> Self {
+        Self::with_funds(node, network, Funds::Wallet(wallet), start_height)
+    }
+
+    fn with_funds(node: Arc<dyn LatarisNode>, network: Network, funds: Funds, start: u64) -> Self {
         Self {
-            rpc,
+            node,
             network,
             genesis: *ltr_wallet::genesis_hash(network).as_bytes(),
-            key,
-            lock,
-            fee_rate: fee_rate.max(1),
-            index: Mutex::new(Index::default()),
+            funds,
+            start,
+            index: Mutex::new(Index {
+                next: start,
+                ..Index::default()
+            }),
         }
     }
 
-    /// The wallet's address.
+    fn one_key(&self) -> Result<(&SecretKey, &OutputLock)> {
+        match &self.funds {
+            Funds::OneKey { key, lock, .. } => Ok((key, lock)),
+            Funds::Wallet(_) => Err(SwapError::Config(
+                "a wallet's own coins are its own: ask the wallet".into(),
+            )),
+        }
+    }
+
+    const fn own_lock(&self) -> Option<&OutputLock> {
+        match &self.funds {
+            Funds::OneKey { lock, .. } => Some(lock),
+            Funds::Wallet(_) => None,
+        }
+    }
+
+    fn fee_rate(&self) -> u64 {
+        match &self.funds {
+            Funds::OneKey { fee_rate, .. } => *fee_rate,
+            Funds::Wallet(w) => w.fee_rate().max(1),
+        }
+    }
+
+    /// The one-key wallet's address.
     pub fn address(&self) -> Result<String> {
-        Address::from_lock(&self.lock, self.network)
+        let (_, lock) = self.one_key()?;
+        Address::from_lock(lock, self.network)
             .map(|a| a.to_string())
             .ok_or_else(|| SwapError::Range("no address for the wallet key".into()))
     }
 
-    /// The wallet's confirmed and unconfirmed coins.
+    /// The one-key wallet's confirmed and unconfirmed coins.
     pub fn balance(&self) -> Result<u64> {
+        self.one_key()?;
         let ix = self.sync()?;
         Ok(ix.wallet.values().fold(0u64, |a, v| a.saturating_add(*v)))
     }
@@ -113,7 +338,7 @@ impl NodeLataris {
         self.index.lock().map_err(|_| err("poisoned"))
     }
 
-    fn index_tx(ix: &mut Index, lock: &OutputLock, tx: Transaction, height: Option<u64>) {
+    fn index_tx(ix: &mut Index, lock: Option<&OutputLock>, tx: Transaction, height: Option<u64>) {
         let txid = *tx.txid().as_bytes();
         if let Some(seen) = ix.txs.get_mut(&txid) {
             if height.is_some() {
@@ -137,13 +362,12 @@ impl NodeLataris {
                 relevant = true;
             }
         }
-        let mut carrier = false;
         for (vout, out) in tx.outputs.iter().enumerate() {
             let Ok(vout) = u32::try_from(vout) else {
                 continue;
             };
             let o = LtrOutPoint { txid, vout };
-            if &out.lock == lock {
+            if lock.is_some_and(|l| &out.lock == l) {
                 ix.wallet.insert(o, out.value.units());
                 relevant = true;
             }
@@ -156,14 +380,8 @@ impl NodeLataris {
                     .push((o, out.value.units()));
                 relevant = true;
             }
-            if let LockKind::DataCarrier(d) = out.lock.kind()
-                && d.len() == MEMO_LEN
-                && d.first() == Some(&0x01)
-            {
-                carrier = true;
-            }
         }
-        if carrier && wallet_spend {
+        if wallet_spend && carrier_of(&tx).is_some() {
             ix.carriers.push(txid);
         }
         if relevant {
@@ -177,57 +395,36 @@ impl NodeLataris {
     fn sync(&self) -> Result<MutexGuard<'_, Index>> {
         let mut ix = self.guard()?;
         // A reorg below what was read: start again (regtest and testnet scale).
-        if let Some(last) = ix.last.clone()
-            && ix.next > 0
+        if let Some(last) = ix.last
+            && ix.next > self.start
+            && self.node.block_hash(ix.next - 1).ok().flatten() != Some(last)
         {
-            let at = self.rpc.call("getblockhash", json!([ix.next - 1]));
-            if at.ok().and_then(|v| v.as_str().map(str::to_string)) != Some(last) {
-                *ix = Index::default();
-            }
+            *ix = Index {
+                next: self.start,
+                ..Index::default()
+            };
         }
-        let tip = self
-            .rpc
-            .call("getblockcount", json!([]))?
-            .as_u64()
-            .ok_or_else(|| err("block count"))?;
+        let tip = self.node.height()?;
+        let lock = self.own_lock().cloned();
         while ix.next <= tip {
             let h = ix.next;
-            let hash = self.rpc.call("getblockhash", json!([h]))?;
-            let hash = hash.as_str().ok_or_else(|| err("block hash"))?.to_string();
-            let hex_block = self.rpc.call("getblock", json!([hash, 0]))?;
-            let bytes =
-                hex::decode(hex_block.as_str().ok_or_else(|| err("block"))?).map_err(err)?;
-            let block: Block = decode(&bytes).map_err(err)?;
+            let hash = self
+                .node
+                .block_hash(h)?
+                .ok_or_else(|| err(format!("no block at {h}")))?;
+            let block = self.node.block(&hash)?;
             for tx in block.txs {
-                Self::index_tx(&mut ix, &self.lock, tx, Some(h));
+                Self::index_tx(&mut ix, lock.as_ref(), tx, Some(h));
             }
             ix.next = h.saturating_add(1);
             ix.last = Some(hash);
         }
-        for id in self
-            .rpc
-            .call("getrawmempool", json!([]))?
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            let Some(id) = id.as_str() else { continue };
-            let mut key = [0u8; 32];
-            if hex::decode_to_slice(id, &mut key).is_err()
-                || ix.txs.contains_key(&key)
-                || ix.unrelated.contains(&key)
-            {
+        for id in self.node.mempool()? {
+            if ix.txs.contains_key(&id) || ix.unrelated.contains(&id) {
                 continue;
             }
-            let Ok(raw) = self.rpc.call("getrawtransaction", json!([id, false])) else {
-                continue;
-            };
-            let Some(hex_tx) = raw.as_str() else { continue };
-            let Ok(bytes) = hex::decode(hex_tx) else {
-                continue;
-            };
-            if let Ok(tx) = decode::<Transaction>(&bytes) {
-                Self::index_tx(&mut ix, &self.lock, tx, None);
+            if let Ok(Some(tx)) = self.node.mempool_tx(&id) {
+                Self::index_tx(&mut ix, lock.as_ref(), tx, None);
             }
         }
         Ok(ix)
@@ -239,18 +436,16 @@ impl NodeLataris {
         })
     }
 
-    /// Sign every wallet input of `tx` (P2PQH: `[pk, sig]`).
+    /// Sign every input of `tx` with the one key (P2PQH: `[pk, sig]`).
     fn sign_wallet_inputs(&self, tx: &mut Transaction, spent: &[TxOut]) -> Result<()> {
+        let (key, _) = self.one_key()?;
         let cache = SighashCache::new(tx, spent, BlockHash(Hash256::from_bytes(self.genesis)))
             .map_err(err)?;
-        let pk = self.key.public_key().as_bytes().to_vec();
+        let pk = key.public_key().as_bytes().to_vec();
         let mut witnesses = Vec::new();
         for i in 0..tx.inputs.len() {
             let msg = cache.sighash(i).map_err(err)?;
-            let sig = self
-                .key
-                .sign(msg.as_bytes(), TX_SIGNING_CONTEXT)
-                .map_err(err)?;
+            let sig = key.sign(msg.as_bytes(), TX_SIGNING_CONTEXT).map_err(err)?;
             witnesses.push(Witness(vec![pk.clone(), sig.as_bytes().to_vec()]));
         }
         for (i, w) in tx.inputs.iter_mut().zip(witnesses) {
@@ -258,40 +453,16 @@ impl NodeLataris {
         }
         Ok(())
     }
-}
 
-impl LatarisChain for NodeLataris {
-    fn genesis(&self) -> [u8; 32] {
-        self.genesis
-    }
-
-    fn tip(&self) -> Result<ChainTip> {
-        let v = self.rpc.call("getblockchaininfo", json!([]))?;
-        let num = |k: &str| {
-            v.get(k)
-                .and_then(Value::as_u64)
-                .ok_or_else(|| err(format!("no {k}")))
-        };
-        let hash = v
-            .get("bestblockhash")
-            .and_then(Value::as_str)
-            .ok_or_else(|| err("no best block"))?;
-        let mut h = [0u8; 32];
-        hex::decode_to_slice(hash, &mut h).map_err(err)?;
-        Ok(ChainTip {
-            height: num("blocks")?,
-            hash: h,
-            time: num("time")?,
-            mtp: num("mediantime")?,
-        })
-    }
-
-    fn build_fund_tree(
+    /// The one-key wallet's funding of a tree output.
+    fn one_key_fund(
         &self,
         root: &[u8; 32],
         amount: u64,
         memo: Option<&[u8; MEMO_LEN]>,
     ) -> Result<RawLtrTx> {
+        let (_, lock) = self.one_key()?;
+        let lock = lock.clone();
         let coins: Vec<(LtrOutPoint, u64)> = {
             let ix = self.sync()?;
             let mut c: Vec<_> = ix.wallet.iter().map(|(o, v)| (*o, *v)).collect();
@@ -327,7 +498,7 @@ impl LatarisChain for NodeLataris {
         if change >= 5_000 {
             outputs.push(TxOut {
                 value: Amount::from_units(change),
-                lock: self.lock.clone(),
+                lock: lock.clone(),
             });
         }
         let mut tx = Transaction {
@@ -347,7 +518,7 @@ impl LatarisChain for NodeLataris {
             .iter()
             .map(|(_, v)| TxOut {
                 value: Amount::from_units(*v),
-                lock: self.lock.clone(),
+                lock: lock.clone(),
             })
             .collect();
         self.sign_wallet_inputs(&mut tx, &spent)?;
@@ -355,6 +526,81 @@ impl LatarisChain for NodeLataris {
             txid: *tx.txid().as_bytes(),
             bytes: tx.encode(),
         })
+    }
+
+    fn estimate_fee(&self, inputs: usize, outputs: usize) -> Result<u64> {
+        let witness = inputs
+            .checked_mul(ltr_crypto::PUBLIC_KEY_LEN + ltr_crypto::SIGNATURE_LEN + 8)
+            .ok_or_else(|| SwapError::overflow("fee"))?;
+        let base = inputs
+            .saturating_mul(41)
+            .saturating_add(outputs.saturating_mul(120))
+            .saturating_add(16);
+        let weight = base.saturating_mul(4).saturating_add(witness);
+        u64::try_from(weight.div_ceil(4))
+            .ok()
+            .and_then(|v| v.checked_mul(self.fee_rate()))
+            .ok_or_else(|| SwapError::overflow("fee"))
+    }
+
+    /// The PSLT of a leaf spend: the transaction, the tree output it spends and the branch
+    /// ([WAL-4] records 3 and 4), which must rebuild the root.
+    fn leaf_pslt(&self, plan: &LeafSpendPlan, tx: Transaction) -> Result<(Pslt, Hash256)> {
+        let leaf = PolicyLeaf::from_bytes(&plan.leaf)
+            .map_err(|e| SwapError::Range(format!("leaf: {e}")))?;
+        let lh = leaf_hash(&plan.leaf);
+        let path: Vec<u8> = plan.path.iter().flatten().copied().collect();
+        let root = fold_path(lh, &path).ok_or_else(|| SwapError::Range("path".into()))?;
+        let spent = vec![TxOut {
+            value: Amount::from_units(plan.value),
+            lock: OutputLock::policy_tree(&root),
+        }];
+        let mut pslt = Pslt::new(
+            BlockHash(Hash256::from_bytes(self.genesis)),
+            tx,
+            spent,
+            vec![None],
+            vec![OutputRole::Payment],
+        )
+        .map_err(|e| SwapError::Refused(format!("leaf spend: {e}")))?;
+        pslt.set_tree_input(
+            0,
+            TreeInput {
+                leaf,
+                path: plan.path.iter().map(|h| Hash256::from_bytes(*h)).collect(),
+            },
+        )
+        .map_err(|e| SwapError::Refused(format!("leaf spend: {e}")))?;
+        Ok((pslt, lh))
+    }
+
+    /// The witness rules of the node's next block.
+    fn next_rules(&self) -> Result<ltr_consensus::WitnessRules> {
+        let next = self.node.height()?.saturating_add(1);
+        Ok(ltr_consensus::params(self.network)
+            .witness_rules(u32::try_from(next).map_err(|_| SwapError::overflow("height"))?))
+    }
+}
+
+impl LatarisChain for NodeLataris {
+    fn genesis(&self) -> [u8; 32] {
+        self.genesis
+    }
+
+    fn tip(&self) -> Result<ChainTip> {
+        self.node.tip()
+    }
+
+    fn build_fund_tree(
+        &self,
+        root: &[u8; 32],
+        amount: u64,
+        memo: Option<&[u8; MEMO_LEN]>,
+    ) -> Result<RawLtrTx> {
+        match &self.funds {
+            Funds::OneKey { .. } => self.one_key_fund(root, amount, memo),
+            Funds::Wallet(w) => w.fund_tree(root, amount, memo),
+        }
     }
 
     fn find_tree_outputs(&self, root: &[u8; 32]) -> Result<Vec<LtrOutput>> {
@@ -388,7 +634,7 @@ impl LatarisChain for NodeLataris {
             .saturating_add(4 * 160);
         weight
             .div_ceil(4)
-            .checked_mul(self.fee_rate)
+            .checked_mul(self.fee_rate())
             .ok_or_else(|| SwapError::overflow("fee"))
     }
 
@@ -398,9 +644,6 @@ impl LatarisChain for NodeLataris {
             .value
             .checked_sub(plan.fee)
             .ok_or_else(|| SwapError::Range("fee above value".into()))?;
-        let lh = leaf_hash(&plan.leaf);
-        let path: Vec<u8> = plan.path.iter().flatten().copied().collect();
-        let root = fold_path(lh, &path).ok_or_else(|| SwapError::Range("path".into()))?;
         let tx = Transaction {
             version: 2,
             inputs: vec![TxIn {
@@ -418,17 +661,18 @@ impl LatarisChain for NodeLataris {
             }],
             lock_time: plan.lock_time,
         };
-        let spent = [TxOut {
-            value: Amount::from_units(plan.value),
-            lock: OutputLock::policy_tree(&root),
-        }];
-        let cache = SighashCache::new(&tx, &spent, BlockHash(Hash256::from_bytes(self.genesis)))
-            .map_err(err)?;
+        let (pslt, lh) = self.leaf_pslt(plan, tx)?;
+        let cache = SighashCache::new(
+            &pslt.tx,
+            &pslt.spent,
+            BlockHash(Hash256::from_bytes(self.genesis)),
+        )
+        .map_err(err)?;
         let message = tree_message(&cache.sighash(0).map_err(err)?, &lh);
         Ok(PreparedSpend {
             plan: plan.clone(),
             message: message.to_bytes(),
-            unsigned: tx.encode(),
+            unsigned: pslt.tx.encode(),
         })
     }
 
@@ -439,19 +683,25 @@ impl LatarisChain for NodeLataris {
     ) -> Result<RawLtrTx> {
         let mut tx: Transaction = decode(&prepared.unsigned).map_err(err)?;
         let plan = &prepared.plan;
+        // `[leaf, path, (empty: the preimage's place), s_1 … s_n]`: a preimage never travels
+        // in a PSLT; the finalizer puts it in.
         let mut items = vec![
             plan.leaf.clone(),
             plan.path.iter().flatten().copied().collect(),
         ];
-        if let Some(x) = plan.preimage {
-            items.push(x.to_vec());
+        if plan.preimage.is_some() {
+            items.push(Vec::new());
         }
         items.extend(sigs.iter().map(|s| s.clone().unwrap_or_default()));
-        let input = tx
-            .inputs
+        tx.inputs
             .first_mut()
-            .ok_or_else(|| SwapError::Range("no input".into()))?;
-        input.witness = Witness(items);
+            .ok_or_else(|| SwapError::Range("no input".into()))?
+            .witness = Witness(items);
+        let (pslt, _) = self.leaf_pslt(plan, tx)?;
+        let preimages: Vec<(usize, [u8; 32])> = plan.preimage.map(|x| (0, x)).into_iter().collect();
+        let tx = pslt
+            .finalize_with(self.next_rules()?, &preimages)
+            .map_err(|e| SwapError::Refused(format!("leaf spend: {e}")))?;
         Ok(RawLtrTx {
             txid: *tx.txid().as_bytes(),
             bytes: tx.encode(),
@@ -459,14 +709,7 @@ impl LatarisChain for NodeLataris {
     }
 
     fn broadcast(&self, tx: &RawLtrTx) -> Result<()> {
-        match self
-            .rpc
-            .call_raw("sendrawtransaction", json!([hex::encode(&tx.bytes)]))?
-        {
-            Ok(_) => Ok(()),
-            Err((_, m)) if m.contains("already") => Ok(()),
-            Err((code, m)) => Err(SwapError::Refused(format!("latarisd: {code} {m}"))),
-        }
+        self.node.broadcast(tx)
     }
 
     fn find_spend(&self, outpoint: &LtrOutPoint) -> Result<Option<LtrSpend>> {
@@ -508,56 +751,24 @@ impl LatarisChain for NodeLataris {
     }
 
     fn carriers(&self) -> Result<Vec<CarrierTx>> {
-        let ix = self.sync()?;
-        let mut out = Vec::new();
-        for txid in &ix.carriers {
-            let Some(seen) = ix.txs.get(txid) else {
-                continue;
-            };
-            let mut memo = None;
-            let mut trees = Vec::new();
-            for (vout, o) in seen.tx.outputs.iter().enumerate() {
-                let Ok(vout) = u32::try_from(vout) else {
-                    continue;
-                };
-                if let LockKind::DataCarrier(d) = o.lock.kind() {
-                    memo = <[u8; MEMO_LEN]>::try_from(d).ok();
-                }
-                if o.lock.version == VERSION_POLICY_TREE
-                    && let Ok(root) = <[u8; 32]>::try_from(o.lock.program.as_slice())
-                {
-                    trees.push((LtrOutPoint { txid: *txid, vout }, root, o.value.units()));
-                }
-            }
-            if let Some(memo) = memo {
-                out.push(CarrierTx {
-                    txid: *txid,
-                    memo,
-                    tree_outputs: trees,
-                });
+        match &self.funds {
+            Funds::Wallet(w) => Ok(w.transactions()?.iter().filter_map(carrier_of).collect()),
+            Funds::OneKey { .. } => {
+                let ix = self.sync()?;
+                Ok(ix
+                    .carriers
+                    .iter()
+                    .filter_map(|t| ix.txs.get(t))
+                    .filter_map(|seen| carrier_of(&seen.tx))
+                    .collect())
             }
         }
-        Ok(out)
     }
 
     fn payout_address(&self) -> Result<String> {
-        self.address()
-    }
-}
-
-impl NodeLataris {
-    fn estimate_fee(&self, inputs: usize, outputs: usize) -> Result<u64> {
-        let witness = inputs
-            .checked_mul(ltr_crypto::PUBLIC_KEY_LEN + ltr_crypto::SIGNATURE_LEN + 8)
-            .ok_or_else(|| SwapError::overflow("fee"))?;
-        let base = inputs
-            .saturating_mul(41)
-            .saturating_add(outputs.saturating_mul(120))
-            .saturating_add(16);
-        let weight = base.saturating_mul(4).saturating_add(witness);
-        u64::try_from(weight.div_ceil(4))
-            .ok()
-            .and_then(|v| v.checked_mul(self.fee_rate))
-            .ok_or_else(|| SwapError::overflow("fee"))
+        match &self.funds {
+            Funds::OneKey { .. } => self.address(),
+            Funds::Wallet(w) => w.payout_address(),
+        }
     }
 }

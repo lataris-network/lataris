@@ -227,7 +227,7 @@ fn main() -> ExitCode {
         }
         Cmd::Init { config } => load(&config).and_then(|c| init(&c)),
         Cmd::Identity { config } => load(&config).and_then(|c| {
-            let pk = keys(&c)?.maker_identity().public_key();
+            let pk = keys(&c)?.maker_identity()?.public_key();
             println!("key_hash {}", hex::encode(key_hash(&pk)));
             Ok(())
         }),

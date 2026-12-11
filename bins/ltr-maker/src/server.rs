@@ -194,7 +194,7 @@ async fn info(
         Ok(InfoResponse {
             api_version: API_VERSION,
             name: a.config.name.clone(),
-            identity_pk: hex::encode(a.engine.maker_identity().as_bytes()),
+            identity_pk: hex::encode(a.engine.maker_identity()?.as_bytes()),
             networks: a.engine.networks(),
             pairs,
             lataris_tip: a.tip(ChainId::Lataris)?,

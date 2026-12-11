@@ -42,6 +42,10 @@ pub enum SwapError {
     /// Configuration that cannot be used.
     #[error("config: {0}")]
     Config(String),
+    /// The keys this needs are not in memory: the wallet is locked (it keeps only the keys of
+    /// its open swaps, [`crate::keys::SwapKeys::retain`]).
+    #[error("the wallet is locked: {0}")]
+    Locked(String),
 }
 
 /// Result with [`SwapError`].
