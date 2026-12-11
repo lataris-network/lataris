@@ -55,7 +55,7 @@ export default async function setup() {
   pids.push(wallet.pid ?? 0);
   const explorer = start(
     "ltr-explorer",
-    ["--network", "regtest", "--datadir", dir, "--port", String(explorerPort), "--web-dir", dist, "--node-url", nodeUrl, "--poll-ms", "200", "--operator", "the e2e test", "--node-utxo-check-secs", "1"],
+    ["--network", "regtest", "--datadir", dir, "--port", String(explorerPort), "--web-dir", dist, "--node-url", nodeUrl, "--poll-ms", "200", "--operator", "the e2e test", "--node-utxo-check-secs", "1", "--wallet-api"],
     path.join(dir, "explorer.log"),
   );
   pids.push(explorer.pid ?? 0);

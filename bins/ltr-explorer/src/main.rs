@@ -9,9 +9,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use clap::Parser;
+use ltr_explorer::broadcast::Broadcaster;
 use ltr_explorer::index::Index;
 use ltr_explorer::node::NodeClient;
+use ltr_explorer::region::Region;
 use ltr_explorer::serve::{ConnLimits, serve};
+use ltr_explorer::wallet::{WalletConfig, WalletService};
 use ltr_explorer::{Explorer, api, default_port, sync};
 use ltr_primitives::Network;
 use ltr_rpc::client::Client;
@@ -157,6 +160,20 @@ struct Args {
     /// (0: never).
     #[arg(long, default_value_t = 600)]
     node_utxo_check_secs: u64,
+    /// Serve the wallet service for web wallets (`/api/wallet/v1/…`, docs/EXPLORER.md): history and
+    /// raw transactions for batches of address keys, the tip, fee rates and broadcasting.
+    #[arg(long, env = "LTR_EXPLORER_WALLET_API")]
+    wallet_api: bool,
+    /// The node credential of role `wallet` the wallet service broadcasts with, as a file holding
+    /// `user:password` (the explorer's own credential has the role `read`, which cannot send).
+    /// Without it broadcasting is answered 503. Needs --wallet-api.
+    #[arg(long, env = "LTR_EXPLORER_WALLET_NODE_COOKIE", requires = "wallet_api")]
+    wallet_node_cookie: Option<PathBuf>,
+    /// The DB-IP Lite country file (`.mmdb`) behind `/api/region`, the language hint of the
+    /// website and the web wallet. Without it the answer is always `null`. The file is
+    /// CC BY 4.0, from <https://db-ip.com>; docs/EXPLORER.md.
+    #[arg(long, env = "LTR_EXPLORER_REGION_DB")]
+    region_db: Option<PathBuf>,
     /// How often to check the node (milliseconds).
     #[arg(long, default_value_t = 500)]
     poll_ms: u64,
@@ -230,6 +247,37 @@ fn visitor_caps(args: &Args) -> Result<api::VisitorCaps, BoxError> {
     })
 }
 
+/// The explorer with the services the settings switch on: the wallet service (with the node
+/// credential it broadcasts with) and the region hint's country file.
+fn with_services(
+    args: &Args,
+    node_url: &str,
+    mut explorer: Explorer,
+) -> Result<Explorer, BoxError> {
+    if args.wallet_api {
+        // A path an environment file leaves empty counts as not given.
+        let broadcaster = args
+            .wallet_node_cookie
+            .as_ref()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|cookie| Broadcaster::new(Client::with_cookie(node_url, cookie, NODE_TIMEOUT)));
+        if broadcaster.is_none() {
+            tracing::warn!("no --wallet-node-cookie: the wallet service cannot broadcast");
+        }
+        explorer =
+            explorer.with_wallet_api(WalletService::new(WalletConfig::default(), broadcaster));
+    }
+    if let Some(path) = args
+        .region_db
+        .as_ref()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        explorer = explorer.with_region(Region::open(path)?);
+    }
+    Ok(explorer)
+}
+
+#[allow(clippy::too_many_lines, reason = "start-up, step by step")]
 async fn run(args: Args) -> Result<(), BoxError> {
     let caps = visitor_caps(&args)?;
     if !args.bind.is_loopback() && !args.allow_public {
@@ -286,8 +334,9 @@ async fn run(args: Args) -> Result<(), BoxError> {
     std::fs::create_dir_all(&index_dir)?;
     let params = ltr_consensus::params(args.network);
     let index = Index::open(&index_dir.join("explorer.redb"), params)?;
+    let explorer = with_services(&args, &node_url, Explorer::new(params, index, node))?;
     let ex = Arc::new(
-        Explorer::new(params, index, node)
+        explorer
             .with_operator(args.operator.clone())
             .with_max_reorg(args.max_reorg)
             .with_node_utxo_check(
@@ -307,7 +356,14 @@ async fn run(args: Args) -> Result<(), BoxError> {
 
     let addr = SocketAddr::new(args.bind, args.port.unwrap_or(default_port(args.network)));
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!(%addr, network = args.network.name(), web = args.web_dir.is_some(), "explorer listening");
+    tracing::info!(
+        %addr,
+        network = args.network.name(),
+        web = args.web_dir.is_some(),
+        wallet_api = ex.wallet().is_some(),
+        region = ex.region().map(Region::is_loaded),
+        "explorer listening"
+    );
     let limit =
         (args.rate_limit > 0).then(|| api::RateLimit::new(args.rate_limit, args.rate_burst));
     let app = api::router_with(

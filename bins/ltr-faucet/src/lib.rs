@@ -84,6 +84,10 @@ pub struct Faucet {
     pub batch_secs: u64,
     /// The explorer to link transactions to (shown by the web app), if any.
     pub explorer_url: Option<String>,
+    /// The web wallet to send people to with their address (shown by the web app), if any.
+    pub web_wallet_url: Option<String>,
+    /// The page to download the desktop wallet from (shown by the web app), if any.
+    pub download_url: Option<String>,
     /// Who runs this faucet.
     pub operator: String,
     /// API requests one visitor may have open at once (0: no cap); see [`api`].
@@ -113,6 +117,8 @@ impl Faucet {
             payer,
             batch_secs: 60,
             explorer_url: None,
+            web_wallet_url: None,
+            download_url: None,
             operator: String::new(),
             max_open_per_visitor: DEFAULT_MAX_OPEN_PER_VISITOR,
             body_deadline: DEFAULT_BODY_DEADLINE,

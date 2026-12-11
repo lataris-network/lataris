@@ -479,8 +479,20 @@ test("restore in another wallet service: the same addresses and balance", async 
   await expect(page.getByText("Enter all 24 words (23 so far).")).toBeVisible();
   await page.getByLabel("Recovery words").fill(words.join("\n").toUpperCase());
   await accessible(page);
+  // A slow service (a starved CI runner): the wallet is loaded on the service, and the page's poll sees it,
+  // before the answer to the restore reaches the page. The notice must survive that.
+  await page.route("**/api/rpc", async (route) => {
+    if (!(route.request().postData() ?? "").includes('"createwallet"')) return route.continue();
+    const answer = await route.fetch();
+    await page.waitForTimeout(3_500); // two polls of the wallet's info (1.5 s each)
+    await route.fulfill({ response: answer });
+  });
   await page.getByRole("button", { name: "Restore the wallet" }).click();
-  await expect(page.getByText("Wallet restored and locked.", { exact: false })).toBeVisible();
+  // The service stretches the password (Argon2id, twice) and derives the first addresses in a debug build
+  // before it answers; the button says "Restoring…" meanwhile. That is seconds of CPU work: 18 s on a CI
+  // runner shared with three other Playwright suites.
+  await expect(page.getByText("Wallet restored and locked.", { exact: false })).toBeVisible({ timeout: 60_000 });
+  await page.unroute("**/api/rpc");
 
   const alice = await rpc<{ total_units: number }>(s.alice, "getbalances");
   await expect(stat(page, "Total")).toHaveText(`${shownCoins(alice.total_units, 8)} LTR`);

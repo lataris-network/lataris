@@ -66,7 +66,9 @@ RUN pnpm install --frozen-lockfile \
       --filter "@ltr/pos..." build \
  && VITE_LTR_SOURCE_BASE="$SOURCE_BASE" VITE_LTR_STATUS_URL="$STATUS_URL" VITE_LTR_EXPLORER_URL="$EXPLORER_URL" \
       LTR_WEBSITE_URL="$WEBSITE_URL" pnpm --filter @ltr/website build \
- && mkdir -p /out/pos/server /out/pos/node_modules/@ltr/sdk \
+ && mkdir -p /out/web-wallet /out/pos/server /out/pos/node_modules/@ltr/sdk \
+ && VITE_WALLET_BACKEND=browser pnpm --filter "@ltr/wallet-web" build \
+ && cp -R "$( [ -d apps/wallet-web/dist-browser ] && echo apps/wallet-web/dist-browser || echo apps/wallet-web/dist )/." /out/web-wallet/ \
  && cp -R apps/pos/server/dist /out/pos/server/dist \
  && cp -R apps/pos/dist /out/pos/dist \
  && cp -R packages/sdk/package.json packages/sdk/dist /out/pos/node_modules/@ltr/sdk/ \
@@ -76,6 +78,9 @@ RUN pnpm install --frozen-lockfile \
 # (contrib/deploy/render.sh) and mounted at run time.
 FROM ${CADDY_IMAGE} AS caddy
 COPY --from=web /lataris/apps/website/dist /srv/website
+# The web wallet's browser build (wallet.<domain>): the wallet-web app built with VITE_WALLET_BACKEND=browser
+# (its dist-browser/ output), served by Caddy beside the wallet service's proxy.
+COPY --from=web /out/web-wallet /srv/wallet
 
 # The point-of-sale server: it holds the shop wallet's credentials and passes on only createinvoice and
 # getinvoice (docs/POS.md).

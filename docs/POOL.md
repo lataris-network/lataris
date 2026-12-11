@@ -323,7 +323,7 @@ waiting; a connection whose share finds the queue full waits for room), so file 
 compaction never hold up the tasks that serve miners.
 
 ### 8.3 Paying out
-**Paying is not automated in v1.** `ltr-pool --balances --ledger <file>` asks the node (the same
+**Paying is not automated unless you switch it on (§8.4); by default it is not.** `ltr-pool --balances --ledger <file>` asks the node (the same
 `--node-url`, cookie or user options as the pool) about every recorded block and prints three
 per-address totals in base units:
 
@@ -338,8 +338,53 @@ The ledger itself does not follow reorganisations, and it does not record paymen
 what was earned, not what is still owed. The operator pays from the pool's wallet (for example with the
 wallet's `sendmany`, `docs/WALLET.md`), keeps their own record of what was paid and subtracts it. If the
 node cannot be reached the command fails; `--balances --unchecked` prints one total over every recorded
-block without asking the node, marked unchecked. Paying through `ltr-walletd` from the pool
-itself is a possible later addition; it is not designed yet.
+block without asking the node, marked unchecked. §8.4 pays through `ltr-walletd` from the pool itself.
+
+### 8.4 Automatic payouts
+Off by default. `--auto-payout off|dry-run|on` (`LTR_POOL_AUTO_PAYOUT`) chooses; nothing is paid, and the
+wallet is never asked anything, unless it is `on`. Every `--payout-interval-secs` (600) the pool reads the
+ledger afresh and pays what **mature blocks in the active chain** owe, from the pool's own wallet
+service (`ltr-walletd` with the wallet that holds the pool address's coins: `--payout-wallet-url`,
+`--payout-wallet-cookie`, `--payout-wallet-password-file`). The pool's own address (the fee) is never paid.
+
+| Flag | Default | |
+|---|---|---|
+| `--payout-threshold` | 1,000,000,000 (10 LTR) | an address is paid once it is owed this much; less waits and adds up |
+| `--payout-batch-cap` | 100,000,000,000 (1,000 LTR) | one transaction pays at most this much in all; what does not fit waits |
+| `--payout-max-outputs` | 50 | one transaction pays at most this many addresses, the most owed first |
+| `--payout-daily-limit` | 1,000,000,000,000 (10,000 LTR) | all batches in any 24 hours pay at most this much |
+| `--payout-interval-secs` | 600 | seconds between rounds |
+| `--payout-journal` | `payouts.jsonl` beside the ledger | the record of what was paid |
+| `--payout-kill-file` | `payouts.stop` beside the ledger | while it exists, nothing is paid |
+
+Amounts are base units (1 LTR = 100,000,000).
+
+- **Dry run.** `dry-run` works out each round's batch and appends it to the journal as
+  `{"dry_run": {"time", "total", "outputs"}}` (once per distinct plan), and logs it; it sends nothing and
+  needs no wallet. Run it first, read the journal, then switch to `on`.
+- **Kill switch.** `touch payouts.stop` (the kill file) stops payouts at the start of the next round, with
+  the pool running and no restart; `rm` it to go on. A batch already signed and journaled is not broadcast
+  while the file exists either.
+- **At most once.** A batch is signed first (its txid is known), then written to the journal and flushed to
+  disk (`{"batch": N, "state": "prepared", "txid", "pslt", "outputs"}`), and only then broadcast
+  (`"sent"`, later `"confirmed"`). From the journal line on, what the batch pays counts as paid, so a crash,
+  a restart or a timeout can never pay it a second time. A batch whose broadcast has no answer is broadcast
+  again (the same signed transaction, which can confirm only once); one the wallet no longer finds after
+  10 minutes is broadcast again too. Only the node refusing the transaction writes `"abandoned"`, and then the
+  amounts are owed again. One batch is in flight at a time: the next waits until the last is confirmed or
+  refused.
+- **Not a guess.** The pool never abandons a batch by itself because it is slow: if a batch never
+  confirms and the node does not refuse it either, payouts wait, and the log says so every round. To release
+  the amounts by hand, once you have checked in the wallet that the transaction is gone for good and its
+  coins are spendable again, append `{"batch": N, "state": "abandoned", "time": <now>}` to the journal.
+- **Funds.** The wallet needs spendable coins for the batch and its fee; if it has fewer, the round fails
+  with the wallet's message and nothing is journaled. Keep the pool wallet's password in the file named by
+  `--payout-wallet-password-file` (mode 0600). The deploy kit does not enable any of this: putting the
+  pool's wallet on the pool's server is the operator's decision.
+
+`cargo test -p ltr-pool payout` covers the threshold, both caps, the daily window to the second, dry runs,
+the kill file (also between signing and broadcast), a restart after a crash between journaling and
+broadcast, a refused batch, a vanished one, and the pool's own address.
 
 ## 9. Limits, timeouts and metrics
 

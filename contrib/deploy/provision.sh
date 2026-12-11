@@ -18,6 +18,9 @@
 #   --metrics-password-file FILE   the metrics password, the same on every machine (needed when
 #                        MONITOR_SOURCES is set): Caddy keeps its hash, Prometheus the password
 #   --smtp-password-file FILE      the status machine's SMTP password (with ALERT_SMTP_USER)
+#   --heartbeat-url-file FILE      the status machine's heartbeat: a file with one https:// URL of a monitor
+#                        that expects a ping (README.md, "The heartbeat"); kept root-only. Without it no
+#                        heartbeat is sent (and a URL set earlier is removed)
 #   --caddy-key-fingerprint FPR[,FPR…]   the fingerprints Caddy's apt signing key must have (its primary
 #                        key and every subkey), in place of the set this script carries: for when Caddy
 #                        publishes a new key. The key is always checked; nothing skips the check
@@ -44,7 +47,7 @@ caddy_fprs_default="65760C51EDEA2017CEA2CA15155B6D79CA56EA34,15136FB52CCAE0C37FD
 kit="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$kit/../.." && pwd)"
 rendered="" release="" signers="$repo/contrib/release-signers" min_signers=2 tarball="" skip_release=0
-metrics_pw_file="" smtp_pw_file="" caddy_fprs="$caddy_fprs_default" assume_yes=0
+metrics_pw_file="" smtp_pw_file="" caddy_fprs="$caddy_fprs_default" assume_yes=0 heartbeat_file=""
 
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'provision.sh: %s\n' "$*" >&2; exit 1; }
@@ -100,6 +103,7 @@ while [ $# -gt 0 ]; do
     --skip-release) skip_release=1; shift ;;
     --metrics-password-file) metrics_pw_file="${2:?}"; shift 2 ;;
     --smtp-password-file) smtp_pw_file="${2:?}"; shift 2 ;;
+    --heartbeat-url-file) heartbeat_file="${2:?}"; shift 2 ;;
     --caddy-key-fingerprint) caddy_fprs="${2:?}"; shift 2 ;;
     --yes) assume_yes=1; shift ;;
     -h|--help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -360,11 +364,16 @@ web_dir() {
 }
 install -d -m 0755 /usr/local/share/lataris /srv/lataris
 has explorer && ln -sfn "$(web_dir web/explorer explorer-web)" /usr/local/share/lataris/explorer-web
+# The web wallet's browser build (apps/wallet-web, VITE_WALLET_BACKEND=browser), served by wallet.<domain>.
+has explorer && ln -sfn "$(web_dir web/wallet wallet-web-browser)" /srv/lataris/wallet
 has faucet && ln -sfn "$(web_dir web/faucet faucet-web)" /usr/local/share/lataris/faucet-web
 has website && ln -sfn "$(web_dir web/website website site)" /srv/lataris/website
 if has status; then
   install -m 0644 "$repo/scripts/status_probe.py" /usr/local/share/lataris/status_probe.py
+  install -m 0755 "$kit/status/incident.py" /usr/local/sbin/lataris-incident
+  install -m 0755 "$kit/status/heartbeat.sh" /usr/local/sbin/lataris-status-heartbeat
 fi
+has explorer && install -m 0755 "$kit/region/region-refresh.sh" /usr/local/sbin/lataris-region-refresh
 install -m 0755 "$kit/backup/snapshot.sh" /usr/local/sbin/lataris-snapshot
 install -m 0755 "$kit/backup/restore.sh" /usr/local/sbin/lataris-restore
 if has faucet; then
@@ -397,7 +406,8 @@ fi
 # node's settings only the salted hashes (/etc/lataris/lataris.toml, root:lataris, 0640).
 if has_node; then
   clients=()
-  has explorer && clients+=(explorer:read)
+  # The explorer reads with role read; its wallet service broadcasts with a credential of its own, role wallet.
+  has explorer && clients+=(explorer:read explorer-wallet:wallet)
   has faucet && clients+=(walletd:wallet)
   if has faucet && [ "${M[MINER_THREADS]:-0}" != 0 ]; then clients+=(miner:mining); fi
   has pool && clients+=(pool:mining)
@@ -467,10 +477,11 @@ fi
 say "units"
 units=()
 has_node && units+=(lataris-node.service)
-has explorer && units+=(lataris-explorer.service)
+has explorer && units+=(lataris-explorer.service lataris-region-refresh.service lataris-region-refresh.timer)
 has faucet && units+=(lataris-walletd.service lataris-faucet.service)
 has pool && units+=(lataris-pool.service)
 has status && units+=(lataris-status-probe.service lataris-status-probe.timer)
+if has status && [ -n "$heartbeat_file" ]; then units+=(lataris-status-heartbeat.service lataris-status-heartbeat.timer); fi
 if has faucet && [ "${M[MINER_THREADS]:-0}" != 0 ]; then units+=(lataris-miner.service); fi
 if has faucet || has pool; then
   units+=(lataris-snapshot.service lataris-snapshot.timer)
@@ -481,7 +492,13 @@ for u in "${units[@]}"; do install -m 0644 "$kit/systemd/$u" "/etc/systemd/syste
 systemctl daemon-reload
 
 if has_node; then systemctl enable lataris-node.service; systemctl restart lataris-node.service; fi
-if has explorer; then systemctl enable lataris-explorer.service; systemctl restart lataris-explorer.service; fi
+if has explorer; then
+  # The language hint's country file first (the explorer starts without it and picks it up within a
+  # minute, so a failed download here is a warning, not a stop; the monthly timer tries again).
+  systemctl enable --now lataris-region-refresh.timer
+  systemctl start lataris-region-refresh.service || say "WARNING: the DB-IP country file was not fetched (no region hint until it is: journalctl -u lataris-region-refresh)"
+  systemctl enable lataris-explorer.service; systemctl restart lataris-explorer.service
+fi
 if has faucet; then
   systemctl enable lataris-walletd.service
   systemctl restart lataris-walletd.service
@@ -507,6 +524,21 @@ if has faucet; then
 fi
 if has pool; then systemctl enable lataris-pool.service; systemctl restart lataris-pool.service; fi
 if has status; then
+  # The incident notes the status page shows (lataris-incident): an empty file until the operator adds one.
+  if [ ! -e /var/lib/lataris-status/public/incidents.json ]; then
+    install -d -m 0755 -o lataris-status -g lataris-status /var/lib/lataris-status /var/lib/lataris-status/public
+    install -m 0644 -o lataris-status -g lataris-status "$kit/status/incidents.json" /var/lib/lataris-status/public/incidents.json
+  fi
+  if [ -n "$heartbeat_file" ]; then
+    if [ ! -s "$heartbeat_file" ] || ! grep -qE '^https://[^[:space:]"]+$' "$heartbeat_file"; then
+      die "--heartbeat-url-file must hold one https:// URL"
+    fi
+    install -m 0600 -o root -g root "$heartbeat_file" /etc/lataris/heartbeat.url
+    systemctl enable --now lataris-status-heartbeat.timer
+  else
+    systemctl disable --now lataris-status-heartbeat.timer 2>/dev/null || true
+    rm -f /etc/lataris/heartbeat.url
+  fi
   systemctl enable --now lataris-status-probe.timer
   systemctl enable prometheus.service prometheus-alertmanager.service
   systemctl restart prometheus.service prometheus-alertmanager.service

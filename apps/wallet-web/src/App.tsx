@@ -11,7 +11,7 @@ import { OverviewPage } from "./pages/Overview";
 import { ReceivePage } from "./pages/Receive";
 import { RequestPage, RequestsPage } from "./pages/Requests";
 import { RecoveryCardPage } from "./pages/RecoveryCard";
-import { RestorePage } from "./pages/Restore";
+import { isRestoring, restoredState, RestorePage } from "./pages/Restore";
 import { SavingsPage } from "./pages/Savings";
 import { SendPage } from "./pages/Send";
 import { SettingsPage } from "./pages/Settings";
@@ -69,7 +69,7 @@ function SignedIn() {
     <Layout nav={loaded && !setup}>
       <Routes>
         <Route path="/create" element={<CreatePage />} />
-        <Route path="/restore" element={loaded ? <Navigate to="/" replace /> : <RestorePage />} />
+        <Route path="/restore" element={loaded && !isRestoring() ? <Navigate to="/" replace state={restoredState()} /> : <RestorePage />} />
         {loaded ? (
           <>
             <Route path="/" element={<OverviewPage />} />

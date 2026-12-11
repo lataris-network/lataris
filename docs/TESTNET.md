@@ -21,11 +21,15 @@ trying the software, not for keeping anything.
 - **Seed nodes.** They are named: latarisd looks up the testnet's three DNS seeds, `seed1.lataris.com`,
   `seed2.lataris.com` and `seed3.lataris.com` ([P2P-23], `crates/ltr-p2p/src/seeds.rs`), when it knows few
   peers. The project runs them with the deploy kit (contrib/deploy/README.md). While a name does not
-  resolve it adds nothing, and a new node needs a peer by hand (`--addnode`). There are no fixed seeds.
+  resolve it adds nothing, and a new node needs a peer by hand (`--addnode`). The seeds take up to 200
+  connections each; more capacity comes from relays anyone can run (contrib/deploy/README.md, "Run a
+  listening node") and from the desktop app's opt-in "accept incoming connections". Fixed seeds, addresses
+  compiled into the node, are filled from the servers' addresses before the first public release
+  (`contrib/deploy/fixed-seeds.sh`).
   Main's lists stay empty: `docs/LAUNCH.md` asks for three independent seed operators before mainnet.
-- **Public faucet and explorer.** The deploy kit (`contrib/deploy`, contrib/deploy/README.md) runs the
-  explorer at explorer.lataris.com, the faucet at faucet.lataris.com, a mining pool at pool.lataris.com, the
-  website and a status page. They are announced once they answer. The documentation is in the public
+- **Public faucet, explorer and web wallet.** The deploy kit (`contrib/deploy`, contrib/deploy/README.md) runs
+  the explorer at explorer.lataris.com, the faucet at faucet.lataris.com, the web wallet at
+  wallet.lataris.com, a mining pool at pool.lataris.com, the website and a status page. The documentation is in the public
   repository, https://github.com/lataris-network/lataris.
 - **Mining** is open to anyone with `ltr-miner` (`docs/NODE.md`, "Mining on the devnet", and `docs/MINING.md`).
   A local devnet (`devnet/up.sh` and its compose file) runs its nodes with `--noseeds`, so it stays apart
@@ -33,8 +37,8 @@ trying the software, not for keeping anything.
 
 ## Joining
 ```sh
-scripts/join-testnet.sh --build                                  # once the seeds answer
-scripts/join-testnet.sh --build --addnode <host>:47433           # or with a peer you know
+scripts/join-testnet.sh --build                                  # finds the testnet through its DNS seeds
+scripts/join-testnet.sh --build --addnode <host>:47433           # or also with a peer you know
 ```
 `--build` compiles `latarisd` and `ltr-walletd` (release, `--locked`); later runs can leave it out. The
 script starts the node in the background with its data in `~/.lataris/devnet` (`--datadir` moves it), waits
@@ -49,9 +53,9 @@ target/release/lataris-cli --network devnet stop
 it: one made only of digits is read as a number), then Enter and Ctrl-D. That keeps it out of your shell
 history and the process list. It prints the 24 recovery words once; write them down.
 More flags: `--addnode` repeats (or `LTR_TESTNET_PEERS="a b"`), `--listen` accepts inbound peers on all
-addresses (the default is loopback only), `--foreground` keeps the node in the terminal. When an operator
-has announced a faucet or an explorer, `LTR_TESTNET_FAUCET_URL` and `LTR_TESTNET_EXPLORER_URL` make the script
-print them. Peers can also go in `~/.lataris/lataris.toml` (`[devnet]` table, `addnode = [...]`), so a plain
+addresses (the default is loopback only), `--foreground` keeps the node in the terminal. The script prints
+the public faucet and explorer at the end; `LTR_TESTNET_FAUCET_URL` and `LTR_TESTNET_EXPLORER_URL` replace
+them with another operator's. Peers can also go in `~/.lataris/lataris.toml` (`[devnet]` table, `addnode = [...]`), so a plain
 `latarisd --network devnet` finds them.
 
 ## Getting test coins: the faucet
@@ -101,7 +105,7 @@ times per batch (below).
 | `GET /api/challenge` | `{challenge, bits, expires_at, expires_in}` |
 | `POST /api/claim` `{address, challenge, nonce}`, with `Content-Type: application/json` | `202 {id, status: "queued", address, amount, …}`; `400 {error, reason}` for a bad address or stamp (`stamp_difficulty`, `stamp_expired`, `stamp_reused`, `stamp_unknown`, `stamp_malformed`, and `stamp_raised` when the difficulty rose after the challenge was issued: fetch a new challenge and solve again); `403 {error, reason: "cross_site"}` when a browser says the request comes from another site's page (`Sec-Fetch-Site`); `415 {error, reason: "content_type"}` for any other content type; `429 {error, reason, retry_after}` for a limit (`limit_address`, `limit_network` for the client's network or its IPv6 /48, `limit_share` for its IPv4 /24 or IPv6 /40 or /32 once that has taken its share of the hour's budget, `limit_budget`, `rate` also when the visitor already has its fill of requests open); `408 {error, reason: "timeout"}` for a body that takes more than 10 seconds to arrive; `413 {error, reason: "too_large"}` for a body over 4 KiB; `503 {error, reason: "busy"}` when a million unexpired challenges have been used |
 | `GET /api/claim/{id}` | `{id, status, address, amount, created, txid}`; `status` is `queued`, `sending` (in a transaction no block holds yet) or `paid` (in a block) |
-| `GET /api/status` | network, amount; the difficulty: `pow_bits` (in force now), `pow_bits_base` and `pow_bits_max`; `limits` (`per_address`, `per_network`, `per_ipv6_48`, the window, the hourly budget, and the claims per hour one IPv4 /24, IPv6 /40 and IPv6 /32 may make: `per_ipv4_24_hour`, `per_ipv6_40_hour`, `per_ipv6_32_hour`) and what was claimed in the last hour; the queue, the faucet's confirmed balance and an address that pays it back |
+| `GET /api/status` | network, amount; the difficulty: `pow_bits` (in force now), `pow_bits_base` and `pow_bits_max`; `limits` (`per_address`, `per_network`, `per_ipv6_48`, the window, the hourly budget, and the claims per hour one IPv4 /24, IPv6 /40 and IPv6 /32 may make: `per_ipv4_24_hour`, `per_ipv6_40_hour`, `per_ipv6_32_hour`) and what was claimed in the last hour; the queue, the faucet's confirmed balance and an address that pays it back; `explorer_url`, `wallet_url` and `download_url` (the explorer, the web wallet and the desktop wallet's download page that the page links to; `null` when not set: `--explorer-url`, `--web-wallet-url`, `--download-url`) |
 | `GET /api/health` | `{ok: true}` |
 
 Every error, the HTTP server's own (a path it cannot decode, a method a route does not take) included, is
@@ -199,7 +203,9 @@ Paid claims are forgotten after 7 days.
 ## The public deployment
 The project's own servers for the testnet (seeds, explorer, faucet, pool, website, status) are deployed with
 the kit in `contrib/deploy`, from one settings file, `contrib/deploy/site.env`: contrib/deploy/README.md is
-its operator guide. The two sections below are the smaller kit for anyone who runs a faucet and an explorer
+its operator guide. The wallet at wallet.lataris.com, its wallet service and the language hint are part of it (docs/EXPLORER.md).
+The faucet's page links to the web wallet and to the download page, and takes `?address=<address>` to fill
+its address field. The two sections below are the smaller kit for anyone who runs a faucet and an explorer
 of their own on one machine.
 
 ## Deploying with Docker Compose

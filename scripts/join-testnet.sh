@@ -9,9 +9,12 @@
 #   --listen       accept inbound peers on all addresses (default: loopback only)
 #   --foreground   run the node in this terminal instead of in the background
 #
+# The node finds the testnet by itself through its DNS seeds (seed1 to seed3.lataris.com). The public
+# faucet and explorer are printed at the end; --addnode is for a peer of your own.
+#
 # Environment: LTR_BIN (default target/release), LTR_TESTNET_PEERS, LTR_TESTNET_FAUCET_URL and
-# LTR_TESTNET_EXPLORER_URL (printed at the end when set). Testnet coins have no value and the testnet
-# may be reset. Details: docs/TESTNET.md.
+# LTR_TESTNET_EXPLORER_URL (replace the public addresses printed at the end). Testnet coins have no value
+# and the testnet may be reset. Details: docs/TESTNET.md.
 # Started as `zsh scripts/join-testnet.sh` or `sh …`: run it under bash (this line is POSIX).
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -euo pipefail
@@ -95,17 +98,8 @@ A wallet (in a second terminal; the service follows this node):
      24 words once: write them down)
   $(quoted "$BIN/ltr-wallet-cli" --network devnet --datadir "$datadir" call getnewaddress)
 EOF
-  if [ -n "${LTR_TESTNET_FAUCET_URL:-}" ]; then
-    echo "Test coins: the faucet at $LTR_TESTNET_FAUCET_URL pays to that address."
-  else
-    echo "Test coins: no public faucet is announced yet. docs/TESTNET.md shows how to run one"
-    echo "  (ltr-faucet), or ask a testnet operator for theirs (LTR_TESTNET_FAUCET_URL prints it here)."
-  fi
-  if [ -n "${LTR_TESTNET_EXPLORER_URL:-}" ]; then
-    echo "Explorer: $LTR_TESTNET_EXPLORER_URL"
-  else
-    echo "Explorer: none is announced yet; run your own with ltr-explorer (docs/EXPLORER.md)."
-  fi
+  echo "Test coins: the faucet at ${LTR_TESTNET_FAUCET_URL:-https://faucet.lataris.com/} pays to that address."
+  echo "Explorer: ${LTR_TESTNET_EXPLORER_URL:-https://explorer.lataris.com/}"
 }
 
 if "${cli[@]}" getblockcount >/dev/null 2>&1; then
@@ -118,12 +112,7 @@ args=(--network devnet --datadir "$datadir")
 if [ "${#peers[@]}" -gt 0 ]; then
   for p in "${peers[@]}"; do args+=(--addnode "$p"); done
 else
-  cat >&2 <<'EOF'
-join-testnet.sh: no peers given. The testnet has no seed nodes yet (nobody runs public DNS or fixed
-seeds for it, SPEC [P2P-23]), so the node cannot find the network by itself. Give a peer you know
-with --addnode HOST[:PORT] (the testnet P2P port is 47433), or set LTR_TESTNET_PEERS.
-The node starts anyway; it keeps any peers it learns for the next start.
-EOF
+  echo "join-testnet.sh: no --addnode given: the node finds the testnet through its DNS seeds (seed1 to seed3.lataris.com)."
 fi
 if [ "$listen" = 1 ]; then args+=(--p2pbind 0.0.0.0); fi
 

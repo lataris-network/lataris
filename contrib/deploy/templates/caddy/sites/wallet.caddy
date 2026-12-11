@@ -1,0 +1,44 @@
+
+# The web wallet (role "explorer", when WALLET_HOST is set): the static build of apps/wallet-web with its
+# browser backend, and, on the same origin, the wallet service of ltr-explorer (/api/wallet/v1/…) and the
+# region hint (/api/region). Same origin means no CORS: the page's connect-src is 'self'.
+# Nothing here is logged: there is no `log` directive, and the explorer logs no key, txid or address on
+# these paths. The page's own policy is stricter than the other sites' (docs: the browser wallet design):
+# scripts only from itself (wasm allowed), no inline script or style, Trusted Types, no framing; the camera
+# is allowed for this origin alone, to scan an address's QR code.
+${WALLET_HOST} {
+	import security_headers
+	# The snippet's Permissions-Policy only fills a header that is not there yet ("?"); this plain one is
+	# set after it and wins, so this site is the one place that allows the camera.
+	header {
+		Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types lataris-vault lataris-sw; upgrade-insecure-requests"
+		Permissions-Policy "camera=(self), microphone=(), geolocation=(), payment=(), usb=()"
+		Cross-Origin-Opener-Policy "same-origin"
+		Cross-Origin-Resource-Policy "same-origin"
+		Integrity-Policy "blocked-destinations=(script)"
+	}
+	encode zstd gzip
+	# The wallet service and the region hint, passed to ltr-explorer; no other /api/ path of the explorer is
+	# reachable from this origin. A broadcast carries a transaction of up to 1 MiB in hex (2 MiB); every
+	# other request is far smaller, and the service refuses an oversized one itself. Caddy reads the body
+	# whole before the explorer sees the request.
+	@service path /api/wallet/v1/* /api/region
+	handle @service {
+		request_body {
+			max_size 2200KB
+		}
+		header Cache-Control "no-store"
+		reverse_proxy ${EXPLORER_UPSTREAM} {
+			request_buffers 2200KB
+		}
+	}
+	handle /api/* {
+		respond "not found" 404
+	}
+	handle {
+		import static_cache
+		root * ${WALLET_ROOT}
+		try_files {path} /index.html
+		file_server
+	}
+}

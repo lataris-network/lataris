@@ -1,0 +1,16 @@
+# A relay: a latarisd anyone can run to give the Lataris testnet more capacity (contrib/deploy/README.md,
+# "Run a listening node"). It accepts connections from other nodes on the P2P port, relays blocks and
+# transactions, and serves compact block filters. It holds no wallet and no credential of the project's.
+#
+#   mkdir -p ~/.lataris && cp relay.toml ~/.lataris/lataris.toml
+#   latarisd --network testnet --conf ~/.lataris/lataris.toml
+#
+# and open TCP 47433 inbound on the machine's firewall and the router.
+[devnet]
+# Listen on every IPv4 address (the default is loopback only, which takes no inbound connection).
+p2pbind = "0.0.0.0"
+# Room for 60 connections in all; raise it with the memory and the bandwidth you can give (the project's
+# seeds run 200).
+maxconnections = 60
+# Serve compact block filters to light clients (SPEC [P2P-20]).
+blockfilterindex = true

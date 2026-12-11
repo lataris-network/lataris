@@ -19,6 +19,9 @@ clap.workspace = true
 hex.workspace = true
 # Already in the tree through axum: the request and answer bodies serve.rs wraps.
 http-body = "1"
+# Reads the local DB-IP Lite country file for /api/region (pure Rust, no unsafe memory mapping:
+# the file is read whole).
+maxminddb = { version = "0.33", default-features = false }
 redb = "5"
 serde_json.workspace = true
 thiserror.workspace = true

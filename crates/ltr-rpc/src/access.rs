@@ -205,13 +205,15 @@ mod tests {
         }
     }
 
-    /// The node methods a client's source calls: `.call("name"` and `.request("name"`.
-    fn calls_in(paths: &[&str]) -> BTreeSet<String> {
+    /// The node methods a client's source calls: `.call("name"` and `.request("name"`, in the
+    /// files under `paths` but not those named in `except`.
+    fn calls_in(paths: &[&str], except: &[&str]) -> BTreeSet<String> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut files = Vec::new();
         for p in paths {
             rust_files(&root.join(p), &mut files);
         }
+        files.retain(|f| !except.iter().any(|e| f.ends_with(e)));
         assert!(!files.is_empty(), "no source under {paths:?}");
         let mut out = BTreeSet::new();
         for f in files {
@@ -229,31 +231,46 @@ mod tests {
     }
 
     /// The services that talk to the node work with the role their deployment gives them: the
-    /// explorer `read`, the pool and the miner `mining`, the wallet service `wallet` (its node
+    /// explorer `read` (and its wallet service's broadcast, alone in `broadcast.rs`, `wallet`), the pool and the miner `mining`, the wallet service `wallet` (its node
     /// client, `node.rs`; the rest of it is the wallet's own API). Each client's calls are read
     /// from its source, so a new call outside its role fails here.
     #[test]
     fn each_service_calls_only_what_its_role_allows() {
-        let clients: [(&str, Role, &[&str], &[&str]); 4] = [
+        type Client<'a> = (&'a str, Role, &'a [&'a str], &'a [&'a str], &'a [&'a str]);
+        let clients: [Client<'_>; 5] = [
             (
                 "ltr-explorer",
                 Role::Read,
                 &["bins/ltr-explorer/src"],
+                // The read credential never sends: broadcast.rs has its own entry below.
+                &["bins/ltr-explorer/src/broadcast.rs"],
                 &[
+                    "estimatesmartfee",
                     "getbestblockhash",
                     "getblock",
                     "getblockchaininfo",
                     "getblockcount",
                     "getblockhash",
+                    "getmempoolinfo",
                     "getrawmempool",
                     "getrawtransaction",
                     "gettxoutsetinfo",
                 ],
             ),
+            // The wallet service's broadcast: its own file, its own credential (role `wallet`).
+            (
+                "ltr-explorer (broadcast)",
+                Role::Wallet,
+                &["bins/ltr-explorer/src/broadcast.rs"],
+                &[],
+                &["sendrawtransaction"],
+            ),
             (
                 "ltr-pool",
                 Role::Mining,
                 &["bins/ltr-pool/src"],
+                // The payout wallet talks to ltr-walletd, not to the node.
+                &["bins/ltr-pool/src/payout_wallet.rs"],
                 &[
                     "getblockcount",
                     "getblockhash",
@@ -265,12 +282,14 @@ mod tests {
                 "ltr-miner",
                 Role::Mining,
                 &["bins/ltr-miner/src"],
+                &[],
                 &["getblocktemplate", "submitblock"],
             ),
             (
                 "ltr-walletd",
                 Role::Wallet,
                 &["bins/ltr-walletd/src/node.rs"],
+                &[],
                 &[
                     "estimatesmartfee",
                     "getbestblockhash",
@@ -286,8 +305,8 @@ mod tests {
                 ],
             ),
         ];
-        for (client, role, files, known) in clients {
-            let found = calls_in(files);
+        for (client, role, files, except, known) in clients {
+            let found = calls_in(files, except);
             for m in known {
                 assert!(
                     found.contains(*m),

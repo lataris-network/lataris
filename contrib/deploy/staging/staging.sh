@@ -27,6 +27,8 @@ project="$(sed -n 's/^DOCKER_PROJECT=//p' "$here/site.env")"
 [ -n "$project" ] || { echo "staging.sh: no DOCKER_PROJECT in $here/site.env" >&2; exit 2; }
 
 export LTR_SECRETS_DIR="$out/secrets"
+# The country file the rehearsal's explorer reads for /api/region (make-region-db.py), in place of a download.
+export STAGING_REGION_DIR="$out/region"
 if [ -f "$out/secrets/pos.token" ]; then STAGING_POS_TOKEN="$(cat "$out/secrets/pos.token")"; export STAGING_POS_TOKEN; fi
 
 # compose_cmd: sets cmd to the rehearsal's docker compose command line. It names each of the machine's
@@ -86,6 +88,9 @@ render() {
   "$deploy/docker-secrets.sh" --rendered "$out/$machine" --sec "$out/secrets" --unprivileged \
     --client miner:mining --client shop:wallet
   echo "LTR_SECRETS_GID=$(id -g)" >> "$out/$machine/compose.env"
+  mkdir -p "$out/region"
+  python3 -I "$here/make-region-db.py" "$out/region/country.mmdb"
+  chmod 0755 "$out/region"; chmod 0644 "$out/region/country.mmdb"
   if [ ! -s "$out/secrets/pos.token" ]; then
     ( umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$out/secrets/pos.token" )
   fi

@@ -9,7 +9,9 @@
 //    with WebView2Loader.dll beside it, the programs in bin\, an uninstall entry under HKCU only.
 // 2. A regtest settings.json in the app's config folder (so the first-run screen is skipped), then the app
 //    starts: on Windows the installed lataris-desktop.exe, with WebView2's remote debugging port open
-//    (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS); on macOS the .app through `open`, as a user opens it.
+//    (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, and the machine policy key of the same name: WebView2 ignores
+//    every WEBVIEW2_* variable when the app runs elevated, as it does on a GitHub runner, and honours HKLM);
+//    on macOS the .app through `open`, as a user opens it.
 // 3. latarisd and ltr-walletd run from the app's own bin folder; the node answers on 127.0.0.1:47572 and
 //    the wallet service serves the web wallet on 127.0.0.1:47574 (regtest's ports for the app).
 // 4. One payment with the bundled ltr-wallet-cli: create a wallet, mine 101 blocks to it over the node's
@@ -29,6 +31,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { findCdp } from "./cdp.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
@@ -104,6 +108,44 @@ function processes() {
 }
 const running = (name) => processes().filter(([, n]) => n.toLowerCase() === exe(name).toLowerCase());
 
+/** WebView2's machine policy for extra browser arguments: honoured by an elevated app, unlike the environment. */
+const policyKey = "HKLM\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments";
+let policySet = false;
+function setBrowserPolicy(value) {
+  const r = spawnSync("reg", ["add", policyKey, "/v", "*", "/t", "REG_SZ", "/d", value, "/f"], { encoding: "utf8" });
+  policySet = r.status === 0;
+  console.log(policySet ? `the WebView2 policy ${policyKey} is set` : `cannot set ${policyKey} (${(r.stderr || r.stdout).trim()}); the environment variable alone is left`);
+}
+function clearBrowserPolicy() {
+  if (policySet) spawnSync("reg", ["delete", policyKey, "/v", "*", "/f"], { encoding: "utf8" });
+  policySet = false;
+}
+const powershell = (command) => spawnSync("powershell", ["-NoProfile", "-Command", command], { encoding: "utf8" }).stdout?.trim() ?? "";
+const elevated = () => powershell("([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)") === "True";
+
+/** What a failed start needs to be read from the job's log: the app's own log, the processes, how WebView2 was started. */
+function diagnose() {
+  try {
+    console.log("---- diagnostics ----");
+    const logFile = path.join(out, "app.log");
+    if (fs.existsSync(logFile)) {
+      const text = fs.readFileSync(logFile, "utf8");
+      console.log(`app.log (${text.length} bytes):\n${text.split("\n").slice(-60).join("\n") || "(empty)"}`);
+    }
+    const names = ["lataris-desktop", "latarisd", "ltr-walletd", "msedgewebview2"];
+    const list = processes().filter(([, n]) => names.some((x) => n.toLowerCase().startsWith(x)));
+    console.log(`processes: ${list.map(([pid, n]) => `${n}(${pid})`).join(", ") || "none"}`);
+    if (windows) {
+      console.log(`this process is elevated: ${elevated()} (the app inherits that; WebView2 then ignores WEBVIEW2_* variables)`);
+      console.log(`policy key: ${spawnSync("reg", ["query", policyKey], { encoding: "utf8" }).stdout?.trim() || "absent"}`);
+      console.log(`WebView2 browser command lines:\n${powershell("Get-CimInstance Win32_Process -Filter \"name='msedgewebview2.exe'\" | Where-Object { $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.CommandLine }") || "(no browser process)"}`);
+      console.log(`TCP ports listening in 9000-9999:\n${execFileSync("netstat", ["-ano", "-p", "TCP"], { encoding: "utf8" }).split(/\r?\n/).filter((l) => /LISTENING/.test(l) && /:9\d{3}\s/.test(l)).join("\n") || "(none)"}`);
+    }
+  } catch (e) {
+    console.log(`diagnostics failed: ${e.message ?? e}`);
+  }
+}
+
 async function rpc(port, cookie, method, params = []) {
   const auth = Buffer.from(fs.readFileSync(cookie, "utf8").trim()).toString("base64");
   const r = await fetch(`http://127.0.0.1:${port}/`, {
@@ -162,6 +204,7 @@ try {
   fs.writeFileSync(path.join(configDir, "settings.json"), `${JSON.stringify({ network: "regtest", datadir, mode: "local" })}\n`, { mode: 0o600 });
   const log = fs.openSync(path.join(out, "app.log"), "w");
   if (windows) {
+    setBrowserPolicy(`--remote-debugging-port=${CDP_PORT}`);
     app = spawn(path.join(instdir, "lataris-desktop.exe"), [], {
       stdio: ["ignore", log, log],
       env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}` },
@@ -215,8 +258,14 @@ try {
   // ---- 5. the UI over WebView2's debugging port (Windows) ---------------------------------------------
   if (windows) {
     const { chromium } = createRequire(path.join(repo, "apps/wallet-web/package.json"))("@playwright/test");
-    await waitFor("WebView2's debugging port", 60_000, async () => (await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`)).ok);
-    const browser = await chromium.connectOverCDP(`http://127.0.0.1:${CDP_PORT}`);
+    // IPv4 and IPv6 loopback are tried; the WebView2 browser starts with the first window, long before this.
+    const cdp = await waitFor("WebView2's debugging port", 120_000, async () => {
+      const { base, errors } = await findCdp(CDP_PORT);
+      if (!base) throw new Error(errors.join("; "));
+      return base;
+    });
+    pass(`WebView2's debugging port answers on ${cdp}`);
+    const browser = await chromium.connectOverCDP(cdp);
     const pages = () => browser.contexts().flatMap((c) => c.pages());
     const wallet = await waitFor("the wallet window's page", 60_000, () => pages().find((p) => p.url().startsWith(`http://127.0.0.1:${WALLET_PORT}`)));
     const titles = await Promise.all(pages().map(async (p) => `${await p.title()} <${p.url()}>`));
@@ -246,8 +295,10 @@ try {
   }
 } catch (e) {
   fail(e.message);
+  diagnose();
 } finally {
   // Whatever happened: nothing left running, and (Windows) the app uninstalled.
+  if (windows) clearBrowserPolicy();
   for (const n of ["lataris-desktop", "latarisd", "ltr-walletd"]) {
     for (const [pid] of running(n)) {
       if (windows) spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"]);

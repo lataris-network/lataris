@@ -152,7 +152,11 @@ fn flipped_bytes_in_chain_redb_are_refused_or_harmless() {
                     .downcast_ref::<String>()
                     .cloned()
                     .unwrap_or_default();
-                assert!(msg.contains("exit status: 1"), "seed {seed}: {msg}");
+                // Rust prints exit code 1 as "exit status: 1" on Unix and "exit code: 1" on Windows.
+                assert!(
+                    msg.contains("exit status: 1") || msg.contains("exit code: 1"),
+                    "seed {seed}: {msg}"
+                );
                 refused += 1;
             }
             Ok(mut node) => {

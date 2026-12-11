@@ -155,6 +155,7 @@ export function Layout({ children }: { children: ReactNode }) {
             <Link to="/insights" aria-current={INSIGHT_PATHS.includes(pathname) ? "page" : undefined}>
               Insights
             </Link>
+            <NavLink to="/api-docs">API</NavLink>
           </nav>
           <LiveStatus lamp={lamp(online, live.connected)} catchingUp={summary.data !== undefined && !summary.data.synced} />
         </div>

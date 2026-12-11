@@ -321,18 +321,21 @@ rpc_credentials() {
 check "rpc-credentials.sh: own password per service, HMAC lines, modes, kept, rotated, removed" rpc_credentials
 # Each unit with its own credential, through systemd, and nothing shared.
 units_credentials() {
-  local s name unit
+  local s name unit want
   for s in explorer:lataris-explorer walletd:lataris-walletd pool:lataris-pool miner:lataris-miner; do
     name="${s%%:*}" unit="$kit/systemd/${s#*:}.service"
     if ! { grep -qx "LoadCredential=node-rpc:/etc/lataris/rpc/$name" "$unit" && grep -q -- '--node-cookie=%d/node-rpc' "$unit"; }; then
       echo "$unit does not use its own credential /etc/lataris/rpc/$name"; return 1
     fi
-    [ "$(grep -c 'LoadCredential=node-rpc' "$unit")" = 1 ] || { echo "$unit loads more than one node credential"; return 1; }
+    [ "$(grep -c 'LoadCredential=node-rpc:' "$unit")" = 1 ] || { echo "$unit loads more than one node credential"; return 1; }
+    # Besides its own, only the explorer holds a second one: its wallet service's broadcast credential (role wallet).
+    want=0; [ "$name" = explorer ] && want=1
+    [ "$(grep -c 'LoadCredential=node-rpc-' "$unit")" = "$want" ] || { echo "$unit loads the wrong number of extra node credentials"; return 1; }
     ! grep -q 'EnvironmentFile=.*node-' "$unit" || { echo "$unit reads a node RPC environment file"; return 1; }
   done
   ! grep -rq 'node-client.env' "$kit/systemd" || { echo "a unit still reads node-client.env"; return 1; }
   grep -qx 'EnvironmentFile=/etc/lataris/node-rpc.env' "$kit/systemd/lataris-node.service" || { echo "the node has no admin credential"; return 1; }
-  for s in 'clients+=(explorer:read)' 'clients+=(walletd:wallet)' 'clients+=(miner:mining)' 'clients+=(pool:mining)'; do
+  for s in 'clients+=(explorer:read explorer-wallet:wallet)' 'clients+=(walletd:wallet)' 'clients+=(miner:mining)' 'clients+=(pool:mining)'; do
     if ! { grep -qF "$s" "$kit/provision.sh" && grep -qF "$s" "$kit/docker-secrets.sh"; }; then
       echo "provision.sh or docker-secrets.sh lacks $s"; return 1
     fi
@@ -356,7 +359,7 @@ check "systemd-analyze security: the explorer's unit at most 2.0" bash -c \
 root="$work/root"
 mkdir -p "$root/usr/local/bin" "$root/usr/local/sbin" "$root/usr/bin" "$root/usr/sbin" "$root/etc/systemd/system"
 for b in latarisd ltr-walletd ltr-explorer ltr-faucet ltr-pool ltr-miner; do printf '#!/bin/sh\n' > "$root/usr/local/bin/$b"; done
-printf '#!/bin/sh\n' > "$root/usr/local/sbin/lataris-snapshot"; cp /usr/bin/python3 "$root/usr/bin/" 2>/dev/null
+for b in lataris-snapshot lataris-region-refresh lataris-status-heartbeat; do printf '#!/bin/sh\n' > "$root/usr/local/sbin/$b"; done; cp /usr/bin/python3 "$root/usr/bin/" 2>/dev/null
 printf '#!/bin/sh\n' > "$root/usr/sbin/sshguard"
 chmod +x "$root"/usr/local/bin/* "$root"/usr/local/sbin/* "$root/usr/sbin/sshguard"
 printf '#!/bin/sh\n' > "$root/usr/bin/node"; chmod +x "$root/usr/bin/node"
@@ -392,14 +395,14 @@ for m in "$work"/docker/*/compose.env; do
   check "docker compose config $n" docker compose --env-file "$m" -f "$kit/roles.compose.yml" config --quiet
 done
 check "docker compose config (the single-host kit)" docker compose -f "$kit/docker-compose.yml" config --quiet
-check "docker compose config (staging)" bash -c "LTR_SECRETS_DIR='$work/s' STAGING_POS_TOKEN=x docker compose --project-directory '$kit' \
+check "docker compose config (staging)" bash -c "LTR_SECRETS_DIR='$work/s' STAGING_REGION_DIR='$work/region' STAGING_POS_TOKEN=x docker compose --project-directory '$kit' \
   --env-file '$work/staging/website/compose.env' -f '$kit/roles.compose.yml' -f '$kit/staging/compose.yml' config --quiet"
 # staging.sh names the machine's profiles with --profile, so the smoke test's and down's `--profile tools`
 # adds to them (alone, it replaces COMPOSE_PROFILES and the project does not load).
 staging_profiles=()
 IFS=',' read -r -a sp <<< "$(sed -n 's/^COMPOSE_PROFILES=//p' "$work/staging/website/compose.env")"
 for p in "${sp[@]}"; do staging_profiles+=(--profile "$p"); done
-staging_compose=(env "LTR_SECRETS_DIR=$work/s" STAGING_POS_TOKEN=x docker compose --project-directory "$kit"
+staging_compose=(env "LTR_SECRETS_DIR=$work/s" "STAGING_REGION_DIR=$work/region" STAGING_POS_TOKEN=x docker compose --project-directory "$kit"
   --env-file "$work/staging/website/compose.env" -f "$kit/roles.compose.yml" -f "$kit/staging/compose.yml"
   "${staging_profiles[@]}")
 check "docker compose config (staging, with the tools profile)" "${staging_compose[@]}" --profile tools config --quiet
@@ -516,10 +519,10 @@ docker_secrets_unprivileged() {
   # credentials file every user may read).
   secret_modes "$s" ". 700" "caddy.env 600" "metrics.password 644" "alertmanager.yml 644" \
     "node.toml 640 $(id -u):$(id -g)" "rpc 700" \
-    "rpc/explorer 644" "rpc/walletd 644" "rpc/pool 644" "rpc/miner 644" "rpc/shop 644" "rpc/explorer.rpcauth 600" \
+    "rpc/explorer 644" "rpc/explorer-wallet 644" "rpc/walletd 644" "rpc/pool 644" "rpc/miner 644" "rpc/shop 644" "rpc/explorer.rpcauth 600" \
     "rpc/shop.rpcauth 600" || return 1
-  [ "$(python3 -I -c 'import sys, tomllib; print(len(tomllib.load(open(sys.argv[1], "rb"))["rpcauth"]))' "$s/node.toml")" = 5 ] \
-    || { echo "node.toml does not hold the five users"; return 1; }
+  [ "$(python3 -I -c 'import sys, tomllib; print(len(tomllib.load(open(sys.argv[1], "rb"))["rpcauth"]))' "$s/node.toml")" = 6 ] \
+    || { echo "node.toml does not hold the six users"; return 1; }
   ! grep -q '' "$s/caddy.env" || { echo "caddy.env holds something without MONITOR_SOURCES"; return 1; }
 }
 check "docker-secrets.sh (the rehearsal's way): 0700 directory, each file as its reader needs" docker_secrets_unprivileged
@@ -528,7 +531,7 @@ if command -v fakeroot >/dev/null; then
     $(declare -f secret_modes)
     '$kit/docker-secrets.sh' --rendered '$work/staging/website' --sec '$work/sec-r' >/dev/null || exit 1
     secret_modes '$work/sec-r' '. 700 0:0' 'caddy.env 600 0:0' 'metrics.password 640 0:65534' 'alertmanager.yml 640 0:65534' \
-      'node.toml 640 0:10001' 'rpc 700 0:0' 'rpc/explorer 640 0:10001' 'rpc/walletd 640 0:10001' 'rpc/pool 640 0:10001' \
+      'node.toml 640 0:10001' 'rpc 700 0:0' 'rpc/explorer 640 0:10001' 'rpc/explorer-wallet 640 0:10001' 'rpc/walletd 640 0:10001' 'rpc/pool 640 0:10001' \
       'rpc/explorer.rpcauth 600 0:0'"
 else
   echo "skip  docker-secrets.sh as root (fakeroot is not installed)"
@@ -1006,8 +1009,9 @@ import re, sys
 text = open(sys.argv[1]).read()
 problems = []
 on = re.search(r"^on:\n((?:  .*\n|\n)*)", text, re.M).group(1)
-if "workflow_dispatch" in on or "pull_request" in on or not re.search(r'tags: \["v\*"\]', on):
-    problems.append("it runs for something other than a pushed v* tag: %r" % on)
+# A pushed v* tag, or a run started by hand; each job below still refuses anything but a v* tag ref.
+if "pull_request" in on or "schedule" in on or not re.search(r'tags: \["v\*"\]', on):
+    problems.append("it runs for something other than a v* tag: %r" % on)
 jobs = re.split(r"^  (?=[a-z][a-z0-9_-]*:\n)", text.split("\njobs:\n", 1)[1], flags=re.M)[1:]
 for job in jobs:
     name = job.split(":", 1)[0]
@@ -1031,22 +1035,168 @@ for step in re.split(r"\n      - ", text):
             problems.append("cargo install runs with a secret in its environment")
 if re.search(r"echo \"APPLE_(ID|PASSWORD|TEAM_ID|API_ISSUER|API_KEY|API_KEY_PATH)=", text):
     problems.append("Apple's notarisation credentials go through $GITHUB_ENV")
+# A Windows signing tool, if the workflow ever fetches one again, is pinned by version and checksum.
 m = re.search(r"TSC_VERSION: (\S+)\n\s+TSC_SHA256: ([0-9a-f]{64})\n", text)
-if not m:
+if "trusted-signing" in text and not m:
     problems.append("trusted-signing-cli has no pinned version and checksum")
 if problems:
     sys.exit("\n".join(problems))
-print("v* tags only, the release Environment, no cached target/, no secret in $GITHUB_ENV, trusted-signing-cli %s by checksum" % m.group(1))
+print("v* tags only, the release Environment, no cached target/, no secret in $GITHUB_ENV")
 PY
   docker run --rm -v "$repo:/repo:ro" -w /repo "$actionlint_img" -no-color .github/workflows/release-desktop.yml
 }
 check "release-desktop.yml: v* tags in the release Environment, no cached target/, no secret in GITHUB_ENV, actionlint" release_workflow
 
+# --- The wallet service, the web wallet's site and the network settings. ------------------------------------------
+# wallet.caddy: the wallet's own policy (design: page security), the camera for its origin only, no log.
+wallet_site() {
+  local f="$work/native/explorer/etc/caddy/Caddyfile" site
+  site="$(awk '/^wallet\.lataris\.com \{/,/^}/' "$f")"
+  [ -n "$site" ] || { echo "no wallet.lataris.com site on the explorer machine"; return 1; }
+  for want in "script-src 'self' 'wasm-unsafe-eval'" "worker-src 'self' blob:" "connect-src 'self'" "frame-ancestors 'none'" \
+              "require-trusted-types-for 'script'" "trusted-types lataris-vault lataris-sw" "base-uri 'none'" "object-src 'none'" \
+              'Permissions-Policy "camera=(self), microphone=(), geolocation=(), payment=(), usb=()"' \
+              'Cross-Origin-Opener-Policy "same-origin"' 'Integrity-Policy "blocked-destinations=(script)"' \
+              'handle @service' 'reverse_proxy 127.0.0.1:47435' 'root * /srv/lataris/wallet'; do
+    grep -qF -- "$want" <<< "$site" || { echo "the wallet site lacks: $want"; return 1; }
+  done
+  grep -q '^\s*log\b' <<< "$site" && { echo "the wallet site logs requests"; return 1; }
+  grep -qF '@service path /api/wallet/v1/* /api/region' <<< "$site" || { echo "the proxy does not name exactly the wallet service and the region hint"; return 1; }
+  # Only the wallet's site allows the camera: the snippet gives every other site camera=().
+  grep -qF '?Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"' "$f" || { echo "the snippet no longer denies the camera"; return 1; }
+  [ "$(grep -c 'camera=(self)' "$f")" = 1 ] || { echo "camera=(self) is not on exactly one site"; return 1; }
+  # The plain header comes after the snippet's import (so it wins whichever order Caddy applies them).
+  [ "$(awk '/^wallet\.lataris\.com \{/,/^}/' "$f" | grep -n 'import security_headers' | cut -d: -f1)" -lt \
+    "$(awk '/^wallet\.lataris\.com \{/,/^}/' "$f" | grep -n 'Permissions-Policy "camera=(self)' | cut -d: -f1)" ] || { echo "Permissions-Policy is set before the snippet"; return 1; }
+  # Staging names it wallet.lataris.test and serves the static build from the Docker caddy image.
+  grep -q '^wallet\.lataris\.test {' "$work/staging/website/etc/caddy/Caddyfile" || { echo "staging has no wallet site"; return 1; }
+  grep -qF 'root * /srv/wallet' "$work/staging/website/etc/caddy/Caddyfile" || { echo "staging's wallet root"; return 1; }
+  grep -q 'COPY --from=web /out/web-wallet /srv/wallet' "$kit/Dockerfile" || { echo "the caddy image has no web wallet"; return 1; }
+  # Not on any machine without the explorer role.
+  ! grep -q 'wallet\.lataris\.com' "$work/native/website/etc/caddy/Caddyfile" || { echo "the website machine serves the wallet"; return 1; }
+}
+check "wallet. site: its own CSP and Trusted Types, camera=(self) on it alone, the service proxied same-origin, no log" wallet_site
+network_settings() {
+  local seed="$work/native/seed1/etc/lataris/lataris.toml" node="$work/native/explorer/etc/lataris/lataris.toml"
+  python3 -I - "$seed" "$node" "$work/docker/seed1/etc/lataris/seed.toml" "$work/docker/faucet/etc/lataris/lataris.toml" \
+    "$work/docker/pool/etc/lataris/lataris.toml" <<'PY'
+import sys, tomllib
+seed, node, dseed, dfaucet, dpool = (tomllib.load(open(p, "rb"))["devnet"] for p in sys.argv[1:])
+for name, t in (("seed", seed), ("docker seed", dseed)):
+    if t.get("maxconnections") != 200 or t.get("blockfilterindex") is not True or t.get("p2pbind") != "0.0.0.0":
+        sys.exit("%s: %s" % (name, t))
+    if t.get("nolisten"):
+        sys.exit("a seed must listen")
+for name, t in (("explorer node", node), ("docker faucet node", dfaucet), ("docker pool node", dpool)):
+    if t.get("nolisten") is not True or t.get("blockfilterindex") is not True or "p2pbind" in t or "maxconnections" in t:
+        sys.exit("%s: %s" % (name, t))
+print("seeds: 200 connections and filters; service nodes: non-listening, filters")
+PY
+}
+check "latarisd settings: seeds 200 connections with filters; explorer, faucet and pool nodes do not listen" network_settings
+# shellcheck disable=SC2015 # A && B || fail, on purpose
+wallet_credential() {
+  local others u="$kit/systemd/lataris-explorer.service" c="$kit/systemd/../../../bins/ltr-explorer/src"
+  grep -qx 'LoadCredential=node-rpc-wallet:/etc/lataris/rpc/explorer-wallet' "$u" || { echo "no wallet credential in the explorer unit"; return 1; }
+  grep -qF 'LTR_EXPLORER_WALLET_NODE_COOKIE=/run/credentials/lataris-explorer.service/node-rpc-wallet' "$work/native/explorer/etc/lataris/explorer.env" \
+    || { echo "the explorer's settings do not point at the credential"; return 1; }
+  grep -qF 'LTR_EXPLORER_WALLET_NODE_COOKIE=/run/secrets/node-rpc-wallet' "$work/docker/explorer/etc/lataris/explorer.env" || { echo "docker env"; return 1; }
+  grep -qF 'LTR_EXPLORER_WALLET_API=true' "$work/native/explorer/etc/lataris/explorer.env" || { echo "the wallet service is not switched on"; return 1; }
+  # Only broadcast.rs may send: no other source of the explorer calls sendrawtransaction.
+  others="$(grep -rl 'sendrawtransaction' "$c" | grep -v '/broadcast.rs$' || true)"
+  [ -z "$others" ] || { echo "something besides broadcast.rs sends: $others"; return 1; }
+  grep -q 'explorer-wallet:wallet' "$kit/provision.sh" && grep -q 'explorer-wallet:wallet' "$kit/docker-secrets.sh" || { echo "no explorer-wallet:wallet user"; return 1; }
+}
+check "the explorer's wallet service broadcasts with its own credential (role wallet), and only broadcast.rs sends" wallet_credential
+docker_network_settings() {
+  python3 -I - "$work/docker/seed1/compose.env" "$kit/roles.compose.yml" <<'PY'
+import re, sys
+text = open(sys.argv[2]).read()
+seed = re.search(r"\n  seed:\n(.*?)\n  seed-metrics:", text, re.S).group(1)
+if not re.search(r"ulimits:\s*\n\s*nofile:\s*\{\s*soft:\s*65536,\s*hard:\s*65536\s*\}", seed):
+    sys.exit("the seed container has no nofile limits")
+explorer = re.search(r"\n  explorer:\n(.*?)\n  # The DB-IP", text, re.S).group(1)
+for want in ("region:/region:ro", "/run/secrets/node-rpc-wallet", "rpc/explorer-wallet"):
+    if want not in explorer:
+        sys.exit("the explorer container lacks " + want)
+if "region-refresh:" not in text:
+    sys.exit("no region-refresh service")
+print("seed ulimits, explorer's wallet credential and region volume (read-only)")
+PY
+}
+check "docker: seed nofile limits; explorer mounts the wallet credential and the region volume read-only" docker_network_settings
+node_unit_limits() {
+  grep -qx 'LimitNOFILE=65536' "$kit/systemd/lataris-node.service" || { echo "the node unit has no nofile limit"; return 1; }
+}
+check "the node unit sets LimitNOFILE for 200 connections" node_unit_limits
+# The region file's refresh: the kit's script against a local file instead of db-ip.com.
+# shellcheck disable=SC2010,SC2143 # a directory of known files
+region_refresh() {
+  local d="$work/region" m; m="$(date -u +%Y-%m)"
+  mkdir -p "$d/src" "$d/out"
+  python3 -I "$kit/staging/make-region-db.py" "$d/country.mmdb" || return 1
+  gzip -c "$d/country.mmdb" > "$d/src/dbip-country-lite-$m.mmdb.gz"
+  LTR_REGION_URL="file://$d/src" LTR_REGION_MIN_BYTES=100 sh "$kit/region/region-refresh.sh" --dir "$d/out" || { echo "the refresh failed"; return 1; }
+  cmp -s "$d/country.mmdb" "$d/out/country.mmdb" || { echo "country.mmdb is not the downloaded file"; return 1; }
+  [ "$(stat -c %a "$d/out/country.mmdb")" = 644 ] || { echo "country.mmdb is not 0644"; return 1; }
+  # A download that is not a country file leaves the file already there alone.
+  printf 'not a database, and long enough to pass for one by size, but it has no marker' | gzip -c > "$d/src/dbip-country-lite-$m.mmdb.gz"
+  if LTR_REGION_URL="file://$d/src" LTR_REGION_MIN_BYTES=10 sh "$kit/region/region-refresh.sh" --dir "$d/out" 2>/dev/null; then
+    echo "a file that is not a country file was accepted"; return 1
+  fi
+  cmp -s "$d/country.mmdb" "$d/out/country.mmdb" || { echo "a failed refresh replaced the file"; return 1; }
+  [ -z "$(ls -A "$d/out" | grep -v '^country.mmdb$')" ] || { echo "the refresh left temporary files"; return 1; }
+}
+check "region-refresh.sh: fetches, checks and renames the country file; a bad download keeps the old one" region_refresh
+region_units() {
+  local u="$kit/systemd/lataris-region-refresh.service"
+  for want in 'User=lataris-region' 'ProtectSystem=strict' 'StateDirectory=lataris-region' 'StateDirectoryMode=0755' 'NoNewPrivileges=yes' 'CapabilityBoundingSet='; do
+    grep -qx "$want" "$u" || { echo "$u lacks $want"; return 1; }
+  done
+  grep -qxF 'OnCalendar=*-*-05 03:30:00' "$kit/systemd/lataris-region-refresh.timer" || { echo "the timer is not monthly"; return 1; }
+  grep -qx 'Persistent=true' "$kit/systemd/lataris-region-refresh.timer" || { echo "the timer is not persistent"; return 1; }
+  grep -q 'lataris-region' "$kit/systemd/lataris.sysusers.conf" || { echo "no region user"; return 1; }
+  grep -qF 'systemctl enable --now lataris-region-refresh.timer' "$kit/provision.sh" || { echo "provision does not enable the timer"; return 1; }
+}
+check "the monthly region refresh: its own user, sandboxed unit, persistent timer, installed by provision.sh" region_units
+# Incident notes and the heartbeat (the status machine).
+check "incident notes: lataris-incident adds, updates, resolves and refuses what is not valid" python3 -I "$kit/status/incident_test.py"
+heartbeat() {
+  local d="$work/hb" url='https://monitor.example/ping/0123-secret'; mkdir -p "$d/bin"
+  printf '%s\n' '#!/bin/sh' 'echo "$@" > "'"$d"'/argv"' 'cat > "'"$d"'/stdin"' > "$d/bin/curl"; chmod +x "$d/bin/curl"
+  printf '%s\n' "$url" > "$d/url"; echo '{}' > "$d/status.json"
+  PATH="$d/bin:$PATH" sh "$kit/status/heartbeat.sh" "$d/url" "$d/status.json" >/dev/null || { echo "a fresh status file sent no heartbeat"; return 1; }
+  grep -qF "$url" "$d/stdin" || { echo "curl was not given the URL"; return 1; }
+  ! grep -qF "$url" "$d/argv" || { echo "the URL is on curl's command line"; return 1; }
+  grep -q -- '--proto =https' "$d/argv" || { echo "https is not enforced"; return 1; }
+  rm -f "$d/argv" "$d/stdin"; touch -d '10 minutes ago' "$d/status.json"
+  if PATH="$d/bin:$PATH" sh "$kit/status/heartbeat.sh" "$d/url" "$d/status.json" 2>/dev/null; then echo "a stale status file still sent a heartbeat"; return 1; fi
+  [ ! -e "$d/argv" ] || { echo "curl ran for a stale file"; return 1; }
+  : > "$d/url"; touch "$d/status.json"
+  PATH="$d/bin:$PATH" sh "$kit/status/heartbeat.sh" "$d/url" "$d/status.json" >/dev/null || return 1
+  [ ! -e "$d/argv" ] || { echo "curl ran without a URL"; return 1; }
+  grep -qx 'LoadCredential=heartbeat-url:/etc/lataris/heartbeat.url' "$kit/systemd/lataris-status-heartbeat.service" || { echo "the unit does not load the URL as a credential"; return 1; }
+}
+check "heartbeat.sh: pings only while the status file is fresh, the URL never on a command line" heartbeat
+dns_list() {
+  for h in wallet.lataris.com explorer.lataris.com; do grep -qF "\`$h\`" "$kit/README.md" || { echo "README's DNS list lacks $h"; return 1; }; done
+  grep -q 'WALLET_HOST' "$kit/README.md" || { echo "README does not name WALLET_HOST"; return 1; }
+  grep -q '^## Run a listening node' "$kit/README.md" || { echo "README has no relay section"; return 1; }
+  python3 -I - "$kit/relay/relay.toml" <<'PY'
+import sys, tomllib
+t = tomllib.load(open(sys.argv[1], "rb"))["devnet"]
+if t.get("p2pbind") != "0.0.0.0" or t.get("blockfilterindex") is not True or "nolisten" in t:
+    sys.exit("the relay preset does not listen: %s" % t)
+PY
+}
+check "README: the wallet. DNS record, the relay preset (Run a listening node)" dns_list
+
 check "shellcheck" docker run --rm -v "$repo:/mnt:ro" -w /mnt "$shellcheck_img" -x \
   contrib/deploy/render.sh contrib/deploy/provision.sh contrib/deploy/check.sh contrib/deploy/backup/snapshot.sh \
   contrib/deploy/backup/secrets.sh contrib/deploy/backup/restore.sh contrib/deploy/staging/staging.sh \
   contrib/deploy/faucet-init.sh contrib/deploy/miner.sh contrib/deploy/rpc-init.sh contrib/deploy/rpc-credentials.sh contrib/deploy/docker-secrets.sh \
-  contrib/deploy/ssh-guard.sh contrib/deploy/take-faucet-words.sh scripts/staging_smoke.sh
+  contrib/deploy/ssh-guard.sh contrib/deploy/take-faucet-words.sh scripts/staging_smoke.sh \
+  contrib/deploy/region/region-refresh.sh contrib/deploy/status/heartbeat.sh contrib/deploy/fixed-seeds.sh
 check "status probe tests" python3 -I "$repo/scripts/status_probe_test.py"
 
 echo

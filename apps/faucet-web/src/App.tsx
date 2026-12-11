@@ -14,6 +14,7 @@ import {
   Loading,
   Logo,
   NetworkMark,
+  networkName,
   Sheet,
   SkipLink,
   Status as StatusWord,
@@ -23,6 +24,7 @@ import {
 import { type CSSProperties, type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { checkAddress } from "./address";
 import { ApiError, api, askingMore, type Claim, formatWait, type Status, txLink } from "./api";
+import { addressFromQuery, type WalletLink, walletLinks } from "./link";
 import { expectedHashes, type SolveMessage } from "./pow";
 
 type Phase =
@@ -34,6 +36,9 @@ type Phase =
   | { kind: "failed"; title: string; detail?: string };
 
 const POLL_MS = 5_000;
+
+/** What the page says about an address given in its link. */
+const LINK_TEXT = { notAddress: (network: string) => `The address in the link is not a ${networkName(network)} address.` };
 
 /** Why the faucet's status could not be read: no answer at all, or an answer that was an error. Said
  * once each, so the title and the detail never contradict each other. */
@@ -161,6 +166,21 @@ function ClaimResult({ claim, status }: { claim: Claim; status: Status | null })
         </p>
       )}
       <Ledger label="Your claim" rows={rows} />
+      <WalletLinks links={walletLinks(status ?? {})} />
+    </div>
+  );
+}
+
+/** The wallet's links as plates, under a result. */
+function WalletLinks({ links }: { links: WalletLink[] }) {
+  if (links.length === 0) return null;
+  return (
+    <div className="actions">
+      {links.map((l) => (
+        <a key={l.href} className="button button-secondary" href={l.href} rel="noopener noreferrer">
+          {l.label}
+        </a>
+      ))}
     </div>
   );
 }
@@ -264,6 +284,8 @@ export function App() {
       }
       announce(claim.status === "queued" ? "Queued for the next payout." : `Status: ${claim.status}.`);
       setPhase({ kind: "claimed", claim });
+      // The address is in the claim now: take it out of the page's link, and so out of the history.
+      if (addressFromQuery(window.location.search) !== null) window.history.replaceState(null, "", window.location.pathname);
       void reload();
     } catch (err) {
       stopWorker();
@@ -279,7 +301,26 @@ export function App() {
     announce("Stopped.");
   };
 
+  // An address in the page's link (`?address=`): once the network is known, a valid one fills the field and the
+  // claim button takes focus; any other leaves the field empty and says so. It goes nowhere else.
+  const linked = useRef(false);
+  useEffect(() => {
+    if (!network || linked.current) return;
+    linked.current = true;
+    const given = addressFromQuery(window.location.search);
+    if (given === null) return;
+    const check = checkAddress(given, network);
+    if (check.ok) {
+      setAddress(check.address);
+      document.getElementById("claim")?.focus();
+    } else {
+      setAddressError(LINK_TEXT.notAddress(network));
+    }
+  }, [network]);
+
   const busy = phase.kind === "challenge" || phase.kind === "solving" || phase.kind === "claiming";
+  // The wallet's links sit under a claim's result; otherwise (idle, working, not sent) in the footer.
+  const footerLinks = phase.kind === "claimed" || !status ? [] : walletLinks(status);
 
   // The steel rail: the lockup (it draws the name; written once more for assistive technology), the
   // app's name past a seam, and the kit's network tag. One task on one plate; the faucet's rules as a
@@ -338,7 +379,7 @@ export function App() {
                 </Field>
                 <div className="actions">
                   {/* The view's one red key tag. */}
-                  <KeyTagButton type="submit" disabled={busy} aria-busy={busy || undefined}>
+                  <KeyTagButton id="claim" type="submit" disabled={busy} aria-busy={busy || undefined}>
                     {busy ? "Working…" : `Send me ${formatCoins(status.amount_units)} LTR`}
                   </KeyTagButton>
                   {phase.kind === "solving" && (
@@ -380,10 +421,19 @@ export function App() {
           {status && <About status={status} />}
         </div>
       </main>
-      {status?.operator && (
+      {(status?.operator || footerLinks.length > 0) && (
         <footer className="footer">
           <div className="footer-inner">
-            <span>Run by {status.operator}.</span>
+            {status?.operator && <span>Run by {status.operator}.</span>}
+            {footerLinks.length > 0 && (
+              <span className="footer-links">
+                {footerLinks.map((l) => (
+                  <a key={l.href} className="button button-quiet" href={l.href} rel="noopener noreferrer">
+                    {l.label}
+                  </a>
+                ))}
+              </span>
+            )}
           </div>
         </footer>
       )}

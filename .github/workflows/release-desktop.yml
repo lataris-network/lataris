@@ -197,7 +197,11 @@ jobs:
     needs: macos
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    environment: release
     steps:
+      - name: a v* tag only (the sums are part of a release)
+        run: |
+          case "$GITHUB_REF" in refs/tags/v*) ;; *) echo "not a v* tag: $GITHUB_REF" >&2; exit 1 ;; esac
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: lataris-desktop-macos-*

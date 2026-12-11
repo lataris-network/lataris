@@ -660,6 +660,8 @@ async fn status(State(f): F) -> Response {
                 "address": payer.address,
             },
             "explorer_url": f.explorer_url,
+            "wallet_url": f.web_wallet_url,
+            "download_url": f.download_url,
             "operator": f.operator,
         }),
     )

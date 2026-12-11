@@ -3,9 +3,13 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useParams, useSearchParams } from "react-router";
 import { api, historyCursor } from "../api";
 import { usePageTitle } from "../layout";
+import { QrCode } from "../qr";
+import { ExportCsv } from "./ExportCsv";
 import { BlockLink, Figures, pageParam, QueryView, Section, TxLink } from "./common";
 
 const TYPES: Record<string, string> = { p2pqh: "single key (ML-DSA-65)", p2pqms: "multisig (ML-DSA-65)" };
+
+const QR_LABEL = "QR code of this address";
 
 export function AddressPage() {
   const { address = "" } = useParams();
@@ -31,9 +35,12 @@ export function AddressPage() {
           <div className="stack">
             {/* The whole address first, in groups of four to be read aloud and compared; then the balance on its
                 name plate (1–8) with the address's totals on a sheet beside it (9–12). */}
-            <p className="address-full">
-              <Hash value={a.address} full copy group={4} />
-            </p>
+            <div className="address-head">
+              <p className="address-full">
+                <Hash value={a.address} full copy group={4} />
+              </p>
+              <QrCode text={a.address} label={QR_LABEL} />
+            </div>
             <div className="grid-12 address-top">
               <div className="col-figure">
                 <NamePlate
@@ -89,7 +96,7 @@ export function AddressPage() {
                 />
               </Section>
             )}
-            <Section title="Transactions">
+            <Section title="Transactions" actions={a.tx_count > 0 ? <ExportCsv key={a.address} address={a.address} total={a.tx_count} /> : undefined}>
               {(() => {
                 // The first page has nothing newer; past it, the number carried in the address (kept in range).
                 const index = a.newer === null ? 0 : Math.min(Math.max(shown, 1), Math.max(a.pages - 1, 1));

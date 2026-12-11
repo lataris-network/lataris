@@ -6,6 +6,8 @@
 pub mod job;
 pub mod ledger;
 pub mod metrics;
+pub mod payout;
+pub mod payout_wallet;
 pub mod protocol;
 pub mod server;
 pub mod share;

@@ -82,7 +82,7 @@ fi
 
 # The services' node and its clients: each client's own password, the node only the hashes.
 clients=()
-has explorer && clients+=(explorer:read)
+has explorer && clients+=(explorer:read explorer-wallet:wallet)
 has faucet && clients+=(walletd:wallet)
 if has faucet && [ "$(setting MINER_THREADS)" != 0 ]; then clients+=(miner:mining); fi
 has pool && clients+=(pool:mining)

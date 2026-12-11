@@ -46,7 +46,7 @@ known_keys=" ACME_CA ACME_EMAIL ADMIN_SOURCES ALERT_DISK_PERCENT ALERT_EMAIL_FRO
   BACKUP_AGE_RECIPIENT BACKUP_KEEP DOCKER_CADDY_IP DOCKER_PROJECT DOCKER_SECRETS_DIR DOCKER_SUBNET DOMAIN
   EXPLORER_HOST EXTRA_ADDNODE EXTRA_CADDY FAUCET_AMOUNT FAUCET_HOST FAUCET_HOURLY_BUDGET FAUCET_POW_BITS
   MACHINES MINER_THREADS MONITOR_SOURCES NETWORK OPERATOR_CONTACT OPERATOR_NAME POOL_ADDRESS POOL_FEE_BPS
-  POOL_HOST SEED1_HOST SEED2_HOST SEED3_HOST SSH_PORT STATUS_HOST WEBSITE_HOST WWW_HOST "
+  POOL_HOST SEED1_HOST SEED2_HOST SEED3_HOST SSH_PORT STATUS_HOST WALLET_HOST WEBSITE_HOST WWW_HOST "
 known_keys="${known_keys//$'\n'/ }"
 declare -A S=()
 lineno=0
@@ -66,7 +66,7 @@ get() { printf '%s' "${S[$1]-}"; }
 need() { [ -n "${S[$1]-}" ] || die "$env_file: $1 is empty${2:+ ($2)}"; }
 
 host_re='^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$'
-for k in DOMAIN WEBSITE_HOST WWW_HOST EXPLORER_HOST FAUCET_HOST STATUS_HOST POOL_HOST \
+for k in DOMAIN WEBSITE_HOST WWW_HOST EXPLORER_HOST WALLET_HOST FAUCET_HOST STATUS_HOST POOL_HOST \
          SEED1_HOST SEED2_HOST SEED3_HOST; do
   need "$k"
   [[ "$(get "$k")" =~ $host_re ]] || die "$k=$(get "$k") is not a host name (lower case, with a dot)"
@@ -197,7 +197,8 @@ fi
 export NFT_MONITOR4 NFT_MONITOR6 NFT_ADMIN4 NFT_ADMIN6 NFT_SSH_RULES
 
 # The variables templates may use (envsubst replaces these and nothing else).
-VARS=(MACHINE MACHINE_ROLES MACHINE_HOST DOMAIN NETWORK WEBSITE_HOST WWW_HOST EXPLORER_HOST
+VARS=(MACHINE MACHINE_ROLES MACHINE_HOST DOMAIN NETWORK WEBSITE_HOST WWW_HOST EXPLORER_HOST WALLET_HOST
+      WALLET_ROOT EXPLORER_WALLET_SETTINGS
       FAUCET_HOST STATUS_HOST POOL_HOST SEED_HOST OPERATOR SSH_PORT ACME_EMAIL CADDY_GLOBAL CADDY_ADMIN
       RPC_PORT P2P_PORT WALLET_PORT EXPLORER_PORT METRICS_PORT FAUCET_PORT POS_PORT POOL_PORT POOL_STATS_PORT
       FAUCET_AMOUNT FAUCET_HOURLY_BUDGET FAUCET_POW_BITS POOL_ADDRESS POOL_FEE_BPS
@@ -243,9 +244,19 @@ node_toml() {
   NODE_ADDNODE="$(joined "${peers[@]}")"; export NODE_ADDNODE
   if [ "$variant" = seed ]; then
     export NODE_P2P_SETTINGS="# A seed: P2P on every IPv4 address, so other nodes can connect (the firewall opens $P2P_PORT).
-p2pbind = \"0.0.0.0\""
+p2pbind = \"0.0.0.0\"
+# 200 inbound and outbound connections in all (the default is 125), with nofile limits to match (the unit's
+# LimitNOFILE, the container's ulimit). More capacity comes from relays anyone can run (README, \"Run a
+# listening node\"), not from a larger number here until the seed's memory at that number is measured
+# (contrib/deploy/staging/seed-memory.sh, 4 GB).
+maxconnections = 200
+# Compact block filters, which light clients and the web wallet's successors fetch (SPEC [P2P-20]).
+blockfilterindex = true"
   else
-    export NODE_P2P_SETTINGS="# Not a seed: P2P listens on loopback only (the default); the node connects out."
+    export NODE_P2P_SETTINGS="# Not a seed: the node connects out and takes no inbound connection at all. A node that holds a
+# service's credentials (explorer, faucet, pool) is not reachable from the internet.
+nolisten = true
+blockfilterindex = true"
   fi
   render lataris/node.toml "$dest"
 }
@@ -278,7 +289,13 @@ render_machine() {
   local node_svc=node
   if machine_has_seed "$m"; then node_svc=seed; fi
   if [ "$target" = native ]; then
-    export WEBSITE_ROOT=/srv/lataris/website STATUS_ROOT=/var/lib/lataris-status/public
+    export WEBSITE_ROOT=/srv/lataris/website STATUS_ROOT=/var/lib/lataris-status/public WALLET_ROOT=/srv/lataris/wallet
+    # Where the explorer finds the credential it broadcasts with (systemd's LoadCredential) and the country file.
+    export EXPLORER_WALLET_SETTINGS="# The wallet service for web wallets (docs/EXPLORER.md): broadcasting with a node credential of role wallet
+# (the explorer's own has the role read), and the language hint's country file (lataris-region-refresh.timer).
+LTR_EXPLORER_WALLET_API=true
+LTR_EXPLORER_WALLET_NODE_COOKIE=/run/credentials/lataris-explorer.service/node-rpc-wallet
+LTR_EXPLORER_REGION_DB=/var/lib/lataris-region/country.mmdb"
     export EXPLORER_UPSTREAM="127.0.0.1:$EXPLORER_PORT" FAUCET_UPSTREAM="127.0.0.1:$FAUCET_PORT"
     export POOL_STATS_UPSTREAM="127.0.0.1:$POOL_STATS_PORT" NODE_EXPORTER_UPSTREAM=127.0.0.1:9100
     export NODE_METRICS_UPSTREAM="127.0.0.1:$METRICS_PORT" PROMETHEUS_UPSTREAM=127.0.0.1:9090
@@ -286,7 +303,12 @@ render_machine() {
     export TRUSTED_PROXIES="127.0.0.1,::1" NFT_FORWARD_POLICY=drop
     export NFT_FORWARD_NOTE="Nothing is routed through this machine."
   else
-    export WEBSITE_ROOT=/srv/website STATUS_ROOT=/srv/status
+    export WEBSITE_ROOT=/srv/website STATUS_ROOT=/srv/status WALLET_ROOT=/srv/wallet
+    export EXPLORER_WALLET_SETTINGS="# The wallet service for web wallets (docs/EXPLORER.md): broadcasting with a node credential of role wallet
+# (the explorer's own has the role read), and the language hint's country file (the region-refresh container).
+LTR_EXPLORER_WALLET_API=true
+LTR_EXPLORER_WALLET_NODE_COOKIE=/run/secrets/node-rpc-wallet
+LTR_EXPLORER_REGION_DB=/region/country.mmdb"
     export EXPLORER_UPSTREAM="explorer:$EXPLORER_PORT" FAUCET_UPSTREAM="faucet:$FAUCET_PORT"
     # The pool-stats relay shares the pool's network namespace (roles.compose.yml), so it has no name of
     # its own on the network: its port is reached under the pool's name.
@@ -309,6 +331,11 @@ render_machine() {
       *) render "caddy/sites/$r.caddy" "$dir/site.tmp" ;;
     esac
     cat "$dir/site.tmp" >> "$dir/etc/caddy/Caddyfile"; rm -f "$dir/site.tmp"
+    # The explorer machine also serves the web wallet: its page, and the wallet service on its own origin.
+    if [ "$r" = explorer ]; then
+      render caddy/sites/wallet.caddy "$dir/site.tmp"
+      cat "$dir/site.tmp" >> "$dir/etc/caddy/Caddyfile"; rm -f "$dir/site.tmp"
+    fi
   done
   if [ -n "$(get EXTRA_CADDY)" ]; then
     [ -f "$here/$(get EXTRA_CADDY)" ] || die "EXTRA_CADDY: no file $here/$(get EXTRA_CADDY)"
@@ -390,7 +417,7 @@ render_status() {
     h="$(role_host "$r")"
     case "$r" in
       website) targets+=("{\"name\": \"Website\", \"kind\": \"http\", \"url\": \"https://$h/\"}") ;;
-      explorer) targets+=("{\"name\": \"Explorer\", \"kind\": \"explorer\", \"url\": \"https://$h\"}") ;;
+      explorer) targets+=("{\"name\": \"Explorer\", \"kind\": \"explorer\", \"url\": \"https://$h\"}"); targets+=("{\"name\": \"Web wallet\", \"kind\": \"http\", \"url\": \"https://$(get WALLET_HOST)/\"}") ;;
       faucet) targets+=("{\"name\": \"Faucet\", \"kind\": \"faucet\", \"url\": \"https://$h\"}") ;;
       pool) targets+=("{\"name\": \"Mining pool\", \"kind\": \"pool\", \"url\": \"https://$h\"}") ;;
       seed*) targets+=("{\"name\": \"Seed node ${r#seed}\", \"kind\": \"tcp\", \"url\": \"tcp://$h:$P2P_PORT\"}") ;;

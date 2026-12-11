@@ -29,7 +29,8 @@ services:
       front:
         ipv4_address: ${DOCKER_CADDY_IP:?}
         aliases: [lataris.test, www.lataris.test, explorer.lataris.test, faucet.lataris.test,
-                  status.lataris.test, pool.lataris.test, pos.lataris.test, wallet.lataris.test]
+                  status.lataris.test, pool.lataris.test, pos.lataris.test, wallet.lataris.test,
+                  desktop.lataris.test]
 
   seed:
     ports: !reset []
@@ -66,6 +67,18 @@ services:
   faucet:
     environment: { LTR_FAUCET_BATCH_SECS: "5" }
 
+  # No download in the rehearsal: the region volume gets a small country file made by make-region-db.py
+  # (staging.sh), and the container just stays up, as the real one does between refreshes.
+  region-refresh:
+    entrypoint: !override
+      - sh
+      - -c
+      - cp /fixture/country.mmdb /region/country.mmdb && chmod 0644 /region/country.mmdb && exec sleep 2147483647
+    command: !reset []
+    volumes: !override
+      - region:/region
+      - ${STAGING_REGION_DIR:?run through staging.sh}:/fixture:ro
+
   # Easy shares, so a one-thread miner is accepted at once; miners connect inside the network only.
   pool:
     command: !override [ltr-pool, "--network=${NETWORK}", --ledger=/data/ledger.jsonl, "--listen=0.0.0.0:${POOL_PORT}",
@@ -101,7 +114,7 @@ services:
   user-walletd:
     <<: *runtime
     command: [ltr-walletd, "--network=${NETWORK}", --datadir=/data, --rpcbind=0.0.0.0, --allow-nonloopback-rpc,
-              --allow-host=user-walletd, --allow-host=wallet.lataris.test, "--node-url=http://user-node:${RPC_PORT}/",
+              --allow-host=user-walletd, --allow-host=desktop.lataris.test, "--node-url=http://user-node:${RPC_PORT}/",
               "--node-cookie=/node/${NETWORK}/.cookie", --web-dir=/srv/wallet-web]
     volumes: [user-wallet:/data, "user-node:/node:ro"]
     # back: the user's node; front: Caddy serves its page at wallet.lataris.test.

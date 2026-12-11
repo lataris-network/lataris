@@ -30,6 +30,9 @@ export interface Status {
   };
   wallet: { balance: string | null; balance_units: number | null; address: string | null };
   explorer_url: string | null;
+  /** The web wallet's address and the desktop wallet's download page (absent or null: none). */
+  wallet_url?: string | null;
+  download_url?: string | null;
   operator: string;
 }
 

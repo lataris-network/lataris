@@ -1,0 +1,12 @@
+# Runs lataris-status-heartbeat.service every 5 minutes (a monitor that expects a ping every 5 minutes and
+# alerts after 10 is a good setting).
+[Unit]
+Description=Lataris status heartbeat, every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

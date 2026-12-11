@@ -15,6 +15,8 @@ use clap::Parser;
 use ltr_pool::job::MAX_TAG_LEN;
 use ltr_pool::ledger::{BlockEntry, BlockStatus, Ledger, balances, block_status};
 use ltr_pool::metrics::Metrics;
+use ltr_pool::payout::{self, Mode, NoWallet, PayWallet, Payer, PayoutConfig};
+use ltr_pool::payout_wallet::RpcWallet;
 use ltr_pool::server::{Pool, PoolConfig, spawn_template_poller};
 use ltr_pool::share::work_of;
 use ltr_pool::vardiff::VarDiffConfig;
@@ -104,6 +106,41 @@ struct Args {
     )]
     #[arg(long, env = "LTR_DATADIR")]
     datadir: Option<PathBuf>,
+    /// Automatic payouts (docs/POOL.md §8.4): `off` (the default), `dry-run` (work out each batch
+    /// and record it in the payout journal, send nothing) or `on`. Paying needs the pool's own
+    /// wallet service (--payout-wallet-*).
+    #[arg(long, env = "LTR_POOL_AUTO_PAYOUT", default_value = "off")]
+    auto_payout: Mode,
+    /// An address is paid once it is owed at least this much (base units; 1 LTR = 100000000).
+    #[arg(long, default_value_t = 1_000_000_000)]
+    payout_threshold: u64,
+    /// One payout transaction pays at most this much in all (base units).
+    #[arg(long, default_value_t = 100_000_000_000)]
+    payout_batch_cap: u64,
+    /// One payout transaction pays at most this many addresses.
+    #[arg(long, default_value_t = 50)]
+    payout_max_outputs: usize,
+    /// Payouts add up to at most this much in any 24 hours (base units).
+    #[arg(long, default_value_t = 1_000_000_000_000)]
+    payout_daily_limit: u64,
+    /// Seconds between payout rounds.
+    #[arg(long, default_value_t = 600, value_parser = clap::value_parser!(u64).range(10..))]
+    payout_interval_secs: u64,
+    /// The payout journal (default: `payouts.jsonl` beside the ledger).
+    #[arg(long)]
+    payout_journal: Option<PathBuf>,
+    /// While this file exists nothing is paid (default: `payouts.stop` beside the ledger).
+    #[arg(long)]
+    payout_kill_file: Option<PathBuf>,
+    /// The pool's wallet service (default: `http://127.0.0.1:<the network's RPC port + 2>/`).
+    #[arg(long, env = "LTR_POOL_WALLET_URL")]
+    payout_wallet_url: Option<String>,
+    /// The wallet service's cookie file (`user:password`).
+    #[arg(long, env = "LTR_POOL_WALLET_COOKIE")]
+    payout_wallet_cookie: Option<PathBuf>,
+    /// A file holding the pool wallet's password, to unlock it for each batch.
+    #[arg(long, env = "LTR_POOL_WALLET_PASSWORD_FILE")]
+    payout_wallet_password_file: Option<PathBuf>,
     /// Node RPC URL (default: `http://127.0.0.1:<the network's RPC port>/`).
     #[arg(long, env = "LTR_NODE_URL")]
     node_url: Option<String>,
@@ -161,6 +198,117 @@ fn client(args: &Args) -> Result<Client, String> {
             .join(ltr_rpc::auth::COOKIE_FILE)
     });
     Ok(Client::with_cookie(&url, &cookie, RPC_TIMEOUT))
+}
+
+/// The payer the settings describe: its journal and kill file beside the ledger unless named, and
+/// the pool's wallet service when it is to pay (a dry run needs none).
+fn payer(
+    args: &Args,
+    pool_address: &str,
+    node: Client,
+) -> Result<Payer<Client, Box<dyn PayWallet + Send>>, String> {
+    let beside = |name: &str| {
+        args.ledger
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join(name)
+    };
+    let cfg = PayoutConfig {
+        mode: args.auto_payout,
+        pool_address: pool_address.to_owned(),
+        threshold: args.payout_threshold,
+        batch_cap: args.payout_batch_cap,
+        max_outputs: args.payout_max_outputs,
+        daily_limit: args.payout_daily_limit,
+        maturity: ltr_consensus::params(args.network).coinbase_maturity,
+        kill_file: args
+            .payout_kill_file
+            .clone()
+            .unwrap_or_else(|| beside("payouts.stop")),
+    };
+    let wallet: Box<dyn PayWallet + Send> = if args.auto_payout == Mode::On {
+        let cookie = args
+            .payout_wallet_cookie
+            .as_ref()
+            .ok_or("--auto-payout on needs --payout-wallet-cookie")?;
+        let pw_file = args
+            .payout_wallet_password_file
+            .as_ref()
+            .ok_or("--auto-payout on needs --payout-wallet-password-file")?;
+        let password = std::fs::read_to_string(pw_file)
+            .map_err(|e| format!("cannot read {}: {e}", pw_file.display()))?;
+        let url = args.payout_wallet_url.clone().unwrap_or_else(|| {
+            format!(
+                "http://127.0.0.1:{}/",
+                args.network.default_rpc_port().saturating_add(2)
+            )
+        });
+        Box::new(RpcWallet::new(
+            Client::with_cookie(&url, cookie, RpcWallet::TIMEOUT),
+            zeroize::Zeroizing::new(password.trim_end_matches(['\r', '\n']).to_owned()),
+        ))
+    } else {
+        Box::new(NoWallet)
+    };
+    let journal = args
+        .payout_journal
+        .clone()
+        .unwrap_or_else(|| beside("payouts.jsonl"));
+    Payer::new(cfg, &journal, node, wallet)
+}
+
+/// Run payout rounds until the process ends. Each round reads the ledger afresh (the pool
+/// appends to it and compacts it by renaming), so it never holds the pool up.
+async fn pay_loop(
+    mut payer: Payer<Client, Box<dyn PayWallet + Send>>,
+    ledger: PathBuf,
+    interval: Duration,
+) {
+    tracing::info!(secs = interval.as_secs(), "automatic payouts: rounds begin");
+    loop {
+        tokio::time::sleep(interval).await;
+        let path = ledger.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let result = Ledger::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|l| payer.round(l.blocks(), now));
+            (payer, result)
+        })
+        .await;
+        match done {
+            Ok((p, result)) => {
+                payer = p;
+                match result {
+                    Ok(payout::Round::Paid(id, outputs)) => tracing::info!(
+                        batch = id,
+                        addresses = outputs.len(),
+                        units = outputs.values().sum::<u64>(),
+                        "payout batch signed and sent"
+                    ),
+                    Ok(payout::Round::DryRun(plan)) => tracing::info!(
+                        addresses = plan.len(),
+                        units = plan.values().sum::<u64>(),
+                        "payout dry run: this batch would be paid (see the journal)"
+                    ),
+                    Ok(payout::Round::Killed) => {
+                        tracing::warn!("payouts are stopped: the kill file exists");
+                    }
+                    Ok(payout::Round::Settled(id, state)) => {
+                        tracing::info!(batch = id, ?state, "payout batch settled");
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::error!(error = %e, "payout round failed"),
+                }
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "the payout task stopped");
+                return;
+            }
+        }
+    }
 }
 
 fn print_totals<'a>(blocks: impl IntoIterator<Item = &'a BlockEntry>) {
@@ -243,6 +391,25 @@ fn print_balances(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// Start the payout rounds when `--auto-payout` asks for them.
+fn spawn_payouts(args: &Args, pool_address: &str) -> Result<(), String> {
+    if args.auto_payout == Mode::Off {
+        if args.payout_wallet_cookie.is_some() {
+            tracing::warn!(
+                "--payout-wallet-cookie is set but --auto-payout is off: nothing is paid"
+            );
+        }
+        return Ok(());
+    }
+    let p = payer(args, pool_address, client(args)?)?;
+    tokio::spawn(pay_loop(
+        p,
+        args.ledger.clone(),
+        Duration::from_secs(args.payout_interval_secs),
+    ));
+    Ok(())
+}
+
 async fn run(args: Args) -> Result<(), String> {
     if args.balances {
         return print_balances(&args);
@@ -309,6 +476,7 @@ async fn run(args: Args) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
+    spawn_payouts(&args, &address.to_string())?;
     let pool = Pool::new(cfg, templates, node, ledger, Arc::clone(&metrics))
         .map_err(|e| format!("cannot start the ledger thread: {e}"))?;
     let stats_pool = Arc::clone(&pool);

@@ -7,6 +7,16 @@ import { usePageTitle } from "../layout";
 import { checkNewPassword, errorText, NewPassword } from "./common";
 import { t } from "../i18n/t";
 
+// Two facts the route in App.tsx needs. The service counts the wallet as loaded before it answers the
+// restore, and the page polls it every 1.5 s: a poll in that gap used to turn this route into a plain
+// redirect to "/", racing the navigation below, and the "Wallet restored" notice (carried by the
+// navigation) was lost on a slow machine. So while the restore is in flight the route keeps this page up
+// (the "Restoring…" button), and once it is done any redirect from here carries the notice too.
+let restoreInFlight = false;
+let restoredHere = false;
+export const isRestoring = () => restoreInFlight;
+export const restoredState = () => (restoredHere ? { restored: true } : null);
+
 export function RestorePage() {
   usePageTitle(t("restore.restore_a_wallet"));
   const client = useQueryClient();
@@ -28,14 +38,17 @@ export function RestorePage() {
     if (wordsError || pwErrors.password || pwErrors.confirm) return;
     setBusy(true);
     setError(null);
+    restoreInFlight = true;
     try {
       await wallet.restore(pw, list.join(" "), passphrase);
+      restoredHere = true;
       // Leave this page before the wallet shows as loaded (which retires the route).
       void navigate("/", { state: { restored: true } });
       void client.invalidateQueries({ queryKey: ["info"] });
     } catch (err) {
       setError(errorText(err));
     } finally {
+      restoreInFlight = false;
       setBusy(false);
     }
   };

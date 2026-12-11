@@ -1643,6 +1643,13 @@ impl Snapshot {
             .ok_or_else(|| corrupt(format!("no block {height}")))
     }
 
+    /// Where a confirmed transaction is.
+    pub fn tx(&self, txid: &Txid) -> Result<Option<TxLoc>> {
+        let txs = self.txn.open_table(TXS)?;
+        let v = txs.get(txid.as_bytes().as_slice())?;
+        v.map(|v| TxLoc::decode(v.value())).transpose()
+    }
+
     /// The hash of the active-chain block at `height`.
     pub fn hash_at(&self, height: u32) -> Result<Option<BlockHash>> {
         let heights = self.txn.open_table(HEIGHTS)?;
@@ -1655,6 +1662,27 @@ impl Snapshot {
         let blocks = self.txn.open_table(BLOCKS)?;
         let v = blocks.get(hash.as_bytes().as_slice())?;
         v.map(|v| BlockRow::decode(v.value())).transpose()
+    }
+
+    /// The confirmed transactions of the address `key` from the place `(height, position)` on,
+    /// oldest first, at most `limit`: a range scan of the history table, so the cost is the
+    /// entries returned, however long the history is. Each is `(height, position, txid, block
+    /// time)`.
+    pub fn addr_history_from(
+        &self,
+        key: &AddrKey,
+        from: (u32, u32),
+        limit: usize,
+    ) -> Result<Vec<(u32, u32, Txid, u64)>> {
+        let table = self.txn.open_table(ADDR_TXS)?;
+        let first = addr_tx_key(key, from.0, from.1);
+        let last = addr_tx_key(key, u32::MAX, u32::MAX);
+        let mut out = Vec::new();
+        for item in table.range(first.as_slice()..=last.as_slice())?.take(limit) {
+            let a = Index::addr_tx(item?)?;
+            out.push((a.height, a.position, a.txid, a.time));
+        }
+        Ok(out)
     }
 
     /// Blocks at heights `below - 1` down to `below - limit` (newest first).

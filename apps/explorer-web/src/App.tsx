@@ -1,6 +1,7 @@
 import { Route, Routes } from "react-router";
 import { Layout } from "./layout";
 import { AddressPage } from "./pages/Address";
+import { ApiPage } from "./pages/Api";
 import { BlockPage } from "./pages/Block";
 import { BlocksPage } from "./pages/Blocks";
 import { HomePage } from "./pages/Home";
@@ -28,6 +29,7 @@ export function App() {
         <Route path="/mining" element={<MiningPage />} />
         <Route path="/outputs" element={<OutputsPage />} />
         <Route path="/search" element={<SearchPage />} />
+        <Route path="/api-docs" element={<ApiPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
     </Layout>

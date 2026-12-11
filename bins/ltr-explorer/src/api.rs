@@ -459,9 +459,17 @@ impl ClientIp {
     }
 }
 
-/// The API's gate: the rate limit, if any, then the visitor's caps.
+/// The visitor's address as the gate resolved it ([`ClientIp`]), handed to the handlers that
+/// need it (the wallet service's budgets, the region hint) as a request extension. It lives for
+/// the request: nothing stores or logs it.
+#[derive(Clone, Copy, Debug)]
+pub struct VisitorIp(pub IpAddr);
+
+/// The API's gate: the rate limit, if any, then the visitor's caps. The wallet routes have a
+/// rate limit of their own.
 struct Gate {
     rate: Option<RateLimit>,
+    wallet: Option<Arc<Explorer>>,
     visitors: Arc<Visitors>,
     client_ip: ClientIp,
 }
@@ -487,7 +495,7 @@ fn too_many(message: &str, retry_after: &'static str) -> Response {
     refused(StatusCode::TOO_MANY_REQUESTS, message, retry_after)
 }
 
-async fn gate(State(g): State<Arc<Gate>>, req: Request, next: Next) -> Response {
+async fn gate(State(g): State<Arc<Gate>>, mut req: Request, next: Next) -> Response {
     let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -495,7 +503,18 @@ async fn gate(State(g): State<Arc<Gate>>, req: Request, next: Next) -> Response 
     // Counted by `bucket_key` (IPv6 per /64) and, for IPv6, by /48 as well; forwarded
     // addresses too.
     let ip = g.client_ip.resolve(peer, req.headers());
-    if let Some(rate) = &g.rate
+    req.extensions_mut().insert(VisitorIp(ip));
+    // The wallet routes count against their own bucket (the design's 5 a second, bursts of 40).
+    let on_wallet = req.uri().path().starts_with("/api/wallet/");
+    let rate = if on_wallet {
+        g.wallet
+            .as_ref()
+            .and_then(|ex| ex.wallet())
+            .and_then(|w| w.rate.as_ref())
+    } else {
+        g.rate.as_ref()
+    };
+    if let Some(rate) = rate
         && !rate.allow(ip, Instant::now())
     {
         return too_many(&ExplorerError::TooMany.to_string(), "1");
@@ -504,7 +523,7 @@ async fn gate(State(g): State<Arc<Gate>>, req: Request, next: Next) -> Response 
         let slot = match g.visitors.take_stream(ip) {
             Ok(slot) => slot,
             Err(Full::Server) => {
-                tracing::debug!(%ip, "every live stream is taken");
+                tracing::debug!("every live stream is taken");
                 return refused(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "this explorer has as many live connections open as it serves: try again \
@@ -513,7 +532,7 @@ async fn gate(State(g): State<Arc<Gate>>, req: Request, next: Next) -> Response 
                 );
             }
             Err(_) => {
-                tracing::debug!(%ip, "a visitor's live streams are at their cap");
+                tracing::debug!("a visitor's live streams are at their cap");
                 return too_many(
                     "too many live connections from your address: close another tab of the \
                      explorer, then try again",
@@ -536,7 +555,7 @@ async fn gate(State(g): State<Arc<Gate>>, req: Request, next: Next) -> Response 
         return Response::from_parts(parts, body);
     }
     let Ok(_slot) = g.visitors.take_request(ip) else {
-        tracing::debug!(%ip, "a visitor's open requests are at their cap");
+        tracing::debug!("a visitor's open requests are at their cap");
         return too_many(
             "too many requests from your address at once: wait for them to finish",
             "1",
@@ -584,15 +603,19 @@ impl SiteOrigins {
     }
 }
 
-/// The only route other origins may read.
+/// The routes other origins may read: the live stats, and the region hint (the website's
+/// language offer asks it from the website's origin).
+const CORS_PATHS: [&str; 2] = [CORS_PATH, REGION_PATH];
 const CORS_PATH: &str = "/api/stats";
+/// The region hint's path.
+pub const REGION_PATH: &str = "/api/region";
 
-/// `Access-Control-Allow-Origin` on `/api/stats` for an allowed origin, rate-limited answers
+/// `Access-Control-Allow-Origin` on `/api/stats` and `/api/region` for an allowed origin, rate-limited answers
 /// included (so a page can tell "too many requests" from a network failure), and `Vary: Origin`
 /// on every `/api/stats` answer, so a cache never hands one origin's answer to another. The
 /// route is a simple `GET`: no preflight, no credentials.
 async fn cors(State(origins): State<Arc<SiteOrigins>>, req: Request, next: Next) -> Response {
-    let stats = req.uri().path() == CORS_PATH;
+    let stats = CORS_PATHS.contains(&req.uri().path());
     let allowed = req
         .headers()
         .get(header::ORIGIN)
@@ -655,10 +678,17 @@ pub fn router_with(
         .route(EVENTS_PATH, get(events))
         .route("/api/health", get(health))
         .route(CORS_PATH, get(stats))
-        .with_state(ex);
+        .route(REGION_PATH, get(region));
+    let api = if ex.wallet().is_some() {
+        api.merge(crate::wallet::routes())
+    } else {
+        api
+    };
+    let api = api.with_state(Arc::clone(&ex));
     let api = api.layer(axum::middleware::from_fn_with_state(
         Arc::new(Gate {
             rate: rate_limit,
+            wallet: Some(ex),
             visitors: Visitors::new(caps),
             client_ip,
         }),
@@ -849,6 +879,24 @@ async fn health(State(ex): Ex) -> Response {
     answer_now(ex, Explorer::health).await
 }
 
+/// `GET /api/region`: `{"language": "de"}` or `{"language": null}`. See [`crate::region`]: the
+/// address is looked up in a local file and dropped; no log line, no storage.
+async fn region(
+    State(ex): Ex,
+    axum::extract::Extension(who): axum::extract::Extension<VisitorIp>,
+) -> Response {
+    let language = ex.region().and_then(|r| r.language(who.0));
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        json!({ "language": language }).to_string(),
+    )
+        .into_response()
+}
+
 async fn stats(State(ex): Ex) -> Response {
     answer(ex, Explorer::stats_json).await
 }
@@ -975,6 +1023,7 @@ mod tests {
         let visitors = Visitors::new(caps);
         let g = Arc::new(Gate {
             rate: None,
+            wallet: None,
             visitors: Arc::clone(&visitors),
             client_ip,
         });

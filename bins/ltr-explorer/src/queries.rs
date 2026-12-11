@@ -261,7 +261,7 @@ impl Explorer {
         }))
     }
 
-    fn confirmed_tx(&self, txid: &Txid, block: &BlockHash) -> Result<Arc<Transaction>> {
+    pub(crate) fn confirmed_tx(&self, txid: &Txid, block: &BlockHash) -> Result<Arc<Transaction>> {
         if let Some(t) = self
             .tx_cache
             .lock()

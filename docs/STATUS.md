@@ -13,6 +13,48 @@ node_exporter's textfile collector (`--metrics-out`), where the alert rules read
 file to read (before the status machine is deployed, or when it is down), the status page says that no
 current data is available, never that a service is up.
 
+## Incident notes
+The probe says what is working; a person says what is wrong and what is being done. The operator keeps notes in
+one file, `incidents.json`, beside `status.json` (the deploy kit serves it at
+`https://status.lataris.com/incidents.json`, to the website's origin only), edited with `lataris-incident`
+(`contrib/deploy/status/incident.py`: `add`, `update`, `resolve`, `remove`, `list`, `check`; contrib/deploy/README.md,
+"Incident notes and the heartbeat"). Every change is validated and renamed into place. The probe never touches
+the file. The text is public and plain: a note with a link is refused.
+```json
+{
+  "schema": 1,
+  "updated_at": 1765100000,
+  "notes": [
+    {"id": "2026-12-12-explorer-is-slow", "title": "Explorer is slow", "body": "Blocks are indexed late. We are looking at it.",
+     "state": "identified", "started": 1765090000, "updated": 1765099000, "resolved": null, "affects": ["Explorer"]}
+  ]
+}
+```
+| Field | |
+|---|---|
+| `schema` | `1` |
+| `updated_at` | when the file was last written, Unix seconds |
+| `notes[]` | newest first, at most 50 |
+| `.id` | lower-case letters, digits and `-`, unique |
+| `.title`, `.body` | plain text of at most 120 and 2,000 characters; no markup is drawn |
+| `.state` | `investigating`, `identified`, `monitoring` or `resolved` |
+| `.started`, `.updated` | Unix seconds |
+| `.resolved` | Unix seconds when `state` is `resolved`, else `null` |
+| `.affects` | service names, as `status.json` spells them (may be empty) |
+
+**What a page that draws it does.** It reads the file next to `status.json`, from the same host, and draws
+the notes that are not resolved above the live status (title, state, time, body, the services affected),
+and the notes resolved in the last 7 days below it. A missing file (404), a file that is not
+schema 1 or one older than a day with no open note means no notes, never an error; `updated_at` is the time to
+show, not the page's own clock. The text is data: it goes in as text, never as markup.
+
+## The heartbeat
+Nothing watches the status machine itself, so an optional heartbeat does: a systemd timer on that machine asks
+a URL the operator set (a free monitor such as healthchecks.io or Uptime Kuma, which alerts when the pings stop)
+every 5 minutes, only while `status.json` is less than 3 minutes old. A dead machine or a stopped probe sends
+nothing, and the monitor tells the operator. The URL is a secret: `provision.sh --heartbeat-url-file`, kept
+root-only, never on a command line (contrib/deploy/status/heartbeat.sh).
+
 ## Running it
 ```sh
 python3 -I scripts/status_probe.py --config probe.json --out /var/www/status/status.json              # one round

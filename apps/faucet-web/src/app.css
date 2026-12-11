@@ -173,3 +173,10 @@
 .faucet-rules .hint {
   max-width: var(--measure);
 }
+
+/* The wallet's links in the footer: quiet links, each a 44 px target. */
+.footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s-6);
+}

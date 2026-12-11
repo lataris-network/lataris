@@ -147,6 +147,29 @@ impl NodeClient {
         })
     }
 
+    /// The node's fee-rate estimate (units per virtual byte) for confirmation within `target`
+    /// blocks, and whether it comes from the confirmation history (`true`) or only from the
+    /// mempool as it is now.
+    pub fn fee_estimate(&self, target: u32) -> Result<(u64, bool)> {
+        let v = self.call("estimatesmartfee", &[json!(target)])?;
+        let rate = v
+            .get("feerate")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| ExplorerError::Node("estimatesmartfee has no feerate".into()))?;
+        Ok((
+            rate,
+            v.get("source").and_then(Value::as_str) == Some("history"),
+        ))
+    }
+
+    /// The least fee rate (units per virtual byte) the node's mempool accepts.
+    pub fn min_relay_fee_rate(&self) -> Result<u64> {
+        let v = self.call("getmempoolinfo", &[])?;
+        v.get("minrelayfeerate")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| ExplorerError::Node("getmempoolinfo has no minrelayfeerate".into()))
+    }
+
     /// The mempool.
     pub fn mempool(&self) -> Result<Vec<MempoolEntry>> {
         let v = self.call("getrawmempool", &[json!(true)])?;

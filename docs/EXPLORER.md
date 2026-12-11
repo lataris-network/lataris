@@ -38,6 +38,9 @@ ltr-explorer --network testnet --datadir ~/.lataris --web-dir apps/explorer-web/
 | `--trusted-proxy` | `127.0.0.1`, `::1` | a reverse proxy's address allowed to set `--real-ip-header`; repeat for several, or separate with commas in `LTR_EXPLORER_TRUSTED_PROXIES` |
 | `--max-reorg` | 100 | blocks undone at most when the node changes chains |
 | `--cors-origin` | none | a site whose pages may read `/api/stats` from a browser, as its origin (`https://host[:port]`, no path); repeat or separate with commas for several; also `LTR_EXPLORER_CORS_ORIGIN`. See "Live stats" |
+| `--wallet-api` | off | serve the wallet service for web wallets, `/api/wallet/v1/…` (see "The wallet service"); also `LTR_EXPLORER_WALLET_API` |
+| `--wallet-node-cookie` | none | a file `user:password` of a node credential with the role `wallet`, which the wallet service broadcasts with (the explorer's own has the role `read`, which cannot send); without it broadcasting is answered `503`. Needs `--wallet-api`; also `LTR_EXPLORER_WALLET_NODE_COOKIE` |
+| `--region-db` | none | the DB-IP Lite country file (`.mmdb`) behind `/api/region`; without it the answer is always `null`; a file that is not there yet is waited for (looked for every minute); also `LTR_EXPLORER_REGION_DB`. See "The region hint" |
 | `--node-utxo-check-secs` | 600 | for the supply check, ask the node for its UTXO set totals (`gettxoutsetinfo`) at most this often, and only when the tip moved; 0 never asks |
 
 The API is read-only and unauthenticated, like any public explorer. It binds to loopback by default;
@@ -352,6 +355,80 @@ Block pages also carry `unclaimed`, `sigs` and `work_behind`; a confirmed transa
 Work and hash counts are decimal strings (they pass 2^53); `hashes_per_second` and `hours` are decimals
 with three places, rounded down.
 
+## The wallet service
+`--wallet-api` serves what a browser wallet needs from the chain, under `/api/wallet/v1/`, and nothing
+it could use to move coins. A web wallet keeps its keys in the browser and asks this service which
+transactions touch its addresses: it **sees the addresses a wallet asks about** (as index keys, one per
+address: `SHA-256` of the output lock) and never its words or password. The deploy kit serves it on the web
+wallet's own origin through Caddy (`wallet.lataris.com`), so there is no CORS on these routes, and nothing
+about a request is logged: Caddy keeps no access log, and the explorer logs no key, txid or address (a test
+captures every log line at every level while requests of every kind are made, and looks for them). Each
+answer is read from one index snapshot and one mempool view, with `Cache-Control: no-store`. Keys travel
+in POST bodies only, never in a URL.
+
+| Route | |
+|---|---|
+| `GET /tip` | `{network, genesis, height, hash, caught_up}`; 503 while the index has no block |
+| `POST /history` | body `{keys, since, anchors, after}` |
+| `POST /txs` | body `{txids}` |
+| `GET /fees` | `{estimated, floor, fast, normal, slow}` |
+| `POST /broadcast` | body `{hex}` |
+
+**`/history`.** `keys`: 1 to 200 index keys (64 hexadecimal characters; a repeated key counts once).
+`since`: a height or `null`: only transactions in blocks above it. `anchors`: up to 50 `{height, hash}` the
+wallet already trusts. `after`: `{height, pos}` from an earlier answer's `next`. Answer:
+`{tip: {height, hash}, reorg, history, next, pending, caught_up}`.
+- `history`: `{txid, height, pos, time}` oldest first, a transaction touching several keys once, at most 1,000;
+  `next` is `{height, pos}` when it was cut (ask again with `after`), else `null`. It is a range scan of
+  the address history, so the cost is the entries returned, however long the history is.
+- `reorg`: the height of the lowest anchor that is no longer on the active chain, else `null`. The answer is
+  then empty: roll back below that height and ask again.
+- `pending`: `{txid, time}` of the mempool transactions that pay to or spend from the keys.
+- No amounts and no unspent-output lists: the wallet fetches the transactions and works out its own.
+
+**`/txs`.** 1 to 50 txids (once each). Answer: `{txs: [{txid, status, hex?, height?, pos?}], truncated}`,
+in the order asked. `status` is `mempool`, `confirmed` (with its block's `height` and `pos`) or `unknown`
+(no `hex`). The answer stops at 2 MiB of hexadecimal text and sets `truncated`: what is left out is not listed,
+ask for it again. A confirmed transaction is read from the node (four reads at once for every visitor
+together; a request waits up to 2 seconds for its turn, then is answered `503` `busy` with `Retry-After`).
+
+**`/fees`.** Rates in units per virtual byte, kept for 30 seconds. `floor` is the node's least relay fee rate;
+`fast`, `normal` and `slow` are the node's estimates for about 2, 6 and 24 blocks, never below `floor`.
+`estimated` is `false` while the node has no confirmation history: the rates are then what the mempool gives,
+which is `floor` while it is empty, and a wallet says so and never signs below `floor`.
+
+**`/broadcast`.** `hex` is a transaction of at most 1 MiB. It is decoded first (a coinbase or garbage is
+`400` and costs nothing from the limit), then sent with the node credential of role `wallet`
+(`--wallet-node-cookie`, used by `src/broadcast.rs` alone; `crates/ltr-rpc/src/access.rs` tests that the rest
+of the explorer calls only what `read` allows). Answer `{txid}` (also when the node held it already), or `422`
+with `code` `rejected`, `missing_inputs` or `already_confirmed` and the node's `node_code`.
+
+**Errors** are `{error, code}` (and `node_code` when the node refused): `bad_request`, `too_many_keys`,
+`too_many_txids`, `too_large` (400); `key_budget`, `byte_budget`, `rate_limited` (429, with `Retry-After`);
+`busy` (503, `Retry-After`) and `unavailable` (503: no node, no index yet, or no broadcast credential).
+
+**Limits.** Per visitor (an IPv4 address or an IPv6 /64, as Caddy forwards it): 5 requests a second in bursts of
+40 (its own bucket, apart from the explorer's), the explorer's open-request cap, 20,000 keys per 10 minutes (a
+restore's 5,000-address gap fits; enumerating addresses does not), 8 MiB of transaction data per minute,
+1 broadcast per 10 seconds in bursts of 3. The counters live in memory and are forgotten with the visitor.
+`cargo test -p ltr-explorer --test wallet` has a test per route and per limit.
+
+## The region hint
+`GET /api/region` answers `{"language": "de"}` or `{"language": null}`: the language, among the apps' 13
+(`en`, `es`, `pt-BR`, `fr`, `de`, `zh-CN`, `ja`, `it`, `tr`, `ko`, `ru`, `ar`, `sq`), most likely read in the
+visitor's country. The website and the web wallet ask it only when the browser's own languages say
+nothing, show one line the visitor can ignore, and never rewrite a link. The country comes from a local
+DB-IP Lite country file (`--region-db`): no outside service is asked, and the visitor's address is used for
+the lookup and dropped (not logged, not kept; the answer is `no-store`). `null` for English-speaking
+countries, countries none of the languages belongs to, addresses the file does not place, and **Serbia,
+Montenegro and North Macedonia, whose addresses never choose a language**: networks in Kosovo are often
+filed under Serbia, and an Albanian reader must not be greeted in Serbian (the same rule as the project's other
+sites). Browsers on `--cors-origin` sites may read it.
+
+The file is DB-IP's *IP to Country Lite* database, licensed CC BY 4.0: "IP Geolocation by DB-IP",
+https://db-ip.com. The deploy kit fetches it monthly (`lataris-region-refresh.timer`, or the `region-refresh`
+container) and the explorer picks up a replaced file within the hour.
+
 ## Insights
 Every figure is computed from totals the index keeps as it applies
 blocks (see "The index"); a request reads a bounded number of rows, never the whole chain, and all of
@@ -475,7 +552,10 @@ and caches nothing.
 
 ## The web app
 `apps/explorer-web` (React, TypeScript, Vite, TanStack Query) uses the shared design system
-`apps/ui-kit`. Pages: home (`/`), blocks (`/blocks`), block (`/block/:id`), transaction (`/tx/:txid`),
+`apps/ui-kit`. The address page shows the address as a QR code and downloads its history as CSV (`txid`,
+block height, UTC time in ISO 8601, received, sent and net in LTR with "." as the decimal point, built in the
+browser from the address API, newest first, up to 10,000 rows). The API page (`/api-docs`) documents every route
+above and the wallet service, with the DB-IP credit. Pages: home (`/`), blocks (`/blocks`), block (`/block/:id`), transaction (`/tx/:txid`),
 address (`/address/:address`), mempool (`/mempool`), insights (`/insights`: supply check `/supply`, mining
 and security `/mining?window=`, outputs and signatures `/outputs`), search (the header box and
 `/search?q=`), not found.

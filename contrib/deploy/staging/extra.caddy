@@ -1,12 +1,13 @@
 # Staging only (contrib/deploy/staging): what a shop and a user run themselves, behind the rehearsal's
-# Caddy so their pages are checked over HTTPS too. A real shop's setup is in docs/POS.md.
+# Caddy so their pages are checked over HTTPS too. A real shop's setup is in docs/POS.md. The user's desktop
+# wallet page is desktop.<domain>; wallet.<domain> is the web wallet (the kit's own wallet.caddy).
 pos.${DOMAIN} {
 	import security_headers
 	encode zstd gzip
 	reverse_proxy pos:${POS_PORT}
 }
 
-wallet.${DOMAIN} {
+desktop.${DOMAIN} {
 	import security_headers
 	encode zstd gzip
 	reverse_proxy user-walletd:${WALLET_PORT}

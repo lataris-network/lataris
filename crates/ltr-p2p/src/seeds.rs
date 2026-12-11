@@ -30,6 +30,11 @@ pub fn dns_seeds(network: Network) -> Vec<String> {
 /// without an outbound connection (DNS failed, blocked or skipped). Empty on every network: main
 /// until seed operators exist, as for [`dns_seeds`]; devnet until its seed nodes have stable
 /// addresses (its DNS seeds can move without a new release, compiled-in addresses cannot).
+///
+/// Before the first public release the devnet list is filled from the three seed servers'
+/// addresses: `contrib/deploy/fixed-seeds.sh` prints the lines to paste here from the DNS names
+/// once they point at the servers, and the test below holds each entry to what a seed is: a public
+/// address on the network's P2P port.
 pub fn fixed_seeds(network: Network) -> Vec<SocketAddr> {
     match network {
         Network::Main | Network::Devnet | Network::Regtest => Vec::new(),
@@ -105,6 +110,32 @@ mod tests {
                 "{s}"
             );
             assert!(s.ends_with(".lataris.com"), "{s}");
+        }
+    }
+
+    #[test]
+    fn fixed_seeds_are_public_addresses_on_the_networks_p2p_port() {
+        for n in [Network::Main, Network::Devnet, Network::Regtest] {
+            let seeds = fixed_seeds(n);
+            assert!(seeds.len() <= 8, "{n:?}: a few, not a list");
+            let mut seen = std::collections::HashSet::new();
+            for s in seeds {
+                let ip = s.ip().to_canonical();
+                let public = match ip {
+                    std::net::IpAddr::V4(v4) => {
+                        !(v4.is_private()
+                            || v4.is_loopback()
+                            || v4.is_link_local()
+                            || v4.is_unspecified()
+                            || v4.is_broadcast()
+                            || v4.is_documentation())
+                    }
+                    std::net::IpAddr::V6(v6) => !(v6.is_loopback() || v6.is_unspecified()),
+                };
+                assert!(public, "{n:?}: {s} is not a public address");
+                assert_eq!(s.port(), n.default_p2p_port(), "{n:?}: {s}");
+                assert!(seen.insert(s), "{n:?}: {s} twice");
+            }
         }
     }
 

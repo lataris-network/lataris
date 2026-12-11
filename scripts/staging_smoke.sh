@@ -15,9 +15,15 @@
 #   wallet    the user's wallet service, whose node is connected to the seed only, received the claim
 #   pos       the point of sale: sign in with the token, an invoice, paid by the user's wallet, "paid"
 #   pool      a miner connects to the pool and its shares are accepted (the pool's public /stats)
-#   status    status.json says every service is up, and the website's origin may read it
+#   status    status.json says every service is up, and the website's origin may read it; the incident
+#             notes file is served to the website's origin too
+#   walletsvc the web wallet's own site (wallet.<domain>) and the wallet service behind it, same-origin: its
+#             page with its own CSP and Permissions-Policy (the camera for its origin alone: the other
+#             sites keep camera=()), the tip, a history and the raw transaction of the faucet's payout, the
+#             fee floor, a transaction broadcast through the service (and in the seed's mempool), the
+#             region hint, no other /api path, and no request logged by Caddy or the explorer
 #   pwa       each installable app's web manifest is reachable over HTTPS (website, explorer, faucet,
-#             point of sale, wallet) with a name, a start URL, a display mode and icons
+#             point of sale, the web wallet, the desktop wallet's page) with a name, a start URL, a display mode and icons
 #   rpcauth   the explorer's own RPC user (role read), from the explorer's container: a read call works,
 #             the admin method `stop` is refused, and the node runs on, not restarted (last: a node that
 #             did stop would end the other steps)
@@ -38,7 +44,7 @@ only=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --only) only=",${2:?},"; shift 2 ;;
-    -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "staging_smoke.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -165,7 +171,7 @@ fi
 # --- faucet and the user's wallet -------------------------------------------------------------------------
 step=faucet
 txid=""
-if want faucet || want wallet || want pos; then
+if want faucet || want wallet || want pos || want walletsvc; then
   ch="$(c https://faucet.lataris.test/api/challenge)"
   challenge="$(printf '%s' "$ch" | py 'print(d["challenge"])' 2>/dev/null)"
   bits="$(printf '%s' "$ch" | py 'print(d["bits"])' 2>/dev/null)"
@@ -259,18 +265,87 @@ if want status; then
   all_up() { c https://status.lataris.test/status.json | py "sys.exit(0 if d['overall'] == 'up' else 1)"; }
   if until_true 120 all_up; then
     acao="$(c -D - -o /dev/null -H 'Origin: https://lataris.test' https://status.lataris.test/status.json | tr -d '\r' | sed -n 's/^access-control-allow-origin: //Ip')"
-    if [ "$acao" = "https://lataris.test" ]; then pass "every service up; the website's origin may read it"
-    else fail "every service up, but Access-Control-Allow-Origin is '${acao:-missing}'"; fi
+    # The operator's incident notes: an (empty) valid file, served to the website's origin too.
+    S exec -T status-probe python3 -I /app/incident.py --file /public/incidents.json add --title "Staging smoke note" \
+      --affects Explorer > "$work/incident.id" 2>/dev/null
+    inc_acao="$(c -D - -o "$work/incidents.json" -H 'Origin: https://lataris.test' https://status.lataris.test/incidents.json | tr -d '\r' | sed -n 's/^access-control-allow-origin: //Ip')"
+    inc_ok="$(py 'print(d["schema"] == 1 and d["notes"][0]["title"] == "Staging smoke note" and d["notes"][0]["state"] == "investigating")' < "$work/incidents.json" 2>/dev/null)"
+    S exec -T status-probe python3 -I /app/incident.py --file /public/incidents.json remove "$(cat "$work/incident.id")" >/dev/null 2>&1
+    if [ "$acao" = "https://lataris.test" ] && [ "$inc_acao" = "https://lataris.test" ] && [ "$inc_ok" = True ]; then
+      pass "every service up; the website's origin may read status.json and the incident notes (a note added by lataris-incident appeared)"
+    else fail "every service up, but Access-Control-Allow-Origin is '${acao:-missing}' (incidents: '${inc_acao:-missing}', note seen: '${inc_ok:-no}')"; fi
   else
     fail "not all up: $(c https://status.lataris.test/status.json | py 'print("; ".join(s["name"] + " " + s["status"] + " (" + s["message"] + ")" for s in d["services"] if s["status"] != "up"))' 2>&1)"
   fi
+fi
+
+# --- the web wallet's site and the wallet service ---------------------------------------------------------
+step=walletsvc
+if want walletsvc; then
+  w=https://wallet.lataris.test
+  ok=1; why=""
+  bad() { ok=0; why="$why; $*"; }
+  # The page, with its own policy: scripts from itself only (wasm allowed), Trusted Types, the camera for itself.
+  code="$(c -D "$work/wh" -o "$work/wallet.html" -w '%{http_code}' "$w/")"
+  hdr() { grep -i "^$1:" "$work/wh" | tr -d '\r' | head -1; }
+  [ "$code" = 200 ] || bad "the page answered $code"
+  [[ "$(hdr content-security-policy)" == *"script-src 'self' 'wasm-unsafe-eval'"* ]] || bad "no wallet CSP"
+  [[ "$(hdr content-security-policy)" == *"require-trusted-types-for 'script'"* ]] || bad "no Trusted Types"
+  [[ "$(hdr content-security-policy)" == *"connect-src 'self';"* ]] || bad "connect-src is not 'self'"
+  [[ "$(hdr permissions-policy)" == *"camera=(self)"* ]] || bad "the wallet does not allow its own camera: $(hdr permissions-policy)"
+  [[ "$(hdr cross-origin-opener-policy)" == *same-origin* ]] || bad "no COOP"
+  grep -qi '^strict-transport-security: .*preload' "$work/wh" || bad "no HSTS"
+  # Every other site keeps the camera off.
+  for host in lataris.test explorer.lataris.test faucet.lataris.test; do
+    pp="$(c -D - -o /dev/null "https://$host/" | tr -d '\r' | sed -n 's/^permissions-policy: //Ip')"
+    [[ "$pp" == *"camera=()"* ]] || bad "$host sends '$pp'"
+  done
+  # Only the wallet service and the region hint are reachable from this origin.
+  [ "$(c -o /dev/null -w '%{http_code}' "$w/api/summary")" = 404 ] || bad "the explorer's /api/summary is reachable from the wallet's origin"
+  # tip, same-origin: no CORS header, never cached
+  c -D "$work/th" -o "$work/tip.json" "$w/api/wallet/v1/tip"
+  tip_ok="$(py 'print(d["network"] == "regtest" and d["height"] > 100 and len(d["genesis"]) == 64 and d["caught_up"] is True)' < "$work/tip.json" 2>/dev/null)"
+  [ "$tip_ok" = True ] || bad "tip: $(head -c 200 "$work/tip.json")"
+  grep -qi '^cache-control: no-store' "$work/th" || bad "the tip may be cached"
+  ! grep -qi '^access-control-allow-origin' "$work/th" || bad "the wallet service sends a CORS header"
+  # history of the faucet payout's receiver, then the raw payout, which decodes to its txid
+  key="$(cli validateaddress "$user_addr" | py 'import hashlib
+l = d["lock"]; p = bytes.fromhex(l["program"]); print(hashlib.sha256(bytes([l["version"], len(p)]) + p).hexdigest())' 2>/dev/null)"
+  hist="$(c -H 'Content-Type: application/json' --data "{\"keys\":[\"$key\"],\"since\":0}" "$w/api/wallet/v1/history")"
+  hist_ok="$(printf '%s' "$hist" | py "print(any(e['txid'] == '$txid' for e in d['history']) and d['reorg'] is None)" 2>/dev/null)"
+  [ -n "$txid" ] && [ "$hist_ok" = True ] || bad "history: ${hist:0:200}"
+  txs="$(c -H 'Content-Type: application/json' --data "{\"txids\":[\"$txid\"]}" "$w/api/wallet/v1/txs")"
+  hex="$(printf '%s' "$txs" | py 'print(d["txs"][0]["hex"])' 2>/dev/null)"
+  dec="$(cli decoderawtransaction "$hex" | py 'print(d["txid"])' 2>/dev/null)"
+  [ -n "$txid" ] && [ "$dec" = "$txid" ] || bad "txs: the raw payout decodes to '${dec:-nothing}', not $txid"
+  fees="$(c "$w/api/wallet/v1/fees" | py 'print(d["floor"] >= 1 and d["fast"] >= d["floor"] and d["estimated"] in (True, False))' 2>/dev/null)"
+  [ "$fees" = True ] || bad "fees"
+  # A broadcast through the service: signed by the user's wallet, not sent by it.
+  printf '%s' "$USER_PW" | wcli user-walletd unlock - 120 >/dev/null
+  dest="$(wcli walletd getnewaddress Wsvc | tr -d '"[:space:]')"
+  made="$(wcli user-walletd createpslt "{\"$dest\":\"0.05\"}" | py 'print(d["pslt"])' 2>/dev/null)"
+  signed="$(wcli user-walletd signpslt "$made" | py 'print(d["pslt"])' 2>/dev/null)"
+  fin="$(wcli user-walletd finalizepslt "$signed" false)"
+  rawhex="$(printf '%s' "$fin" | py 'print(d["hex"])' 2>/dev/null)"; rawid="$(printf '%s' "$fin" | py 'print(d["txid"])' 2>/dev/null)"
+  sent="$(c -H 'Content-Type: application/json' --data "{\"hex\":\"$rawhex\"}" "$w/api/wallet/v1/broadcast" | py 'print(d.get("txid", ""))' 2>/dev/null)"
+  in_seed() { grep -q "$rawid" <<< "$(cli getrawmempool)"; }
+  if [ -z "$rawhex" ] || [ "$sent" != "$rawid" ] || ! until_true 30 in_seed; then bad "broadcast: sent '${sent:-nothing}' for '${rawid:-none}'"; fi
+  mine 1
+  # The region hint: this machine's address is private, which no country file places.
+  reg="$(c -D "$work/rh" "$w/api/region")"
+  if [ "$reg" != '{"language":null}' ] || ! grep -qi '^cache-control: no-store' "$work/rh"; then bad "region: $reg"; fi
+  # Nothing logged: Caddy has no access log, the explorer logs no request.
+  logs="$(S logs --no-color caddy explorer 2>&1)"
+  if grep -E "api/wallet|api/region|$key|$user_addr" <<< "$logs" >/dev/null; then bad "a wallet request is in a log"; fi
+  if [ "$ok" = 1 ]; then pass "page with its own CSP and camera=(self) (others camera=()), tip, history, raw payout, fees, a broadcast ($rawid) in the seed's mempool, region hint, nothing logged"
+  else fail "${why#; }"; fi
 fi
 
 # --- pwa --------------------------------------------------------------------------------------------------
 step=pwa
 if want pwa; then
   bad=()
-  for host in lataris.test explorer.lataris.test faucet.lataris.test pos.lataris.test wallet.lataris.test; do
+  for host in lataris.test explorer.lataris.test faucet.lataris.test pos.lataris.test wallet.lataris.test desktop.lataris.test; do
     href="$(c "https://$host/" | python3 -I -c '
 import re, sys
 m = re.search(r"<link[^>]*rel=\"manifest\"[^>]*>", sys.stdin.read())
@@ -284,7 +359,7 @@ print(h.group(1) if h else "")')"
       bad+=("$host: $url is not a manifest with name, start_url, display and icons")
     fi
   done
-  if [ ${#bad[@]} -eq 0 ]; then pass "five manifests over HTTPS"; else fail "$(printf '%s; ' "${bad[@]}")"; fi
+  if [ ${#bad[@]} -eq 0 ]; then pass "six manifests over HTTPS"; else fail "$(printf '%s; ' "${bad[@]}")"; fi
 fi
 
 # --- rpcauth ----------------------------------------------------------------------------------------------

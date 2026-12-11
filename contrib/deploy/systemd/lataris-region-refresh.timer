@@ -1,0 +1,12 @@
+# Runs lataris-region-refresh.service monthly: DB-IP publishes its Lite files in the first days of a
+# month. Persistent: a month missed while the machine was off is made up at the next boot.
+[Unit]
+Description=Lataris region hint: refresh the country file monthly
+
+[Timer]
+OnCalendar=*-*-05 03:30:00
+RandomizedDelaySec=6h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

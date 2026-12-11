@@ -161,6 +161,14 @@ struct Args {
     /// Empty: no links.
     #[arg(long, env = "LTR_FAUCET_EXPLORER_URL")]
     explorer_url: Option<String>,
+    /// The web wallet the page offers beside a claim (for example `https://wallet.example/`).
+    /// Empty: no link.
+    #[arg(long, env = "LTR_FAUCET_WEB_WALLET_URL")]
+    web_wallet_url: Option<String>,
+    /// The page the page offers for downloading the desktop wallet (for example
+    /// `https://lataris.example/download`). Empty: no link.
+    #[arg(long, env = "LTR_FAUCET_DOWNLOAD_URL")]
+    download_url: Option<String>,
     /// Who runs this faucet, shown on the page (a name and a contact address).
     #[arg(long, env = "LTR_FAUCET_OPERATOR", default_value = "")]
     operator: String,
@@ -297,13 +305,18 @@ fn run_payer(payer: &Payer<RpcWallet>, store: &Store, every: Duration, stop: &mp
     }
 }
 
+/// A link the page shows: an empty setting (a compose default) means none.
+fn link(url: Option<&str>) -> Result<Option<String>, BoxError> {
+    match url.map(str::trim).filter(|u| !u.is_empty()) {
+        None => Ok(None),
+        Some(u) if u.starts_with("https://") || u.starts_with("http://") => Ok(Some(u.to_owned())),
+        Some(u) => Err(format!("'{u}' is not an http(s) address").into()),
+    }
+}
+
 /// The explorer the page links to; an empty setting (a compose default) means none.
 fn explorer_url(args: &Args) -> Option<String> {
-    args.explorer_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|u| !u.is_empty())
-        .map(str::to_owned)
+    link(args.explorer_url.as_deref()).ok().flatten()
 }
 
 /// Claims per IPv6 /48: as set, or four times the per-network limit.
@@ -458,6 +471,8 @@ async fn run(args: Args) -> Result<(), BoxError> {
     )?;
     faucet.batch_secs = args.batch_secs;
     faucet.explorer_url = explorer_url(&args);
+    faucet.web_wallet_url = link(args.web_wallet_url.as_deref())?;
+    faucet.download_url = link(args.download_url.as_deref())?;
     faucet.operator = args.operator.clone();
     faucet.client_ip = client_ip(&args)?;
     faucet.max_open_per_visitor = args.max_open_per_visitor;
@@ -537,6 +552,30 @@ mod tests {
             explorer_url(&args("https://explorer.example/")).as_deref(),
             Some("https://explorer.example/")
         );
+    }
+
+    #[test]
+    fn the_wallet_and_download_links_are_web_addresses_or_nothing() {
+        assert_eq!(link(None).unwrap(), None);
+        assert_eq!(link(Some("")).unwrap(), None);
+        assert_eq!(link(Some("  ")).unwrap(), None);
+        assert_eq!(
+            link(Some("https://wallet.example/")).unwrap().as_deref(),
+            Some("https://wallet.example/")
+        );
+        for bad in ["javascript:alert(1)", "wallet.example", "ftp://x/"] {
+            assert!(link(Some(bad)).is_err(), "{bad}");
+        }
+        let a = Args::try_parse_from([
+            "ltr-faucet",
+            "--wallet-password-file",
+            "pw",
+            "--web-wallet-url",
+            "https://wallet.example/",
+        ])
+        .unwrap();
+        assert_eq!(a.web_wallet_url.as_deref(), Some("https://wallet.example/"));
+        assert_eq!(a.download_url, None);
     }
 
     #[test]

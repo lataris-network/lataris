@@ -3,14 +3,17 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
+pub mod broadcast;
 pub mod error;
 pub mod index;
 pub mod insights;
 pub mod node;
 pub mod queries;
+pub mod region;
 pub mod serve;
 pub mod stats;
 pub mod sync;
+pub mod wallet;
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
@@ -21,7 +24,7 @@ use std::time::Duration;
 use ltr_consensus::Params;
 use ltr_primitives::{BlockHash, Transaction, Txid};
 use serde_json::Value;
-use tokio::sync::broadcast;
+use tokio::sync::broadcast as chan;
 
 pub use error::{ExplorerError, Result};
 use index::Index;
@@ -360,7 +363,7 @@ pub struct Explorer {
     pub(crate) block_cache: Mutex<Cache<BlockHash, Arc<Vec<queries::TxSummary>>>>,
     /// Confirmed transactions (immutable).
     pub(crate) tx_cache: Mutex<Cache<Txid, Arc<Transaction>>>,
-    events: broadcast::Sender<Event>,
+    events: chan::Sender<Event>,
     synced: AtomicBool,
     node_height: AtomicU32,
     /// Why the last block offered by the node was refused, while it is still refused.
@@ -382,6 +385,10 @@ pub struct Explorer {
     /// `query_wait` for its turn, then is answered 503.
     pub(crate) queries: Arc<tokio::sync::Semaphore>,
     pub(crate) query_wait: Duration,
+    /// The wallet service (`--wallet-api`), when on.
+    wallet: Option<wallet::WalletService>,
+    /// The country file behind `/api/region` (`--region-db`), when given.
+    region: Option<region::Region>,
 }
 
 /// API queries (anything but `/api/health`) answered at once by default: each runs on a
@@ -393,7 +400,7 @@ pub const DEFAULT_QUERY_WAIT: Duration = Duration::from_secs(5);
 impl Explorer {
     /// An explorer over `index`, following `node`.
     pub fn new(params: &'static Params, index: Index, node: NodeClient) -> Self {
-        let (events, _) = broadcast::channel(256);
+        let (events, _) = chan::channel(256);
         Self {
             params,
             index,
@@ -414,7 +421,33 @@ impl Explorer {
             node_utxo_interval: Some(insights::DEFAULT_NODE_UTXO_CHECK),
             queries: Arc::new(tokio::sync::Semaphore::new(DEFAULT_MAX_QUERIES)),
             query_wait: DEFAULT_QUERY_WAIT,
+            wallet: None,
+            region: None,
         }
+    }
+
+    /// Serve the wallet service (`/api/wallet/v1/…`, [`wallet`]).
+    #[must_use]
+    pub fn with_wallet_api(mut self, service: wallet::WalletService) -> Self {
+        self.wallet = Some(service);
+        self
+    }
+
+    /// The wallet service, when on.
+    pub fn wallet(&self) -> Option<&wallet::WalletService> {
+        self.wallet.as_ref()
+    }
+
+    /// Answer `/api/region` from this country file ([`region`]).
+    #[must_use]
+    pub fn with_region(mut self, region: region::Region) -> Self {
+        self.region = Some(region);
+        self
+    }
+
+    /// The country file, when given.
+    pub fn region(&self) -> Option<&region::Region> {
+        self.region.as_ref()
     }
 
     /// Answer at most `n` API queries at once (at least 1); a request waits at most `wait` for
@@ -493,7 +526,7 @@ impl Explorer {
     }
 
     /// Subscribe to events.
-    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+    pub fn subscribe(&self) -> chan::Receiver<Event> {
         self.events.subscribe()
     }
 

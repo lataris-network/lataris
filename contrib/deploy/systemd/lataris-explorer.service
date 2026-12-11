@@ -17,6 +17,9 @@ EnvironmentFile=-/etc/lataris/explorer.env
 # Its own RPC credential, "explorer:<password>" (contrib/deploy/rpc-credentials.sh): root-owned, mode
 # 0600; systemd passes it in, readable by this service alone.
 LoadCredential=node-rpc:/etc/lataris/rpc/explorer
+# The wallet service broadcasts with a credential of its own, role wallet (sendrawtransaction beside what
+# read may do): contrib/deploy/README.md, "The explorer". The explorer's own reads never use it.
+LoadCredential=node-rpc-wallet:/etc/lataris/rpc/explorer-wallet
 ExecStart=/usr/local/bin/ltr-explorer --network=devnet --datadir=/var/lib/lataris-explorer --node-cookie=%d/node-rpc --web-dir=/usr/local/share/lataris/explorer-web --max-connections-per-address=0
 User=lataris-explorer
 Group=lataris-explorer

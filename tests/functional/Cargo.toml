@@ -10,11 +10,13 @@ homepage.workspace = true
 publish = false
 
 [dependencies]
+ltr-crypto.workspace = true
 ltr-p2p.workspace = true
 ltr-primitives.workspace = true
 ltr-rpc.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "time", "io-util"] }
 serde_json.workspace = true
+hex.workspace = true
 tempfile.workspace = true
 ureq.workspace = true
 

@@ -1005,3 +1005,110 @@
 .not-found code {
   overflow-wrap: anywhere;
 }
+
+/* Address: the code of the address beside it (below it on a phone), modest in size, black on white in either
+   colour scheme because scanners need it so. */
+.address-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-4) var(--s-8);
+}
+.address-head .address-full {
+  flex: 1 1 22rem;
+}
+.address-head .qr {
+  flex: none;
+  display: block;
+  width: 10rem;
+  height: 10rem;
+  box-shadow: 0 0 0 1px var(--c-seam);
+}
+.address-head .qr-none {
+  flex: none;
+  max-width: 18rem;
+  margin: 0;
+}
+@media (max-width: 47.99rem) {
+  .address-head .qr {
+    width: 8.5rem;
+    height: 8.5rem;
+  }
+}
+
+/* The CSV download: its button (Cancel while it runs) with the progress or the result beside it. */
+.csv-export {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-4);
+}
+.csv-export .csv-result {
+  flex-basis: 100%;
+  max-width: var(--measure);
+}
+
+/* API: the reference page. Each route on its own, set off by a seam: its method and path as the heading, what it
+   does, its fields, then an example answer in a recessed slot (it wraps instead of scrolling sideways). */
+.api-page .section > .card-text {
+  max-width: var(--measure);
+}
+.api-endpoint {
+  display: grid;
+  gap: var(--s-3);
+  max-width: 56rem;
+  margin-top: var(--s-6);
+  padding-top: var(--s-6);
+  border-top: 1px solid var(--c-seam);
+}
+.api-endpoint > * {
+  margin: 0;
+}
+.api-route {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--s-2);
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+  overflow-wrap: anywhere;
+}
+.api-method {
+  color: var(--c-text-2);
+}
+.api-summary {
+  max-width: var(--measure);
+}
+.api-notes {
+  max-width: var(--measure);
+  padding-inline-start: var(--s-6);
+}
+.api-notes li + li {
+  margin-top: var(--s-1);
+}
+.api-answer {
+  display: grid;
+  gap: var(--s-2);
+}
+.api-answer figcaption {
+  color: var(--c-text-2);
+}
+.api-answer pre {
+  margin: 0;
+  padding: var(--s-3) var(--s-4);
+  background: var(--c-sheet);
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+  box-shadow: var(--recess);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.api-answer pre code {
+  font-size: var(--t-small);
+  line-height: 1.6;
+}
+.api-page .api-endpoint .table-wrap {
+  max-width: 100%;
+}

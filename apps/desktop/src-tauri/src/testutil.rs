@@ -64,8 +64,9 @@ pub fn pid_alive(pid: u32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
-/// Reap child `pid` if it has exited; true once it has.
-#[cfg(unix)]
+/// Reap child `pid` if it has exited; true once it has. Only the Linux-only test of
+/// `PR_SET_PDEATHSIG` uses it, so it exists only there (elsewhere it is dead code under `-D warnings`).
+#[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 pub fn reap(pid: u32) -> bool {
     let pid = libc::pid_t::try_from(pid).unwrap();

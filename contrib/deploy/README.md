@@ -21,6 +21,9 @@ https://github.com/lataris-network/lataris, where the website's documentation li
 | The Docker variant | `contrib/deploy/roles.compose.yml`, `contrib/deploy/Dockerfile`, `contrib/deploy/docker-secrets.sh` |
 | Backups, the faucet's recovery words | `contrib/deploy/backup/`, `contrib/deploy/take-faucet-words.sh` |
 | The staging rehearsal and its smoke test | `contrib/deploy/staging/`, `scripts/staging_smoke.sh` |
+| The language hint's country file (monthly) | `contrib/deploy/region/`, `systemd/lataris-region-refresh.*` |
+| Incident notes and the heartbeat of the status page | `contrib/deploy/status/` |
+| A relay anyone can run | `contrib/deploy/relay/relay.toml` |
 | The ADR 0011 measurement | `contrib/deploy/adr0011/` |
 | Static checks of all of it | `contrib/deploy/check.sh` |
 
@@ -47,7 +50,7 @@ Nothing below can be done from the repository; each item blocks the step named.
 | Machine | Roles | Public ports | A starting point (not measured) |
 |---|---|---|---|
 | seed1, seed2, seed3 | one seed each | P2P 47433, HTTPS 443 (a redirect), 80 | 2 vCPU, 4 GB, 40 GB SSD; not burstable (ADR 0011) |
-| explorer | latarisd + ltr-explorer | 80, 443 | 2 vCPU, 4 GB, 40 GB |
+| explorer | latarisd + ltr-explorer, which also serves the web wallet's site and the wallet service | 80, 443 | 2 vCPU, 4 GB, 40 GB |
 | faucet | latarisd + ltr-walletd + ltr-faucet + a miner paying the faucet | 80, 443 | 2 vCPU, 4 GB, 40 GB |
 | pool | latarisd + ltr-pool | miners 47450, 80, 443 | 2 vCPU, 4 GB, 40 GB |
 | website | the website, the status probe, Prometheus, Alertmanager | 80, 443 | 1 vCPU, 2 GB, 20 GB |
@@ -92,6 +95,7 @@ Create every record **before** deploying anything: each node keeps the seeds con
 | `www.lataris.com` | CNAME | `lataris.com` |
 | `status.lataris.com` | CNAME | `lataris.com` (the same machine by default) |
 | `explorer.lataris.com` | A, AAAA | the explorer machine |
+| `wallet.lataris.com` (`WALLET_HOST`) | A, AAAA | the explorer machine too: Caddy serves the web wallet's page and, on the same origin, the wallet service (`/api/wallet/v1/…`) and the region hint (`/api/region`) |
 | `faucet.lataris.com` | A, AAAA | the faucet machine |
 | `pool.lataris.com` | A, AAAA | the pool machine |
 | `seed1.lataris.com`, `seed2…`, `seed3…` | A, AAAA | each seed. These three names are the devnet's DNS seeds compiled into latarisd (`crates/ltr-p2p/src/seeds.rs`): every testnet node looks them up when it knows few peers, so each must point at a seed that is up, or at nothing |
@@ -169,22 +173,63 @@ systemctl status lataris-node caddy sshguard               # active (running)
 lataris-cli --network devnet --rpcuser "$LTR_RPCUSER" --rpcpassword "$LTR_RPCPASSWORD" getnetworkinfo   # connections
 lataris-cli --network devnet --rpcuser "$LTR_RPCUSER" --rpcpassword "$LTR_RPCPASSWORD" getpeerinfo      # the other seeds
 ```
+A seed takes up to 200 connections in all (`maxconnections = 200` in its rendered `lataris.toml`; latarisd's
+default is 125), with `LimitNOFILE=65536` (the Docker variant's `ulimits`), and keeps compact block filters
+(`blockfilterindex = true`). The machines that hold a service's credentials (explorer, faucet, pool) run a
+node that does not listen at all (`nolisten = true`) and keeps filters too. More capacity than three seeds
+give comes from relays that anyone runs ("Run a listening node", below) and from the desktop app's opt-in
+"accept incoming connections", not from a larger number here until the seed's memory at that number is
+measured: `contrib/deploy/staging/seed-memory.sh` does it under a 4 GB limit ("Staging"). The measured figure
+(2026-12-11, release image, 30,000 blocks): 60 MiB resident before; with 190 peers connected, each asking for the
+whole chain twice and never reading (so the node queues up to 8 MiB for each), a highest resident size of
+**1,872 MiB**, nothing killed, under the 4 GB cgroup limit. The seed accepted 190 of 200: `maxconnections`
+counts the node's own 10 outbound connections too. A seed has headroom for more, but not twice as many:
+raise the limit only after running the test again with the new number.
 From another machine: `nc -vz seed1.lataris.com 47433` connects, and `curl -sI https://seed1.lataris.com`
 answers `302` to the website's testnet page (a valid certificate, which the metrics site uses too). Once
 all three run, each lists the other two among its peers.
 
-### 2. The explorer
+### 2. The explorer and the web wallet's site
 ```sh
 curl -s https://explorer.lataris.com/api/health          # "ok": true once synced
 curl -sI https://explorer.lataris.com/ | grep -i -e strict-transport -e content-security   # HSTS from Caddy, CSP from the explorer
 curl -sN https://explorer.lataris.com/api/events         # ": keep-alive" every 15 s, "event: block" on a new block
 ```
+```sh
+curl -s https://wallet.lataris.com/api/wallet/v1/tip     # network, genesis, height, "caught_up": true
+curl -s https://wallet.lataris.com/api/wallet/v1/fees    # floor, fast, normal, slow
+curl -s https://wallet.lataris.com/api/region            # {"language": null} from a private address; a code elsewhere
+curl -sI https://wallet.lataris.com/ | grep -i -e content-security -e permissions-policy   # camera=(self): this site only
+curl -sI https://explorer.lataris.com/ | grep -i permissions-policy                       # camera=()
+systemctl list-timers lataris-region-refresh.timer       # the country file, monthly
+```
+`wallet.lataris.com` is `apps/wallet-web` built with the browser backend (`VITE_WALLET_BACKEND=browser`, its
+`dist-browser/`), which the release carries as `web/wallet`; `provision.sh` links it as `/srv/lataris/wallet`.
+It is a static site with a page policy of its own (`templates/caddy/sites/wallet.caddy`: scripts from itself
+and wasm only, Trusted Types, no framing, the camera allowed for this origin alone, to scan a QR code), and
+the explorer's wallet service on the same origin, so there is no CORS. **Nothing on this site is logged**:
+Caddy has no access log, and the explorer logs no key, txid or address on `/api/wallet/` or `/api/region`.
+The wallet service (docs/EXPLORER.md, "The wallet service") sees the addresses a web wallet asks about,
+and never its words or password; the FAQ says so.
+
+The explorer broadcasts for web wallets with a credential of its own, the RPC user `explorer-wallet`
+(role `wallet`: `read` and `sendrawtransaction`, nothing else), loaded by its unit beside the `read` one it
+reads the chain with; only `src/broadcast.rs` uses it. Its limits per visitor (an address, an IPv6 /64):
+5 requests a second in bursts of 40, 20,000 keys per 10 minutes, 8 MiB of transaction data a minute, one
+broadcast every 10 seconds in bursts of 3; four reads of blocks from the node at once for everyone.
+
+The language hint reads a local DB-IP Lite country file, `/var/lib/lataris-region/country.mmdb`, which
+`lataris-region-refresh.timer` replaces monthly (and `provision.sh` fetches once at the start; the explorer
+starts without it and picks it up within a minute). The file is licensed CC BY 4.0: the credit "IP
+Geolocation by DB-IP" (https://db-ip.com) is on the explorer's API page and in the FAQ's list of what the
+services keep about visitors. The visitor's address is looked up and dropped: not logged, not kept.
+
 The explorer runs as its own user, `lataris-explorer`, with its index in `/var/lib/lataris-explorer`: it
 cannot read the node's data, settings or any other credential, and its RPC user has the role `read`. It
 counts its API rate limit per visitor (20 requests a second, bursts of 100): Caddy replaces any
 `X-Forwarded-For` a client sends with the client's address, and the explorer believes that header from
 Caddy only (`explorer.env`: `LTR_EXPLORER_REAL_IP_HEADER`, `LTR_EXPLORER_TRUSTED_PROXIES`). The website's
-pages may read `/api/stats` (`LTR_EXPLORER_CORS_ORIGIN`). docs/EXPLORER.md has the rest.
+pages may read `/api/stats` and `/api/region` (`LTR_EXPLORER_CORS_ORIGIN`). docs/EXPLORER.md has the rest.
 
 ### 3. The faucet
 ```sh
@@ -209,6 +254,8 @@ curl -s https://status.lataris.com/status.json                       # "overall"
 curl -sI -H 'Origin: https://lataris.com' https://status.lataris.com/status.json | grep -i access-control   # the website's origin
 systemctl list-timers lataris-status-probe.timer                     # every minute
 ```
+The operator's incident notes for the status page ("Incident notes and the heartbeat", below) are served
+from the same place as `status.json`: `curl -s https://status.lataris.com/incidents.json`.
 The website's documentation links go to the public repository (`VITE_LTR_SOURCE_BASE`, set when the
 website is built: docs/RELEASE.md). The status page (https://lataris.com/status) reads `status.json` and
 shows each service as working, degraded or down, or that no current data is available.
@@ -226,7 +273,9 @@ address (they still do the work), and someone on the path can read or change job
 rejected shares. Tell miners: use a tunnel over untrusted networks; the pool's operator holds the coins and
 pays the ledger by hand (`ltr-pool --balances --ledger /var/lib/lataris-pool/ledger.jsonl`, docs/POOL.md
 §8). https://pool.lataris.com/ is the pool's own read-only dashboard; its metrics reach Prometheus only.
-The pool's RPC user has the role `mining`.
+The pool's RPC user has the role `mining`. **Automatic payouts are off** (`--auto-payout off`, the default):
+the pool's own wallet service, a threshold, caps, a dry run and a kill switch are in docs/POOL.md §8.4; the kit
+does not enable them, because the pool's wallet would then live on the pool's machine.
 
 ## SSH
 - **Keys only.** `provision.sh` installs `ssh/10-lataris.conf` as `/etc/ssh/sshd_config.d/10-lataris.conf`:
@@ -260,7 +309,7 @@ Each secret is drawn on the server, once, kept root-only and never printed (but 
 | Secret | Where | Who reads it |
 |---|---|---|
 | The node administrator's RPC user and password | `/etc/lataris/node-rpc.env` (root, 0600) | the node, through systemd; the operator's `lataris-cli` as root |
-| Each service's own RPC user: `explorer` (role `read`), `walletd` (`wallet`), `miner` (`mining`), `pool` (`mining`) | `/etc/lataris/rpc/<name>`, `<name>:<password>` (root, 0600; the directory 0700) | that service alone: systemd's `LoadCredential=` hands it to the unit, which reads it with `--node-cookie=%d/node-rpc` |
+| Each service's own RPC user: `explorer` (role `read`), `explorer-wallet` (`wallet`, the wallet service's broadcast), `walletd` (`wallet`), `miner` (`mining`), `pool` (`mining`) | `/etc/lataris/rpc/<name>`, `<name>:<password>` (root, 0600; the directory 0700) | that service alone: systemd's `LoadCredential=` hands it to the unit, which reads it with `--node-cookie=%d/node-rpc` |
 | Their salted hashes | `/etc/lataris/rpc/<name>.rpcauth`, and `rpcauth = [ … ]` at the top of `/etc/lataris/lataris.toml` (root:lataris, 0640) | the node |
 | The faucet wallet's password | `/etc/lataris/faucet-wallet.password` (root, 0600) | the faucet, as a systemd credential |
 | The metrics password's bcrypt hash | `/etc/lataris/caddy.env` (root, 0600) | Caddy, through systemd |
@@ -284,6 +333,10 @@ With a docker-rendered directory, `provision.sh` does steps 1–6 above, writes 
 `docker-secrets.sh`, and runs `docker compose --env-file out/<machine>/compose.env -f contrib/deploy/roles.compose.yml up -d --build`.
 Docker Engine with the compose plugin must be installed first (https://docs.docker.com/engine/install/debian/).
 What differs from the native variant:
+- **The region hint's country file** is kept by a `region-refresh` container (profile `explorer`, a pinned curl
+  image, no capability, no credential) that fetches DB-IP's file now and every 30 days into the `region`
+  volume, which the explorer mounts read-only; the web wallet's static build is in the Caddy image
+  (`/srv/wallet`, built by `Dockerfile`'s web stage).
 - **Images** from public registries are pinned by digest (`name:tag@sha256:…`) in `roles.compose.yml`,
   `staging/compose.yml` and the `Dockerfile`'s base images; moving one is a reviewed change of that digest.
 - **Secrets** are in `DOCKER_SECRETS_DIR` (`/etc/lataris/secrets`, 0700, root): `caddy.env` (0600, read by
@@ -310,13 +363,31 @@ What differs from the native variant:
 - **Backups**: `docker run --rm -v lataris_wallet:/v:ro -v "$PWD":/out alpine tar -C /v -cf - . | zstd | age -r <recipient> > wallet.tar.zst.age`
   with the faucet's containers stopped (`docker compose … stop faucet walletd miner`).
 
+## Run a listening node
+The three seeds are the testnet's only nodes that take inbound connections; every other node (and every
+service machine of this kit) connects out. Anyone can add capacity by running a relay: a `latarisd` that
+listens, relays blocks and transactions and serves compact block filters. It needs a machine that stays up, a
+few GB of memory and disk, and TCP 47433 open inbound (the firewall, and the router if there is one).
+```sh
+mkdir -p ~/.lataris && cp contrib/deploy/relay/relay.toml ~/.lataris/lataris.toml    # p2pbind 0.0.0.0, 60 connections, filters
+latarisd --network testnet --conf ~/.lataris/lataris.toml
+```
+As a service, give it the node unit of this kit (`systemd/lataris-node.service`, which is hardened and has
+`LimitNOFILE=65536`) with `--conf=` pointing at that file. Check from another machine that
+`nc -vz <your address> 47433` connects, and on the relay that `lataris-cli getnetworkinfo` shows inbound
+connections after a while. The relay's address is learned by other nodes through address gossip; nothing has
+to be registered with the project. Do not run a relay on a machine that holds a wallet you care about: it
+is an open port. The desktop app has the same setting as a switch ("Accept incoming connections", with the
+port-forwarding steps).
+
 ## Staging: the rehearsal on one machine
 `contrib/deploy/staging/` runs every role of the Docker variant on one machine, on **regtest** (blocks on
 demand), with Caddy's own CA and `*.lataris.test` names. Its secrets are drawn by the same
 `docker-secrets.sh`, with the services' RPC users and roles (explorer `read`, pool `mining`, walletd `wallet`,
 miner `mining`, and the shop's wallet service `wallet`). Around the roles it adds what the smoke test needs:
 a user's node connected to the seed only, with its wallet service (the desktop wallet's pair) and the
-wallet's page at https://wallet.lataris.test; a shop's wallet service with the point of sale at
+desktop wallet's page at https://desktop.lataris.test (`wallet.lataris.test` is the web wallet's own site,
+served by the explorer's Caddy site as in public); a shop's wallet service with the point of sale at
 https://pos.lataris.test; a client container with an address of its own.
 ```sh
 contrib/deploy/staging/staging.sh up         # render, build (through scripts/heavy.sh), start; waits for health
@@ -337,11 +408,50 @@ counted per client (this machine refused, a second client not, a forged `X-Forwa
 faucet claim paid and confirmed in the explorer; the user's wallet, whose node knows only the seed, holding
 the payout; the point of sale: signed in with its token, an invoice paid by the user's wallet,
 `getbalances` refused; a miner's shares accepted by the pool; `status.json` all up and readable by the
-website's origin; each installable app's web manifest reachable over HTTPS; and last, the explorer's own RPC
+website's origin, and the incident notes file served beside it (a note added with `lataris-incident` appears);
+the web wallet's site and the wallet service behind it, same-origin (the wallet's CSP and
+`camera=(self)`, every other site `camera=()`, the tip, a history and the raw payout, the fee floor, a
+transaction broadcast through the service and found in the seed's mempool, the region hint, no explorer
+route reachable from that origin, and no request in Caddy's or the explorer's log); each installable app's web
+manifest reachable over HTTPS; and last, the explorer's own RPC
 user, from the explorer's container: a read call works, `stop` is refused, and the node runs on, not
 restarted. It opens no browser: the status page's drawing and each app's install prompt are for a browser
 test, with the names mapped to 127.0.0.1 and the CA from `staging.sh ca` trusted (`staging.sh --help`). Caddy
 listens on 127.0.0.1:443 and :80 (`STAGING_HTTPS_PORT`, `STAGING_HTTP_PORT`).
+
+## Incident notes and the heartbeat
+**Incident notes.** The status page (`/status` on the website) can show notes the operator writes: what is
+wrong, what is being done, when it is over. They live in one file, `incidents.json`, next to `status.json`
+(`/var/lib/lataris-status/public/` natively, the `status-public` volume in Docker), served at
+`https://status.lataris.com/incidents.json` to the website's origin (the same CORS as `status.json`). The
+probe never touches it; the website draws the open notes above the live status and the resolved ones of the
+last days below it. The file is public: plain text, no links, no addresses (the tool refuses a link).
+```sh
+lataris-incident add --title "Explorer is slow" --body "Blocks are indexed late. We are looking at it." --affects Explorer
+lataris-incident update <id> --state identified --body "A fix is being deployed."
+lataris-incident resolve <id>            # or: remove <id>; list; check
+# Docker: docker compose … exec status-probe python3 -I /app/incident.py --file /public/incidents.json add …
+```
+A note has `id`, `title`, `body`, `state` (`investigating`, `identified`, `monitoring` or `resolved`),
+`started`, `updated`, `resolved` (Unix seconds, `null` until resolved) and `affects` (service names as the
+status page spells them). The schema is in docs/STATUS.md; every change is validated and renamed into place, so
+the page never reads half a file. Before the first note the file is empty (natively `provision.sh` writes it;
+in Docker it appears with the first note, and a reader treats 404 as no notes).
+
+**The heartbeat.** Nothing outside the testnet watches the status machine itself. A free monitor that expects a
+ping and alerts when it stops does (healthchecks.io's free plan, a self-hosted Uptime Kuma, a cron monitor of
+any provider): create a check that expects a ping every 5 minutes and alerts after 10, and give its ping URL
+to `provision.sh` on the status machine, from a file so it never sits on a command line:
+```sh
+( umask 077; printf '%s\n' 'https://hc-ping.com/<your check>' > ~/heartbeat.url )
+contrib/deploy/provision.sh --rendered out/website … --heartbeat-url-file ~/heartbeat.url
+shred -u ~/heartbeat.url
+```
+`lataris-status-heartbeat.timer` then asks that URL every 5 minutes, but only while `status.json` is less than
+3 minutes old: a machine that is down, or a probe that stopped, sends nothing, and the monitor alerts. The URL
+is kept root-only (`/etc/lataris/heartbeat.url`) and handed to the unit as a systemd credential; running
+`provision.sh` again without `--heartbeat-url-file` removes it. The Prometheus `Watchdog` alert (below) can be routed to
+the same monitor.
 
 ## Monitoring and alerts
 Prometheus on the status machine scrapes, every 15 s: its own node exporter (with the status probe's
@@ -376,10 +486,11 @@ Caddy's standard build has no request rate limiting. What bounds each service:
 | Service | Limits |
 |---|---|
 | Explorer | its own per-visitor API limit (20/s, bursts of 100) and 512 connections in all; per-visitor through Caddy's `X-Forwarded-For` |
+| Wallet service (same process) | per visitor: 5 requests/s (bursts of 40), 20,000 keys per 10 minutes, 8 MiB of transaction data per minute, 1 broadcast per 10 s (bursts of 3); 4 block reads from the node at once overall; at most 200 keys, 1,000 history entries, 50 txids, 2 MiB of answer and a 1 MiB transaction per request (docs/EXPLORER.md) |
 | Faucet | per address and per network (1 and 3 claims a day), an hourly budget for everyone, a proof-of-work stamp, per-visitor API limits; all by the visitor's address through Caddy |
 | Website, status | static files: no limit beyond the firewall's |
 | Pool | 1,024 connections, 32 per IP, timeouts (docs/POOL.md §9) |
-| Seeds | latarisd's own peer limits (125 connections) |
+| Seeds | latarisd's own peer limits (200 connections in all on a seed, `maxconnections` in its settings) |
 | Every machine (native) | the firewall: per source (an IPv4 address, or an IPv6 /64) and port, at most 30 new connections a minute (bursts of 60) for SSH, P2P and the pool; 300 a minute for HTTPS over TCP and for new QUIC flows (UDP 443); sshguard for repeated SSH failures |
 | Every Caddy site | request headers within 10 s, a whole request within 60 s, idle keep-alive connections closed after 2 minutes (an explorer event stream over HTTP/1.1 is therefore reopened by the page every minute; HTTP/2 streams are not cut) |
 | Explorer, faucet (through Caddy) | a request body of at most 16 KiB, read whole by Caddy before the request is passed on: a client sending its body slowly holds a Caddy connection, never one of the service's |
@@ -462,7 +573,7 @@ cannot read them back): `rsync root@faucet.lataris.com:/var/backups/lataris/ ./b
 | Secret | How |
 |---|---|
 | The node administrator's RPC password | delete `/etc/lataris/node-rpc.env`, run `provision.sh --skip-release` (draws a new one, restarts the node) |
-| A service's RPC password (`explorer`, `walletd`, `miner`, `pool`) | delete `/etc/lataris/rpc/<name>` and `/etc/lataris/rpc/<name>.rpcauth`, run `provision.sh --skip-release`: a new password for that service, the new hash in the node's settings, the node and the service restarted. Docker: the same under `/etc/lataris/secrets/rpc/`, then `provision.sh` again |
+| A service's RPC password (`explorer`, `explorer-wallet`, `walletd`, `miner`, `pool`) | delete `/etc/lataris/rpc/<name>` and `/etc/lataris/rpc/<name>.rpcauth`, run `provision.sh --skip-release`: a new password for that service, the new hash in the node's settings, the node and the service restarted. Docker: the same under `/etc/lataris/secrets/rpc/`, then `provision.sh` again |
 | The faucet wallet's password | below |
 | The metrics password | a new one on every machine: `provision.sh --skip-release --metrics-password-file new` (Caddy's hash, Prometheus' copy) |
 | The point of sale's token (a shop) | docs/POS.md |
@@ -688,6 +799,14 @@ every public image pinned by digest; the single-host kit's RPC users (`rpc-init`
 workflow (only `v*` tags, the `release` Environment, no cached `target/`, no secret in `$GITHUB_ENV`, the
 signing tool pinned by checksum, actionlint); and, when a built `lataris-cli` has the `rpcauth` command, that
 it computes the same hash as `rpc-credentials.sh` and that `rpc-init`'s users match their passwords.
+
+It also checks the wallet service's pieces: the `wallet.` site (its policy, the camera allowed there and
+nowhere else, the proxy naming only `/api/wallet/v1/*` and `/api/region`, no log), the seeds' 200
+connections and filters and the service nodes' `nolisten`, the explorer's second credential (role `wallet`,
+only `broadcast.rs` sends), the seed's `nofile` limits, the region refresh (against a local file: a good
+download replaces the file by a rename, a bad one leaves it) and its unit and timer, the incident tool, the
+heartbeat (it pings only while the status file is fresh, and the URL is never on a command line), and the
+README's DNS list and relay section.
 
 What it cannot check without servers: `provision.sh` on a Debian 12 machine (it is checked by shellcheck,
 and its parts by the tests above), certificates being obtained, and the images and containers running (the

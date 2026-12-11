@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
 import AxeBuilder from "@axe-core/playwright";
 import { formatCoins, formatNumber } from "@ltr/ui-kit";
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { ALL_ENDPOINTS, API_TEXT, GENERAL, REGION_CREDIT, WALLET_ERRORS, WALLET_LIMITS } from "../src/apidocs";
 import { explorerCaughtUp, loadState, mine, pay, rpc } from "./harness";
 
 const s = loadState();
@@ -472,4 +474,168 @@ test("a block and a transaction show the work behind their confirmations", async
     "hashes",
   );
   await accessible(page);
+});
+
+/** Coins as the CSV writes them: a plain decimal with 8 fraction digits. */
+function csvCoins(coins: string): string {
+  const [whole = "0", frac = ""] = coins.split(".");
+  return `${whole}.${frac.padEnd(8, "0").slice(0, 8)}`;
+}
+
+test("an address shows a QR code of itself, black on white in both schemes, and passes axe", async ({ page, isMobile }) => {
+  await explorerCaughtUp(s);
+  await page.goto(`/address/${s.recipient}`);
+  const qr = page.getByRole("img", { name: "QR code of this address" });
+  await expect(qr).toBeVisible();
+  await expect(qr.locator("rect")).toHaveAttribute("fill", "#fff");
+  await expect(qr.locator("path")).toHaveAttribute("fill", "#000");
+  // Modest: no bigger than a few centimetres, on a phone smaller still, and never wider than the screen.
+  const box = await qr.boundingBox();
+  expect(box?.width).toBeLessThanOrEqual(isMobile ? 140 : 164);
+  expect(box?.width).toBeGreaterThanOrEqual(120);
+  const address = page.locator(".address-full");
+  const at = await address.boundingBox();
+  if (isMobile && box && at) expect(box.y).toBeGreaterThanOrEqual(at.y + at.height - 1); // below the address on a phone
+  await fitsWidth(page);
+  await accessible(page);
+});
+
+test("Download CSV saves the address's history: header, ISO time, 8-digit amounts, newest first", async ({ page, isMobile }) => {
+  await explorerCaughtUp(s);
+  await page.goto(`/address/${s.recipient}`);
+  const button = page.getByRole("button", { name: "Download CSV" });
+  await expect(button).toBeVisible();
+  if (isMobile) expect((await button.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+  await accessible(page);
+  const api = await (await page.request.get(`/api/address/${s.recipient}`)).json();
+
+  const [download] = await Promise.all([page.waitForEvent("download"), button.click()]);
+  expect(download.suggestedFilename()).toBe(`lataris-${s.recipient}.csv`);
+  const text = readFileSync(await download.path(), "utf8");
+  // CRLF line endings, a header, then one line per confirmed transaction.
+  expect(text.endsWith("\r\n")).toBe(true);
+  expect(text.replaceAll("\r\n", "")).not.toContain("\n");
+  const lines = text.split("\r\n").slice(0, -1);
+  expect(lines[0]).toBe("txid,block_height,time_utc,received,sent,net");
+  expect(lines.length - 1).toBe(api.tx_count);
+  const fields = lines.slice(1).map((l) => l.split(","));
+  for (const f of fields) {
+    expect(f).toHaveLength(6);
+    expect(f[2]).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+    for (const amount of f.slice(3)) expect(amount).toMatch(/^-?\d+\.\d{8}$/);
+  }
+  // The test payment: its block, and its amount received, nothing sent.
+  const paid = fields.filter((f) => f[0] === s.payment.txid);
+  expect(paid).toHaveLength(1);
+  const amount = csvCoins(s.payment.amount);
+  expect(paid[0]?.[1]).toBe(String(s.payment.height));
+  expect(paid[0]?.slice(3)).toEqual([amount, "0.00000000", amount]);
+  // Newest first.
+  const heights = fields.map((f) => Number(f[1]));
+  expect(heights).toEqual([...heights].sort((a, b) => b - a));
+  // Said once it has ended.
+  await expect(page.getByRole("status").filter({ hasText: /^Downloaded \d+ transactions?\.$/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Download CSV" })).toBeVisible();
+  await accessible(page);
+});
+
+// The service worker answers the page's requests itself, where a test cannot hold them back: blocked here.
+test.describe("a download in progress", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("Download CSV shows its progress, can be cancelled, and then downloads nothing", async ({ page }) => {
+    await explorerCaughtUp(s);
+    // The miner's address holds a coinbase per block: several pages. The later ones are held back until the test lets go,
+    // so the run is still going when it looks at it.
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(/\/api\/address\/[^?]+\?older=/, async (route) => {
+      await gate;
+      await route.continue().catch(() => {});
+    });
+    await page.goto(`/address/${s.miner}`);
+    let saved = false;
+    page.on("download", () => {
+      saved = true;
+    });
+    await page.getByRole("button", { name: "Download CSV" }).click();
+    const cancel = page.getByRole("button", { name: "Cancel" });
+    await expect(cancel).toBeVisible();
+    await expect(page.getByText(/^\d+ of \d+ transactions collected\.$/)).toBeVisible();
+    await accessible(page);
+    await cancel.click();
+    release();
+    await expect(page.getByRole("status").filter({ hasText: "Cancelled. Nothing was downloaded." })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Download CSV" })).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(saved).toBe(false);
+    await accessible(page);
+  });
+});
+
+test("API page: every route, the wallet service's errors and limits, and the DB-IP credit", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "API" }).click();
+  await expect(page).toHaveURL(/\/api-docs$/);
+  await expect(page.getByRole("heading", { level: 1, name: "API" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "API" })).toHaveAttribute("aria-current", "page");
+  await expect(page).toHaveTitle("API · Lataris Explorer");
+  // Every route has its heading, its description and an example answer.
+  for (const e of ALL_ENDPOINTS) {
+    const route = page.getByRole("heading", { level: 3, name: `${e.method} ${e.path}`, exact: true });
+    await expect(route, e.id).toBeVisible();
+    const entry = page.locator("article.api-endpoint").filter({ has: route });
+    await expect(entry.locator(".api-summary"), e.id).toHaveText(e.summary);
+    await expect(entry.locator("figure pre"), e.id).toContainText(e.answer.split("\n")[0] ?? "");
+    for (const f of [...(e.query ?? []), ...(e.body ?? [])]) {
+      await expect(entry.getByRole("rowheader", { name: f.name, exact: true }), `${e.id} ${f.name}`).toBeVisible();
+    }
+  }
+  expect(ALL_ENDPOINTS.length).toBe(20);
+  // The general rules.
+  const general = page.getByRole("region", { name: "General", exact: true });
+  for (const g of GENERAL) await expect(general.getByRole("rowheader", { name: g.name, exact: true })).toBeVisible();
+  await expect(general).toContainText("20 requests a second");
+  // The wallet service: errors and limits.
+  const wallet = page.getByRole("region", { name: "Wallet service", exact: true });
+  for (const e of WALLET_ERRORS) await expect(wallet.getByRole("rowheader", { name: e.name, exact: true }), e.name).toBeVisible();
+  for (const l of WALLET_LIMITS) await expect(wallet.getByRole("rowheader", { name: l.name, exact: true }), l.name).toBeVisible();
+  await expect(wallet).toContainText("Cache-Control: no-store");
+  await expect(wallet).toContainText("never in a URL");
+  // The credit the licence asks for.
+  const credit = page.getByRole("link", { name: REGION_CREDIT.text, exact: true });
+  await expect(credit).toHaveAttribute("href", "https://db-ip.com");
+  await expect(credit).toHaveAttribute("rel", /noopener/);
+  await expect(page.getByRole("link", { name: REGION_CREDIT.licence, exact: true })).toHaveAttribute(
+    "href",
+    "https://creativecommons.org/licenses/by/4.0/",
+  );
+  await expect(page.getByText(API_TEXT.shortened)).toBeVisible();
+  await fitsWidth(page);
+  await accessible(page);
+});
+
+test("the documented routes answer as the API page says", async ({ page }) => {
+  // The page's own claims, against the running explorer: the plain routes answer JSON, an unknown search is a
+  // JSON error, and the region hint has the documented shape.
+  await explorerCaughtUp(s);
+  for (const path of ["/api/summary", "/api/blocks?limit=2", "/api/mempool", "/api/supply", "/api/mining?window=30", "/api/reorgs?limit=5", "/api/outputs", "/api/health"]) {
+    const r = await page.request.get(path);
+    expect(r.status(), path).toBe(200);
+    expect(r.headers()["content-type"], path).toContain("application/json");
+  }
+  const miss = await page.request.get("/api/search?q=not-a-thing");
+  expect(miss.status()).toBe(404);
+  expect(typeof (await miss.json()).error).toBe("string");
+  const region = await page.request.get("/api/region");
+  expect(region.status()).toBe(200);
+  expect(Object.keys(await region.json())).toEqual(["language"]);
+  const tip = await page.request.get("/api/wallet/v1/tip");
+  expect(tip.headers()["cache-control"]).toBe("no-store");
+  expect(Object.keys(await tip.json()).sort()).toEqual(["caught_up", "genesis", "hash", "height", "network"]);
+  const bad = await page.request.post("/api/wallet/v1/history", { data: { keys: "x" } });
+  expect(bad.status()).toBe(400);
+  expect((await bad.json()).code).toBe("bad_request");
 });
