@@ -39,12 +39,12 @@ enters the container. A maintainer whose key lives on an offline machine signs t
 
 | File | What |
 |---|---|
-| `lataris-VERSION-x86_64-unknown-linux-gnu.tar.gz` | The server release, which `contrib/deploy/provision.sh` installs. `bin/`: latarisd, lataris-cli, ltr-miner, ltr-walletd, ltr-wallet-cli, ltr-explorer, ltr-faucet, ltr-pool (`RELEASE_BINS`, every binary of the workspace; `release_test.sh` checks that). `web/wallet`, `web/explorer`, `web/faucet`: the pages `ltr-walletd`, `ltr-explorer` and `ltr-faucet` serve with `--web-dir`. `web/website`: the website's static build (`apps/website`, served at `/`, one HTML file per page), its addresses from `contrib/deploy/site.env` (below, "The addresses"); its documentation links point into the public repository. README.md, SECURITY.md, and LICENSE files when the commit has them |
-| `lataris-VERSION-x86_64-pc-windows-gnu.zip` | The Windows programs: `bin/` latarisd.exe, lataris-cli.exe, ltr-walletd.exe, ltr-wallet-cli.exe (`RELEASE_WINDOWS_BINS`); `web/wallet` (served by `ltr-walletd --web-dir`); README.md, SECURITY.md and LICENSE files. No miner (below, "Windows") |
+| `lataris-VERSION-x86_64-unknown-linux-gnu.tar.gz` | The server release, which `contrib/deploy/provision.sh` installs. `bin/`: latarisd, lataris-cli, ltr-miner, ltr-walletd, ltr-wallet-cli, ltr-explorer, ltr-faucet, ltr-pool (`RELEASE_BINS`, every binary of the workspace; `release_test.sh` checks that). `web/walletd`, `web/explorer`, `web/faucet`: the pages `ltr-walletd`, `ltr-explorer` and `ltr-faucet` serve with `--web-dir` (`web/walletd` is also what the desktop installers carry). `web/wallet`: the web wallet's browser build (`apps/wallet-web` built with `VITE_WALLET_BACKEND=browser` into `dist-browser/`), which `provision.sh` serves as `wallet.<domain>`; once `apps/wallet-web` reads that variable the build fails without it, and until then the release leaves it out and its log says so. `web/website`: the website's static build (`apps/website`, served at `/`, one HTML file per page), its addresses from `contrib/deploy/site.env` (below, "The addresses"); its documentation links point into the public repository. README.md, SECURITY.md, and LICENSE files when the commit has them |
+| `lataris-VERSION-x86_64-pc-windows-gnu.zip` | The Windows programs: `bin/` latarisd.exe, lataris-cli.exe, ltr-walletd.exe, ltr-wallet-cli.exe (`RELEASE_WINDOWS_BINS`); `web/walletd` (served by `ltr-walletd --web-dir`); README.md, SECURITY.md and LICENSE files. No miner (below, "Windows") |
 | `lataris-pos-VERSION.tar.gz` | The point-of-sale server and its page: `server/dist/` (the server), `dist/` (the page it serves), `node_modules/@ltr/sdk/` (its one run-time dependency, dependency-free itself), a `package.json` with `"start": "node server/dist/main.js"`, and `POS.md`. Node.js 22 or newer runs it: `node server/dist/main.js --network …` (docs/POS.md). The build fails if the server imports any other package |
-| `Lataris_DVERSION_amd64.deb` | The desktop app for Debian and Ubuntu (DVERSION: the desktop app's own version, `apps/desktop/src-tauri/tauri.conf.json`). docs/DESKTOP.md, "Installers" |
-| `Lataris_DVERSION_amd64.AppImage` | The desktop app as one file for other Linux systems |
-| `Lataris_DVERSION_x64-setup.exe` | The desktop app's Windows installer: per user, no administrator (below, "Windows") |
+| `Lataris_DVERSION_amd64.deb` | The desktop app for Debian and Ubuntu (DVERSION: the desktop app's own version, `apps/desktop/src-tauri/tauri.conf.json`), with latarisd, ltr-walletd, ltr-wallet-cli and the CPU miner ltr-miner; it registers `lataris:` links (the `.desktop` file's `MimeType`). docs/DESKTOP.md, "Installers" |
+| `Lataris_DVERSION_amd64.AppImage` | The desktop app as one file for other Linux systems, with the same programs and `.desktop` file |
+| `Lataris_DVERSION_x64-setup.exe` | The desktop app's Windows installer: per user, no administrator, no miner; it registers `lataris:` links for the user (below, "Windows") |
 | `lataris-VERSION.cdx.json` | Software bill of materials (CycloneDX 1.5): every Rust crate of the workspace and of the desktop app, and the JS apps with their npm packages (below) |
 | `latest.json` | The desktop app's update notice: the version and the date (below, "The update notice") |
 | `SHA256SUMS` | SHA-256 of every file above |
@@ -56,7 +56,7 @@ The build stops if `dist/` does not end up holding exactly these files. Added fr
 
 | File | What |
 |---|---|
-| `Lataris_DVERSION_aarch64.dmg`, `Lataris_DVERSION_aarch64.app.zip` | The desktop app for Apple silicon Macs, as a disk image and as the zipped app |
+| `Lataris_DVERSION_aarch64.dmg`, `Lataris_DVERSION_aarch64.app.zip` | The desktop app for Apple silicon Macs, as a disk image and as the zipped app, with the CPU miner; its `Info.plist` declares `lataris:` links |
 | `Lataris_DVERSION_x64.dmg`, `Lataris_DVERSION_x64.app.zip` | The same for Intel Macs |
 | `SHA256SUMS.macos` | SHA-256 of the four macOS files |
 | `SHA256SUMS.macos.<name>.sig` | One SSH signature of `SHA256SUMS.macos` per maintainer, namespace `lataris-release` |
@@ -104,7 +104,10 @@ the SHA-256 the Tauri CLI's bundler checks, so the build downloads nothing.
   where the bundler's own list comes from a hash set in a different order each run). It installs per user (`installMode: currentUser`),
   so no administrator is asked, in English, with `WebView2Loader.dll` beside `lataris-desktop.exe` (a
   windows-gnu program loads WebView2 through it). WebView2 is part of Windows 10 and 11; where it is
-  missing the installer downloads Microsoft's bootstrapper (`downloadBootstrapper`). There is no MSI.
+  missing the installer downloads Microsoft's bootstrapper (`downloadBootstrapper`). There is no MSI. It
+  registers `lataris:` links for the user (`HKCU\Software\Classes\lataris`, opening the app with the link),
+  from `plugins.deep-link` in `tauri.conf.json`, and the uninstaller removes them; the build checks both in
+  the script it compiles.
 - **The installer's contents** are checked in the build: 7-Zip unpacks it, and every file it installs must
   be an expected one with the expected SHA-256 (the app, the loader, the programs, the web wallet,
   `BUILD-INFO.txt`), with nothing else besides NSIS's own plugins and uninstaller.

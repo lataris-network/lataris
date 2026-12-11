@@ -2,8 +2,10 @@
 # Release packaging: from one commit, build every file a release ships and write them to dist/:
 #   lataris-VERSION-TARGET.tar.gz    bin/ (RELEASE_BINS of scripts/release-env.sh: latarisd, lataris-cli,
 #                                    ltr-miner, ltr-walletd, ltr-wallet-cli, ltr-explorer, ltr-faucet, ltr-pool);
-#                                    web/wallet, web/explorer, web/faucet (the pages those programs serve
-#                                    with --web-dir); web/website (the website's static build, base "/", its
+#                                    web/walletd, web/explorer, web/faucet (the pages those programs serve
+#                                    with --web-dir); web/wallet (the web wallet's browser build, served as
+#                                    wallet.<domain>, once apps/wallet-web has one: RELEASE_BROWSER_WALLET);
+#                                    web/website (the website's static build, base "/", its
 #                                    addresses from contrib/deploy/site.env or the defaults in release-env.sh;
 #                                    its documentation links point into the public repository);
 #                                    README.md, SECURITY.md (and LICENSE* when the commit has one).
@@ -13,7 +15,7 @@
 #   lataris-VERSION-x86_64-pc-windows-gnu.zip
 #                                    the Windows programs (--in-image only): bin/ latarisd.exe, lataris-cli.exe,
 #                                    ltr-walletd.exe, ltr-wallet-cli.exe (RELEASE_WINDOWS_BINS; not the miner),
-#                                    web/wallet, README.md, SECURITY.md (and LICENSE*); cross-built with
+#                                    web/walletd, README.md, SECURITY.md (and LICENSE*); cross-built with
 #                                    MinGW-w64, every program checked to import only Windows' own DLLs
 #   Lataris_DV_amd64.deb             the desktop app's Linux installers (--in-image only; DV is the desktop
 #   Lataris_DV_amd64.AppImage        app's version, apps/desktop/src-tauri/tauri.conf.json), built from
@@ -230,14 +232,17 @@ build_all() {
   echo "==> binaries: ${RELEASE_BINS[*]}"
   run_heavy release-bins bash -c "$(declare -f release_remap_check release_build); release_build '$src' '$work/target'"
 
-  echo "==> web apps, website, point of sale"
+  local browser=0
+  if release_browser_wallet_wanted "$src"; then browser=1; fi
+  echo "==> web apps, website, point of sale$([ "$browser" = 0 ] || echo ", the web wallet's browser build")"
   # The SDK first: the point-of-sale server and the apps import its dist. The website on its own, with
-  # its base and links.
+  # its base and links. The web wallet's browser build after its ltr-walletd build, into dist-browser/.
   run_heavy release-web bash -c "set -euo pipefail; cd '$src'
     pnpm install ${pnpm_opts[*]}
     pnpm -r --filter './packages/*' --if-present run build
     pnpm -r --filter './apps/*' --filter '!./apps/website' --if-present run build
-    (cd apps/website && env $site_args pnpm run build)"
+    (cd apps/website && env $site_args pnpm run build)
+    if [ '$browser' = 1 ]; then (cd apps/wallet-web && VITE_WALLET_BACKEND=browser pnpm run build); fi"
 
   echo "==> $name.tar.gz"
   mkdir -p "$stage/$name/bin" "$stage/$name/web"
@@ -246,6 +251,18 @@ build_all() {
     [ -f "$src/${w#*:}/dist/index.html" ] || { echo "release.sh: ${w#*:}/dist/index.html was not built" >&2; return 1; }
     cp -R "$src/${w#*:}/dist" "$stage/$name/web/${w%%:*}"
   done
+  if [ "$browser" = 1 ]; then
+    [ -f "$src/${RELEASE_BROWSER_WALLET#*:}/index.html" ] || {
+      echo "release.sh: the web wallet's browser build is missing: apps/wallet-web reads VITE_WALLET_BACKEND, but" >&2
+      echo "  VITE_WALLET_BACKEND=browser pnpm run build wrote no ${RELEASE_BROWSER_WALLET#*:}/index.html (web/${RELEASE_BROWSER_WALLET%%:*}," >&2
+      echo "  which contrib/deploy/provision.sh serves as wallet.<domain>)" >&2
+      return 1
+    }
+    cp -R "$src/${RELEASE_BROWSER_WALLET#*:}" "$stage/$name/web/${RELEASE_BROWSER_WALLET%%:*}"
+  else
+    echo "release.sh: warning: apps/wallet-web has no browser build yet (nothing in it reads VITE_WALLET_BACKEND):" \
+      "$name.tar.gz is released without web/${RELEASE_BROWSER_WALLET%%:*}" >&2
+  fi
   cp "$src/README.md" "$src/SECURITY.md" "$stage/$name/"
   for f in "$src"/LICENSE*; do
     if [ -e "$f" ]; then cp "$f" "$stage/$name/"; fi

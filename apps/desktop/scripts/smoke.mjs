@@ -6,7 +6,9 @@
 //   node apps/desktop/scripts/smoke.mjs --app path/to/Lataris.app [--out DIR]               (macOS)
 //
 // 1. Windows: the installer runs silently (/S), per user: the app in %LOCALAPPDATA%\Programs\Lataris
-//    with WebView2Loader.dll beside it, the programs in bin\, an uninstall entry under HKCU only.
+//    with WebView2Loader.dll beside it, the programs in bin\ (no miner), an uninstall entry under HKCU only,
+//    lataris: links registered to it under HKCU\Software\Classes. macOS: the .app's Info.plist declares
+//    lataris: links and its bin/ holds the CPU miner.
 // 2. A regtest settings.json in the app's config folder (so the first-run screen is skipped), then the app
 //    starts: on Windows the installed lataris-desktop.exe, with WebView2's remote debugging port open
 //    (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, and the machine policy key of the same name: WebView2 ignores
@@ -20,7 +22,8 @@
 //    Overview of the new wallet on regtest with a balance; screenshots go to DIR.
 // 6. The app is closed as a user closes it (Windows: a close message to its windows; macOS: Quit), and the
 //    app, latarisd and ltr-walletd are gone within two minutes.
-// 7. Windows: the uninstaller runs silently and leaves neither the files nor the uninstall entry.
+// 7. Windows: the uninstaller runs silently and leaves neither the files, the uninstall entry nor the lataris:
+//    link handler.
 //
 // Exit status 0 when every step passed. Playwright comes from the workspace (apps/wallet-web's
 // @playwright/test, `pnpm install --frozen-lockfile` first); no browser is downloaded.
@@ -89,6 +92,9 @@ const instdir = windows ? path.join(process.env.LOCALAPPDATA, "Programs", "Latar
 const binDir = windows ? path.join(instdir, "bin") : path.join(appBundle, "Contents", "Resources", "bin");
 const exe = (n) => (windows ? `${n}.exe` : n);
 const uninstallKey = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Lataris";
+// lataris: links: the installer registers the scheme for the user (and removes it on uninstall), the .app
+// declares it in Info.plist (tauri.conf.json, plugins.deep-link).
+const linkKey = "HKCU\\Software\\Classes\\lataris\\shell\\open\\command";
 
 /** The running processes as [pid, image name or command]. */
 function processes() {
@@ -194,6 +200,19 @@ try {
     const hklm = spawnSync("reg", ["query", uninstallKey.replace(/^HKCU/, "HKLM")], { encoding: "utf8" });
     if (hkcu.status === 0 && hklm.status !== 0) pass("the uninstall entry is the user's (HKCU), not the machine's");
     else fail(`uninstall entry: HKCU ${hkcu.status === 0 ? "present" : "missing"}, HKLM ${hklm.status === 0 ? "present" : "absent"}`);
+    const link = spawnSync("reg", ["query", linkKey, "/ve"], { encoding: "utf8" });
+    const opens = `"${path.join(instdir, "lataris-desktop.exe")}" "%1"`;
+    if (link.status === 0 && link.stdout.includes(opens)) pass(`lataris: links open the app (${linkKey}: ${opens})`);
+    else fail(`lataris: links: ${linkKey} is ${link.status === 0 ? link.stdout.trim() : "missing"}, not ${opens}`);
+    if (!fs.existsSync(path.join(instdir, "bin", "ltr-miner.exe"))) pass("no miner in the Windows installation");
+    else fail("ltr-miner.exe is installed on Windows (an unsigned miner is quarantined)");
+  } else {
+    const plist = execFileSync("plutil", ["-extract", "CFBundleURLTypes", "json", "-o", "-", path.join(appBundle, "Contents", "Info.plist")], { encoding: "utf8" });
+    const schemes = JSON.parse(plist).flatMap((u) => u.CFBundleURLSchemes ?? []);
+    if (schemes.includes("lataris")) pass(`Info.plist declares lataris: links (CFBundleURLSchemes ${schemes.join(", ")})`);
+    else fail(`Info.plist's CFBundleURLTypes has no lataris scheme: ${plist.trim()}`);
+    if (fs.existsSync(path.join(binDir, "ltr-miner"))) pass("the .app carries the CPU miner (Contents/Resources/bin/ltr-miner)");
+    else fail(`no ltr-miner in ${binDir}`);
   }
 
   // ---- 2. settings and start ----------------------------------------------------------------------------
@@ -310,8 +329,9 @@ try {
     const r = spawnSync(path.join(instdir, "uninstall.exe"), ["/S", `_?=${instdir}`], { stdio: "inherit" });
     const left = ["lataris-desktop.exe", "WebView2Loader.dll", "bin", "wallet-web"].filter((f) => fs.existsSync(path.join(instdir, f)));
     const key = spawnSync("reg", ["query", uninstallKey], { encoding: "utf8" });
-    if (r.status === 0 && left.length === 0 && key.status !== 0) pass("the uninstaller removed the app and its uninstall entry");
-    else fail(`uninstall: exit ${r.status}, left behind: ${left.join(", ") || "no files"}, entry ${key.status === 0 ? "still there" : "gone"}`);
+    const link = spawnSync("reg", ["query", linkKey], { encoding: "utf8" });
+    if (r.status === 0 && left.length === 0 && key.status !== 0 && link.status !== 0) pass("the uninstaller removed the app, its uninstall entry and the lataris: link handler");
+    else fail(`uninstall: exit ${r.status}, left behind: ${left.join(", ") || "no files"}, entry ${key.status === 0 ? "still there" : "gone"}, link handler ${link.status === 0 ? "still there" : "gone"}`);
     fs.rmSync(instdir, { recursive: true, force: true });
   }
   console.log(`smoke.mjs: ${failures === 0 ? "all passed" : `${failures} FAILED`}; logs and screenshots in ${out}`);

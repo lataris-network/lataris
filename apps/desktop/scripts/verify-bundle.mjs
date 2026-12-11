@@ -14,7 +14,7 @@
 // The AppImage (its squashfs image read with unsquashfs, never run):
 // - an ELF runtime followed by a squashfs image; with --epoch, the image's own time is that time and every
 //   entry in it is owned by 0/0 and dated that time;
-// - AppRun, the .desktop file and the icon at the top; the app in usr/bin; the three programs, the web
+// - AppRun, the .desktop file (registering lataris: links) and the icon at the top; the app in usr/bin; the four programs (the miner included), the web
 //   wallet and BUILD-INFO.txt in usr/lib/Lataris, byte for byte the staged files; WebKitGTK's helper
 //   programs; no glibc library (the user's system provides glibc, so it must be at least as new as the
 //   newest glibc symbol version any ELF file in the image needs); no libcups (Debian 12's needs glibc 2.36;
@@ -53,13 +53,18 @@ import {
   squashfsSuperblock,
   unresolvedLibraries,
   utcStamp,
+  deepLinkSchemes,
+  desktopSchemeProblems,
 } from "./stage-lib.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const app = path.resolve(here, "..");
 const tauriDir = path.join(app, "src-tauri");
 const PRODUCT = "Lataris";
-const PROGRAMS = ["latarisd", "ltr-walletd", "ltr-wallet-cli"];
+// The programs the app runs, the CPU miner of "Mine testnet coins" included (stage.mjs).
+const PROGRAMS = ["latarisd", "ltr-walletd", "ltr-wallet-cli", "ltr-miner"];
+// The URL schemes the app opens (lataris:), which each .desktop file must register.
+const SCHEMES = deepLinkSchemes(JSON.parse(fs.readFileSync(path.join(tauriDir, "tauri.conf.json"), "utf8")));
 const USAGE =
   "usage: verify-bundle.mjs [--deb <file.deb>] [--appimage <file.AppImage>] [--staged <staged.sha256>] [--epoch <unix time>] [--glibc-max <version>]";
 // The C library itself: an AppImage that carried these would start the wrong glibc for the user's system.
@@ -230,6 +235,12 @@ function checkDeb(deb) {
     const onPath = fs.readdirSync(path.join(tmp, "usr/bin")).filter((n) => n !== "lataris-desktop");
     if (onPath.length > 0) problems.push(`/usr/bin holds ${onPath.join(", ")} besides the app: they would be on every user's PATH`);
     const compared = commonChecks(path.join(tmp, "usr/lib", PRODUCT), floor, problems);
+    const apps = path.join(tmp, "usr/share/applications");
+    const desktops = fs.existsSync(apps) ? fs.readdirSync(apps).filter((n) => n.endsWith(".desktop")) : [];
+    if (desktops.length !== 1) problems.push(`expected one .desktop file in /usr/share/applications, found ${desktops.length}`);
+    for (const d of desktops) {
+      for (const p of desktopSchemeProblems(fs.readFileSync(path.join(apps, d), "utf8"), SCHEMES)) problems.push(`${d}: ${p}`);
+    }
     let entries = 0;
     if (opts.epoch !== null) {
       for (const part of ["--fsys-tarfile", "--ctrl-tarfile"]) {
@@ -283,6 +294,10 @@ function checkAppImage(file) {
     }
     for (const p of [".DirIcon", `${PRODUCT}.desktop`, `${PRODUCT}.png`]) {
       if (!fs.existsSync(path.join(root, p))) problems.push(`${p} is missing at the top of the AppImage`);
+    }
+    if (fs.existsSync(path.join(root, `${PRODUCT}.desktop`))) {
+      const text = fs.readFileSync(path.join(root, `${PRODUCT}.desktop`), "utf8");
+      for (const p of desktopSchemeProblems(text, SCHEMES)) problems.push(`${PRODUCT}.desktop: ${p}`);
     }
     const all = walk(path.join(root, "usr"));
     for (const helper of ["WebKitNetworkProcess", "WebKitWebProcess"]) {

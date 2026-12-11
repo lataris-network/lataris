@@ -13,7 +13,7 @@
 #    every file with the build time and orders some lists as the file system returns them.
 # 3. The .deb, packed again from Tauri's: every file dated SOURCE_DATE_EPOCH and owned by root, modes 0755
 #    or 0644, Depends worked out by dpkg-shlibdeps from every ELF file in the package (the program, the
-#    three programs it runs, Tauri's GStreamer plugin), Installed-Size counted from the files, md5sums in
+#    four programs it runs, Tauri's GStreamer plugin), Installed-Size counted from the files, md5sums in
 #    name order, dpkg-deb --root-owner-group with xz on one thread.
 # 4. The AppImage, assembled as the Tauri CLI does (its AppRun, the WebKit helper programs, linuxdeploy
 #    with the GTK plugin Tauri embeds), with two differences. The programs, the web wallet and
@@ -117,7 +117,7 @@ elfs=()
 while IFS= read -r f; do
   if is_elf "$root/$f"; then elfs+=("-edebian/$pkg/$f"); fi
 done < <(cd "$root" && find . -type f ! -path './DEBIAN/*' -printf '%P\n' | LC_ALL=C sort)
-[ ${#elfs[@]} -ge 4 ] || fail "expected at least 4 ELF files in the .deb, found ${#elfs[@]}"
+[ ${#elfs[@]} -ge 5 ] || fail "expected at least 5 ELF files in the .deb (the app and its four programs), found ${#elfs[@]}"
 depends="$(cd "$tmp/deb" && dpkg-shlibdeps -O "${elfs[@]}" | sed -n 's/^shlibs:Depends=//p')"
 [ -n "$depends" ] || fail "dpkg-shlibdeps gave no Depends"
 # dpkg's own rule for Installed-Size: KiB of each file rounded up, 1 for every other entry.

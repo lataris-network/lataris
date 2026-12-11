@@ -94,6 +94,24 @@ release_pe_check x86_64-w64-mingw32-objdump WebView2Loader.dll "$release/$main_e
 release_pe_check x86_64-w64-mingw32-objdump "" "$tauri"/resources/bin/*.exe
 echo "  WebView2Loader.dll: $(sha256sum <"$release/WebView2Loader.dll" | cut -d' ' -f1) (from webview2-com-sys)"
 
+echo "==> lataris: links (tauri.conf.json, plugins.deep-link)"
+# The bundler writes them into the script it compiles (installer.nsi, "Register deep links"): each scheme under
+# Software\Classes of the installing user (per-user installation), removed again by the uninstaller.
+nsi="$release/nsis/x64/installer.nsi"
+schemes="$(node --input-type=module -e '
+  import { readFileSync } from "node:fs";
+  import { pathToFileURL } from "node:url";
+  const { deepLinkSchemes } = await import(pathToFileURL(process.argv[1]));
+  console.log(deepLinkSchemes(JSON.parse(readFileSync(process.argv[2], "utf8"))).join(" "));' \
+  "$here/stage-lib.mjs" "$tauri/tauri.conf.json")"
+[ -n "$schemes" ] || fail "tauri.conf.json names no URL scheme (plugins.deep-link.desktop.schemes)"
+for s in $schemes; do
+  grep -qF "WriteRegStr SHCTX \"Software\\Classes\\$s\\shell\\open\\command\"" "$nsi" &&
+    grep -qF "DeleteRegKey SHCTX \"Software\\Classes\\$s\"" "$nsi" ||
+    fail "$nsi does not register and remove the $s: scheme"
+  echo "  $s: registered for the user under Software\\Classes\\$s, removed on uninstall"
+done
+
 echo "==> what $name installs"
 # The app as the installer carries it: the bundler marks the binary with the kind of package it ships in
 # (tauri-bundler's patch_binary: __TAURI_BUNDLE_TYPE_VAR_NSS while it bundles) and puts the unmarked

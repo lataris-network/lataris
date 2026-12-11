@@ -13,7 +13,7 @@
 RELEASE_BINS=(latarisd lataris-cli ltr-miner ltr-walletd ltr-wallet-cli ltr-explorer ltr-faucet ltr-pool)
 
 # The Windows release, cross-built on Linux in the pinned image (MinGW-w64): the programs of
-# lataris-VERSION-x86_64-pc-windows-gnu.zip (bin/, with web/wallet for ltr-walletd --web-dir), which the
+# lataris-VERSION-x86_64-pc-windows-gnu.zip (bin/, with web/walletd for ltr-walletd --web-dir), which the
 # desktop app's Windows installer carries too. The miner is not among them: until the programs are
 # code-signed, antivirus software quarantines an unsigned miner (docs/RELEASE.md).
 RELEASE_WINDOWS_TRIPLE=x86_64-pc-windows-gnu
@@ -34,10 +34,16 @@ RELEASE_PE_SYSTEM_DLLS=(
   wtsapi32.dll
 )
 
-# The web pages built by pnpm, in web/ of the same tarball (NAME:APP_DIR): the ones ltr-walletd,
-# ltr-explorer and ltr-faucet serve with --web-dir, and the website (a static file server's).
-# contrib/deploy/provision.sh installs them from there.
-RELEASE_WEB=(wallet:apps/wallet-web explorer:apps/explorer-web faucet:apps/faucet-web website:apps/website)
+# The web pages built by pnpm, in web/ of the same tarball (NAME:APP_DIR, from APP_DIR/dist): web/walletd,
+# the web wallet as ltr-walletd serves it with --web-dir (the desktop app's copy, and a server's wallet
+# service); web/explorer and web/faucet, which ltr-explorer and ltr-faucet serve; web/website, the website (a
+# static file server's). contrib/deploy/provision.sh installs them from there.
+RELEASE_WEB=(walletd:apps/wallet-web explorer:apps/explorer-web faucet:apps/faucet-web website:apps/website)
+
+# web/wallet of the same tarball (NAME:DIR): the web wallet's browser build, apps/wallet-web built with
+# VITE_WALLET_BACKEND=browser into dist-browser/, which provision.sh serves as wallet.<domain>
+# (/srv/lataris/wallet). It is built once apps/wallet-web knows that variable (release_browser_wallet_wanted).
+RELEASE_BROWSER_WALLET=wallet:apps/wallet-web/dist-browser
 
 # The public addresses the website is built with, when contrib/deploy/site.env does not give them
 # (release_site_env): the public repository's files (where the website's documentation links point; the
@@ -79,6 +85,15 @@ release_build() {
   )
 }
 
+# release_browser_wallet_wanted SRC: exit 0 when the tree SRC's web wallet has a browser build to give (its
+# source or vite config reads VITE_WALLET_BACKEND), 1 while it has none.
+release_browser_wallet_wanted() {
+  local app="$1/apps/wallet-web" f configs=()
+  for f in "$app"/vite.config.*; do [ -f "$f" ] && configs+=("$f"); done
+  grep -rqs -E 'VITE_WALLET_BACKEND' --include='*.ts' --include='*.tsx' --include='*.mts' --include='*.js' \
+    --include='*.mjs' "$app/src" ${configs[@]+"${configs[@]}"}
+}
+
 # release_build_windows SRC TARGET_DIR: build RELEASE_WINDOWS_BINS of the tree in SRC for
 # RELEASE_WINDOWS_TRIPLE into TARGET_DIR/<triple>/release, with MinGW-w64. The paths are remapped as for
 # Linux, and the linker writes no time stamp into the PE header (--no-insert-timestamp; it would otherwise
@@ -101,7 +116,8 @@ release_build_windows() {
 
 # release_windows_zip SRC TARGET_DIR STAGE OUT_DIR VERSION EPOCH: OUT_DIR/lataris-VERSION-<triple>.zip from
 # the programs release_build_windows wrote to TARGET_DIR, staged in STAGE: bin/ (RELEASE_WINDOWS_BINS, .exe),
-# web/wallet (SRC/apps/wallet-web/dist, built before), README.md, SECURITY.md and LICENSE* of SRC. The
+# web/walletd (SRC/apps/wallet-web/dist, built before: ltr-walletd's pages), README.md, SECURITY.md and
+# LICENSE* of SRC. The
 # programs pass release_pe_check first (x86_64-w64-mingw32-objdump).
 release_windows_zip() {
   local src="$1" target="$2" stage="$3" outdir="$4" version="$5" epoch="$6" name f
@@ -112,7 +128,7 @@ release_windows_zip() {
   for f in "${RELEASE_WINDOWS_BINS[@]}"; do
     install -m 0755 "$target/$RELEASE_WINDOWS_TRIPLE/release/$f.exe" "$stage/$name/bin/$f.exe"
   done
-  cp -R "$src/apps/wallet-web/dist" "$stage/$name/web/wallet"
+  cp -R "$src/apps/wallet-web/dist" "$stage/$name/web/walletd"
   cp "$src/README.md" "$src/SECURITY.md" "$stage/$name/"
   for f in "$src"/LICENSE*; do
     if [ -e "$f" ]; then cp "$f" "$stage/$name/"; fi

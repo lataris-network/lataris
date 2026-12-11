@@ -86,11 +86,11 @@ jobs:
           npm install -g pnpm@12.21.0
           pnpm --version
           pnpm install --frozen-lockfile
-      - name: build latarisd, ltr-walletd and ltr-wallet-cli
-        run: cargo build --release --locked --target ${{ matrix.target }} -p latarisd -p ltr-walletd
+      - name: build latarisd, ltr-walletd, ltr-wallet-cli and ltr-miner
+        run: cargo build --release --locked --target ${{ matrix.target }} -p latarisd -p ltr-walletd -p ltr-miner
       - name: build the web wallet
         run: pnpm --filter @ltr/wallet-web build
-      # The same three things `node apps/desktop/scripts/stage.mjs --target <triple>` stages, staged
+      # The same things `node apps/desktop/scripts/stage.mjs --target <triple>` stages, staged
       # here directly.
       - name: stage the programs and the web wallet
         run: |
@@ -98,7 +98,7 @@ jobs:
           res="$TAURI/resources"
           rm -rf "${res:?}/bin" "${res:?}/wallet-web"
           mkdir -p "$res/bin" "$res/wallet-web"
-          for p in latarisd ltr-walletd ltr-wallet-cli; do
+          for p in latarisd ltr-walletd ltr-wallet-cli ltr-miner; do
             cp "target/${{ matrix.target }}/release/$p" "$res/bin/$p"
             chmod 755 "$res/bin/$p"
           done

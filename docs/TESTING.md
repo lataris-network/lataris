@@ -48,16 +48,16 @@ pinned by commit SHA, and the workflows read the repository only (`permissions: 
 
 | Job | Runner | What |
 |---|---|---|
-| `rust` | ubuntu-24.04 | `scripts/check.sh --quick` (rustfmt, clippy `-D warnings`), `cargo test --workspace --locked`, the consensus vectors and traceability, the differential walk, the tooling tests, the LIP index, status probe and address vectors, the devnet scripts |
+| `rust` | ubuntu-24.04 | `scripts/check.sh --quick` (rustfmt, clippy `-D warnings`), `cargo test --workspace --locked`, the browser wallet core on `wasm32-unknown-unknown` and `ltr-p2p` without the node (`scripts/wasm_check.sh`, ADR 0021), the consensus vectors and traceability, the differential walk, the tooling tests, the LIP index, status probe and address vectors, the devnet scripts |
 | `web` | ubuntu-24.04 | `pnpm install --frozen-lockfile`, the TypeScript SDK built, typecheck and unit tests of every app and package, the builds, then the Playwright suites of the wallet, the explorer, the point of sale and the website against debug builds of `latarisd`, `ltr-walletd` and `ltr-explorer` |
 | `sdk` | ubuntu-24.04 | the TypeScript SDK's tests, the Python SDK's tests in a virtual environment, the Rust SDK's tests |
 | `desktop` | ubuntu-24.04 | the desktop app (`apps/desktop/src-tauri`): its screen built, rustfmt, clippy `-D warnings`, tests |
 | `supply-chain` | ubuntu-24.04 | cargo-deny for the workspace and the desktop app, cargo-audit for every `Cargo.lock`, `pnpm audit --prod --audit-level high` |
 | `macos` | macos-15 | build of every target of the workspace and its tests; the desktop app's build and clippy `-D warnings` |
-| `macos-smoke` | macos-15 | the desktop app built as an `.app`, opened on regtest; its node and wallet service checked, one payment with the bundled `ltr-wallet-cli`, then quit (`apps/desktop/scripts/smoke.mjs`) |
+| `macos-smoke` | macos-15 | the desktop app built as an `.app` (its `Info.plist` declaring `lataris:` links, the CPU miner in it), opened on regtest; its node and wallet service checked, one payment with the bundled `ltr-wallet-cli`, then quit (`apps/desktop/scripts/smoke.mjs`) |
 | `windows` | windows-2025 | build of every target of the workspace and its tests (MSVC); the desktop app's clippy `-D warnings` and tests |
 | `windows-package` | ubuntu-24.04 | the Windows program zip and the desktop app's installer, cross-built with MinGW-w64 and NSIS by the release's own scripts (`release_build_windows`, `release_windows_zip`, `bundle-windows.sh`), with the DLL gate and the installed-files check; Ubuntu's tools, not the pinned image's, so a test of the packaging, not a release |
-| `windows-smoke` | windows-2025 | that installer installed silently (`/S`) per user; the app started on regtest, one payment with the installed `ltr-wallet-cli`, the wallet window driven by Playwright over WebView2's debugging port (`connectOverCDP`); then closed and uninstalled (`apps/desktop/scripts/smoke.mjs`) |
+| `windows-smoke` | windows-2025 | that installer installed silently (`/S`) per user, `lataris:` links registered under HKCU and no miner; the app started on regtest, one payment with the installed `ltr-wallet-cli`, the wallet window driven by Playwright over WebView2's debugging port (`connectOverCDP`); then closed and uninstalled (`apps/desktop/scripts/smoke.mjs`) |
 
 Other workflows:
 

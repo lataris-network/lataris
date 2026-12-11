@@ -7,6 +7,7 @@
       "resources/bin/latarisd": "bin/latarisd",
       "resources/bin/ltr-walletd": "bin/ltr-walletd",
       "resources/bin/ltr-wallet-cli": "bin/ltr-wallet-cli",
+      "resources/bin/ltr-miner": "bin/ltr-miner",
       "resources/wallet-web/": "wallet-web/",
       "resources/BUILD-INFO.txt": "BUILD-INFO.txt"
     }

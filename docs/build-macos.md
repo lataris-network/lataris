@@ -76,7 +76,7 @@ for your Mac's architecture, the web wallet, stage them, and build the app, as `
 ```sh
 T=aarch64-apple-darwin                 # or x86_64-apple-darwin on an Intel Mac
 rustup target add "$T"
-cargo build --release --locked --target "$T" -p latarisd -p ltr-walletd
+cargo build --release --locked --target "$T" -p latarisd -p ltr-walletd -p ltr-miner
 pnpm --filter @ltr/wallet-web build
 node apps/desktop/scripts/stage.mjs --target "$T"
 (cd apps/desktop && pnpm exec tauri build --target "$T" --config src-tauri/tauri.bundle.macos.conf.json -- --locked)

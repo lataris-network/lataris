@@ -339,8 +339,25 @@ got="$(release_artifacts "$tmp/conf" 0.1.0 x86_64-unknown-linux-gnu 0 0 | tr '\n
   ok "a build on this machine: Linux programs, point of sale, SBOM, latest.json" || bad "release_artifacts local: $got"
 # The server tarball's web/ is what contrib/deploy/provision.sh installs from.
 names="$(printf '%s\n' "${RELEASE_WEB[@]%%:*}" | tr '\n' ' ')"
-[ "$names" = "wallet explorer faucet website " ] && ok "web/ holds wallet, explorer, faucet and website" ||
+[ "$names" = "walletd explorer faucet website " ] && ok "web/ holds walletd (ltr-walletd's pages), explorer, faucet and website" ||
   bad "RELEASE_WEB names: $names"
+# web/wallet is the web wallet's browser build (wallet.<domain>; provision.sh links it as /srv/lataris/wallet):
+# apps/wallet-web built with VITE_WALLET_BACKEND=browser into dist-browser/. A tree whose wallet-web knows that
+# variable must give it; one that does not yet is released without web/wallet, and the build says so.
+mkdir -p "$tmp/bw/apps/wallet-web/src"
+printf 'export const x = 1;\n' >"$tmp/bw/apps/wallet-web/src/main.ts"
+release_browser_wallet_wanted "$tmp/bw" && bad "a wallet-web without VITE_WALLET_BACKEND asks for a browser build" ||
+  ok "a wallet-web that does not know VITE_WALLET_BACKEND yet: no browser build asked for"
+printf 'const backend = import.meta.env.VITE_WALLET_BACKEND;\n' >"$tmp/bw/apps/wallet-web/src/backend.ts"
+release_browser_wallet_wanted "$tmp/bw" && ok "a wallet-web that knows VITE_WALLET_BACKEND must give its browser build" ||
+  bad "release_browser_wallet_wanted misses VITE_WALLET_BACKEND in src/"
+[ "${RELEASE_BROWSER_WALLET:-}" = "wallet:apps/wallet-web/dist-browser" ] && ok "web/wallet comes from apps/wallet-web/dist-browser" ||
+  bad "RELEASE_BROWSER_WALLET: ${RELEASE_BROWSER_WALLET:-}"
+grep -qF 'VITE_WALLET_BACKEND=browser pnpm run build' "$ROOT/scripts/release.sh" &&
+  grep -qF "the web wallet's browser build is missing" "$ROOT/scripts/release.sh" &&
+  grep -qF "is released without web/" "$ROOT/scripts/release.sh" &&
+  ok "release.sh builds the browser wallet, fails when it is missing, and warns while wallet-web has none" ||
+  bad "release.sh does not build web/wallet as it should"
 if [ -f "$ROOT/contrib/deploy/provision.sh" ]; then
   for d in web/explorer web/faucet web/website; do
     grep -q "$d" "$ROOT/contrib/deploy/provision.sh" && ok "provision.sh takes $d from the tarball" || bad "provision.sh does not mention $d"
@@ -484,6 +501,25 @@ pe 0 "app.exe" "release_pe_check: WebView2Loader.dll passes for the app" -- WebV
 pe 1 "stamped.exe: link time stamp" "release_pe_check: a link time stamp fails" -- "" "$tmp/stamped.exe"
 pe 1 "gcc.exe" "release_pe_check: one bad file among good ones fails" -- "" "$tmp/good.exe" "$tmp/gcc.exe"
 
+# release_windows_zip: the four programs (never the miner), ltr-walletd's pages as web/walletd, the documents.
+wsrc="$tmp/wsrc" wtarget="$tmp/wtarget/$RELEASE_WINDOWS_TRIPLE/release"
+mkdir -p "$wsrc/apps/wallet-web/dist" "$wtarget" "$tmp/wbin"
+printf '<!doctype html>\n' >"$wsrc/apps/wallet-web/dist/index.html"
+printf 'readme\n' >"$wsrc/README.md" && printf 'security\n' >"$wsrc/SECURITY.md"
+for b in "${RELEASE_WINDOWS_BINS[@]}" ltr-miner; do
+  mkpe "$wtarget/$b.exe" 0 && printf 'KERNEL32.dll\n' >"$wtarget/$b.exe.imports"
+done
+printf '#!/bin/sh\nprintf "\\tDLL Name: KERNEL32.dll\\n"\n' >"$tmp/wbin/x86_64-w64-mingw32-objdump"
+chmod 0755 "$tmp/wbin/x86_64-w64-mingw32-objdump"
+st=0
+PATH="$tmp/wbin:$PATH" release_windows_zip "$wsrc" "$tmp/wtarget" "$tmp/wstage" "$tmp/wout" 0.1.0 1795392000 >"$tmp/out" 2>&1 || st=$?
+wlist="$(python3 -I -c 'import sys, zipfile; print(" ".join(sorted(i.filename for i in zipfile.ZipFile(sys.argv[1]).infolist() if not i.is_dir())))' \
+  "$tmp/wout/lataris-0.1.0-$RELEASE_WINDOWS_TRIPLE.zip" 2>&1 || true)"
+w="lataris-0.1.0-$RELEASE_WINDOWS_TRIPLE"
+[ "$st" = 0 ] && [ "$wlist" = "$w/README.md $w/SECURITY.md $w/bin/lataris-cli.exe $w/bin/latarisd.exe $w/bin/ltr-wallet-cli.exe $w/bin/ltr-walletd.exe $w/web/walletd/index.html" ] &&
+  ok "release_windows_zip: the four programs, no miner, web/walletd, README and SECURITY" ||
+  bad "release_windows_zip: exit $st, $wlist, $(cat "$tmp/out")"
+
 # release.sh refuses bad arguments before it builds anything.
 expect 2 "unknown option --frobnicate" "an unknown option is refused" -- --frobnicate
 expect 2 "sign needs --signer" "--sign without --signer is refused" -- --sign "$tmp/alice"
@@ -537,6 +573,22 @@ grep -q 'nsis_tauri_utils-v${LATARIS_NSIS_TAURI_UTILS_VERSION}/nsis_tauri_utils.
   bad "the Dockerfile does not place nsis_tauri_utils in <cache>/tauri/NSIS-plugins/nsis_tauri_utils-VERSION"
 grep -qE 'rustup target add x86_64-pc-windows-gnu' "$dockerfile" && ok "the image adds the x86_64-pc-windows-gnu target" ||
   bad "the Dockerfile does not add the x86_64-pc-windows-gnu target"
+# The browser wallet (wasm32): the target, and wasm-bindgen-cli at the version of wasm-bindgen in Cargo.lock (the
+# CLI and the crate must match), built --locked from the crate checked by SHA-256.
+grep -qE 'rustup target add wasm32-unknown-unknown' "$dockerfile" && ok "the image adds the wasm32-unknown-unknown target" ||
+  bad "the Dockerfile does not add the wasm32-unknown-unknown target"
+lock_wb="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' "$ROOT/Cargo.lock")"
+img_wb="$(sed -n 's/^ *\(ENV \)\{0,1\}LATARIS_WASM_BINDGEN_VERSION=\([^ ]*\).*/\2/p' "$dockerfile")"
+if [ -z "$lock_wb" ]; then
+  ok "Cargo.lock has no wasm-bindgen (nothing to match)"
+elif [ "$img_wb" = "$lock_wb" ]; then
+  ok "wasm-bindgen-cli in the image is $img_wb, the wasm-bindgen of Cargo.lock"
+else
+  bad "the image's wasm-bindgen-cli is '$img_wb', Cargo.lock's wasm-bindgen is $lock_wb"
+fi
+# shellcheck disable=SC2016 # the Dockerfile's line, as written
+grep -qF 'cargo install --locked --quiet --path "/tmp/wasm-bindgen-cli-${LATARIS_WASM_BINDGEN_VERSION}"' "$dockerfile" &&
+  ok "wasm-bindgen-cli is built --locked from the checked crate" || bad "wasm-bindgen-cli is not built --locked from the checked crate"
 for p in gcc-mingw-w64-x86-64-win32 binutils-mingw-w64-x86-64 mingw-w64-x86-64-dev nsis p7zip-full; do
   grep -qE "^ +$p=[^ ]+ ?\\\\?;?$" "$dockerfile" && ok "the image installs $p at a version" || bad "the Dockerfile does not install $p"
 done

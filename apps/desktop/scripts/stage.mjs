@@ -2,10 +2,13 @@
 // Stage what the installers carry besides the app itself, for `tauri build` with
 // src-tauri/tauri.bundle.conf.json (`pnpm --filter @ltr/desktop run desktop:bundle`):
 //
-//   src-tauri/resources/bin/{latarisd,ltr-walletd,ltr-wallet-cli}
+//   src-tauri/resources/bin/{latarisd,ltr-walletd,ltr-wallet-cli,ltr-miner}
 //                                                    Tauri `resources`: installed in /usr/lib/Lataris/bin
 //                                                    (not /usr/bin, so they are on no one's PATH);
-//                                                    ltr-wallet-cli is the offline signer's program
+//                                                    ltr-wallet-cli is the offline signer's program,
+//                                                    ltr-miner the CPU miner of "Mine testnet coins"
+//                                                    (Linux and macOS only: on Windows an unsigned miner
+//                                                    is quarantined, so it is never staged there)
 //   src-tauri/resources/wallet-web/                  the built web wallet (/usr/lib/Lataris/wallet-web)
 //   src-tauri/resources/BUILD-INFO.txt               where the inputs came from: commit, dirty or not,
 //                                                    current or not, and their SHA-256 (installed too)
@@ -15,12 +18,13 @@
 //
 // 1. A release tarball from scripts/release.sh (--from-release dist/lataris-VERSION-TARGET.tar.gz):
 //    the programs and the web wallet of one commit, built reproducibly. The programs are staged
-//    unchanged, so they are byte for byte the tarball's. With a SHA256SUMS beside the tarball, the
+//    unchanged, so they are byte for byte the tarball's; the web wallet is web/walletd, the pages
+//    ltr-walletd serves (web/wallet is the browser build, not the app's). With a SHA256SUMS beside the tarball, the
 //    tarball's hash must be in it. For Windows (--target x86_64-pc-windows-gnu) the release archive is
 //    the zip lataris-VERSION-x86_64-pc-windows-gnu.zip (bundle-windows.sh), unpacked with python3.
 // 2. The working tree (default): <repo>/target/release and apps/wallet-web/dist. Build first (each
 //    through scripts/heavy.sh, which runs one heavy job at a time):
-//      cargo build --release --locked -p latarisd -p ltr-walletd
+//      cargo build --release --locked -p latarisd -p ltr-walletd -p ltr-miner   (no ltr-miner for Windows)
 //      pnpm --filter @ltr/wallet-web build
 //    Then it refuses inputs that are older than their sources (a program older than a file its
 //    Cargo dep-info `target/release/<name>.d` lists; the web wallet older than a source file of
@@ -64,6 +68,8 @@ const app = path.resolve(here, "..");
 const repo = path.resolve(app, "../..");
 // `cargo build -p ltr-walletd` builds ltr-wallet-cli too (same package).
 const PROGRAMS = ["latarisd", "ltr-walletd", "ltr-wallet-cli"];
+// The CPU miner the app runs for "Mine testnet coins": Linux and macOS only.
+const MINER = "ltr-miner";
 /** The system a target triple is for: linux, macos or windows. */
 function targetSystem(triple) {
   if (/-linux-/.test(triple)) return "linux";
@@ -193,7 +199,7 @@ function fromRelease(tarball, triple) {
   return {
     tmp,
     binDir: path.join(top, "bin"),
-    webDir: path.join(top, "web", "wallet"),
+    webDir: path.join(top, "web", "walletd"),
     info: [`source: release ${kind} ${name}`, `${kind} sha256: ${hash} (${listed})`],
   };
 }
@@ -201,7 +207,7 @@ function fromRelease(tarball, triple) {
 /** Check that the working tree's programs and web wallet are current, and whether the tree is clean. */
 function treeChecks(binDir, webDir, opts) {
   const problems = [];
-  for (const name of PROGRAMS) {
+  for (const name of programs) {
     const bin = path.join(binDir, programFile(name));
     const dep = path.join(binDir, `${name}.d`);
     if (!fs.existsSync(dep)) {
@@ -255,7 +261,9 @@ const system = targetSystem(triple);
 if (!system) fail(`this machine's target ${triple} is not Linux, macOS or Windows: name one with --target`);
 /** A program's file name on the target: latarisd, or latarisd.exe on Windows. */
 const programFile = (name) => (system === "windows" ? `${name}.exe` : name);
-const buildHint = `cargo build --release --locked${opts.target ? ` --target ${opts.target}` : ""} -p latarisd -p ltr-walletd`;
+/** What the app carries: the three programs, and the miner except on Windows. */
+const programs = system === "windows" ? PROGRAMS : [...PROGRAMS, MINER];
+const buildHint = `cargo build --release --locked${opts.target ? ` --target ${opts.target}` : ""} ${programs.filter((p) => p !== "ltr-wallet-cli").map((p) => `-p ${p}`).join(" ")}`;
 if (opts.strip === true && system !== "linux") fail("--strip: only Linux programs are stripped");
 
 let input;
@@ -274,7 +282,7 @@ const strip = system === "linux" && process.platform === "linux" && (opts.strip 
 // Windows has no execute bit (and a file system on a Windows runner reports none).
 const checkExecBit = system !== "windows" && process.platform !== "win32";
 
-for (const name of PROGRAMS) {
+for (const name of programs) {
   const src = path.join(input.binDir, programFile(name));
   const st = fs.statSync(src, { throwIfNoEntry: false });
   if (!st?.isFile()) fail(`${src} not found: ${buildHint}`);
@@ -306,7 +314,7 @@ fs.mkdirSync(binOut, { recursive: true });
 fs.mkdirSync(webOut, { recursive: true });
 
 const record = [];
-for (const name of PROGRAMS) {
+for (const name of programs) {
   const src = path.join(input.binDir, programFile(name));
   const dst = path.join(binOut, programFile(name));
   fs.copyFileSync(src, dst);

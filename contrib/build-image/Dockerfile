@@ -263,6 +263,27 @@ RUN set -eu; \
       (cd /opt/lataris-tools && find tauri-cache/tauri/NSIS-plugins -type f | LC_ALL=C sort | xargs sha256sum); } \
       >>/usr/share/lataris-build-image/tools.txt
 
+# The web wallet's browser build (its wallet core compiled to wasm32, ADR 0021): the wasm32-unknown-unknown
+# target of the same toolchain (rustup checks it against the channel manifest), and wasm-bindgen-cli at the
+# version of the wasm-bindgen crate in Cargo.lock (the two must match; scripts/release_test.sh holds them
+# together), built --locked from its crate, fetched from crates.io and checked against the SHA-256 the
+# crates.io index lists for it.
+ENV LATARIS_WASM_BINDGEN_VERSION=0.2.130 \
+    LATARIS_WASM_BINDGEN_SHA256=c37f6904387d19a319525c74af274c73912f3871c35555aa49f3ea64ebb2fc7a
+RUN set -eu; \
+    rustup target add wasm32-unknown-unknown; \
+    chmod -R a+rX /opt/rustup; \
+    fetch() { curl --proto '=https' --tlsv1.2 -sSfL --retry 3 -o "$2" "$1"; echo "$3  $2" | sha256sum -c -; }; \
+    fetch "https://static.crates.io/crates/wasm-bindgen-cli/wasm-bindgen-cli-${LATARIS_WASM_BINDGEN_VERSION}.crate" \
+      /tmp/wasm-bindgen-cli.crate "${LATARIS_WASM_BINDGEN_SHA256}"; \
+    tar -xzf /tmp/wasm-bindgen-cli.crate -C /tmp; \
+    CARGO_BUILD_JOBS=2 cargo install --locked --quiet --path "/tmp/wasm-bindgen-cli-${LATARIS_WASM_BINDGEN_VERSION}"; \
+    rm -rf /tmp/wasm-bindgen-cli.crate "/tmp/wasm-bindgen-cli-${LATARIS_WASM_BINDGEN_VERSION}" /opt/cargo/registry /opt/cargo/git; \
+    chmod -R a+rX /opt/cargo; \
+    [ "$(wasm-bindgen --version)" = "wasm-bindgen ${LATARIS_WASM_BINDGEN_VERSION}" ]; \
+    echo "rust target wasm32-unknown-unknown" >>/usr/share/lataris-build-image/toolchain.txt; \
+    wasm-bindgen --version >>/usr/share/lataris-build-image/tools.txt
+
 # Builds take their dependencies from a cargo home and a pnpm store fetched beforehand, never from the
 # network.
 ENV CARGO_NET_OFFLINE=true \

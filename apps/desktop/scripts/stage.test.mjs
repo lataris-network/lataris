@@ -15,6 +15,8 @@ import {
   changedSince,
   checkLibcDepends,
   compareVersions,
+  deepLinkSchemes,
+  desktopSchemeProblems,
   dependsNames,
   depInfoSources,
   glibcFloor,
@@ -31,6 +33,10 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const STAGE = path.join(here, "stage.mjs");
 const PROGRAMS = ["latarisd", "ltr-walletd", "ltr-wallet-cli"];
+// The CPU miner the app's "Mine testnet coins" runs: staged for Linux and macOS, never for Windows (an
+// unsigned miner is quarantined there).
+const MINER = "ltr-miner";
+const UNIX_PROGRAMS = [...PROGRAMS, MINER];
 
 describe("glibc floor and the .deb's libc6 dependency", () => {
   it("compares versions numerically", () => {
@@ -69,6 +75,32 @@ describe("glibc floor and the .deb's libc6 dependency", () => {
     // The children are resources (under /usr/lib/Lataris/bin), not sidecars in /usr/bin.
     expect(conf.bundle.externalBin).toBeUndefined();
     expect(conf.bundle.resources["resources/bin/"]).toBe("bin/");
+  });
+});
+
+describe("lataris: links in every installer", () => {
+  it("reads the URL schemes of tauri.conf.json's deep-link plugin, one protocol or a list", () => {
+    expect(deepLinkSchemes({ plugins: { "deep-link": { desktop: { schemes: ["lataris"] } } } })).toEqual(["lataris"]);
+    expect(deepLinkSchemes({ plugins: { "deep-link": { desktop: [{ schemes: ["a"] }, { schemes: ["b", "c"] }] } } })).toEqual(["a", "b", "c"]);
+    expect(deepLinkSchemes({})).toEqual([]);
+  });
+
+  it("the app's own config asks for lataris:", () => {
+    const conf = JSON.parse(fs.readFileSync(path.join(here, "../src-tauri/tauri.conf.json"), "utf8"));
+    expect(deepLinkSchemes(conf)).toContain("lataris");
+  });
+
+  it("finds a .desktop file that does not open lataris: links", () => {
+    const good = "[Desktop Entry]\nExec=lataris-desktop %U\nMimeType=x-scheme-handler/lataris\n";
+    expect(desktopSchemeProblems(good, ["lataris"])).toEqual([]);
+    expect(desktopSchemeProblems(good.replace("MimeType=x-scheme-handler/lataris", "MimeType=x-scheme-handler/lataris;"), ["lataris"])).toEqual([]);
+    expect(desktopSchemeProblems("[Desktop Entry]\nExec=lataris-desktop\n", ["lataris"])).toEqual([
+      "MimeType does not name x-scheme-handler/lataris",
+      "Exec does not take the link (%u or %U)",
+    ]);
+    expect(desktopSchemeProblems("[Desktop Entry]\nExec=x %U\nMimeType=x-scheme-handler/latarisx\n", ["lataris"])).toEqual([
+      "MimeType does not name x-scheme-handler/lataris",
+    ]);
   });
 });
 
@@ -249,7 +281,7 @@ describe("stage.mjs", () => {
     fs.mkdirSync(bin, { recursive: true });
     fs.mkdirSync(web, { recursive: true });
     fs.writeFileSync(src, "fn main() {}\n");
-    for (const name of PROGRAMS) {
+    for (const name of UNIX_PROGRAMS) {
       fs.writeFileSync(path.join(bin, name), ELF, { mode: 0o755 });
       fs.writeFileSync(path.join(bin, `${name}.d`), `${path.join(bin, name)}: ${src}\n`);
     }
@@ -257,7 +289,7 @@ describe("stage.mjs", () => {
     const old = new Date(Date.now() - 60_000);
     const now = new Date();
     fs.utimesSync(src, old, old);
-    for (const name of PROGRAMS) fs.utimesSync(path.join(bin, name), now, now);
+    for (const name of UNIX_PROGRAMS) fs.utimesSync(path.join(bin, name), now, now);
     if (staleBin) {
       const later = new Date(Date.now() + 60_000);
       fs.utimesSync(src, later, later);
@@ -302,6 +334,15 @@ describe("stage.mjs", () => {
     expect(r.stderr).toMatch(/ltr-wallet-cli not found/);
   });
 
+  it("refuses a Linux tree without ltr-miner, which the app's mining runs", () => {
+    const root = scratch();
+    const { bin, web } = fakeTree(root);
+    fs.rmSync(path.join(bin, MINER));
+    const r = stage("--bin-dir", bin, "--web-dir", web, "--out", path.join(root, "out"), "--no-strip", "--allow-dirty", "--allow-stale");
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/ltr-miner not found: cargo build --release --locked -p latarisd -p ltr-walletd -p ltr-miner/);
+  });
+
   it("refuses a program with no dep-info to check it against", () => {
     const root = scratch();
     const { bin, web } = fakeTree(root);
@@ -316,10 +357,13 @@ describe("stage.mjs", () => {
     const name = `lataris-0.1.0-${triple()}`;
     const top = path.join(root, "build", name);
     fs.mkdirSync(path.join(top, "bin"), { recursive: true });
-    fs.mkdirSync(path.join(top, "web/wallet/assets"), { recursive: true });
-    for (const p of PROGRAMS) fs.writeFileSync(path.join(top, "bin", p), ELF, { mode: 0o755 });
-    fs.writeFileSync(path.join(top, "web/wallet/index.html"), "<!doctype html>");
-    fs.writeFileSync(path.join(top, "web/wallet/assets/app.js"), "1");
+    fs.mkdirSync(path.join(top, "web/walletd/assets"), { recursive: true });
+    fs.mkdirSync(path.join(top, "web/wallet"), { recursive: true });
+    for (const p of UNIX_PROGRAMS) fs.writeFileSync(path.join(top, "bin", p), ELF, { mode: 0o755 });
+    fs.writeFileSync(path.join(top, "web/walletd/index.html"), "<!doctype html>");
+    fs.writeFileSync(path.join(top, "web/walletd/assets/app.js"), "1");
+    // The browser build (wallet.<domain>) is not the app's: the app stages ltr-walletd's pages.
+    fs.writeFileSync(path.join(top, "web/wallet/index.html"), "browser build");
     const dist = path.join(root, "dist");
     fs.mkdirSync(dist);
     const tarball = path.join(dist, `${name}.tar.gz`);
@@ -343,8 +387,10 @@ describe("stage.mjs", () => {
     expect(info).toContain(`${sha(ELF)}  bin/latarisd`);
     const sums = fs.readFileSync(path.join(out, "staged.sha256"), "utf8");
     expect(sums).toContain(`${sha(ELF)}  resources/bin/ltr-walletd`);
-    // The offline signer's program is installed with the others.
+    // The offline signer's program is installed with the others, and the CPU miner.
     expect(sums).toContain(`${sha(ELF)}  resources/bin/ltr-wallet-cli`);
+    expect(sums).toContain(`${sha(ELF)}  resources/bin/ltr-miner`);
+    expect(fs.readFileSync(path.join(out, "resources/wallet-web/index.html"), "utf8")).toBe("<!doctype html>");
     expect(sums).toMatch(/ {2}resources\/BUILD-INFO\.txt\n$/);
   });
 
@@ -391,11 +437,12 @@ describe("stage.mjs", () => {
     fs.mkdirSync(bin, { recursive: true });
     fs.mkdirSync(web, { recursive: true });
     const MACHO = Buffer.concat([Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), Buffer.from("fake mac program\n")]);
-    for (const p of PROGRAMS) fs.writeFileSync(path.join(bin, p), MACHO, { mode: 0o755 });
+    for (const p of UNIX_PROGRAMS) fs.writeFileSync(path.join(bin, p), MACHO, { mode: 0o755 });
     fs.writeFileSync(path.join(web, "index.html"), "<!doctype html>");
     const ok = stage("--target", "aarch64-apple-darwin", "--bin-dir", bin, "--web-dir", web, "--out", path.join(root, "out"), "--allow-dirty", "--allow-stale");
     expect(ok.status, ok.stderr).toBe(0);
     expect(fs.readFileSync(path.join(root, "out/resources/bin/latarisd"))).toEqual(MACHO);
+    expect(fs.readFileSync(path.join(root, "out/resources/bin/ltr-miner"))).toEqual(MACHO);
     const bad = stage("--target", "wasm32-unknown-unknown", "--bin-dir", bin, "--web-dir", web);
     expect(bad.status).toBe(1);
     expect(bad.stderr).toMatch(/not a Linux, macOS or Windows target/);
@@ -407,11 +454,11 @@ describe("stage.mjs", () => {
     const name = `lataris-0.1.0-${triple}`;
     const top = path.join(root, "build", name);
     fs.mkdirSync(path.join(top, "bin"), { recursive: true });
-    fs.mkdirSync(path.join(top, "web/wallet/assets"), { recursive: true });
+    fs.mkdirSync(path.join(top, "web/walletd/assets"), { recursive: true });
     const PE = Buffer.concat([Buffer.from("MZ"), Buffer.from("fake windows program\n")]);
-    for (const p of [...PROGRAMS, "lataris-cli"]) fs.writeFileSync(path.join(top, "bin", `${p}.exe`), PE);
-    fs.writeFileSync(path.join(top, "web/wallet/index.html"), "<!doctype html>");
-    fs.writeFileSync(path.join(top, "web/wallet/assets/app.js"), "1");
+    for (const p of [...PROGRAMS, "lataris-cli", MINER]) fs.writeFileSync(path.join(top, "bin", `${p}.exe`), PE);
+    fs.writeFileSync(path.join(top, "web/walletd/index.html"), "<!doctype html>");
+    fs.writeFileSync(path.join(top, "web/walletd/assets/app.js"), "1");
     const dist = path.join(root, "dist");
     fs.mkdirSync(dist);
     const zip = path.join(dist, `${name}.zip`);
@@ -423,6 +470,8 @@ describe("stage.mjs", () => {
     expect(fs.readFileSync(path.join(out, "resources/bin/ltr-walletd.exe"))).toEqual(PE);
     // The desktop app runs three of the zip's programs; lataris-cli stays in the zip.
     expect(fs.existsSync(path.join(out, "resources/bin/lataris-cli.exe"))).toBe(false);
+    // Never the miner on Windows, even when one is at hand.
+    expect(fs.existsSync(path.join(out, "resources/bin/ltr-miner.exe"))).toBe(false);
     expect(fs.readFileSync(path.join(out, "resources/wallet-web/assets/app.js"), "utf8")).toBe("1");
     const info = fs.readFileSync(path.join(out, "resources/BUILD-INFO.txt"), "utf8");
     expect(info).toContain(`source: release zip ${name}.zip`);

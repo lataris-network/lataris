@@ -261,3 +261,27 @@ export function listingProblems(entries, epoch, what, max = 5) {
   }
   return problems;
 }
+
+// ---- lataris: links (tauri-plugin-deep-link) ------------------------------------------------------------
+
+/**
+ * The URL schemes the app registers: tauri.conf.json's plugins.deep-link.desktop.schemes, where `desktop` is
+ * one protocol or a list of them. The Tauri bundler registers them in each installer (the .desktop file's
+ * MimeType, the macOS Info.plist's CFBundleURLTypes, the Windows registry under Software\Classes).
+ */
+export function deepLinkSchemes(conf) {
+  const desktop = conf?.plugins?.["deep-link"]?.desktop;
+  const protocols = Array.isArray(desktop) ? desktop : desktop ? [desktop] : [];
+  return protocols.flatMap((p) => p.schemes ?? []);
+}
+
+/** What a freedesktop .desktop file lacks to open links of `schemes`, as messages (none: []). */
+export function desktopSchemeProblems(text, schemes) {
+  const problems = [];
+  const mime = (text.match(/^MimeType=(.*)$/m)?.[1] ?? "").split(";").map((m) => m.trim()).filter(Boolean);
+  for (const s of schemes) {
+    if (!mime.includes(`x-scheme-handler/${s}`)) problems.push(`MimeType does not name x-scheme-handler/${s}`);
+  }
+  if (schemes.length > 0 && !/^Exec=.*\s%[uU](\s|$)/m.test(text)) problems.push("Exec does not take the link (%u or %U)");
+  return problems;
+}
