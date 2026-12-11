@@ -656,18 +656,35 @@ wallet>`, and the payments list and the address link open `https://explorer.lata
 `/address/<address>`.
 
 ## Translations
-The app's own screen keeps its text in one English catalogue, `src/i18n/en.ts` (keys `<file>.<words>`), read
-through `tr("key")` / `t("key", { name: value })` (`src/i18n/t.ts`; `{name}` marks a placeholder). Only English
-exists. To add a language, copy `en.ts` to `<code>.ts`, translate every value (keep every key, every
-`{placeholder}`, and product names such as Lataris and PSLT as written), add it to `catalogues` in `t.ts` and
-call `setLanguage("<code>")` in `main.tsx` before the first render. `pnpm --filter @ltr/desktop test` runs
-`src/i18n/catalogue.test.ts`, which fails on a missing key or placeholder, an unused key, or text written
-straight into the markup (JSX text, `aria-label`, `title`, `placeholder`, `alt`, or a component's `label`,
-`hint`, `caption`, `empty`, `submitText`, `detail`, `what`). Texts the system shows for the app (the tray menu, the notifications) are in the same catalogue under
-`native.` and are sent to the app at start. The wallet window is the web wallet, which has its
-own catalogue (docs/WALLET.md, "Translations"). Not covered yet: English plurals and time units in the sync
-estimate (`durationRange` in `model.ts`), messages that come from latarisd, ltr-walletd or `ltr-wallet-cli`, and
-the shared `apps/ui-kit` components.
+The app speaks the thirteen languages of docs/TRANSLATING.md (English, Spanish, Brazilian Portuguese, French, German,
+Simplified Chinese, Japanese, Italian, Turkish, Korean, Russian, Arabic, Albanian). Its screens keep their text in one
+catalogue per language, `src/i18n/<code>.ts`, English (`en.ts`, keys `<file>.<words>`) being the source, read through
+`tr("key")` / `t("key", { name: value })` (`src/i18n/t.ts`: the kit's translator, `{name}` for a placeholder,
+`key.one` / `key.other` … for plurals chosen from `count`). A sentence that holds a path, a command or a bold word
+is one text (`rich("key", { path: <Path …/> })`, `src/i18n/rich.tsx`), so a language puts the parts where its own
+word order wants them.
+
+- **Which language.** The menu in Settings (the kit's `LanguageMenu`, also on the first-run screen) lists the languages
+  by their own names and remembers the choice. Without a choice the system's language is used (`detectLocale`: the
+  webview's language list). `main.tsx` sets `<html lang dir>` (Arabic is right to left), the language of `t` before the
+  first render, and again on every change. Lists that hold text (networks, modes, phases, warnings) are functions
+  (`networks()`, `modes()` …), never constants made when the file loads.
+- **Numbers, dates, sizes.** Counts and percentages come from `Intl` through the kit (`num`, `decimal`); times in words
+  ("about 8–13 minutes", "3 days ago") from `Intl` too; amounts keep the kit's thin-space groups with the language's decimal mark.
+  Paths, commands, hashes and the log stay left to right (`<code>`, `dir="ltr"`) inside Arabic text.
+- **Native texts.** The tray menu, the payment notifications, the title of the wallet window and of the "Save
+  diagnostics" dialog are shown by the system, so Rust holds them (`src-tauri/src/native.rs`): the screen sends its
+  texts and the decimal mark with `set_native_text` when it starts and on every language change. Until then (the first
+  moments, or a start in the tray) Rust uses the system's language (`LC_ALL`, `LC_MESSAGES`, `LANGUAGE`, `LANG`) from
+  `src-tauri/native-texts.json`, which is made from the catalogues' `native.` keys (`WRITE_NATIVE_TEXTS=1 pnpm --filter
+  @ltr/desktop test native-texts` rewrites it; the test fails when it is out of date). On macOS and Windows, where an app
+  has no such variables, the first moments are English.
+- **Tests.** `pnpm --filter @ltr/desktop test` runs `src/i18n/catalogue.test.ts` (no text in the markup, every key used,
+  placeholders passed; the kit's `checkCatalogues` for all thirteen), `render.test.tsx` (every screen in every language:
+  no raw key, no unfilled placeholder, no English left, `lang` and `dir`), `native-texts.test.ts`, and the Rust tests of
+  `native.rs`. `scripts/shots.mjs` makes screenshots of the real screens in chosen languages in a browser.
+- **Not covered.** Error messages that come from Rust, latarisd, ltr-walletd or `ltr-wallet-cli` (shown after a translated
+  title as technical detail), and the wallet window, which is the web wallet with its own catalogue (docs/WALLET.md).
 
 ## What it does not do
 - It does not run the main network, mine anywhere but on Testnet, run the explorer, or expose anything

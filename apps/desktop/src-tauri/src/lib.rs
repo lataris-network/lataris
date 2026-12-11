@@ -659,11 +659,13 @@ fn save_diagnostics(
 ) -> Result<Option<String>, String> {
     only_main(&webview)?;
     let text = diagnostics_text(&state);
+    let words = lock(&state.native).clone();
     let Some(chosen) = app
         .dialog()
         .file()
+        .set_title(&words.dialog_save_diagnostics)
         .set_file_name("lataris-diagnostics.txt")
-        .add_filter("Text", &["txt"])
+        .add_filter(&words.dialog_text_files, &["txt"])
         .blocking_save_file()
     else {
         return Ok(None);
@@ -844,8 +846,12 @@ impl Ui for TauriUi {
         if !is_wallet_url(&parsed, port) {
             return;
         }
+        let title = self.app.try_state::<AppState>().map_or_else(
+            || NativeText::default().wallet_window,
+            |s| lock(&s.native).wallet_window.clone(),
+        );
         let built = WebviewWindowBuilder::new(&self.app, WALLET, WebviewUrl::External(parsed))
-            .title("Lataris Wallet")
+            .title(title)
             .inner_size(1_120.0, 820.0)
             .min_inner_size(400.0, 500.0)
             // Nothing of the wallet page (its session cookie included) is kept on disk.
@@ -988,7 +994,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     // The tray icon first: whether it exists decides whether the window may start hidden.
-    let native = NativeText::default();
+    let native = NativeText::for_system();
     let tray_exists = tray::create(&handle, &native).is_some();
     let args: Vec<String> = std::env::args().collect();
     let hidden = tray::starts_hidden(&args, tray_exists);

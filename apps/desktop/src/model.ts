@@ -1,6 +1,6 @@
 // What the screens show, computed from the app's status: kept apart from React so it is tested.
 
-import { formatNumber, type Tone } from "@ltr/ui-kit";
+import { LOCALE_INFO, type Tone } from "@ltr/ui-kit";
 import type {
   Backup,
   Chain,
@@ -23,7 +23,7 @@ import type {
   UpdateView,
   WalletSummary,
 } from "./api";
-import { t } from "./i18n/t";
+import { ago, decimal, language, num, span, spanRange, t } from "./i18n/t";
 
 export interface NetworkOption {
   /** The identifier the programs and folders use (the public test network's is devnet). */
@@ -38,7 +38,7 @@ export interface NetworkOption {
 
 /** The networks in the order the first-run screen offers them: Testnet first (the default), then main (not
  * available yet), then regtest under "Developer". */
-export const NETWORKS: NetworkOption[] = [
+export const networks = (): NetworkOption[] => [
   {
     id: "devnet",
     name: t("model.testnet"),
@@ -58,7 +58,7 @@ export const NETWORKS: NetworkOption[] = [
 
 /** A network's name as people see it: Testnet for the identifier devnet. */
 export function networkName(id: Network): string {
-  return NETWORKS.find((n) => n.id === id)?.name ?? id;
+  return networks().find((n) => n.id === id)?.name ?? id;
 }
 
 /** The most peers the app passes to the node (`MAX_PEERS` in src-tauri/src/config.rs). */
@@ -96,7 +96,7 @@ export interface ModeOption {
   detail: string;
 }
 
-export const MODES: ModeOption[] = [
+export const modes = (): ModeOption[] => [
   {
     id: "local",
     name: t("model.node_and_wallet_on_this_computer"),
@@ -120,7 +120,7 @@ export const MODES: ModeOption[] = [
  * status screen while one is used. It says what the wallet checks (ltr-walletd: the node's network at
  * start; each block's hash and that it follows the last one) and what it does not (proof of work).
  */
-export const REMOTE_WARNING: string[] = [
+export const remoteWarning = (): string[] => [
   t("model.that_node_learns_your_wallet_s"),
   t("model.it_could_lie_about_the_chain"),
   t("model.the_connection_is_plain_http_the"),
@@ -322,7 +322,7 @@ export function checkSetup(
     if (pruneSupported === false) errors.prune = t("model.this_latarisd_cannot_prune_choose_a");
     else if (!/^\d+$/.test(f.pruneMib.trim()) || !Number.isSafeInteger(n))
       errors.prune = t("model.enter_a_whole_number_of_mib");
-    else if (n < min) errors.prune = t("model.at_least_v0_mib_on_network", { v0: formatNumber(min), network: networkName(f.network) });
+    else if (n < min) errors.prune = t("model.at_least_v0_mib_on_network", { v0: num(min), network: networkName(f.network) });
   }
   return errors;
 }
@@ -331,7 +331,7 @@ export function hasErrors(e: SetupErrors): boolean {
   return Object.values(e).some(Boolean);
 }
 
-export const PHASES: Record<Phase, { label: string; tone: Tone }> = {
+export const phases = (): Record<Phase, { label: string; tone: Tone }> => ({
   setup: { label: t("model.not_set_up"), tone: "muted" },
   starting: { label: t("model.starting"), tone: "info" },
   running: { label: t("model.running"), tone: "ok" },
@@ -339,7 +339,7 @@ export const PHASES: Record<Phase, { label: string; tone: Tone }> = {
   stopping: { label: t("model.stopping"), tone: "info" },
   stopped: { label: t("model.stopped"), tone: "muted" },
   failed: { label: t("model.stopped_by_a_problem"), tone: "danger" },
-};
+});
 
 /**
  * The node's sync state in words. "Up to date" needs a peer past its handshake whose chain is no
@@ -355,7 +355,7 @@ export function syncState(
   const target = Math.max(chain.headers, chain.peer_height ?? 0);
   if (target > chain.blocks)
     return {
-      label: t("model.syncing_block_v0_of_v1", { v0: formatNumber(chain.blocks), v1: formatNumber(target) }),
+      label: t("model.syncing_block_v0_of_v1", { v0: num(chain.blocks), v1: num(target) }),
       tone: "info",
     };
   const added = settings?.peers?.length ?? 0;
@@ -395,12 +395,12 @@ export function appendLogs(lines: LogLine[], incoming: LogLine[], max: number): 
 
 export type LogFilter = "all" | LogLine["source"];
 
-export const SOURCE_NAMES: Record<LogLine["source"], string> = {
-  app: "app",
-  node: "node",
-  wallet: "wallet",
-  miner: "miner",
-};
+export const sourceNames = (): Record<LogLine["source"], string> => ({
+  app: t("model.source_app"),
+  node: t("model.source_node"),
+  wallet: t("model.source_wallet"),
+  miner: t("model.source_miner"),
+});
 
 /** The command's choice from the form. */
 export function choiceFromForm(f: SetupForm): import("./api").Choice {
@@ -499,36 +499,36 @@ export function syncEstimate(samples: Sample[], target: number): SyncEstimate | 
   };
 }
 
-function unit(secs: number): [number, string] {
+function unit(secs: number): [number, "minute" | "hour" | "day"] {
   if (secs < 90 * 60) return [Math.max(1, Math.round(secs / 60)), "minute"];
   if (secs < 48 * 3600) return [Math.round(secs / 3600), "hour"];
   return [Math.round(secs / 86_400), "day"];
 }
 
-function plural(n: number, u: string): string {
-  return `${formatNumber(n)} ${u}${n === 1 ? "" : "s"}`;
-}
-
-/** A range of time in words: "4 to 9 minutes", "50 minutes to 2 hours", "at least 3 hours". */
+/** A range of time in words: "4–9 minutes", "50 minutes to 2 hours", "at least 3 hours", in the language. */
 export function durationRange(lowSecs: number, highSecs: number | null): string {
   const [lo, lu] = unit(lowSecs);
-  if (highSecs === null) return `at least ${plural(lo, lu)}`;
+  if (highSecs === null) return t("duration.at_least", { time: span(lo, lu) });
   const [hi, hu] = unit(highSecs);
-  if (lu === hu) return lo === hi ? `about ${plural(lo, lu)}` : `${formatNumber(lo)} to ${plural(hi, hu)}`;
-  return `${plural(lo, lu)} to ${plural(hi, hu)}`;
+  if (lu === hu) return lo === hi ? t("duration.about", { time: span(lo, lu) }) : spanRange(lo, hi, lu);
+  return t("duration.range", { low: span(lo, lu), high: span(hi, hu) });
 }
 
 /** Progress as a percentage that never shows 100 % before the end. */
 export function percent(progress: number): string {
   const tenths = Math.floor(Math.min(1, Math.max(0, progress)) * 1000);
-  return `${(tenths / 10).toFixed(1)} %`;
+  return `${decimal(tenths / 10, 1)} %`;
+}
+
+/** "100 blocks a minute", in the language's plural. */
+export function blocksPerMinute(rate: number): string {
+  return t("app.blocks_per_minute", { count: rate, shown: num(rate) });
 }
 
 /** The estimate in words. It is an estimate with a range, never a promise. */
 export function estimateText(e: SyncEstimate): string {
-  return t("model.estimate_v0_left_at_the_recent", { v0: durationRange(e.lowSecs, e.highSecs), v1: formatNumber(
-    Math.round(e.perMinute),
-  ) });
+  const rate = Math.round(e.perMinute);
+  return t("model.estimate_v0_left_at_the_recent", { v0: durationRange(e.lowSecs, e.highSecs), rate: blocksPerMinute(rate) });
 }
 
 /** The height that is being synced towards, and the height reached: the node's (local mode) or the wallet's (remote). */
@@ -573,7 +573,10 @@ export function backupReminder(backup: Backup | null, dismissedAt: number | null
   if (dismissedAt !== null && nowSecs >= dismissedAt && nowSecs - dismissedAt < REMINDER_SNOOZE_SECS) return null;
   if (backup.last_verified === null || backup.days_since === null)
     return t("model.your_recovery_words_have_never_been");
-  return t("model.your_recovery_words_were_last_checked", { v0: plural(backup.days_since, "day"), reminder_days: backup.reminder_days });
+  return t("model.your_recovery_words_were_last_checked", {
+    when: ago(nowSecs - backup.days_since * 86_400, nowSecs),
+    count: backup.reminder_days,
+  });
 }
 
 // ---- Offline signer: the signer's own review of an PSLT ----
@@ -636,7 +639,7 @@ export function peerTransport(tr: Peer["transport"]): string {
 
 /** A ping in milliseconds, or a dash before the first one is measured. */
 export function pingText(ms: number | null): string {
-  return ms === null ? "—" : t("model.ping_ms", { ms: formatNumber(ms) });
+  return ms === null ? "—" : t("model.ping_ms", { ms: num(ms) });
 }
 
 /** How many peers connected to the node and how many the node connected to. */
@@ -672,7 +675,7 @@ export function testnetServices(network: Network | undefined): boolean {
 /** A payment's standing in words. */
 export function standingText(p: Pick<Payment, "standing" | "confirmations">): string {
   if (p.standing === "pending") return t("model.payment_waiting");
-  return p.confirmations > 1 ? t("model.payment_confirmations", { n: formatNumber(p.confirmations) }) : t("model.payment_confirmed_once");
+  return p.confirmations > 1 ? t("model.payment_confirmations", { count: p.confirmations }) : t("model.payment_confirmed_once");
 }
 
 /** What the mining plate says. */
@@ -735,5 +738,9 @@ export function nativeText(): NativeText {
     payment_received: t("native.payment_received", { amount: "{amount}" }),
     payment_confirmed: t("native.payment_confirmed", { amount: "{amount}" }),
     payments_several: t("native.payments_several", { count: "{count}" }),
+    wallet_window: t("native.wallet_window"),
+    dialog_save_diagnostics: t("native.dialog_save_diagnostics"),
+    dialog_text_files: t("native.dialog_text_files"),
+    decimal_mark: LOCALE_INFO[language()].decimal,
   };
 }

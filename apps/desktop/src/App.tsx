@@ -6,11 +6,11 @@ import {
   EmptyState,
   ErrorMessage,
   Field,
-  formatNumber,
   Hash,
   Icon,
   Ledger,
   type LedgerRow,
+  LanguageMenu,
   Logo,
   NamePlate,
   NetworkMark,
@@ -22,6 +22,7 @@ import {
   TableWrap,
   type Tone,
   useAnnounce,
+  useLocale,
   VisuallyHidden,
 } from "@ltr/ui-kit";
 import { type ChangeEvent, type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
@@ -41,29 +42,31 @@ import {
   keepsSavedPassword,
   LOCAL_DEVNET_PEER,
   type LogFilter,
-  MODES,
+  modes,
   minPruneMib,
   type NetworkOption,
-  NETWORKS,
+  networks,
   networkName,
   outputVerdict,
   p2pPort,
-  PHASES,
+  phases,
   percent,
   plainHttpOverNetwork,
-  REMOTE_WARNING,
+  remoteWarning,
   reviewProblems,
   type Sample,
   type SavedRemote,
   type SetupForm,
-  SOURCE_NAMES,
+  sourceNames,
+  blocksPerMinute,
   syncEstimate,
   syncState,
   syncTarget,
   updateForm,
   watchOnlyWallet,
 } from "./model";
-import { t as tr } from "./i18n/t";
+import { num, sentences, t as tr } from "./i18n/t";
+import { rich } from "./i18n/rich";
 import {
   AboutDialog,
   AcceptIncoming,
@@ -168,14 +171,17 @@ export function App() {
   const { data: status, error } = usePoll(desktop.status, 1_000);
   const [editing, setEditing] = useState(false);
   const [about, setAbout] = useState(false);
-  useNativeText();
+  const { locale } = useLocale();
+  useNativeText(locale);
   const announce = useAnnounce();
   const main = useRef<HTMLElement>(null);
   const phase = status?.phase;
   const prev = useRef(phase);
   useEffect(() => {
-    if (phase && prev.current !== phase) announce(PHASES[phase].label);
+    if (phase && prev.current !== phase) announce(phases()[phase].label);
     prev.current = phase;
+    // The announcement is made in the language it was made in: a later language change is not a new phase.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, announce]);
 
   const network = status?.settings?.network;
@@ -210,7 +216,7 @@ export function App() {
           {mode && <span className="rail-mode">{mode}</span>}
           {status && (
             <span className="topbar-end">
-              <Badge tone={PHASES[status.phase].tone}>{PHASES[status.phase].label}</Badge>
+              <Badge tone={phases()[status.phase].tone}>{phases()[status.phase].label}</Badge>
               <HelpMenu onAbout={() => setAbout(true)} />
               {!setup && (
                 <button type="button" className="button-secondary" onClick={() => setEditing(true)} disabled={status.phase === "stopping"}>
@@ -248,7 +254,7 @@ function RemoteWarning() {
         <strong>{tr("app.what_a_node_on_another_computer")}</strong>
       </p>
       <ul>
-        {REMOTE_WARNING.map((w) => (
+        {remoteWarning().map((w) => (
           <li key={w}>{w}</li>
         ))}
       </ul>
@@ -302,7 +308,7 @@ function Choices({
   );
 }
 
-function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone: () => void; onCancel?: () => void }) {
+export function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone: () => void; onCancel?: () => void }) {
   const d: Defaults = status.defaults;
   const current = status.settings;
   const [form, setForm] = useState<SetupForm>(() => initialForm(current, d));
@@ -344,7 +350,7 @@ function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone: () => 
   }
 
   const walletFolder = form.watchOnly ? "watch-only" : "wallet";
-  const developerNetwork = NETWORKS.some((n) => n.developer && n.id === form.network);
+  const developerNetwork = networks().some((n) => n.developer && n.id === form.network);
   const networkChoice = (n: NetworkOption) => (
     <label className="choice" key={n.id} aria-disabled={!n.enabled || undefined}>
       <input
@@ -374,7 +380,7 @@ function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone: () => 
           {status.problem?.kind === "settings" && !current && <ErrorMessage title={tr("app.the_saved_settings_could_not_be")} detail={status.problem.message} />}
           <Panel number={plate()} className="setup-plate">
             <Choices legend={tr("app.how_the_app_runs")} stacked error={shown.mode}>
-              {MODES.map((m) => (
+              {modes().map((m) => (
                 <label className="choice" key={m.id}>
                   <input type="radio" name="mode" value={m.id} checked={form.mode === m.id} onChange={() => set({ mode: m.id })} />
                   <span>
@@ -398,11 +404,11 @@ function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone: () => 
                     <Icon name="disclosure" size={18} />
                   </summary>
                   <p className="hint">{tr("app.networks_for_developing_and_testing")}</p>
-                  <div className="choices">{NETWORKS.filter((n) => n.developer).map(networkChoice)}</div>
+                  <div className="choices">{networks().filter((n) => n.developer).map(networkChoice)}</div>
                 </details>
               }
             >
-              {NETWORKS.filter((n) => !n.developer).map(networkChoice)}
+              {networks().filter((n) => !n.developer).map(networkChoice)}
             </Choices>
           </Panel>
           <Panel number={plate()} className="setup-plate plate-lead">
@@ -411,8 +417,8 @@ function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone: () => 
               label={tr("app.data_directory")}
               hint={
                 form.mode === "local"
-                  ? tr("app.the_node_keeps_its_data_in", { network: form.network, walletFolder })
-                  : tr("app.the_wallet_is_kept_in_folder", { network: form.network, walletFolder })
+                  ? tr("app.the_node_keeps_its_data_in", { network: form.network, walletFolder, folder: tr("model.folder_placeholder") })
+                  : tr("app.the_wallet_is_kept_in_folder", { network: form.network, walletFolder, folder: tr("model.folder_placeholder") })
               }
               error={shown.datadir}
             >
@@ -433,13 +439,7 @@ function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone: () => 
                 <input type="checkbox" checked={form.watchOnly} onChange={(e) => set({ watchOnly: e.target.checked })} />
                 <span>
                   {tr("app.watch_only_wallet")}
-                  <small>
-                    {tr("app.follows_a_wallet_whose_keys_are")}
-                    <strong>{tr("app.cannot_spend")}</strong>
-                    {tr("app.it_is_kept_in_its_own")}
-                    {tr("app.folder_network_watch_only", { network: form.network })}
-                    {tr("app.apart_from_a_spending_wallet_you")}
-                  </small>
+                  <small>{rich("app.watch_only_hint", { path: <code>{folderPath(form.network, "watch-only")}</code> })}</small>
                 </span>
               </label>
             )}
@@ -500,7 +500,7 @@ function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone: () => 
                       <small>
                         {status.prune_supported === false
                           ? tr("app.this_latarisd_has_no_prune_option")
-                          : tr("app.deletes_old_blocks_above_a_size", { v0: formatNumber(PRUNE_KEEPS_BLOCKS) })}
+                          : tr("app.deletes_old_blocks_above_a_size", { v0: num(PRUNE_KEEPS_BLOCKS) })}
                       </small>
                     </span>
                   </label>
@@ -509,7 +509,7 @@ function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone: () => 
                   <Field
                     id="prune"
                     label={tr("app.keep_at_most_mib_of_blocks")}
-                    hint={tr("app.at_least_v0_mib_on_network", { v0: formatNumber(min), network: networkName(form.network) })}
+                    hint={tr("app.at_least_v0_mib_on_network", { v0: num(min), network: networkName(form.network) })}
                     error={shown.prune}
                   >
                     {(c) => <input {...c} type="text" inputMode="numeric" value={form.pruneMib} onChange={(e) => set({ pruneMib: e.target.value })} />}
@@ -522,11 +522,7 @@ function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone: () => 
           {form.mode === "cold" && (
             <p className="notice mode-note">
               <Icon name="lock" size={18} />
-              <span>
-                {tr("app.the_offline_signer_runs_no_node")}
-                {tr("app.folder_network_wallet", { network: form.network })}
-                {tr("app.using_ltr_wallet_cli_the_app")}
-              </span>
+              <span>{rich("app.cold_mode_note", { path: <code>{folderPath(form.network, "wallet")}</code> })}</span>
             </p>
           )}
           {saveError && <ErrorMessage title={tr("app.not_saved")} detail={saveError} />}
@@ -542,12 +538,12 @@ function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone: () => 
           </div>
         </form>
         <aside className="setup-aside">
+          <div className="language-setting">
+            <LanguageMenu />
+            <p className="hint">{tr("panels.language_hint")}</p>
+          </div>
           {current && <PreferencesCard status={status} />}
-          <p className="hint">
-            {tr("app.settings_are_saved_in")}
-            <Path value={d.settings_file} />
-            {tr("app.readable_only_by_you_it_holds")}
-          </p>
+          <p className="hint">{rich("app.settings_saved_in", { path: <Path value={d.settings_file} /> })}</p>
         </aside>
       </div>
     </div>
@@ -713,7 +709,7 @@ function syncRows(sync: ReturnType<typeof useSync>): LedgerRow[] {
     { label: tr("app.blocks_to_go"), value: <Digits value={sync.target - sync.height} /> },
     {
       label: tr("app.recent_rate"),
-      value: e ? tr("app.v0_blocks_a_minute", { v0: formatNumber(Math.round(e.perMinute)) }) : "—",
+      value: e ? blocksPerMinute(Math.round(e.perMinute)) : "—",
     },
     {
       label: tr("app.time_left"),
@@ -734,10 +730,7 @@ function BackupReminder({ status }: { status: AppStatus }) {
         <Icon name="warning" size={18} />
         <strong id="backup-title">{tr("app.check_your_recovery_words")}</strong>
       </p>
-      <p>
-        {text}
-        {tr("app.if_your_paper_copy_is_wrong")}
-      </p>
+      <p>{sentences(text, tr("app.if_your_paper_copy_is_wrong"))}</p>
       <div className="actions">
         <button type="button" className="button-secondary" onClick={() => act(() => desktop.openWallet())} disabled={status.phase !== "running"}>
           {tr("app.open_the_wallet")}
@@ -783,7 +776,7 @@ function Problem({ status: s }: { status: AppStatus }) {
         </div>
       )}
       {s.problem.log_tail.length > 0 && (
-        <pre className="log log-tail" tabIndex={0} role="region" aria-label={tr("app.last_lines_of_the_program")}>
+        <pre className="log log-tail" dir="ltr" tabIndex={0} role="region" aria-label={tr("app.last_lines_of_the_program")}>
           {s.problem.log_tail.join("\n")}
         </pre>
       )}
@@ -792,7 +785,7 @@ function Problem({ status: s }: { status: AppStatus }) {
   );
 }
 
-function Dashboard({ status }: { status: AppStatus }) {
+export function Dashboard({ status }: { status: AppStatus }) {
   const { actionError, act } = useAct();
   const s = status;
   const mode = s.settings?.mode ?? "local";
@@ -882,7 +875,7 @@ function Dashboard({ status }: { status: AppStatus }) {
 function syncWord(s: AppStatus, syncing: boolean): { label: string; tone: Tone } {
   if (s.settings?.mode !== "remote") return syncState(s.chain, s.settings, s.node.running);
   const w = s.wallet_info;
-  if (w?.sync_error) return { label: `${tr("app.cannot_sync_with_the_node")}${w.sync_error}`, tone: "danger" };
+  if (w?.sync_error) return { label: tr("app.cannot_sync_with_the_node", { error: w.sync_error }), tone: "danger" };
   if (syncing) return { label: tr("app.the_wallet_is_reading_blocks_from"), tone: "info" };
   if (w?.synced_height != null) return { label: tr("app.up_to_date_with_the_node"), tone: "ok" };
   return { label: tr("app.waiting_for_the_wallet_service"), tone: "muted" };
@@ -913,10 +906,7 @@ function HeightFigure({ status: s }: { status: AppStatus }) {
       {sync && (
         <div className="sync-progress">
           <ProgressRule progress={sync.progress} />
-          <p className="hint">
-            {percent(sync.progress)}
-            {tr("app.of_the_blocks_known_so_far")}
-          </p>
+          <p className="hint">{tr("app.of_the_blocks_known_so_far", { percent: percent(sync.progress) })}</p>
         </div>
       )}
     </>
@@ -993,7 +983,7 @@ function NodeLedger({ status: s, actions }: { status: AppStatus; actions: ReactN
           { label: tr("app.network"), value: s.settings ? networkName(s.settings.network) : "—" },
           {
             label: tr("app.storage"),
-            value: pruned ? tr("app.pruned_to_v0_mib", { v0: formatNumber(s.settings?.prune_mib ?? 0) }) : tr("app.full_node"),
+            value: pruned ? tr("app.pruned_to_v0_mib", { v0: num(s.settings?.prune_mib ?? 0) }) : tr("app.full_node"),
           },
           { label: tr("app.data_directory"), value: <Path value={s.settings?.datadir ?? "—"} /> },
           { label: tr("app.added_peers"), value: s.settings?.peers?.length ? s.settings.peers.join(", ") : tr("app.none") },
@@ -1010,11 +1000,7 @@ function RemoteWarningLine({ status: s }: { status: AppStatus }) {
     <div className="notice notice-warn remote-warning">
       <p className="notice-head">
         <Icon name="warning" size={18} />
-        <span>
-          {tr("app.the_node_at")}
-          <code>{r ? `${r.host}:${r.rpc_port}` : "—"}</code>
-          {tr("app.learns_this_wallet_s_addresses_and")}
-        </span>
+        <span>{rich("app.learns_this_wallet_s_addresses_and", { node: <code>{r ? `${r.host}:${r.rpc_port}` : "—"}</code> })}</span>
       </p>
       <details className="disclosure">
         <summary>
@@ -1022,7 +1008,7 @@ function RemoteWarningLine({ status: s }: { status: AppStatus }) {
           <Icon name="disclosure" size={18} />
         </summary>
         <ul>
-          {REMOTE_WARNING.map((x) => (
+          {remoteWarning().map((x) => (
             <li key={x}>{x}</li>
           ))}
         </ul>
@@ -1040,15 +1026,12 @@ function RemoteLedger({ status: s, actions }: { status: AppStatus; actions: Reac
           programRow(tr("app.wallet_service"), s.wallet.running, s.wallet.pid, `127.0.0.1:${s.wallet.port}`),
           {
             label: tr("app.node"),
-            value: r ? <code className="path">{tr("app.http_v0_rpc_port", { v0: r.host.includes(":") ? `[${r.host}]` : r.host, rpc_port: r.rpc_port })}</code> : "—",
+            value: r ? <code className="path">{`http://${r.host.includes(":") ? `[${r.host}]` : r.host}:${r.rpc_port}/`}</code> : "—",
           },
           {
             label: tr("app.signs_in_with"),
             value: r?.cookie_file ? (
-              <>
-                {tr("app.cookie_file_2")}
-                <Path value={r.cookie_file} />
-              </>
+              rich("app.cookie_file_2", { path: <Path value={r.cookie_file} /> })
             ) : (
               tr("app.rpc_user_v0_v1", { v0: r?.rpc_user ?? "—", v1: s.remote_password_saved ? tr("app.password_saved") : tr("app.no_password_saved") })
             ),
@@ -1129,10 +1112,7 @@ function WatchOnlyCard({ status: s }: { status: AppStatus }) {
         disabled={!running}
       />
       {bundle && (
-        <p className="hint">
-          {tr("app.chosen")}
-          <code>{bundle.name}</code>
-        </p>
+        <p className="hint">{rich("app.chosen", { name: <code>{bundle.name}</code> })}</p>
       )}
       {!loaded && (
         <Field id="birth" label={tr("app.birth_height_optional")} hint={tr("app.the_first_block_that_can_hold")} error={birthOk ? undefined : tr("app.a_whole_number")}>
@@ -1164,16 +1144,12 @@ function WatchOnlyCard({ status: s }: { status: AppStatus }) {
             </p>
             {loaded ? (
               <>
-                <p className="hint">
-                  {tr("app.to_watch_more_addresses_choose_a")}
-                  <code>{tr("app.ltr_wallet_cli_export_watch_start")}</code>).
-                </p>
+                <p className="hint">{rich("app.to_watch_more_addresses_choose_a", { command: <code>{"ltr-wallet-cli export-watch --start <keypool>"}</code> })}</p>
                 {form}
               </>
             ) : (
               <EmptyState>
-                {tr("app.there_is_no_watch_only_wallet")}
-                <code>{tr("app.ltr_wallet_cli_export_watch")}</code> {tr("app.wrote_on_the_signer_the_wallet")}
+                {rich("app.there_is_no_watch_only_wallet", { command: <code>{"ltr-wallet-cli export-watch"}</code> })}
               </EmptyState>
             )}
             {!loaded && form}
@@ -1186,11 +1162,16 @@ function WatchOnlyCard({ status: s }: { status: AppStatus }) {
   );
 }
 
+/** `<folder>/devnet/wallet/` as the screen shows a place under the chosen folder. */
+function folderPath(network: string, wallet: string): string {
+  return `${tr("model.folder_placeholder")}/${network}/${wallet}/`;
+}
+
 function shellQuote(p: string): string {
   return `'${p.replaceAll("'", "'\\''")}'`;
 }
 
-function ColdSigner({ status: s }: { status: AppStatus }) {
+export function ColdSigner({ status: s }: { status: AppStatus }) {
   const { actionError, act } = useAct();
   const [text, setText] = useState("");
   const [imported, setImported] = useState<Imported | null>(null);
@@ -1226,17 +1207,15 @@ function ColdSigner({ status: s }: { status: AppStatus }) {
         <Card title={tr("app.wallet")} id="no-wallet-title">
           <div className="work-body">
             <EmptyState>{tr("app.there_is_no_wallet_here_yet")}</EmptyState>
-            <pre className="command">
-              {tr("app.v0_network_net_walletdir_v2_create", { v0: shellQuote(s.cli ?? "ltr-wallet-cli"), net, v2: shellQuote(walletDir) })}
+            <pre className="command" dir="ltr">
+              {`${shellQuote(s.cli ?? "ltr-wallet-cli")} --network ${net} --walletdir ${shellQuote(walletDir)} create`}
             </pre>
             <p className="hint">
-              {tr("app.use")}
-              <code>{tr("app.restore")}</code>
-              {tr("app.instead_of")}
-              <code>{tr("app.create")}</code>
-              {tr("app.to_restore_from_recovery_words_then")}
-              <code>{tr("app.export_watch_bundle_json")}</code>
-              {tr("app.with_the_same_options")}
+              {rich("app.restore_hint", {
+                restore: <code>{"restore"}</code>,
+                create: <code>{"create"}</code>,
+                export: <code>{"export-watch > bundle.json"}</code>,
+              })}
             </p>
           </div>
         </Card>
@@ -1356,11 +1335,7 @@ function ColdSigner({ status: s }: { status: AppStatus }) {
               </button>
             </div>
             {savedPath && (
-              <p role="status">
-                {tr("app.saved_as")}
-                <Path value={savedPath} />
-                {tr("app.readable_only_by_you_copy_it")}
-              </p>
+              <p role="status">{rich("app.saved_as", { path: <Path value={savedPath} /> })}</p>
             )}
           </div>
           {frames && <AnimatedQr frames={frames} label={tr("app.signed_pslt")} />}
@@ -1377,7 +1352,7 @@ function reviewAmount(units: number | undefined): ReactNode {
   return units !== undefined && Number.isSafeInteger(units) ? <Amount units={units} mode="ledger" /> : "—";
 }
 
-function Review({ imported, problems }: { imported: Imported; problems: string[] }) {
+export function Review({ imported, problems }: { imported: Imported; problems: string[] }) {
   const r = imported.review;
   const caption = tr("app.outputs");
   return (
@@ -1403,10 +1378,10 @@ function Review({ imported, problems }: { imported: Imported; problems: string[]
               { label: tr("app.transaction"), value: <Hash value={r.txid} full /> },
               { label: tr("app.leaves_this_wallet"), value: reviewAmount(r.sent_units) },
               { label: tr("app.fee"), value: reviewAmount(r.fee_units) },
-              { label: tr("app.fee_rate_units_vb"), value: r.fee_rate !== undefined ? formatNumber(r.fee_rate) : "—" },
+              { label: tr("app.fee_rate_units_vb"), value: r.fee_rate !== undefined ? num(r.fee_rate) : "—" },
               {
                 label: tr("app.already_signed"),
-                value: r.complete ? tr("app.complete") : tr("app.length_of_length_inputs", { length: r.inputs.filter((i) => i.signed).length, length_: r.inputs.length }),
+                value: r.complete ? tr("app.complete") : tr("app.inputs_signed", { signed: r.inputs.filter((i) => i.signed).length, count: r.inputs.length }),
               },
             ]}
           />
@@ -1456,6 +1431,7 @@ function LogView() {
   const [follow, setFollow] = useState(true);
   const box = useRef<HTMLPreElement>(null);
   const last = useRef(0);
+  const names = sourceNames();
 
   useEffect(() => {
     let live = true;
@@ -1515,12 +1491,12 @@ function LogView() {
           </label>
         </div>
       </div>
-      <pre className="log" ref={box} tabIndex={0} role="log" aria-label={tr("app.log_of_the_node_the_wallet")}>
+      <pre className="log" dir="ltr" ref={box} tabIndex={0} role="log" aria-label={tr("app.log_of_the_node_the_wallet")}>
         {shown.length === 0 && shownEarlier.length === 0 && tr("app.nothing_yet")}
         {shownEarlier.length > 0 && <span className="log-divider">{tr("panels.log_earlier")}{"\n"}</span>}
         {shownEarlier.map((l, i) => (
           <span key={`h${i}`} className={`log-line log-${l.source}`}>
-            <span className="log-source">{SOURCE_NAMES[l.source]}</span>
+            <span className="log-source">{names[l.source]}</span>
             <span className="log-text">{l.text}</span>
             {"\n"}
           </span>
@@ -1528,7 +1504,7 @@ function LogView() {
         {shownEarlier.length > 0 && <span className="log-divider">{tr("panels.log_this_run")}{"\n"}</span>}
         {shown.map((l) => (
           <span key={l.seq} className={`log-line log-${l.source}`}>
-            <span className="log-source">{SOURCE_NAMES[l.source]}</span>
+            <span className="log-source">{names[l.source]}</span>
             <span className="log-text">{l.text}</span>
             {"\n"}
           </span>

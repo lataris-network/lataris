@@ -31,7 +31,7 @@ import {
   MAX_PEERS,
   MIN_SPAN_MS,
   minPruneMib,
-  NETWORKS,
+  networks,
   networkName,
   outputVerdict,
   parsePeers,
@@ -39,7 +39,7 @@ import {
   percent,
   plainHttpOverNetwork,
   REMINDER_SNOOZE_SECS,
-  REMOTE_WARNING,
+  remoteWarning,
   reviewProblems,
   type Sample,
   SAMPLE_WINDOW_MS,
@@ -70,21 +70,21 @@ describe("first-run form", () => {
 
   it("refuses the main network, which is not available yet", () => {
     expect(checkSetup({ ...form, network: "main" }, d, true).network).toBe("The main network is not available yet.");
-    expect(NETWORKS.find((n) => n.id === "main")?.enabled).toBe(false);
+    expect(networks().find((n) => n.id === "main")?.enabled).toBe(false);
   });
 
   it("offers Testnet first and by default, and regtest only under Developer", () => {
     // The public test network's identifier is devnet; people see it as Testnet.
-    expect(NETWORKS[0]).toMatchObject({ id: "devnet", name: "Testnet", enabled: true, developer: false });
+    expect(networks()[0]).toMatchObject({ id: "devnet", name: "Testnet", enabled: true, developer: false });
     expect(initialForm(null, d).network).toBe("devnet");
-    expect(NETWORKS.filter((n) => !n.developer).map((n) => n.id)).toEqual(["devnet", "main"]);
-    expect(NETWORKS.filter((n) => n.developer).map((n) => n.id)).toEqual(["regtest"]);
+    expect(networks().filter((n) => !n.developer).map((n) => n.id)).toEqual(["devnet", "main"]);
+    expect(networks().filter((n) => n.developer).map((n) => n.id)).toEqual(["regtest"]);
     expect(networkName("devnet")).toBe("Testnet");
     expect(networkName("regtest")).toBe("Regtest");
     // A saved regtest setup keeps its network.
     expect(initialForm({ network: "regtest", datadir: "/data/ltr", prune_mib: 0 }, d).network).toBe("regtest");
     // No name a person sees says devnet.
-    for (const n of NETWORKS) expect(`${n.name} ${n.detail}`, n.id).not.toMatch(/devnet/i);
+    for (const n of networks()) expect(`${n.name} ${n.detail}`, n.id).not.toMatch(/devnet/i);
   });
 
   it("wants a full, plain path", () => {
@@ -120,8 +120,8 @@ describe("peers", () => {
   });
 
   it("says plainly that a testnet node finds other nodes by itself", () => {
-    expect(NETWORKS.find((n) => n.id === "devnet")?.detail).toMatch(/public test network.*finds other testnet nodes by itself/);
-    expect(NETWORKS.some((n) => /shared/i.test(n.detail))).toBe(false);
+    expect(networks().find((n) => n.id === "devnet")?.detail).toMatch(/public test network.*finds other testnet nodes by itself/);
+    expect(networks().some((n) => /shared/i.test(n.detail))).toBe(false);
   });
 });
 
@@ -304,7 +304,7 @@ describe("modes in the form", () => {
   });
 
   it("says what a remote node learns, that it could lie, and what the wallet checks", () => {
-    const w = REMOTE_WARNING.join(" ");
+    const w = remoteWarning().join(" ");
     expect(w).toMatch(/addresses/);
     expect(w).toMatch(/balance/);
     expect(w).toMatch(/lie about the chain/);
@@ -358,8 +358,8 @@ describe("sync time estimate", () => {
     expect(e.remaining).toBe(1000);
     expect(e.lowSecs).toBeCloseTo(480, 0);
     expect(e.highSecs).toBeCloseTo(800, 0);
-    expect(durationRange(e.lowSecs, e.highSecs)).toBe("8 to 13 minutes");
-    expect(estimateText(e)).toMatch(/^About 8 to 13 minutes left at the recent rate of 100 blocks a minute\. The rate changes/);
+    expect(durationRange(e.lowSecs, e.highSecs)).toBe("8–13 minutes");
+    expect(estimateText(e)).toMatch(/^About 8–13 minutes left at the recent rate of 100 blocks a minute\. The rate changes/);
 
     expect(syncEstimate(steady, 1100)).toBeNull(); // nothing left to sync
     expect(syncEstimate(fill([[0, 1], [MIN_SPAN_MS / 1000 - 1, 50]]), 500)).toBeNull(); // too short a span
@@ -391,7 +391,7 @@ describe("sync time estimate", () => {
   it("words the time, and never shows 100 % early", () => {
     expect(durationRange(30, 50)).toBe("about 1 minute");
     expect(durationRange(50 * 60, 3 * 3600)).toBe("50 minutes to 3 hours");
-    expect(durationRange(3 * 86_400, 5 * 86_400)).toBe("3 to 5 days");
+    expect(durationRange(3 * 86_400, 5 * 86_400)).toBe("3–5 days");
     expect(percent(0.9999)).toBe("99.9 %");
     expect(percent(1)).toBe("100.0 %");
   });
@@ -563,6 +563,9 @@ describe("the texts the app shows for the system", () => {
     expect(n.payment_confirmed).toContain("{amount}");
     expect(n.payments_several).toContain("{count}");
     expect(Object.keys(n).sort()).toEqual([
+      "decimal_mark",
+      "dialog_save_diagnostics",
+      "dialog_text_files",
       "notify_title",
       "payment_confirmed",
       "payment_received",
@@ -571,6 +574,7 @@ describe("the texts the app shows for the system", () => {
       "tray_show",
       "tray_tooltip",
       "tray_wallet",
+      "wallet_window",
     ]);
   });
 });

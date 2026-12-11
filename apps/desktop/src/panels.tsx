@@ -1,7 +1,7 @@
 // The app's own panels besides setup and the programs' plate: help, About, the update notice, the
 // preferences, the peer list, payments and testnet mining. Every text is in the catalogue (i18n/en.ts).
 
-import { Amount, Badge, Card, Digits, ErrorMessage, Field, Icon, Ledger, type LedgerRow, Table, Time, useAnnounce } from "@ltr/ui-kit";
+import { Amount, Badge, Card, Digits, ErrorMessage, Field, formatDateL, formatRelativeL, Icon, Ledger, type LedgerRow, Table, useAnnounce, useLocale } from "@ltr/ui-kit";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { desktop, errorText, type LinkRequest, type Peer, type Preferences, type Status as AppStatus, type UpdateView } from "./api";
 import { t as tr } from "./i18n/t";
@@ -21,6 +21,16 @@ import {
   updateLine,
 } from "./model";
 
+/** A moment as the language says how long ago it was, with the exact time (UTC) on hover. */
+function Time({ unix }: { unix: number }) {
+  const { locale } = useLocale();
+  return (
+    <time dateTime={new Date(unix * 1000).toISOString()} title={formatDateL(locale, unix)}>
+      {formatRelativeL(locale, unix)}
+    </time>
+  );
+}
+
 /** Run an action; its failure is kept as text to show. */
 function useAct() {
   const [error, setError] = useState<string | null>(null);
@@ -37,10 +47,10 @@ function useAct() {
 }
 
 /** Send the tray menu's and the notifications' texts to the app, once the screen is up. */
-export function useNativeText(): void {
+export function useNativeText(locale: string): void {
   useEffect(() => {
     void desktop.setNativeText(nativeText()).catch(() => {});
-  }, []);
+  }, [locale]);
 }
 
 // ---- Help and About ----

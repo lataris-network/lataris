@@ -163,6 +163,10 @@ export interface NativeText {
   payment_received: string;
   payment_confirmed: string;
   payments_several: string;
+  wallet_window: string;
+  dialog_save_diagnostics: string;
+  dialog_text_files: string;
+  decimal_mark: "." | ",";
 }
 
 export interface Defaults {

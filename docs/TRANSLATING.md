@@ -141,3 +141,30 @@ Notes:
 - Items this pass could not settle, for the native-speaker review the plan recommends: Albanian "clipboard" (kept as the English loan word), Japanese and Korean "POS" as the app's word for point of sale, Albanian "kuotim" and "gjendja e portofolit", Korean "잔돈".
 - Product name "Point of Sale" is translated as a descriptor next to the untouched name Lataris (for example "Lataris Kasse", "Lataris 销售点"). If the owner treats "Point of Sale" as a product name, `shell.app` and `shell.title` are the only strings to change.
 
+
+### Desktop app (`apps/desktop`)
+
+Checked 2026-12-11 with the Codex CLI (`codex exec --skip-git-repo-check`), independent of the translators (twelve Sonnet runs, one per language). Each language was sent 64 safety-critical strings of the desktop app with their English sources, asking for a back-translation and any change of meaning: the recovery words and backup reminder (never checked, last checked, "nobody can restore this wallet"), the passwords (wallet password "used once and never stored", RPC password and where it is saved), the offline signer (the note that the app does not turn the network off, "do not sign", the signer checks again, "this wallet cannot spend", the output verdicts, the watch-only hint), mining (processor use, the share, paused on battery, start and stop), incoming connections (what the switch opens, the router steps, the firewall), what a remote node learns and the plain HTTP warning, pruning ("a wallet cannot be restored from its recovery words on a pruned node"), the diagnostics file, the update check, running in the background, and the payment notifications. Pass 1 checked every item; flagged strings were rewritten with the corrections and only those were sent again (pass 2).
+
+| Language | Items checked | Flagged in pass 1 | Rewritten | Pass 2 |
+|---|---|---|---|---|
+| es | 64 | 0 | 0 | |
+| pt-BR | 64 | 0 | 0 | |
+| fr | 64 | 0 | 0 | |
+| de | 64 | 0 | 0 | |
+| zh-CN | 64 | 0 | 0 | |
+| ja | 64 | 1 | 1 | 0 flagged |
+| it | 64 | 0 | 0 | |
+| tr | 64 | 4 | 4 | 0 flagged |
+| ko | 64 | 3 | 3 | 0 flagged |
+| ru | 64 | 0 | 0 | |
+| ar | 64 | 0 | 0 | |
+| sq | 64 | 0 | 0 | |
+
+Notes:
+
+- **Meaning changes found and fixed:** Korean "This wallet cannot spend" had been written as "This wallet cannot be used" (`app.this_wallet_cannot_spend`), and the Korean watch-only hint called a spending wallet a "usable wallet"; Turkish had weakened "Keep the computer offline yourself" to "keeping the computer offline is up to you" (`app.cold_mode_note`, `app.the_app_opens_no_connection_in`); Korean had called a pruned node a "cleaned-up node". The pruning sentence of Japanese and Turkish was reworded so that the size limit applies to the stored blocks.
+- English source fixed while translating: `app.deletes_old_blocks_above_a_size` ended "always keeps the newest {v0}." with no noun; it now says "{v0} blocks". The comparison of the screen's English with its former fragments ("Use " + restore + " instead of " …) also made the sentences that held a path, a command or a bold word into whole texts with `{path}`, `{command}` and `<b>` (`rich()` in `src/i18n/rich.tsx`), so a language can order them as it needs.
+- Native speakers should still read the screens before a language is announced. Points the translators could not settle: "signer" (the device or program that signs; no glossary entry; "Firmatario", "Офлайн-подписант", "جهاز توقيع", "서명기", "imzalayıcı"), "watch-only" (French "Lecture seule", Italian "Solo osservazione"), "pruned node" (German "Pruned Node", Arabic "مشذّبة", Korean "가지치기", Turkish "budanmış"), and the column heading "What it does" over an output's verdict.
+
+Second pass on the final texts with `gpt-6-luna` (a fresh Codex call per language, its own prompt, back-translation and meaning changes, 2026-12-11): 64 items in each of the twelve languages, 0 flagged. Before it, an extra pass on another model (`gpt-6.1-sol`, run before the owner's rule to use `gpt-6-luna` only) had flagged three strings that were corrected and are in the texts luna saw: Japanese and Korean `model.it_could_lie_about_the_chain` (the network "you chose" had become the network "the node chose") and Brazilian Portuguese `model.pays_out_of_this_wallet` ("Paga para fora desta carteira"); one flag on Chinese `app.restore_hint` was declined ("bundle" is the English word). The first pass above was run with the `codex` on PATH, whose model is not recorded.

@@ -277,7 +277,7 @@
 }
 .notice ul {
   margin: var(--s-2) 0 0;
-  padding-left: 1.25rem;
+  padding-inline-start: 1.25rem;
   max-width: var(--measure);
 }
 .notice li + li {
@@ -585,7 +585,7 @@
 }
 .error ul {
   margin: var(--s-2) 0 0;
-  padding-left: 1.25rem;
+  padding-inline-start: 1.25rem;
 }
 
 /* =====================================================================================================
@@ -799,4 +799,10 @@
 .log-divider {
   color: var(--c-text-2);
   font-weight: 650;
+}
+
+/* The language menu in Settings, with its note. */
+.language-setting {
+  display: grid;
+  gap: var(--s-2);
 }
