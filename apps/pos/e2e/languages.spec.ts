@@ -73,8 +73,13 @@ test.describe("the language menu", () => {
         data.setData("text", t);
         window.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
       }, text);
-    await paste("1 234.5");
-    await expect(page.getByTestId("amount")).toHaveText("1234.5");
+    // The till shows its keypad once it has loaded, and listens for a paste a moment after that: an event sent
+    // before is lost, not queued (a slow runner showed it). Pasting the same text again changes nothing, so the
+    // paste is repeated until the page has taken it.
+    await expect(async () => {
+      await paste("1 234.5");
+      await expect(page.getByTestId("amount")).toHaveText("1234.5", { timeout: 1_000 });
+    }).toPass({ timeout: 30_000 });
     await paste("1,5");
     // In English "1,5" is not "15": refused, and the amount stays.
     await expect(page.getByRole("status").filter({ hasText: "Pasted text was not used" })).toBeVisible();

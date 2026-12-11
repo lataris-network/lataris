@@ -727,7 +727,9 @@ fn send_get(stream: &mut TcpStream, path: &str) {
 /// Everything the server sends until it closes the connection (empty if it sent nothing), or
 /// `None` if it is still open, silent, after `wait`.
 fn read_until_closed(stream: &mut TcpStream, wait: Duration) -> Option<String> {
-    stream.set_read_timeout(Some(wait)).unwrap();
+    // macOS refuses setsockopt (EINVAL) on a socket whose peer has already closed it, which is what
+    // a refused connection looks like; the read below then ends at once, so the error is not fatal.
+    let _ = stream.set_read_timeout(Some(wait));
     let mut buf = Vec::new();
     match stream.read_to_end(&mut buf) {
         Err(e)

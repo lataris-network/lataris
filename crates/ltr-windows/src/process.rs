@@ -9,7 +9,7 @@ use std::ptr;
 use std::sync::{Mutex, PoisonError};
 
 use windows_sys::Win32::System::Console::{
-    AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent, GetConsoleWindow,
+    AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent, GetConsoleProcessList,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -68,11 +68,16 @@ impl Job {
     }
 }
 
-/// Whether this process has a console: a development build (a console program) does, a release
-/// build (a Windows program) does not.
+/// Whether this process is attached to a console: a development build (a console program) is, a
+/// release build (a Windows program) is not. Not `GetConsoleWindow`, which is null for a console
+/// with no window (a program started with `CREATE_NO_WINDOW`, as a CI runner starts its steps, or
+/// a pseudo-console): such a process has a console all the same, and `AttachConsole` to another
+/// one fails for it with "Access is denied".
 pub fn has_console() -> bool {
-    // SAFETY: no arguments; returns this process's console window or null.
-    !unsafe { GetConsoleWindow() }.is_null()
+    let mut one = 0u32;
+    // SAFETY: the buffer holds the one process ID it says it does. The call returns the number of
+    // processes attached to this process's console, or 0 when it has none.
+    unsafe { GetConsoleProcessList(&raw mut one, 1) != 0 }
 }
 
 /// Only one thread at a time attaches to a child's console: a process has one console at most.

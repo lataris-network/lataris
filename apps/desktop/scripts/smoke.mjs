@@ -303,14 +303,21 @@ try {
   }
 
   // ---- 6. close the app as a user does ------------------------------------------------------------------
-  if (windows) spawnSync("taskkill", ["/PID", String(appPid), "/T"], { stdio: "inherit" });
-  else spawnSync("osascript", ["-e", 'tell application "Lataris" to quit'], { stdio: "inherit" });
+  // Windows: taskkill without /F sends WM_CLOSE to the app's windows, as the window's close button does.
+  // Not with /T: that walks the app's whole tree, children first, and gives up on the app itself ("one or
+  // more child processes were still running") because WebView2's helper processes have no window to close:
+  // the app then never gets the message. The helpers end with the app.
+  if (windows) {
+    const k = spawnSync("taskkill", ["/PID", String(appPid)], { stdio: "inherit" });
+    if (k.status !== 0) console.log(`taskkill /PID ${appPid} exited with ${k.status}`);
+  } else spawnSync("osascript", ["-e", 'tell application "Lataris" to quit'], { stdio: "inherit" });
   const gone = () => ["lataris-desktop", "latarisd", "ltr-walletd"].every((n) => running(n).length === 0);
   try {
     await waitFor("the app, latarisd and ltr-walletd to exit", 120_000, gone);
     pass("after closing, no app, latarisd or ltr-walletd process remains");
   } catch (e) {
     fail(e.message);
+    diagnose();
   }
 } catch (e) {
   fail(e.message);
