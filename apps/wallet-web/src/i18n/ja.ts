@@ -1325,6 +1325,7 @@ export const ja: Catalogue = {
   "err.swaps_elsewhere": "スワップはLatarisデスクトップアプリとAndroidアプリで実行できます。",
   "err.session_expired": "セッションが終了しました。再度ログインしてください。",
   "err.session_refused": "このページはウォレットサービスにログインしていません。再度ログインしてください。",
+  "err.sign_in_link_refused": "このリンクは使用済みか、有効期限が切れています。ltr-wallet-cli weburl で新しいリンクが表示されます。10分以内に1回だけログインできます。",
   "err.swap_quote_expired": "その見積もりは期限切れです。メイカーに再度依頼してください。",
   "err.swap_not_signed": "メイカーの回答は、このウォレットが認識しているメイカーによる署名がないため、拒否されました。",
   "err.swap_quote_other_network": "その見積もりは、このウォレットとは異なるネットワーク用です。",

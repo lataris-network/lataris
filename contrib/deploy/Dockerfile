@@ -21,7 +21,7 @@ ARG NODE_IMAGE=node:26-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cf
 ARG BASE_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ARG CADDY_IMAGE=caddy:2.11-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 
-FROM ${RUST_IMAGE} AS rust
+FROM ${RUST_IMAGE} AS rustsrc
 WORKDIR /lataris
 ENV CARGO_TERM_COLOR=never \
     RUSTFLAGS="--remap-path-prefix=/lataris=/lataris --remap-path-prefix=/usr/local/cargo=/cargo"
@@ -30,8 +30,8 @@ COPY .cargo .cargo
 # Every workspace member the root Cargo.toml lists (cargo reads each one's manifest, so a missing one stops
 # the build; tests/ is copied whole so a new member under it is found), and the data files the build
 # compiles in: ltr-wallet's rescue vectors (include_str!, checked before every rescue drill) and ltr-swap's
-# built-in maker lists (include_bytes!). contrib/deploy/check.sh checks that each member and each such file
-# is among the sources contrib/deploy/Dockerfile.dockerignore lets in.
+# built-in maker lists (include_bytes!). contrib/deploy/check.sh checks that each member, each such file and each
+# file a web build's vite config reads is among the sources contrib/deploy/Dockerfile.dockerignore lets in.
 COPY crates crates
 COPY bins bins
 COPY tests tests
@@ -39,12 +39,24 @@ COPY benches benches
 COPY packages/sdk-rust packages/sdk-rust
 COPY testdata/wallet/rescue.json testdata/wallet/rescue.json
 COPY contrib/makers contrib/makers
+FROM rustsrc AS rust
 RUN cargo build --release --locked \
       -p latarisd -p ltr-walletd -p ltr-explorer -p ltr-faucet -p ltr-miner -p ltr-pool \
  && mkdir /out \
  && cp target/release/latarisd target/release/lataris-cli target/release/ltr-walletd \
        target/release/ltr-wallet-cli target/release/ltr-explorer target/release/ltr-faucet \
        target/release/ltr-miner target/release/ltr-pool /out/
+
+# The browser wallet's core (crates/ltr-wallet-web for wasm32, with its wasm-bindgen glue, as
+# scripts/build-wallet-wasm.sh makes it): the web wallet's browser build (below) embeds it, and fails without it.
+# wasm-bindgen-cli is the version Cargo.lock names, built with --locked.
+FROM rustsrc AS wasm
+RUN rustup target add wasm32-unknown-unknown \
+ && cargo install wasm-bindgen-cli --locked --version "$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" \
+ && cargo build --locked -q -p ltr-wallet-web --target wasm32-unknown-unknown --release \
+ && ! grep -q ltr_test_net_build target/wasm32-unknown-unknown/release/ltr_wallet_web.wasm \
+ && mkdir -p /out/pkg \
+ && wasm-bindgen --target web --no-typescript --out-dir /out/pkg target/wasm32-unknown-unknown/release/ltr_wallet_web.wasm
 
 FROM ${NODE_IMAGE} AS web
 WORKDIR /lataris
@@ -63,6 +75,10 @@ COPY packages/sdk packages/sdk
 # The website reads docs/lips and brand/ at build time.
 COPY docs docs
 COPY brand brand
+# The web wallet's build pins the release signers into its service worker (apps/wallet-web/vite.config.ts).
+COPY contrib/release-signers contrib/release-signers
+# The wallet core the browser build embeds (vite/vault-integrity.ts reads it from here by default).
+COPY --from=wasm /out/pkg target/wallet-wasm/pkg
 RUN pnpm install --frozen-lockfile \
       --filter "@ltr/explorer-web..." --filter "@ltr/faucet-web..." --filter "@ltr/wallet-web..." \
       --filter "@ltr/website..." --filter "@ltr/pos..." \

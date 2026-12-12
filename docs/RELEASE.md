@@ -228,7 +228,7 @@ page, its worker and `release/`): run it from two work directories mounted at di
 (`RELEASE_CONTAINER_DIR`) and compare `dist/wallet/` and `dist/SHA256SUMS.wallet`.
 
 The older checks still run on their own: `scripts/repro.sh` (the release binaries, two directories, the
-host's compiler), `scripts/repro_containers.sh` (two distributions; expected to differ) and
+host's compiler), `scripts/repro_containers.sh` (two distributions with one pinned GCC: the same build, but not byte for byte the same; docs/TESTING.md, "Two distributions") and
 `scripts/repro_containers.sh --pinned` (the binaries twice in the pinned image).
 
 ## Checking one

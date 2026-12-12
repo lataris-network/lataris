@@ -28,6 +28,7 @@ import {
   loginLink,
   mine,
   NEW_PASSWORD,
+  newContext,
   PASSWORD,
   rpc,
   stat,
@@ -42,7 +43,7 @@ let words: string[] = [];
 let firstAddress = "";
 
 test.beforeAll(async ({ browser }) => {
-  const context = await browser.newContext({ baseURL: s.alice.origin });
+  const context = await newContext(browser, { baseURL: s.alice.origin });
   page = await context.newPage();
 });
 
@@ -70,7 +71,7 @@ test("signing in: nothing without the link, a wrong link is refused, the link wo
   // R-11: the link signs in once. Another browser with the same link gets nothing.
   const browser = page.context().browser();
   if (!browser) throw new Error("no browser");
-  const other = await browser.newContext({ baseURL: s.alice.origin });
+  const other = await newContext(browser, { baseURL: s.alice.origin });
   const again = await other.newPage();
   await again.goto(link);
   await expect(again.getByText("that link is used up or expired", { exact: false })).toBeVisible();
@@ -751,8 +752,8 @@ test("settings: labels exported to a file and imported from one", async () => {
   const txid = (await rpc<{ txid: string }[]>(s.alice, "listtransactions", { count: 1 }))[0]?.txid ?? "";
   const good = `{"type":"tx","ref":"${txid}","label":"From the e2e test"}\n{"type":"xpub","ref":"x","label":"skipped"}\n`;
   await labels.getByLabel("Import a label file").setInputFiles({ name: "labels.jsonl", mimeType: "text/plain", buffer: Buffer.from(good) });
-  await expect(labels.getByText("Imported 0 address, 1 transaction and 0 coin labels.", { exact: false })).toBeVisible();
-  await expect(labels.getByText("1 records of other kinds skipped", { exact: false })).toBeVisible();
+  await expect(labels.getByText("Imported 0 address labels, 1 transaction label and 0 coin labels.", { exact: false })).toBeVisible();
+  await expect(labels.getByText("1 record of another kind skipped", { exact: false })).toBeVisible();
   expect(await rpc<string>(s.alice, "exportlabels")).toContain("From the e2e test");
   // One bad line refuses the whole file, naming the line.
   const bad = `${good}{"type":"addr","ref":"lt1notanaddress","label":"x"}\n`;
@@ -1119,7 +1120,7 @@ test("savings (regtest only): a lock to receive into, a migration planned, run i
   await move.getByLabel("Wallet password").fill(NEW_PASSWORD);
   await move.getByRole("button", { name: "Move now (1 batch)" }).click();
   await expect(move.getByText("Sent 1 batch:", { exact: false })).toBeVisible();
-  await expect(move.getByText("1 batch is left, the next one due at block", { exact: false }).first()).toBeVisible();
+  await expect(move.getByText("1 batch is left, due at block", { exact: false }).first()).toBeVisible();
   expect((await rpc<{ locked: boolean }>(s.alice, "getwalletinfo")).locked).toBe(true);
   await mine(s, 1, s.bob.address);
   const info = await waitFor("the savings coin", 30_000, async () => {

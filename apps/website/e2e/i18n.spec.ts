@@ -3,6 +3,7 @@
 // OPALEVI's rules say; Arabic reads right to left; a sample of every language passes axe.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
+import { expectGuarded, guardContext } from "./aria-guard";
 import { LOCALE_INFO, LOCALES, type Locale } from "@ltr/ui-kit";
 import { MESSAGES } from "@ltr/ui-kit";
 import { CATALOGUES } from "../src/i18n/catalogues";
@@ -11,11 +12,16 @@ import { ROUTES, routeText } from "../src/routes";
 import { VISITORS, visitAs } from "./visitor";
 
 test.use({ baseURL: process.env.LTR_SITE_URL });
+test.beforeEach(({ context }) => guardContext(context));
 
 /** The matrix runs once, on the desktop project; the others run the flows. */
 const matrix = (testInfo: { project: { name: string } }) => testInfo.project.name !== "desktop";
 
 async function accessible(page: Page) {
+  await expectGuarded(page);
+  // The page's h1 first: a screen still being drawn after a navigation would be checked without it (axe's
+  // page-has-heading-one). The rule stays as it is: a page that never shows an h1 fails here instead.
+  await expect(page.getByRole("heading", { level: 1 }).first(), "the page shows its h1 before axe checks it").toBeAttached();
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"])
     .analyze();

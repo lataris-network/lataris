@@ -1390,6 +1390,7 @@ export const sq: Catalogue = {
   "err.swaps_elsewhere": "Këmbimet kryhen në aplikacionet desktop dhe Android të Lataris.",
   "err.session_expired": "Sesioni juaj ka përfunduar. Hyni përsëri.",
   "err.session_refused": "Kjo faqe nuk është e identifikuar në shërbimin e portofolit. Hyni përsëri.",
+  "err.sign_in_link_refused": "Kjo lidhje është përdorur ose ka skaduar. ltr-wallet-cli weburl shtyp një të re, të vlefshme për një hyrje brenda 10 minutave.",
   "err.swap_quote_expired": "Ajo kuotë ka skaduar. Kërkojuni përsëri kuota ofruesve.",
   "err.swap_not_signed": "Përgjigjja e ofruesit nuk është nënshkruar nga ofruesi që njeh ky portofol, ndaj u refuzua.",
   "err.swap_quote_other_network": "Ajo kuotë është për rrjete të tjera nga rrjetet e këtij portofoli.",

@@ -19,6 +19,7 @@
 !packages/sdk
 !docs
 !brand
+!contrib/release-signers
 !contrib/deploy/faucet-init.sh
 !contrib/deploy/miner.sh
 !contrib/deploy/rpc-init.sh

@@ -5,7 +5,7 @@
 
 import { expect, type Page, test } from "@playwright/test";
 import { formatCoins, GROUP_SEPARATOR } from "../../ui-kit/src/format";
-import { accessible, fitsWidth, loadState, loginLink, mine, rpc, waitFor } from "./harness";
+import { accessible, fitsWidth, loadState, loginLink, mine, newContext, rpc, waitFor } from "./harness";
 import { lookalikeOf } from "./lookalike";
 
 const s = loadState();
@@ -69,7 +69,7 @@ async function shots(name: string) {
 }
 
 test.beforeAll(async ({ browser }) => {
-  const context = await browser.newContext({ baseURL: s.dave.origin });
+  const context = await newContext(browser, { baseURL: s.dave.origin });
   page = await context.newPage();
 });
 
@@ -332,7 +332,7 @@ test("labels and search: name a payment, then find it by text, direction, amount
   await search.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page).toHaveURL(/q=rent/);
   await expect(page.getByRole("row")).toHaveCount(2);
-  await expect(page.getByText("1 on this page match your search.")).toBeVisible();
+  await expect(page.getByText("1 on this page matches your search.")).toBeVisible();
   await shots("history-search");
   await page.reload();
   await expect(page.getByRole("row")).toHaveCount(2);
@@ -513,7 +513,7 @@ test("get test coins: offered on the test network only", async ({ browser }) => 
   }
   // The same wallet service said to be on the test network: the button, to the faucet, with the address.
   // (A tab without the app's service worker, which would answer the session call before the test can.)
-  const context = await browser.newContext({ baseURL: s.dave.origin, serviceWorkers: "block" });
+  const context = await newContext(browser, { baseURL: s.dave.origin, serviceWorkers: "block" });
   const testnet = await context.newPage();
   await testnet.route("**/api/session", async (route) => {
     if (route.request().method() !== "POST" && route.request().method() !== "GET") return route.continue();

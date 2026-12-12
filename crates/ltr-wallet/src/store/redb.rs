@@ -123,6 +123,11 @@ impl RedbStore {
         }
     }
 
+    /// The keys in memory, when the database is encrypted and unlocked.
+    pub(crate) fn keys(&self) -> Option<Sealer> {
+        self.crypt.as_ref().and_then(|c| c.sealer.clone())
+    }
+
     fn sealer(&self) -> Result<Option<&Sealer>> {
         match &self.crypt {
             None => Ok(None),

@@ -14,11 +14,14 @@
 #[cfg(feature = "native")]
 use std::fs;
 #[cfg(feature = "native")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::Wallet;
 #[cfg(feature = "native")]
-use super::{DB_FILE, DB_NEW_FILE, SECRETS_FILE, WalletOptions, home::write_private};
+use super::{
+    DB_FILE, DB_NEW_FILE, SECRETS_FILE, WalletOptions,
+    home::{sync_dir, write_private},
+};
 #[cfg(feature = "native")]
 use crate::dbseal::{DbHeader, Sealer};
 use crate::error::{Result, WalletError};
@@ -81,7 +84,7 @@ impl Wallet {
     fn dir_path(&self) -> Result<PathBuf> {
         self.home
             .dir()
-            .map(std::path::Path::to_path_buf)
+            .map(Path::to_path_buf)
             .ok_or_else(|| WalletError::Invalid("this wallet has no wallet directory".into()))
     }
 
@@ -149,9 +152,7 @@ impl Wallet {
         let sealer = Sealer::unlock(&header, password)?;
         drop(candidate);
         tracing::info!("finishing a password change that stopped before the database was renamed");
-        fs::rename(&new_path, dir.join(DB_FILE))?;
-        fs::File::open(&dir)?.sync_all()?;
-        self.store = Store::open(&dir.join(DB_FILE))?;
+        self.replace_db_file(&new_path, Some(sealer.clone()))?;
         Ok(sealer)
     }
 
@@ -180,19 +181,34 @@ impl Wallet {
     ) -> Result<()> {
         let dir = self.dir_path()?;
         let new_path = dir.join(DB_NEW_FILE);
-        let path = dir.join(DB_FILE);
         self.remove_stale_copy()?;
         let sealer = crypt.as_ref().map(|(_, s)| s.clone());
         Store::write_copy(&new_path, loaded, crypt)?;
         between()?;
-        fs::rename(&new_path, &path)?;
-        fs::File::open(&dir)?.sync_all()?;
+        self.replace_db_file(&new_path, sealer)
+    }
+
+    /// Rename the complete database `new_path` over `wallet.redb` and use it, with `keys` when it is
+    /// encrypted and unlocked. The database in use is closed first: Windows refuses to rename over, or
+    /// delete, a file somebody holds open ("Access is denied"). If the rename fails the old database
+    /// is opened again, with the keys it had.
+    #[cfg(feature = "native")]
+    fn replace_db_file(&mut self, new_path: &Path, keys: Option<Sealer>) -> Result<()> {
+        let dir = self.dir_path()?;
+        let path = dir.join(DB_FILE);
+        let old_keys = self.store.keys();
+        drop(std::mem::take(&mut self.store));
+        let renamed = fs::rename(new_path, &path);
+        let (keys, outcome) = match renamed {
+            Ok(()) => (keys, sync_dir(&dir)),
+            Err(e) => (old_keys, Err(e.into())),
+        };
         let mut store = Store::open(&path)?;
-        if let Some(s) = sealer {
-            store.set_sealer(s);
+        if let Some(k) = keys {
+            store.set_sealer(k);
         }
         self.store = store;
-        Ok(())
+        outcome
     }
 
     /// Encrypt `wallet.redb` under the wallet password ([WAL-13]), keeping everything in it.

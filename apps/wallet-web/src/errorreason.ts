@@ -63,6 +63,7 @@ export const REASONS = {
   swaps_elsewhere: none,
   session_expired: none,
   session_refused: none,
+  sign_in_link_refused: none,
   // Swaps.
   swap_quote_expired: none,
   swap_not_signed: none,

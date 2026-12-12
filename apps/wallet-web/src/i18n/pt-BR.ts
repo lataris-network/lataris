@@ -1455,6 +1455,7 @@ export const ptBR: Catalogue = {
   "err.swaps_elsewhere": "As trocas são feitas nos aplicativos Lataris para desktop e Android.",
   "err.session_expired": "Sua sessão terminou. Entre novamente.",
   "err.session_refused": "Esta página não está conectada ao serviço da carteira. Entre novamente.",
+  "err.sign_in_link_refused": "Esse link já foi usado ou expirou. ltr-wallet-cli weburl imprime um novo, válido para um único login em até 10 minutos.",
   "err.swap_quote_expired": "Essa cotação expirou. Pergunte novamente aos makers.",
   "err.swap_not_signed": "A resposta do maker não está assinada pelo maker que esta carteira conhece, por isso foi recusada.",
   "err.swap_quote_other_network": "Essa cotação é para redes diferentes da desta carteira.",

@@ -80,7 +80,7 @@ describe("the reasons of failures", () => {
     const unknown = [...raised].filter((r) => !isReason(r));
     expect(unknown).toEqual([]);
     // Reasons only this side makes up: a session the service no longer knows, a missing wallet answered by an older service.
-    const tsOnly = new Set(["session_expired", "session_refused"]);
+    const tsOnly = new Set(["session_expired", "session_refused", "sign_in_link_refused"]);
     const unraised = REASON_LIST.filter((r) => !raised.has(r) && !tsOnly.has(r));
     expect(unraised).toEqual([]);
   });
@@ -109,6 +109,8 @@ describe("the reasons of failures", () => {
     expect(errorText(new ApiError(200, "wrong password", Code.WRONG_PASSWORD))).toBe(en["err.wrong_password"]);
     expect(errorText(new ApiError(401, "no session"))).toBe(en["err.session_expired"]);
     expect(errorText(new ApiError(429, "slow down"))).toBe(en["err.rate_limited"]);
+    // The sign-in's own 401 is a link that is used up or expired, not a session that ended (api.ts, signIn).
+    expect(errorText(new ApiError(401, "that link is used up or expired", null, { reason: "sign_in_link_refused" }))).toBe(en["err.sign_in_link_refused"]);
   });
 
   it("word a wrong network's address with the test network called testnet", () => {

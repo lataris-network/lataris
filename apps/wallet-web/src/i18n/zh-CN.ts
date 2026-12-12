@@ -1325,6 +1325,7 @@ export const zhCN: Catalogue = {
   "err.swaps_elsewhere": "兑换可在 Lataris 桌面应用和 Android 应用中进行。",
   "err.session_expired": "你的会话已结束。请重新登录。",
   "err.session_refused": "此页面未登录钱包服务。请重新登录。",
+  "err.sign_in_link_refused": "此链接已被使用或已过期。运行 ltr-wallet-cli weburl 可获得新链接，10 分钟内可登录一次。",
   "err.swap_quote_expired": "该报价已过期。请再次向做市方请求报价。",
   "err.swap_not_signed": "做市方的答复未经此钱包所识别的做市方签名，因此已被拒绝。",
   "err.swap_quote_other_network": "该报价适用于与此钱包不同的网络。",

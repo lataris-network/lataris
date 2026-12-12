@@ -131,10 +131,20 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
         f.sync_all()?;
     }
     fs::rename(&tmp, path)?;
-    // Windows cannot open a directory as a file (nor needs to: NTFS journals the rename).
-    #[cfg(unix)]
     if let Some(dir) = path.parent() {
-        fs::File::open(dir)?.sync_all()?;
+        sync_dir(dir)?;
     }
+    Ok(())
+}
+
+/// Make the entries of `dir` (a rename in it) durable. Windows cannot open a directory as a file, so
+/// `File::open(dir)` there is "Access is denied" (nor does it need to: NTFS journals the rename).
+#[cfg(feature = "native")]
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
+pub(crate) fn sync_dir(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
     Ok(())
 }

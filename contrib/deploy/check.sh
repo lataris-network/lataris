@@ -1020,11 +1020,22 @@ for mem in members:
                 target = os.path.relpath(os.path.normpath(os.path.join(root, m.group(1))), repo)
                 if not target.startswith(mem + "/"):
                     need(target, "include in " + os.path.relpath(path, repo))
+# Files the web builds read at build time (their vite configs and plugins name them relative to the app).
+nweb = 0
+for app in sorted(glob.glob(repo + "/apps/*")):
+    files = glob.glob(app + "/vite.config.*") + glob.glob(app + "/vite/**/*.*s", recursive=True)
+    for f in files:
+        base = app if os.path.dirname(f) == app else os.path.dirname(f)
+        for m in re.finditer(r"[\"'`]((?:\.\./)+[A-Za-z0-9_./@-]*)[\"'`]", open(f).read()):
+            target = os.path.normpath(os.path.join(base, m.group(1)))
+            if os.path.exists(target) and os.path.relpath(target, repo).split("/")[0] != "..":
+                nweb += 1
+                need(os.path.relpath(target, repo), "read by " + os.path.relpath(f, repo))
 if not members:
     problems.append("no workspace member found: the check itself is broken")
 if problems:
     sys.exit("\n".join(problems))
-print("image sources: %d workspace members and their outside includes are let in and copied" % len(members))
+print("image sources: %d workspace members, their outside includes and %d files the web builds read are let in and copied" % (len(members), nweb))
 PY
 }
 check "the image's sources: every workspace member and compiled-in file is let in and copied" image_sources

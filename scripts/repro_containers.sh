@@ -10,8 +10,9 @@
 #   REPRO_DIR=target/repro-containers                   work directory (sources, cargo homes, targets, report)
 #   REPRO_JOBS=4  REPRO_MEMORY=8g                       cargo jobs and memory cap per container
 #
-# Each container installs gcc, g++ and libc6-dev from its distribution (the compilers, linker and C runtime the build
-# uses), and rustup with the toolchain pinned in rust-toolchain.toml; it then runs the same
+# Each container installs libc6-dev and binutils from its distribution (the C runtime and linker the build
+# uses), the same pinned GCC 12.2 in both (below: RandomX's C++ is compiled by it, so a distribution's own
+# g++ does not decide the bytes), and rustup with the toolchain pinned in rust-toolchain.toml; it then runs the same
 # release_build as release.sh and repro.sh (scripts/release-env.sh), as the calling user, with the
 # commit's `git archive` mounted read-only at /src. When a binary differs, the report lists which
 # ELF sections differ, each side's .comment (compiler and linker identification), the newest glibc
@@ -75,17 +76,60 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# same_build A B: exit 0 when two binaries that differ in their bytes are still the same build laid out
+# differently: the same sections; the compilers named in .comment, the symbol names (.strtab, .dynstr) and the
+# interpreter byte for byte equal; and .text, .rodata, .data, .data.rel.ro, .gcc_except_table and .tdata of
+# the same size. Two distributions with the same compiler still differ in the start-up objects of their glibc,
+# which move everything after them: the tables of offsets in .rodata, the addresses in .text and .symtab, the
+# build ID. A different compiler (or different flags) would change .comment or the sizes. That is what this
+# check can say; it does not say the bytes of .text are the same (the pinned image's check does).
+# Prints why not, otherwise nothing.
+same_build() {
+  python3 -I - "$1" "$2" 2>&1 <<'PY'
+import struct, sys
+
+SAME_BYTES = [".comment", ".strtab", ".dynstr", ".interp"]
+SAME_SIZE = [".text", ".rodata", ".data", ".data.rel.ro", ".gcc_except_table", ".tdata"]
+
+def sections(path):
+    d = open(path, "rb").read()
+    shoff, = struct.unpack_from("<Q", d, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", d, 0x3A)
+    hdrs = [struct.unpack_from("<IIQQQQIIQQ", d, shoff + i * shentsize) for i in range(shnum)]
+    strtab = hdrs[shstrndx]
+    out = {}
+    for h in hdrs:
+        s = d[strtab[4] + h[0]:]
+        out[s[:s.index(b"\0")].decode()] = (h[5], d[h[4]:h[4] + h[5]] if h[1] != 8 else b"")
+    return out
+
+sa, sz = sections(sys.argv[1]), sections(sys.argv[2])
+if set(sa) != set(sz):
+    sys.exit("the sections differ: %s" % sorted(set(sa) ^ set(sz)))
+for n in SAME_BYTES:
+    if n in sa and sa[n][1] != sz[n][1]:
+        sys.exit("%s differs" % n)
+for n in SAME_SIZE:
+    if n in sa and sa[n][0] != sz[n][0]:
+        sys.exit("%s is %d bytes against %d" % (n, sa[n][0], sz[n][0]))
+PY
+}
+
 # compare_sides SAME DIFFER: compare work/side1/out with work/side2/out, write the report, exit 0 or 1.
 compare_sides() {
 echo >>"$report"
-status=0
+status=0 laid_out=0
 for b in "${RELEASE_BINS[@]}"; do
   one="$(sha256sum <"$work/side1/out/$b" | cut -d' ' -f1)"
   two="$(sha256sum <"$work/side2/out/$b" | cut -d' ' -f1)"
+  why=
   if [ "$one" = "$two" ]; then
     echo "same      $one  $b" | tee -a "$report"
+  elif [ "${layout_ok:-0}" = 1 ] && why="$(same_build "$work/side1/out/$b" "$work/side2/out/$b")"; then
+    echo "layout    $one $two  $b (the same build, laid out differently)" | tee -a "$report"
+    laid_out=$((laid_out + 1))
   else
-    echo "DIFFERENT $one $two  $b" | tee -a "$report"
+    echo "DIFFERENT $one $two  $b${why:+ ($why)}" | tee -a "$report"
     status=1
   fi
 done
@@ -152,7 +196,9 @@ EOF
   done
 fi
 echo "finished: $(date -u +%FT%TZ)" >>"$report"
-if [ "$status" = 0 ]; then
+if [ "$status" = 0 ] && [ "$laid_out" != 0 ]; then
+  echo "repro_containers.sh: every release binary of ${rev:0:12} is the same build in $images_text (same compilers, symbols and section sizes), $laid_out of them not byte for byte: the start-up objects of each distribution's glibc move everything after them. Byte for byte is the pinned image's check (--pinned)" | tee -a "$report"
+elif [ "$status" = 0 ]; then
   echo "repro_containers.sh: every release binary of ${rev:0:12} is $1" | tee -a "$report"
 else
   echo "repro_containers.sh: binaries $2; see $report" | tee -a "$report"
@@ -295,7 +341,27 @@ for image in "${images[@]}"; do
   cat >"$ctx/Dockerfile" <<EOF
 FROM $image
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
-      ca-certificates curl gcc g++ libc6-dev && rm -rf /var/lib/apt/lists/*
+      ca-certificates curl binutils libc6-dev libisl23 libmpc3 libmpfr6 && rm -rf /var/lib/apt/lists/*
+# One C and C++ compiler for both distributions, so that only the distribution differs: Debian 12's GCC
+# 12.2.0-14+deb12u1 (the compiler of contrib/build-image), unpacked from its packages (snapshot.debian.org,
+# each by SHA-256) into /opt/gcc12, where GCC finds its own parts relative to itself. It compiles RandomX's
+# C++ and ring's C and links the programs (cc, c++); the distribution's own gcc is not installed. What stays
+# the distribution's: glibc and its headers and start-up objects, binutils, the base system.
+RUN set -eu; mkdir -p /opt/gcc12 /tmp/gcc12; cd /tmp/gcc12; \\
+    base=http://snapshot.debian.org/archive/debian/20261123T000000Z/pool/main/g/gcc-12; \\
+    for e in \\
+      cpp-12_12.2.0-14+deb12u1_amd64.deb=fedbb98e877adde83c983c6071537ea25ac52b277ac6e4637d85025949ca1454 \\
+      g++-12_12.2.0-14+deb12u1_amd64.deb=68b182badae4ace7d472f1393c559d3532a95a2d70817498b10bb481d2627251 \\
+      gcc-12_12.2.0-14+deb12u1_amd64.deb=b46f33cc2ec245e435e043807038cecf4b201ef004800e9dfc1455240360e49d \\
+      libgcc-12-dev_12.2.0-14+deb12u1_amd64.deb=d720259380a84f2ffc6fe516eff5cbe9c8a005138e8d6a5748747ba4b3404a82 \\
+      libstdc++-12-dev_12.2.0-14+deb12u1_amd64.deb=d28def6c23630432b57cb38a4c2fd67a79d4e0484027386ca6e8d6005c3d7a73; do \\
+      name="\${e%%=*}"; sum="\${e##*=}"; \\
+      curl --proto '=http,https' -sSfL -o "\$name" "\$base/\$name"; \\
+      echo "\$sum  \$name" | sha256sum -c -; dpkg-deb -x "\$name" /opt/gcc12; \\
+    done; \\
+    for t in gcc cc; do ln -s /opt/gcc12/usr/bin/x86_64-linux-gnu-gcc-12 /usr/local/bin/\$t; done; \\
+    for t in g++ c++; do ln -s /opt/gcc12/usr/bin/x86_64-linux-gnu-g++-12 /usr/local/bin/\$t; done; \\
+    cd /; rm -rf /tmp/gcc12; cc --version | head -1; c++ --version | head -1
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:\$PATH
 RUN set -eu; base=https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu; \\
     curl --proto '=https' --tlsv1.2 -sSfO "\$base/rustup-init"; \\
@@ -336,4 +402,6 @@ EOF
   } >>"$report"
 done
 
+layout_ok=1
+images_text="${images[*]}"
 compare_sides "identical in ${images[*]}" "DIFFER between ${images[*]}"

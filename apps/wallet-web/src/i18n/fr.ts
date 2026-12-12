@@ -1455,6 +1455,7 @@ export const fr: Catalogue = {
   "err.swaps_elsewhere": "Les échanges sont disponibles dans les applications Lataris pour ordinateur et Android.",
   "err.session_expired": "Votre session a pris fin. Reconnectez-vous.",
   "err.session_refused": "Cette page n’est pas connectée au service du portefeuille. Reconnectez-vous.",
+  "err.sign_in_link_refused": "Ce lien a déjà servi ou a expiré. ltr-wallet-cli weburl en affiche un nouveau, valable pour une seule connexion pendant 10 minutes.",
   "err.swap_quote_expired": "Cette cotation a expiré. Sollicitez de nouveau les makers.",
   "err.swap_not_signed": "La réponse du maker n’est pas signée par le maker connu de ce portefeuille ; elle a donc été refusée.",
   "err.swap_quote_other_network": "Cette cotation concerne d’autres réseaux que celui de ce portefeuille.",

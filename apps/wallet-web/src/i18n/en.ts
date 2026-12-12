@@ -1152,6 +1152,7 @@ export const en = {
   "err.swaps_elsewhere": "Swaps run in the Lataris desktop and Android apps.",
   "err.session_expired": "Your session has ended. Sign in again.",
   "err.session_refused": "This page is not signed in to the wallet service. Sign in again.",
+  "err.sign_in_link_refused": "That link is used up or expired. ltr-wallet-cli weburl prints a new one, good for one sign-in within 10 minutes.",
   "err.swap_quote_expired": "That quote has expired. Ask the makers again.",
   "err.swap_not_signed": "The maker’s answer is not signed by the maker this wallet knows, so it was refused.",
   "err.swap_quote_other_network": "That quote is for other networks than this wallet’s.",

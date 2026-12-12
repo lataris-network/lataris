@@ -1325,6 +1325,7 @@ export const ko: Catalogue = {
   "err.swaps_elsewhere": "스왑은 Lataris 데스크톱 및 Android 앱에서 이용할 수 있습니다.",
   "err.session_expired": "세션이 종료되었습니다. 다시 로그인하세요.",
   "err.session_refused": "이 페이지는 지갑 서비스에 로그인되어 있지 않습니다. 다시 로그인하세요.",
+  "err.sign_in_link_refused": "이 링크는 이미 사용되었거나 만료되었습니다. 새 링크는 ltr-wallet-cli weburl 명령으로 출력할 수 있으며, 10분 안에 한 번만 로그인할 수 있습니다.",
   "err.swap_quote_expired": "견적이 만료되었습니다. 메이커에게 다시 요청하세요.",
   "err.swap_not_signed": "메이커의 응답에 이 지갑이 알고 있는 메이커의 서명이 없어 거부되었습니다.",
   "err.swap_quote_other_network": "이 견적은 이 지갑과 다른 네트워크용입니다.",

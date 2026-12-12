@@ -380,9 +380,14 @@ export async function getSession(): Promise<Session | null> {
 export async function signIn(token: string): Promise<Session> {
   const b = activeBackend();
   if (b?.signIn) return b.signIn(token);
-  const s = (await request("/api/session", { method: "POST", body: JSON.stringify({ token }) })) as Session & {
-    csrf: string;
-  };
+  let s: Session & { csrf: string };
+  try {
+    s = (await request("/api/session", { method: "POST", body: JSON.stringify({ token }) })) as Session & { csrf: string };
+  } catch (e) {
+    // The sign-in's 401 says the link is used up or expired; it is not a session that ended (errorreason.ts).
+    if (e instanceof ApiError && e.status === 401) throw new ApiError(401, e.message, null, { reason: "sign_in_link_refused" });
+    throw e;
+  }
   keepToken(s.csrf);
   generation += 1;
   return { network: s.network };

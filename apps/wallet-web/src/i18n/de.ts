@@ -1390,6 +1390,7 @@ export const de: Catalogue = {
   "err.swaps_elsewhere": "Swaps finden in den Lataris-Desktop- und Android-Apps statt.",
   "err.session_expired": "Ihre Sitzung ist beendet. Melden Sie sich erneut an.",
   "err.session_refused": "Diese Seite ist nicht beim Wallet-Dienst angemeldet. Melden Sie sich erneut an.",
+  "err.sign_in_link_refused": "Dieser Link ist verbraucht oder abgelaufen. ltr-wallet-cli weburl gibt einen neuen aus, gültig für eine Anmeldung innerhalb von 10 Minuten.",
   "err.swap_quote_expired": "Dieses Kursangebot ist abgelaufen. Fragen Sie die Anbieter erneut.",
   "err.swap_not_signed": "Die Antwort des Anbieters ist nicht vom Anbieter signiert, den dieses Wallet kennt, und wurde daher abgelehnt.",
   "err.swap_quote_other_network": "Dieses Kursangebot gilt für andere Netzwerke als die dieses Wallets.",

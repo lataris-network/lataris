@@ -1,7 +1,7 @@
 // Real processes: latarisd (regtest) and ltr-walletd, talked to over JSON-RPC.
 
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page } from "@playwright/test";
+import { type Browser, type BrowserContext, type BrowserContextOptions, expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import path from "node:path";
@@ -97,8 +97,46 @@ export async function mine(s: State, n: number, address: string): Promise<number
   return rpc<number>(s.node, "getblockcount");
 }
 
+/** The ARIA element-reference getters (`ariaLabelledByElements`, `ariaDescribedByElements`, …). */
+const ARIA_ELEMENTS_GETTER = /^aria[A-Z]\w*Elements$/;
+
+/**
+ * Firefox's content process crashes (SIGSEGV: a null write in Element::GetAttrAssociatedElementsForBindings; stock
+ * Firefox 153 ESR and 162 and Playwright's Firefox 159 alike) once one element's `ariaLabelledByElements`, or another
+ * `aria…Elements` getter, has been read from two script worlds. In these suites the two are Playwright's isolated
+ * world, which reads it to find elements by role and name, and the page's own world, where axe and Playwright's
+ * main-world selectors read it. The wallet itself never reads these getters. On Firefox every context therefore
+ * hides them from the page's world before the page runs: axe and Playwright then read the aria-* attributes, which
+ * name the same elements, and only the isolated world reads the getters. Other engines are left as they are.
+ */
+export async function guardContext(context: BrowserContext) {
+  if (context.browser()?.browserType().name() !== "firefox") return;
+  await context.addInitScript((source) => {
+    const getter = new RegExp(source);
+    const proto = Element.prototype as unknown as Record<string, unknown>;
+    for (const name of Object.getOwnPropertyNames(Element.prototype)) if (getter.test(name)) delete proto[name];
+  }, ARIA_ELEMENTS_GETTER.source);
+}
+
+/** A new browser context, with the Firefox guard above. */
+export async function newContext(browser: Browser, options: BrowserContextOptions): Promise<BrowserContext> {
+  const context = await browser.newContext(options);
+  await guardContext(context);
+  return context;
+}
+
 /** No WCAG 2.2 A/AA violations axe can detect. */
 export async function accessible(page: Page) {
+  if (page.context().browser()?.browserType().name() === "firefox") {
+    const shown = await page.evaluate(
+      (source) => Object.getOwnPropertyNames(Element.prototype).filter((n) => new RegExp(source).test(n)),
+      ARIA_ELEMENTS_GETTER.source,
+    );
+    expect(shown, "on Firefox, the context is made with newContext or guardContext (the harness), or axe crashes the page").toEqual([]);
+  }
+  // The page's h1 first: a screen still being drawn after a navigation would be checked without it (axe's
+  // page-has-heading-one). The rule stays as it is: a page that never shows an h1 fails here instead.
+  await expect(page.getByRole("heading", { level: 1 }).first(), "the page shows its h1 before axe checks it").toBeAttached();
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"])
     .analyze();

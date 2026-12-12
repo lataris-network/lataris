@@ -2,10 +2,11 @@
 // accessible, and nothing wider than the screen.
 
 import { expect, test } from "@playwright/test";
-import { accessible, fitsWidth, loadState, loginLink } from "./harness";
+import { accessible, fitsWidth, guardContext, loadState, loginLink, newContext } from "./harness";
 
 const s = loadState();
 test.use({ baseURL: s.alice.origin });
+test.beforeEach(({ context }) => guardContext(context));
 
 test("every page reflows and passes axe", async ({ page }) => {
   await page.goto(await loginLink(s.alice));
@@ -42,7 +43,7 @@ test("every page reflows and passes axe", async ({ page }) => {
 });
 
 test("signed out, the sign-in page reflows and passes axe", async ({ browser }) => {
-  const context = await browser.newContext({ baseURL: s.alice.origin });
+  const context = await newContext(browser, { baseURL: s.alice.origin });
   const page = await context.newPage();
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "Sign in to your wallet" })).toBeVisible();

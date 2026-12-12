@@ -94,6 +94,14 @@ Playwright's Firefox has no mobile emulation (`isMobile`), so the phone projects
 (an iPhone 15) only. The browser wallet's suite (`apps/wallet-web/e2e-browser`, the wasm core) is not in
 `check.yml` and not here either: it runs by hand, on Chromium.
 
+On Firefox the wallet suite makes its browser contexts through the harness (`newContext`, or `guardContext` for
+the `page` fixture's), and each website spec that runs axe guards its context (`e2e/aria-guard.ts`): Firefox's
+content process crashes (SIGSEGV in `Element::GetAttrAssociatedElementsForBindings`; stock Firefox 153 ESR and 162
+and Playwright's Firefox 159) once an element's `ariaLabelledByElements` has been read from two script worlds, here
+Playwright's isolated world and then axe or Playwright in the page's own world. Neither app reads that getter. The
+guard hides the `aria…Elements` getters from the page's world on Firefox, and the axe helpers fail with a message on
+a Firefox context that lacks it.
+
 ```sh
 pnpm --filter @ltr/wallet-web exec playwright install --with-deps firefox webkit   # once
 LTR_E2E_ENGINE=firefox pnpm --filter @ltr/website run e2e                          # or webkit; the wallet the same
@@ -241,12 +249,20 @@ reaches the binaries on one machine. How releases are built and signed: `docs/RE
 
 ### Two distributions
 `scripts/repro_containers.sh [COMMIT]` builds the same commit in two containers with different base images
-(default `debian:bookworm` and `ubuntu:24.04`), each with its distribution's C toolchain and the Rust toolchain of
-`rust-toolchain.toml`. For every binary that differs it lists the ELF sections that differ, each side's
-`.comment`, the newest glibc symbol each needs, and diffoscope's output when diffoscope is installed. The
-release binaries link the distribution's C start-up objects, and `ring` compiles C with the system compiler,
-so two distributions give different bytes: the release is reproducible together with its build image, below.
-The report is `target/repro-containers/report.txt`.
+(default `debian:bookworm` and `ubuntu:24.04`), each with its distribution's glibc, binutils and linker, the Rust
+toolchain of `rust-toolchain.toml`, and the same C and C++ compiler: Debian 12's GCC 12.2.0-14+deb12u1, unpacked
+from its packages (by SHA-256, from `snapshot.debian.org`) into both. It compiles RandomX's C++ and `ring`'s C and
+links the programs, so only the distribution differs. The two sets of binaries are **not byte for byte the
+same**: each distribution's glibc brings its own start-up objects (Ubuntu's carry `endbr64` and a longer `.init`),
+which move everything after them, so the offset tables in `.rodata`, the addresses in `.text` and `.symtab` and
+the build ID differ. What the job requires of every binary that differs is that it is the same build laid out
+differently: the same sections; the same compilers in `.comment`, the same symbol names and interpreter, byte for
+byte; and `.text`, `.rodata`, `.data`, `.data.rel.ro`, `.gcc_except_table` and `.tdata` of the same size. A
+different compiler or different flags (as with each distribution's own g++ before the compiler was pinned, which
+differed in `.comment` and in size) fail it. It does not show that the bytes of `.text` are the same: that is
+what the pinned image, below, shows, and the release is reproducible together with its build image. For a binary
+that fails, the report lists the ELF sections that differ, each side's `.comment`, the newest glibc symbol each
+needs, and diffoscope's output when diffoscope is installed. The report is `target/repro-containers/report.txt`.
 
 ### One pinned image
 `contrib/build-image/Dockerfile` is the build system that independent builders share. It pins the base image by

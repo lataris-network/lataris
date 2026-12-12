@@ -4,10 +4,11 @@
 // and amounts left to right; Arabic and Japanese screenshots go to LTR_E2E_SHOTS when it is set.
 
 import { expect, type Page, test } from "@playwright/test";
-import { accessible, fitsWidth, loadState, loginLink } from "./harness";
+import { accessible, fitsWidth, guardContext, loadState, loginLink } from "./harness";
 
 const s = loadState();
 test.use({ baseURL: s.alice.origin });
+test.beforeEach(({ context }) => guardContext(context));
 
 const LANGS = ["en", "es", "pt-BR", "fr", "de", "zh-CN", "ja", "it", "tr", "ko", "ru", "ar", "sq"] as const;
 /** A catalogue key shown as text: a dotted lowercase word chain with an underscore, as `settings.change_password`. */

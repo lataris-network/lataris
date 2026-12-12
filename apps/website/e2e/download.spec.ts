@@ -1,12 +1,18 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
+import { expectGuarded, guardContext } from "./aria-guard";
 import { FILES, downloadUrl, SHA256SUMS_URL, VERSION } from "../src/release";
 import { WEB_WALLET_URL } from "../src/links";
 import { VISITORS, type Visitor, visitAs } from "./visitor";
 
 test.use({ baseURL: process.env.LTR_SITE_URL });
+test.beforeEach(({ context }) => guardContext(context));
 
 async function accessible(page: Page) {
+  await expectGuarded(page);
+  // The page's h1 first: a screen still being drawn after a navigation would be checked without it (axe's
+  // page-has-heading-one). The rule stays as it is: a page that never shows an h1 fails here instead.
+  await expect(page.getByRole("heading", { level: 1 }).first(), "the page shows its h1 before axe checks it").toBeAttached();
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"])
     .analyze();

@@ -1390,6 +1390,7 @@ export const tr: Catalogue = {
   "err.swaps_elsewhere": "Takaslar Lataris masaüstü ve Android uygulamalarında yapılır.",
   "err.session_expired": "Oturumunuz sona erdi. Tekrar giriş yapın.",
   "err.session_refused": "Bu sayfada cüzdan hizmetine giriş yapılmamış. Tekrar giriş yapın.",
+  "err.sign_in_link_refused": "Bu bağlantı kullanıldı veya süresi doldu. Yenisini ltr-wallet-cli weburl yazdırır; 10 dakika içinde tek bir giriş için geçerlidir.",
   "err.swap_quote_expired": "Bu teklifin süresi doldu. Piyasa yapıcılara yeniden sorun.",
   "err.swap_not_signed": "Piyasa yapıcının yanıtı, bu cüzdanın tanıdığı piyasa yapıcı tarafından imzalanmamış, bu yüzden reddedildi.",
   "err.swap_quote_other_network": "Bu teklif, bu cüzdanın ağlarından farklı ağlar için.",

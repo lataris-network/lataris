@@ -1455,6 +1455,7 @@ export const es: Catalogue = {
   "err.swaps_elsewhere": "Los intercambios se realizan en las aplicaciones de escritorio y Android de Lataris.",
   "err.session_expired": "Tu sesión terminó. Inicia sesión de nuevo.",
   "err.session_refused": "Esta página no inició sesión en el servicio de la billetera. Inicia sesión de nuevo.",
+  "err.sign_in_link_refused": "Ese enlace ya se usó o caducó. ltr-wallet-cli weburl imprime uno nuevo, válido para un inicio de sesión dentro de 10 minutos.",
   "err.swap_quote_expired": "Esa cotización venció. Vuelve a preguntarles a los creadores.",
   "err.swap_not_signed": "La respuesta del creador no está firmada por el creador que reconoce esta billetera, así que se rechazó.",
   "err.swap_quote_other_network": "Esa cotización es para redes distintas de la de esta billetera.",

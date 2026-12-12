@@ -326,6 +326,15 @@ impl Store {
         }
     }
 
+    /// The keys of an encrypted database that is unlocked.
+    #[cfg(feature = "native")]
+    pub(crate) fn keys(&self) -> Option<Sealer> {
+        match &self.backend {
+            Backend::Redb(s) => s.keys(),
+            Backend::Vault(_) => None,
+        }
+    }
+
     /// Forget the keys of an encrypted database: it is sealed again.
     pub(crate) fn forget_keys(&mut self) {
         match &mut self.backend {
