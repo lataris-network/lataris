@@ -2678,12 +2678,21 @@ async fn with_an_asmap_one_as_holds_one_automatic_outbound_slot() {
     // 127.0.0.2 and 127.0.0.3: two groups by address, one AS in the fixture.
     let a = on_ip(2, |_| {});
     let b = on_ip(3, |_| {});
-    let mapped = TestNode::start(|c| c.asmap = Some(Arc::clone(&map)));
-    let plain = TestNode::start(|_| {});
-    for n in [&mapped, &plain] {
-        assert!(n.p2p.add_address(a.addr()).unwrap());
-        assert!(n.p2p.add_address(b.addr()).unwrap());
-    }
+    // Each node's address table has a random key; with the map both addresses share one bucket,
+    // so their slots collide about 1 time in 64 and the second is not kept. A fresh node (a fresh
+    // key) is tried then, so the test never depends on that chance.
+    let with_both = |asmap: Option<Arc<ltr_p2p::asmap::Asmap>>| {
+        for _ in 0..8 {
+            let m = asmap.clone();
+            let n = TestNode::start(move |c| c.asmap = m);
+            if n.p2p.add_address(a.addr()).unwrap() && n.p2p.add_address(b.addr()).unwrap() {
+                return n;
+            }
+        }
+        panic!("eight address tables in a row put both addresses in one slot");
+    };
+    let mapped = with_both(Some(Arc::clone(&map)));
+    let plain = with_both(None);
     let both = [a.addr(), b.addr()];
     wait_for("both automatic peers without a map", 30, || {
         automatic_peers(&plain, &both).len() == 2
