@@ -204,10 +204,17 @@ impl WalletStore {
 
     /// Make the wallet keep its open swaps' records in memory when its encrypted database
     /// seals at a lock (they hold no secret), so those swaps claim, refund and bump their fees
-    /// while it is locked (review C, M2).
+    /// while it is locked (review C, M2). Ethereum-pair rows ([`crate::eth::store::EvmWalletStore`])
+    /// count too: open, or still to be sent on to the user's address.
     pub fn hold_open_swaps(&self) {
         self.wallet().hold_swap_rows(Arc::new(|row: &[u8]| {
-            serde_json::from_slice::<SwapRecord>(row).is_ok_and(|r| !r.state.is_final())
+            match crate::eth::store::evm_row(row) {
+                Some(json) => serde_json::from_slice::<crate::eth::record::EvmSwapRecord>(json)
+                    .is_ok_and(|r| !r.state.is_final() || r.needs_sweep()),
+                None => {
+                    serde_json::from_slice::<SwapRecord>(row).is_ok_and(|r| !r.state.is_final())
+                }
+            }
         }));
     }
 }
@@ -246,10 +253,17 @@ impl SwapStore for WalletStore {
         if !readable(&mut w) {
             return Err(wallet_err(WalletError::DbLocked));
         }
-        let stored = w
-            .swap_row(&record.id)
-            .map(|b| parse(&record.id, &b))
-            .transpose()?;
+        let stored = w.swap_row(&record.id);
+        if stored
+            .as_deref()
+            .is_some_and(|b| crate::eth::store::evm_row(b).is_some())
+        {
+            return Err(SwapError::Stale(format!(
+                "swap {} is an Ethereum pair's",
+                hex::encode(record.id)
+            )));
+        }
+        let stored = stored.map(|b| parse(&record.id, &b)).transpose()?;
         check_newer(stored.as_ref(), record)?;
         let bytes = serde_json::to_vec(record).map_err(|e| SwapError::Store(e.to_string()))?;
         w.put_swap_row(record.id, bytes).map_err(wallet_err)
@@ -260,7 +274,11 @@ impl SwapStore for WalletStore {
         if !readable(&mut w) {
             return Err(wallet_err(WalletError::DbLocked));
         }
-        w.swap_row(id).map(|b| parse(id, &b)).transpose()
+        // The Ethereum pairs' rows are another store's.
+        w.swap_row(id)
+            .filter(|b| crate::eth::store::evm_row(b).is_none())
+            .map(|b| parse(id, &b))
+            .transpose()
     }
 
     fn list(&self) -> Result<Vec<SwapRecord>> {
@@ -268,7 +286,11 @@ impl SwapStore for WalletStore {
         if !readable(&mut w) {
             return Err(wallet_err(WalletError::DbLocked));
         }
-        w.swap_rows().iter().map(|(id, b)| parse(id, b)).collect()
+        w.swap_rows()
+            .iter()
+            .filter(|(_, b)| crate::eth::store::evm_row(b).is_none())
+            .map(|(id, b)| parse(id, b))
+            .collect()
     }
 }
 
@@ -325,7 +347,7 @@ impl SwapStore for MemStore {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
     use crate::record::{Payout, Role, State};

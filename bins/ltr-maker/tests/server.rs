@@ -35,6 +35,7 @@ struct Kit {
     dir: tempfile::TempDir,
     clock: Arc<ManualClock>,
     api: MakerClient,
+    url: String,
 }
 
 fn kit(per_ip: u32) -> Kit {
@@ -75,6 +76,7 @@ fn kit(per_ip: u32) -> Kit {
     .with_pause(Arc::new(move || kill.exists()));
     let app = Arc::new(App {
         engine: Arc::new(engine),
+        evm: None,
         config,
         limiter: Mutex::new(RateLimiter::default()),
         clock: clock.clone(),
@@ -89,6 +91,7 @@ fn kit(per_ip: u32) -> Kit {
         dir,
         clock,
         api: MakerClient::new(&url, UreqHttp::new(true)),
+        url,
     }
 }
 
@@ -175,5 +178,32 @@ fn every_route_is_rate_limited() {
             .to_string()
             .contains("too many"),
         "status"
+    );
+}
+
+#[test]
+fn the_ethereum_routes_are_rate_limited_too() {
+    use ltr_swap::eth::protocol::{EvmMakerApi, EvmMakerClient};
+    let k = kit(2);
+    let evm = EvmMakerClient::new(&k.url, UreqHttp::new(true));
+    for _ in 0..2 {
+        let e = evm.info().unwrap_err().to_string();
+        assert!(!e.contains("too many"), "{e}");
+    }
+    assert!(
+        evm.info().unwrap_err().to_string().contains("too many"),
+        "/v1/evm/info"
+    );
+    let k = kit(2);
+    let evm = EvmMakerClient::new(&k.url, UreqHttp::new(true));
+    for _ in 0..2 {
+        let _ = evm.status(&[0; 16]);
+    }
+    assert!(
+        evm.status(&[0; 16])
+            .unwrap_err()
+            .to_string()
+            .contains("too many"),
+        "/v1/evm/swap"
     );
 }

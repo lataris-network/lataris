@@ -279,12 +279,13 @@ is added with its sentence in all thirteen catalogues.
 The swap reasons are `swap_quote_expired`, `swap_not_signed`, `swap_quote_other_network`, `swap_terms_differ`,
 `swap_exists`, `swap_maker_paused`, `swap_pair_not_traded`, `swap_amount_range`, `swap_quote_mismatch`,
 `swap_fees_exceed`, `swap_chain_stale`, `swap_maker_unknown`, `swap_maker_identity`, `swap_maker_url_invalid`,
-`swap_bitcoin_address_invalid`, `swap_no_bitcoin_address_needed`, `swap_cannot_cancel`, `swap_nothing_to_refund`,
+`swap_bitcoin_address_invalid`, `swap_no_bitcoin_address_needed`, `swap_ethereum_address_invalid`, `swap_cannot_cancel`, `swap_nothing_to_refund`,
 `swap_refund_not_open`, `swap_abort_unavailable`, `swap_node_refused`, `swap_network_not_allowed`, `swap_internal`,
 `swap_source_unreachable`, `swap_sources_disagree`, `swap_storage`, `swap_changed`, `swap_request_failed`,
 `swap_not_set_up`, `swap_not_found` and, for a refusal the engine words in none of these ways, `swap_refused`. The
 reasons of a swap method that cannot run at all (`getswapinfo`'s `unavailable`) are the existing
-`main_network`, `no_fee_estimates`, `no_bitcoin_sources`, `no_wallet`, `watch_only` and `not_active`.
+`main_network`, `no_fee_estimates`, `no_bitcoin_sources`, `no_wallet`, `watch_only` and `not_active`; each Ethereum
+pair of `getswapinfo` has its own: `no_ethereum_sources`, `no_ethereum_deployment` and `ethereum_unreachable`.
 The web wallet's test (`errorreason.test.ts`) reads the Rust sources and fails when a reason is raised that the wallet
 has no sentence for, or has a sentence for a reason nothing raises.
 

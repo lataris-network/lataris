@@ -24,6 +24,8 @@ export const tr: Readonly<Record<string, string>> = {
   "app.peers_optional": "Eşler (isteğe bağlı)",
   "app.swap_servers": "Takaslar için Bitcoin sunucuları",
   "app.swap_servers_hint": "Takaslar Bitcoin verisini bu sunuculardan okur ve sunucuları birbiriyle karşılaştırır, bu nedenle farklı operatörler tarafından yönetilen iki ila sekiz sunucu kullanın ve aralarına boşluk koyun. Takasları kapatmak için boş bırakın.",
+  "app.swap_eth_servers": "Takaslar için Ethereum sunucuları",
+  "app.swap_eth_servers_hint": "ETH ve USDC ile takaslar Ethereum verisini bu sunuculardan okur ve sunucuları birbiriyle karşılaştırır, bu nedenle farklı operatörler tarafından yönetilen iki ila sekiz sunucu kullanın ve aralarına boşluk koyun. Bu takasları kapatmak için boş bırakın.",
   "app.restore_defaults": "Varsayılanları geri yükleyin",
   "app.the_node_finds_testnet_peers_on": "Düğüm diğer test ağı düğümlerini kendi bulur. Belirli bir düğüme de bağlanmak için IP adresini ve bağlantı noktasını girin, örneğin {LOCAL_DEVNET_PEER}. Birden fazlasını boşlukla ayırın.",
   "app.a_regtest_node_usually_runs_alone": "Bir regtest düğümü genellikle tek başına çalışır. Bir IP adresi ve bağlantı noktası girin. Birden fazlasını boşlukla ayırın.",

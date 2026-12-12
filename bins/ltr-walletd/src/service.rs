@@ -992,6 +992,99 @@ mod tests {
         assert!(e.message.contains("no_fee_estimates"), "{}", e.message);
     }
 
+    #[test]
+    fn the_ethereum_pairs_say_why_they_wait() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(&tmp.path().join("w"));
+        let bitcoin = ltr_wallet_api::swap::BitcoinSources::Esplora(vec![
+            "http://127.0.0.1:9".into(),
+            "http://127.0.0.1:10".into(),
+        ]);
+        let pairs = |svc: &Arc<Service>| {
+            methods::call(svc, "getswapinfo", &json!([])).unwrap()["pairs"].clone()
+        };
+        svc.attach_swaps(SwapConfig {
+            bitcoin: bitcoin.clone(),
+            ..SwapConfig::none()
+        });
+        let p = pairs(&svc);
+        assert_eq!(p[0]["id"], "btc");
+        assert_eq!(p[1]["id"], "eth");
+        assert_eq!(p[1]["available"], false);
+        assert_eq!(p[1]["reason"], "no_ethereum_sources");
+        assert_eq!(p[2]["id"], "usdc");
+        assert_eq!(p[2]["reason"], "no_ethereum_sources");
+
+        // Two operators, no deployment published: unavailable until one is configured.
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(&tmp.path().join("w"));
+        let rpc = vec![
+            "http://127.0.0.1:9".to_owned(),
+            "http://127.0.0.1:10".to_owned(),
+        ];
+        svc.attach_swaps(SwapConfig {
+            bitcoin: bitcoin.clone(),
+            ethereum: ltr_wallet_api::swap::EthereumSources {
+                rpc: rpc.clone(),
+                deployment: None,
+            },
+            ..SwapConfig::none()
+        });
+        assert_eq!(pairs(&svc)[1]["reason"], "no_ethereum_deployment");
+
+        // A deployment for another network (Sepolia beside regtest) does not count.
+        let sepolia = ltr_wallet_api::swap::EthDeployment::from_json(
+            r#"{"chain_id":11155111,"contract":"0x5FbDB2315678afecb367f032d93F642f64180aa3","code_hash":"0x1111111111111111111111111111111111111111111111111111111111111111","usdc":"0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238"}"#,
+        )
+        .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(&tmp.path().join("w"));
+        svc.attach_swaps(SwapConfig {
+            bitcoin: bitcoin.clone(),
+            ethereum: ltr_wallet_api::swap::EthereumSources {
+                rpc: rpc.clone(),
+                deployment: Some(sepolia),
+            },
+            ..SwapConfig::none()
+        });
+        assert_eq!(pairs(&svc)[1]["reason"], "no_ethereum_deployment");
+
+        // The local network's deployment, but its operators do not answer.
+        let anvil = ltr_wallet_api::swap::EthDeployment::from_json(
+            r#"{"chain_id":31337,"contract":"0x5FbDB2315678afecb367f032d93F642f64180aa3","code_hash":"0x1111111111111111111111111111111111111111111111111111111111111111"}"#,
+        )
+        .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(&tmp.path().join("w"));
+        svc.attach_swaps(SwapConfig {
+            bitcoin,
+            ethereum: ltr_wallet_api::swap::EthereumSources {
+                rpc,
+                deployment: Some(anvil),
+            },
+            ..SwapConfig::none()
+        });
+        let _ = methods::call(&svc, "listswaps", &json!([]));
+        let p = pairs(&svc);
+        assert_eq!(p[1]["reason"], "ethereum_unreachable");
+        assert_eq!(p[2]["reason"], "ethereum_unreachable");
+        // A quote for an Ethereum pair says why.
+        let e = methods::call(
+            &svc,
+            "getswapquotes",
+            &json!({"direction": "sell_ltr_for_eth", "amount": "10"}),
+        )
+        .unwrap_err();
+        assert!(e.message.contains("ethereum_unreachable"), "{}", e.message);
+        let e = methods::call(
+            &svc,
+            "getswapquotes",
+            &json!({"direction": "sell_eth_for_ltr", "amount": "0.000000001"}),
+        )
+        .unwrap_err();
+        assert!(e.message.contains("8 decimals"), "{}", e.message);
+    }
+
     /// A server that counts the connections it takes and drops each at once: an Esplora that
     /// never answers usefully, so every request to it is counted and fails fast.
     fn counting_esplora() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
@@ -1199,7 +1292,7 @@ mod tests {
         {
             let rt = Arc::clone(&rt);
             std::thread::spawn(move || {
-                let _ = done.send(rt.start(&signed, &maker, None));
+                let _ = done.send(rt.start(&signed, &maker, None, None));
             });
         }
         let waited = Instant::now();

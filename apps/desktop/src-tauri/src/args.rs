@@ -82,6 +82,17 @@ pub fn wallet_args(s: &Settings, ports: Ports, web_dir: &Path) -> Vec<OsString> 
         v.push("--swap-esplora".into());
         v.push(u.into());
     }
+    // The Ethereum pairs: the JSON-RPC servers and the pinned SwapLock deployment (the user's
+    // file, else the release's own pin written into the network's directory). Without a
+    // deployment the wallet service shows the Ethereum pairs as unavailable.
+    for u in &s.swap_eth_servers() {
+        v.push("--swap-eth-rpc".into());
+        v.push(u.into());
+    }
+    if let Some(d) = s.swap_eth_deployment_file() {
+        v.push("--swap-eth-deployment".into());
+        v.push(d.into_os_string());
+    }
     v
 }
 
@@ -157,6 +168,8 @@ mod tests {
             watch_only: false,
             accept_incoming: false,
             swap_esplora: None,
+            swap_eth_rpc: None,
+            swap_eth_deployment: None,
         }
     }
 
@@ -262,6 +275,44 @@ mod tests {
     }
 
     #[test]
+    fn the_ethereum_pairs_get_the_default_sepolia_servers_and_a_deployment_file() {
+        let wallet = |settings: &Settings| {
+            strings(&wallet_args(
+                settings,
+                Ports::of(settings.network),
+                Path::new("/w/dist"),
+            ))
+        };
+        let after = |a: &[String], flag: &str| -> Vec<String> {
+            a.windows(2)
+                .filter(|w| w[0] == flag)
+                .map(|w| w[1].clone())
+                .collect()
+        };
+        let testnet = wallet(&s(Network::Devnet, 0));
+        assert_eq!(
+            after(&testnet, "--swap-eth-rpc"),
+            [
+                "https://ethereum-sepolia-rpc.publicnode.com",
+                "https://sepolia.gateway.tenderly.co"
+            ]
+        );
+        // No deployment is pinned yet: the wallet service shows the Ethereum pairs as unavailable.
+        assert!(after(&testnet, "--swap-eth-deployment").is_empty());
+        assert!(after(&wallet(&s(Network::Regtest, 0)), "--swap-eth-rpc").is_empty());
+        assert!(after(&wallet(&s(Network::Main, 0)), "--swap-eth-rpc").is_empty());
+        let mut own = s(Network::Devnet, 0);
+        own.swap_eth_rpc = Some(Vec::new());
+        own.swap_eth_deployment = Some(PathBuf::from("/home/u/swaplock.json"));
+        let a = wallet(&own);
+        assert!(after(&a, "--swap-eth-rpc").is_empty(), "turned off");
+        assert_eq!(after(&a, "--swap-eth-deployment"), ["/home/u/swaplock.json"]);
+        // One server alone is refused, as for Bitcoin.
+        own.swap_eth_rpc = Some(vec!["https://a.example".into()]);
+        assert!(own.validate().unwrap_err().contains("swap_eth_rpc"));
+    }
+
+    #[test]
     fn the_testnets_wallet_service_gets_the_default_signet_servers_and_a_choice_replaces_them() {
         let wallet = |settings: &Settings| {
             strings(&wallet_args(
@@ -320,6 +371,7 @@ mod tests {
             }),
             // These tests are about the node's credentials: no swap servers on the line.
             swap_esplora: Some(Vec::new()),
+            swap_eth_rpc: Some(Vec::new()),
             ..s(Network::Devnet, 0)
         }
     }

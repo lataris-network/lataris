@@ -4,6 +4,7 @@
 //! ltr-maker example                     print an example configuration
 //! ltr-maker init     --config maker.toml   make the maker's own seed (sealed, mode 0600)
 //! ltr-maker identity --config maker.toml   the identity key hash for the maker list
+//! ltr-maker eth-address --config maker.toml   the Ethereum inventory address (fund it)
 //! ltr-maker run      --config maker.toml   serve quotes and run swaps
 //! ltr-maker pause    --config maker.toml   kill switch on: no quotes, no new locks
 //! ltr-maker resume   --config maker.toml   kill switch off
@@ -15,17 +16,21 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
 use clap::{Parser, Subcommand};
-use ltr_maker::config::{Config, EXAMPLE};
+use ltr_maker::config::{Config, EXAMPLE, EXAMPLE_EVM};
 use ltr_maker::funder::BitcoindFunder;
-use ltr_maker::guard::{demo_guard, pause, paused, resume};
+use ltr_maker::guard::{demo_guard, demo_guard_evm, pause, paused, resume};
 use ltr_maker::risk::RateLimiter;
-use ltr_maker::server::{App, serve, spawn_stepper};
+use ltr_maker::server::{App, serve, spawn_evm_stepper, spawn_stepper};
 use ltr_maker::store::RedbStore;
 use ltr_primitives::Network;
 use ltr_swap::btc::quorum::BtcQuorum;
 use ltr_swap::btc::rpc::BitcoindRpc;
 use ltr_swap::clock::SystemClock;
 use ltr_swap::engine::{Engine, EngineParts};
+use ltr_swap::eth::engine::{EvmEngine, EvmEngineParts};
+use ltr_swap::eth::keys::{EthKeys, MAKER_WALLET_INDEX, to_checksum};
+use ltr_swap::eth::quorum::EthQuorum;
+use ltr_swap::eth::rpc::{EthRpc, EthSource};
 use ltr_swap::http::{JsonRpc, RpcAuth, UreqHttp};
 use ltr_swap::keys::SwapKeys;
 use ltr_swap::lataris::node::NodeLataris;
@@ -54,6 +59,12 @@ enum Cmd {
     },
     /// Print the identity key's hash (for `contrib/makers/<net>.json`).
     Identity {
+        /// The configuration file.
+        #[arg(long)]
+        config: PathBuf,
+    },
+    /// Print the Ethereum inventory address (`m/44'/60'/7'/0/0` of the maker's seed).
+    EthAddress {
         /// The configuration file.
         #[arg(long)]
         config: PathBuf,
@@ -165,6 +176,8 @@ fn run(c: Config) -> Result<()> {
     }
     std::fs::create_dir_all(&c.data_dir).map_err(|e| SwapError::Config(e.to_string()))?;
     let store = Arc::new(RedbStore::open(&c.data_dir.join("swaps.redb"))?);
+    let store_for_evm = store.clone();
+    let ltr_for_evm: Arc<dyn LatarisChain> = ltr.clone();
     let kill = c.kill_switch.clone();
     let engine = Engine::new(EngineParts {
         keys,
@@ -183,9 +196,14 @@ fn run(c: Config) -> Result<()> {
     .with_deadlines(c.risk.fund_by, c.risk.lock_by);
     let engine = Arc::new(engine);
     let _stepper = spawn_stepper(engine.clone(), c.step_secs);
+    let evm = evm_engine(&c, ltr_for_evm, store_for_evm)?;
+    let _evm_stepper = evm
+        .as_ref()
+        .map(|e| spawn_evm_stepper(e.clone(), c.step_secs));
     let listen = c.listen;
     let app = Arc::new(App {
         engine,
+        evm,
         config: c,
         limiter: Mutex::new(RateLimiter::default()),
         clock: Arc::new(SystemClock),
@@ -200,6 +218,49 @@ fn run(c: Config) -> Result<()> {
             .await
             .map_err(|e| SwapError::Config(e.to_string()))
     })
+}
+
+/// The engine of Ethereum pairs, when `[ethereum]` is configured: the maker's own node alone, or
+/// several operators that must agree; the swap-index counter shared with the Bitcoin pairs.
+fn evm_engine(
+    c: &Config,
+    ltr: Arc<dyn LatarisChain>,
+    store: Arc<RedbStore>,
+) -> Result<Option<Arc<EvmEngine>>> {
+    let (Some(e), Some(deployment)) = (&c.ethereum, c.deployment()?) else {
+        return Ok(None);
+    };
+    if c.demo {
+        demo_guard_evm(e.chain_id)?;
+    }
+    let http = UreqHttp::new(true);
+    let sources: Vec<Arc<dyn EthSource>> = e
+        .rpc
+        .iter()
+        .enumerate()
+        .map(|(i, url)| {
+            Arc::new(EthRpc::new(&format!("ethereum {i}"), url, http.clone())) as Arc<dyn EthSource>
+        })
+        .collect();
+    let quorum = match sources.as_slice() {
+        [one] => EthQuorum::own_node(one.clone(), deployment),
+        _ => EthQuorum::new(sources, deployment)?,
+    }
+    .with_from_block(e.from_block);
+    let kill = c.kill_switch.clone();
+    let engine = EvmEngine::new(EvmEngineParts {
+        keys: keys(c)?,
+        eth_keys: EthKeys::from_seed(&*keys_seed(c)?)?,
+        counter: store.clone(),
+        store,
+        eth: Arc::new(quorum),
+        ltr,
+        rules: Arc::new(NodeTreeRules),
+        clock: Arc::new(SystemClock),
+    })?
+    .with_pause(Arc::new(move || paused(&kill)))
+    .with_deadlines(c.risk.fund_by, c.risk.lock_by);
+    Ok(Some(Arc::new(engine)))
 }
 
 fn keys_seed(c: &Config) -> Result<Zeroizing<[u8; 64]>> {
@@ -222,9 +283,14 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let r = match cli.cmd {
         Cmd::Example => {
-            print!("{EXAMPLE}");
+            print!("{EXAMPLE}{EXAMPLE_EVM}");
             Ok(())
         }
+        Cmd::EthAddress { config } => load(&config).and_then(|c| {
+            let k = EthKeys::from_seed(&*keys_seed(&c)?)?.key(MAKER_WALLET_INDEX)?;
+            println!("{}", to_checksum(&k.address()));
+            Ok(())
+        }),
         Cmd::Init { config } => load(&config).and_then(|c| init(&c)),
         Cmd::Identity { config } => load(&config).and_then(|c| {
             let pk = keys(&c)?.maker_identity()?.public_key();

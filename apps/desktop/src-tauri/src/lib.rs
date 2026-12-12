@@ -120,6 +120,8 @@ struct Defaults {
     settings_file: String,
     /// The Bitcoin servers swaps start with on the testnet (none on regtest).
     swap_esplora_devnet: Vec<String>,
+    /// The Ethereum servers the Ethereum pairs start with on the testnet (none on regtest).
+    swap_eth_rpc_devnet: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -195,6 +197,9 @@ struct Choice {
     /// user's own choice and wins.
     #[serde(default)]
     swap_esplora: Option<Vec<String>>,
+    /// The Ethereum servers for swaps, as `swap_esplora` (null: the network's defaults).
+    #[serde(default)]
+    swap_eth_rpc: Option<Vec<String>>,
 }
 
 /// A remote node as the screen sends it: an empty password keeps the saved one (for the same
@@ -224,14 +229,20 @@ fn settings_from_choice(
     packaged: bool,
 ) -> Settings {
     let saved_remote = saved.as_ref().and_then(|s| s.remote.clone());
-    // The swaps' Bitcoin servers come from the screen: none given means the network's defaults.
-    // Each entry is trimmed, and blank ones dropped, as the peers are.
-    let swap_esplora = choice.swap_esplora.as_ref().map(|list| {
-        list.iter()
-            .map(|u| u.trim().to_owned())
-            .filter(|u| !u.is_empty())
-            .collect::<Vec<_>>()
-    });
+    // The swaps' servers come from the screen: none given means the network's defaults. Each
+    // entry is trimmed, and blank ones dropped, as the peers are.
+    let servers = |list: Option<&Vec<String>>| {
+        list.map(|list| {
+            list.iter()
+                .map(|u| u.trim().to_owned())
+                .filter(|u| !u.is_empty())
+                .collect::<Vec<_>>()
+        })
+    };
+    let swap_esplora = servers(choice.swap_esplora.as_ref());
+    let swap_eth_rpc = servers(choice.swap_eth_rpc.as_ref());
+    // The deployment file is set in the file only: the screen keeps what was saved.
+    let swap_eth_deployment = saved.as_ref().and_then(|s| s.swap_eth_deployment.clone());
     // A development build keeps the program and web directories an operator wrote into the file;
     // a packaged app drops them, so saving here clears a refused bin_dir or web_dir.
     let (bin_dir, web_dir) = config::dev_dirs_to_keep(saved, packaged);
@@ -267,6 +278,8 @@ fn settings_from_choice(
         watch_only: choice.watch_only,
         accept_incoming: choice.accept_incoming && choice.mode == Mode::Local,
         swap_esplora,
+        swap_eth_rpc,
+        swap_eth_deployment,
     }
 }
 
@@ -327,6 +340,7 @@ fn status(webview: Webview, state: State<'_, AppState>) -> Result<StatusView, St
             min_prune_mib_regtest: Network::Regtest.min_prune_mib(),
             settings_file: state.settings_path.display().to_string(),
             swap_esplora_devnet: config::default_swap_esplora(Network::Devnet),
+            swap_eth_rpc_devnet: config::default_swap_eth_rpc(Network::Devnet),
         },
     })
 }
@@ -1373,6 +1387,7 @@ mod tests {
             watch_only: false,
             accept_incoming: false,
             swap_esplora: None,
+            swap_eth_rpc: None,
             remote,
         }
     }

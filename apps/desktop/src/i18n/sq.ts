@@ -24,6 +24,8 @@ export const sq: Readonly<Record<string, string>> = {
   "app.peers_optional": "Peer-a (opsionale)",
   "app.swap_servers": "Serverë Bitcoin për këmbimet",
   "app.swap_servers_hint": "Këmbimet lexojnë Bitcoin nga këta serverë dhe i krahasojnë me njëri-tjetrin, ndaj përdorni dy deri në tetë serverë të menaxhuar nga operatorë të ndryshëm, të ndarë me hapësira. Lëreni bosh për t’i çaktivizuar këmbimet.",
+  "app.swap_eth_servers": "Serverë Ethereum për këmbimet",
+  "app.swap_eth_servers_hint": "Këmbimet me ETH dhe USDC lexojnë Ethereum nga këta serverë dhe i krahasojnë me njëri-tjetrin, ndaj përdorni dy deri në tetë serverë të menaxhuar nga operatorë të ndryshëm, të ndarë me hapësira. Lëreni bosh për t’i çaktivizuar këto këmbime.",
   "app.restore_defaults": "Riktheni parazgjedhjet",
   "app.the_node_finds_testnet_peers_on": "Nyja gjen vetë nyjet e tjera të rrjetit provë. Për t’u lidhur edhe me një nyje të caktuar, shkruani adresën e saj IP dhe portën, si {LOCAL_DEVNET_PEER}. Ndani disa me hapësira.",
   "app.a_regtest_node_usually_runs_alone": "Një nyje regtest zakonisht funksionon vetëm. Shkruani një adresë IP dhe një portë. Ndani disa me hapësira.",

@@ -26,6 +26,8 @@ export const en = {
   "app.peers_optional": "Peers (optional)",
   "app.swap_servers": "Bitcoin servers for swaps",
   "app.swap_servers_hint": "Swaps read Bitcoin from these servers and check them against each other, so use two to eight run by different operators, separated by spaces. Leave it empty to turn swaps off.",
+  "app.swap_eth_servers": "Ethereum servers for swaps",
+  "app.swap_eth_servers_hint": "Swaps with ETH and USDC read Ethereum from these servers and check them against each other, so use two to eight run by different operators, separated by spaces. Leave it empty to turn those swaps off.",
   "app.restore_defaults": "Restore defaults",
   "app.the_node_finds_testnet_peers_on": "The node finds other testnet nodes by itself. To connect to a particular node as well, enter its IP address and port, such as {LOCAL_DEVNET_PEER}. Separate several with spaces.",
   "app.a_regtest_node_usually_runs_alone": "A regtest node usually runs alone. Enter an IP address and port. Separate several with spaces.",

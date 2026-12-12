@@ -92,6 +92,16 @@ export function swapServersText(f: Pick<SetupForm, "network" | "swapEsplora">, d
   return f.swapEsplora ?? defaultSwapServers(f.network, d).join(" ");
 }
 
+/** The Ethereum servers a network starts with: the Sepolia pair on the testnet, none on regtest. */
+export function defaultSwapEthServers(network: Network, d: Defaults): string[] {
+  return network === "devnet" ? d.swap_eth_rpc_devnet : [];
+}
+
+/** The Ethereum servers the form shows: what was typed, or else the network's defaults. */
+export function swapEthServersText(f: Pick<SetupForm, "network" | "swapEthRpc">, d: Defaults): string {
+  return f.swapEthRpc ?? defaultSwapEthServers(f.network, d).join(" ");
+}
+
 /** An `https://` address, or `http://` for this computer only (as the app checks it). */
 export function swapServerOk(u: string): boolean {
   const host = (rest: string) => rest.split(/[/:?#]/)[0] ?? "";
@@ -223,6 +233,8 @@ export interface SetupForm {
   acceptIncoming: boolean;
   /** The Bitcoin servers for swaps, separated by spaces or commas; null keeps the network's defaults. */
   swapEsplora: string | null;
+  /** The Ethereum servers for the Ethereum pairs, the same way. */
+  swapEthRpc: string | null;
 }
 
 /** The form for the current settings (or the defaults). */
@@ -245,6 +257,7 @@ export function initialForm(current: Settings | null, d: Defaults): SetupForm {
     remoteUnderstood: current?.mode === "remote",
     acceptIncoming: current?.accept_incoming ?? false,
     swapEsplora: current?.swap_esplora ? current.swap_esplora.join(" ") : null,
+    swapEthRpc: current?.swap_eth_rpc ? current.swap_eth_rpc.join(" ") : null,
   };
 }
 
@@ -261,6 +274,7 @@ export function updateForm(f: SetupForm, patch: Partial<SetupForm>, saved: Remot
   const next = { ...f, ...patch };
   // Another network's servers would serve another chain: a new network starts from its defaults.
   if ("network" in patch && patch.network !== f.network && !("swapEsplora" in patch)) next.swapEsplora = null;
+  if ("network" in patch && patch.network !== f.network && !("swapEthRpc" in patch)) next.swapEthRpc = null;
   const nodeChanged = "remoteHost" in patch || "remotePort" in patch;
   if (nodeChanged && !("remoteUnderstood" in patch) && !isSavedNode(next, saved)) next.remoteUnderstood = false;
   return next;
@@ -284,6 +298,7 @@ export interface SetupErrors {
   prune?: string;
   peers?: string;
   swap?: string;
+  swapEth?: string;
   mode?: string;
   remoteHost?: string;
   remotePort?: string;
@@ -351,6 +366,11 @@ export function checkSetup(
     if (badServer !== undefined) errors.swap = t("model.swap_servers_bad_address", { bad: badServer });
     else if (servers.length === 1 || servers.length > MAX_SWAP_ESPLORA || new Set(servers).size !== servers.length)
       errors.swap = t("model.swap_servers_count", { min: MIN_SWAP_ESPLORA, max: MAX_SWAP_ESPLORA });
+    const eth = parseSwapServers(swapEthServersText(f, d));
+    const badEth = eth.find((u) => !swapServerOk(u));
+    if (badEth !== undefined) errors.swapEth = t("model.swap_servers_bad_address", { bad: badEth });
+    else if (eth.length === 1 || eth.length > MAX_SWAP_ESPLORA || new Set(eth).size !== eth.length)
+      errors.swapEth = t("model.swap_servers_count", { min: MIN_SWAP_ESPLORA, max: MAX_SWAP_ESPLORA });
   }
   // Peers and pruning belong to the app's own node; the other modes run none.
   if (f.mode !== "local") return errors;
@@ -453,6 +473,7 @@ export function choiceFromForm(f: SetupForm): import("./api").Choice {
     watch_only: f.mode !== "cold" && f.watchOnly,
     // The user's own list (also an empty one), or null for the network's defaults.
     swap_esplora: f.swapEsplora === null ? null : parseSwapServers(f.swapEsplora),
+    swap_eth_rpc: f.swapEthRpc === null ? null : parseSwapServers(f.swapEthRpc),
   };
   if (f.mode === "local")
     return {

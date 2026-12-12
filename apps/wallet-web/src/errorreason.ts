@@ -80,6 +80,7 @@ export const REASONS = {
   swap_maker_identity: none,
   swap_maker_url_invalid: none,
   swap_bitcoin_address_invalid: none,
+  swap_ethereum_address_invalid: none,
   swap_no_bitcoin_address_needed: none,
   swap_cannot_cancel: none,
   swap_nothing_to_refund: none,

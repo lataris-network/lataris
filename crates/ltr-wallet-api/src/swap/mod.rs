@@ -6,6 +6,7 @@
 //! build has none of this: it refuses every swap method.
 
 pub mod config;
+pub mod evm;
 pub mod glue;
 pub mod methods;
 pub mod quotes;
@@ -13,5 +14,5 @@ mod revoke;
 pub mod runtime;
 pub mod status;
 
-pub use config::{BitcoinSources, SwapConfig};
+pub use config::{BitcoinSources, EthDeployment, EthereumSources, SwapConfig};
 pub use runtime::SwapRuntime;

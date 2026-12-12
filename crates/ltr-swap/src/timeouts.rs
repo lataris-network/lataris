@@ -69,6 +69,7 @@ pub const fn freshness(chain: ChainId, networks: SwapNetworks) -> u64 {
             Network::Devnet | Network::Regtest => 20 * 30,
         },
         ChainId::Bitcoin => 2 * HOUR,
+        ChainId::Ethereum => crate::eth::FRESHNESS,
     }
 }
 
@@ -86,6 +87,9 @@ pub const fn confirmations(chain: ChainId, networks: SwapNetworks) -> u32 {
             BtcNetwork::Testnet | BtcNetwork::Signet => 2,
             BtcNetwork::Regtest => 1,
         },
+        // Pairs with Ethereum carry their own (`eth::EvmNetwork::confirmations`); this is the
+        // main network's, never fewer.
+        ChainId::Ethereum => crate::eth::MAIN_CONFIRMATIONS,
     }
 }
 

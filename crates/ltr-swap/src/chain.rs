@@ -6,7 +6,7 @@
 
 use crate::error::{Result, SwapError};
 
-/// The chains a swap can use. Wave 3 adds Ethereum.
+/// The chains a swap can use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChainId {
@@ -14,6 +14,8 @@ pub enum ChainId {
     Lataris,
     /// Bitcoin.
     Bitcoin,
+    /// Ethereum (ETH and dollar tokens through the `SwapLock` contract, [`crate::eth`]).
+    Ethereum,
 }
 
 /// One source's view of a chain's tip.

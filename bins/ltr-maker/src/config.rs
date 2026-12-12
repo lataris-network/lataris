@@ -45,7 +45,11 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use ltr_primitives::Network;
-use ltr_swap::net::{BtcNetwork, SwapNetworks};
+use ltr_swap::eth::contract::u128_string;
+use ltr_swap::eth::keys::parse_address;
+use ltr_swap::eth::terms::{EvmDirection, EvmPair};
+use ltr_swap::eth::{Asset, Deployment, EvmNetwork};
+use ltr_swap::net::{BtcNetwork, LEGAL_OPINION_REF, SwapNetworks};
 use ltr_swap::terms::Direction;
 use ltr_swap::{Result, SwapError};
 
@@ -102,6 +106,100 @@ pub struct RiskConfig {
     pub lock_by: u64,
     /// Satoshis the Bitcoin wallet keeps for fees (refund bumps).
     pub btc_fee_reserve: u64,
+}
+
+/// A spread tier of an Ethereum pair: up to `up_to` (C1 units, a decimal string), this spread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvmTier {
+    /// Upper bound, inclusive.
+    #[serde(with = "u128_string")]
+    pub up_to: u128,
+    /// Spread in basis points.
+    pub spread_bps: u32,
+}
+
+/// One Ethereum pair the maker trades (`[evm_pair.<sell_ltr_for_eth|sell_eth_for_ltr|…>]`).
+/// Amounts are decimal strings: wei do not fit TOML's 64-bit integers.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvmPairConfig {
+    /// `fixed:<asset base units per LTR>` (wei, or USDC's millionths) or `file:<path>`.
+    pub rate_source: String,
+    /// Spread above `tiers`, basis points.
+    pub spread_bps: u32,
+    /// Smallest amount the taker may lock (C1 units).
+    #[serde(with = "u128_string")]
+    pub min: u128,
+    /// Largest amount the taker may lock.
+    #[serde(with = "u128_string")]
+    pub max: u128,
+    /// Lower spreads for smaller amounts.
+    #[serde(default)]
+    pub tiers: Vec<EvmTier>,
+}
+
+/// The maker's Ethereum side (`[ethereum]`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EthereumConfig {
+    /// JSON-RPC URLs: the maker's own node alone, or several operators that must agree.
+    pub rpc: Vec<String>,
+    /// The chain id (31337 anvil, 11155111 Sepolia, 1 main).
+    pub chain_id: u64,
+    /// The `SwapLock` deployment.
+    pub contract: String,
+    /// `keccak256` of its runtime code.
+    pub code_hash: String,
+    /// USDC's address (Sepolia: Circle's; main: Circle's).
+    #[serde(default)]
+    pub usdc: Option<String>,
+    /// USDT's address (main only).
+    #[serde(default)]
+    pub usdt: Option<String>,
+    /// The deployment's block (logs are searched from it).
+    #[serde(default)]
+    pub from_block: u64,
+}
+
+/// Limits of the Ethereum pairs (`[evm_risk]`), in base units as decimal strings; the counts
+/// and per-IP limits of `[risk]` apply to all pairs, and what the maker gives in LTR counts
+/// against `risk.max_locked_ltr` and `risk.daily_cap_ltr`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvmRiskConfig {
+    /// Wei promised or locked at once, at most.
+    #[serde(default, with = "u128_string")]
+    pub max_locked_eth: u128,
+    /// USDC units promised or locked at once, at most.
+    #[serde(default, with = "u128_string")]
+    pub max_locked_usdc: u128,
+    /// USDT units promised or locked at once, at most (main only).
+    #[serde(default, with = "u128_string")]
+    pub max_locked_usdt: u128,
+    /// Wei given in 24 hours, at most.
+    #[serde(default, with = "u128_string")]
+    pub daily_cap_eth: u128,
+    /// USDC units given in 24 hours, at most.
+    #[serde(default, with = "u128_string")]
+    pub daily_cap_usdc: u128,
+    /// USDT units given in 24 hours, at most.
+    #[serde(default, with = "u128_string")]
+    pub daily_cap_usdt: u128,
+    /// Wei the inventory address keeps for gas (claims and refunds).
+    #[serde(default, with = "u128_string")]
+    pub eth_gas_reserve: u128,
+}
+
+/// Every Ethereum pair, by its config key.
+pub fn evm_pairs() -> Vec<EvmPair> {
+    let mut v = Vec::new();
+    for asset in [Asset::Eth, Asset::Usdc, Asset::Usdt] {
+        for direction in [EvmDirection::SellLtr, EvmDirection::BuyLtr] {
+            v.push(EvmPair { asset, direction });
+        }
+    }
+    v
 }
 
 /// A JSON-RPC endpoint.
@@ -170,6 +268,15 @@ pub struct Config {
     pub pair: BTreeMap<String, PairConfig>,
     /// Limits.
     pub risk: RiskConfig,
+    /// The Ethereum side, if the maker trades Ethereum pairs.
+    #[serde(default)]
+    pub ethereum: Option<EthereumConfig>,
+    /// Ethereum pairs, by key (`sell_ltr_for_eth`, `sell_eth_for_ltr`, `…_usdc…`, `…_usdt…`).
+    #[serde(default)]
+    pub evm_pair: BTreeMap<String, EvmPairConfig>,
+    /// Limits of the Ethereum pairs.
+    #[serde(default)]
+    pub evm_risk: EvmRiskConfig,
 }
 
 const fn default_step_secs() -> u64 {
@@ -205,9 +312,66 @@ impl Config {
         self.pair.get(direction_key(direction))
     }
 
+    /// The pinned `SwapLock` deployment of `[ethereum]`, checked (pairing, legal gate, tokens).
+    pub fn deployment(&self) -> Result<Option<Deployment>> {
+        let Some(e) = &self.ethereum else {
+            return Ok(None);
+        };
+        let cfg = |why: String| SwapError::Config(format!("ethereum: {why}"));
+        let network = EvmNetwork::from_chain_id(e.chain_id)
+            .ok_or_else(|| cfg(format!("unknown chain id {}", e.chain_id)))?;
+        let addr = |s: &str| parse_address(s).map_err(|err| cfg(err.to_string()));
+        let code_hash: [u8; 32] = hex::decode(e.code_hash.trim_start_matches("0x"))
+            .ok()
+            .and_then(|v| v.try_into().ok())
+            .ok_or_else(|| cfg("code_hash is 32 bytes of hex".into()))?;
+        let mut tokens = Vec::new();
+        if let Some(u) = &e.usdc {
+            tokens.push((Asset::Usdc, addr(u)?));
+        }
+        if let Some(u) = &e.usdt {
+            tokens.push((Asset::Usdt, addr(u)?));
+        }
+        let d = Deployment {
+            network,
+            contract: addr(&e.contract)?,
+            code_hash,
+            tokens,
+        };
+        d.check_allowed(self.networks()?.lataris, LEGAL_OPINION_REF)?;
+        Ok(Some(d))
+    }
+
+    /// The Ethereum pair `pair`, if traded.
+    pub fn evm_pair(&self, pair: EvmPair) -> Option<&EvmPairConfig> {
+        self.evm_pair.get(&pair.key())
+    }
+
     fn check(&self) -> Result<()> {
         let bad = |why: String| Err(SwapError::Config(why));
         self.networks()?;
+        let deployment = self.deployment()?;
+        if self.ethereum.as_ref().is_some_and(|e| e.rpc.is_empty()) {
+            return bad("ethereum.rpc needs at least one URL".into());
+        }
+        for (k, p) in &self.evm_pair {
+            let Some(pair) = evm_pairs().into_iter().find(|x| x.key() == *k) else {
+                return bad(format!("unknown pair {k}"));
+            };
+            let Some(d) = &deployment else {
+                return bad(format!("pair {k} needs an [ethereum] section"));
+            };
+            d.token(pair.asset)
+                .map_err(|e| SwapError::Config(format!("pair {k}: {e}")))?;
+            if p.min == 0
+                || p.min > p.max
+                || p.spread_bps >= 10_000
+                || p.tiers.iter().any(|t| t.spread_bps >= 10_000)
+            {
+                return bad(format!("pair {k}: min ≤ max and spreads below 100 %"));
+            }
+            crate::pricing::EvmRate::parse(&p.rate_source)?;
+        }
         for (k, p) in &self.pair {
             if k != direction_key(Direction::SellLtrForBtc)
                 && k != direction_key(Direction::SellBtcForLtr)
@@ -306,6 +470,48 @@ lock_by = 1800
 btc_fee_reserve = 100000
 "#;
 
+/// The Ethereum part of the example (`ltr-maker example` prints it after [`EXAMPLE`]): a local
+/// anvil chain; on the testnet, chain id 11155111, the published deployment and Circle's USDC.
+pub const EXAMPLE_EVM: &str = r#"
+[ethereum]
+rpc = ["http://127.0.0.1:8545"]
+chain_id = 31337
+contract = "0x5FbDB2315678afecb367f032d93F642f64180aa3"
+code_hash = "0x0000000000000000000000000000000000000000000000000000000000000000"
+usdc = "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512"
+
+[evm_pair.sell_ltr_for_eth]
+rate_source = "fixed:1000000000000000"
+spread_bps = 100
+min = "100000000"
+max = "10000000000"
+
+[evm_pair.sell_eth_for_ltr]
+rate_source = "fixed:1000000000000000"
+spread_bps = 100
+min = "1000000000000000"
+max = "1000000000000000000"
+
+[evm_pair.sell_ltr_for_usdc]
+rate_source = "fixed:250000"
+spread_bps = 100
+min = "100000000"
+max = "10000000000"
+
+[evm_pair.sell_usdc_for_ltr]
+rate_source = "fixed:250000"
+spread_bps = 100
+min = "1000000"
+max = "1000000000"
+
+[evm_risk]
+max_locked_eth = "2000000000000000000"
+max_locked_usdc = "10000000000"
+daily_cap_eth = "5000000000000000000"
+daily_cap_usdc = "50000000000"
+eth_gas_reserve = "50000000000000000"
+"#;
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -317,6 +523,72 @@ mod tests {
         assert_eq!(c.networks().unwrap().bitcoin, BtcNetwork::Regtest);
         assert_eq!(c.pair(Direction::SellLtrForBtc).unwrap().tiers.len(), 1);
         assert_eq!(c.step_secs, 15);
+    }
+
+    fn with_evm() -> String {
+        format!("{EXAMPLE}{EXAMPLE_EVM}")
+    }
+
+    #[test]
+    fn parses_example_with_ethereum() {
+        let c = Config::from_toml(&with_evm()).unwrap();
+        let e = c.ethereum.as_ref().unwrap();
+        assert_eq!(e.chain_id, 31_337);
+        let d = c.deployment().unwrap().unwrap();
+        assert_eq!(d.network, EvmNetwork::Anvil);
+        assert_eq!(d.tokens.len(), 1);
+        let p = c
+            .evm_pair(EvmPair {
+                asset: Asset::Eth,
+                direction: EvmDirection::SellLtr,
+            })
+            .unwrap();
+        assert_eq!(p.max, 10_000_000_000);
+        let p = c
+            .evm_pair(EvmPair {
+                asset: Asset::Eth,
+                direction: EvmDirection::BuyLtr,
+            })
+            .unwrap();
+        assert_eq!(p.max, 1_000_000_000_000_000_000, "wei as a decimal string");
+        assert_eq!(c.evm_risk.max_locked_eth, 2_000_000_000_000_000_000);
+        assert!(
+            Config::from_toml(EXAMPLE)
+                .unwrap()
+                .deployment()
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn rejects_bad_evm_settings() {
+        for (from, to) in [
+            (
+                "[evm_pair.sell_usdc_for_ltr]",
+                "[evm_pair.sell_usdt_for_ltr]",
+            ),
+            (
+                "[evm_pair.sell_usdc_for_ltr]",
+                "[evm_pair.sell_dai_for_ltr]",
+            ),
+            ("chain_id = 31337", "chain_id = 5"),
+            ("chain_id = 31337", "chain_id = 11155111"),
+            (
+                "max_locked_usdc = \"10000000000\"",
+                "max_locked_usdc = \"x\"",
+            ),
+        ] {
+            let text = with_evm();
+            assert!(text.contains(from), "{from}");
+            assert!(
+                Config::from_toml(&text.replacen(from, to, 1)).is_err(),
+                "{to}"
+            );
+        }
+        // An EVM pair without an [ethereum] section.
+        let no_eth = with_evm().replace("[ethereum]", "[ethereum_off]");
+        assert!(Config::from_toml(&no_eth).is_err());
     }
 
     #[test]

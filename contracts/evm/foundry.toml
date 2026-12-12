@@ -1,0 +1,30 @@
+# SwapLock (design: swaps-design.md §7). Foundry 1.10.1, solc 0.8.28, pinned.
+#
+# The settings that change the deployed runtime code, and so the code hash wallets pin:
+# solc_version, evm_version, optimizer, optimizer_runs, via_ir, bytecode_hash, cbor_metadata.
+# No metadata hash is appended, so the code hash depends on the source and these settings only
+# (and on the constructor's immutable allowlist and caps).
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+libs = ["lib"]
+solc_version = "0.8.28"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
+via_ir = false
+bytecode_hash = "none"
+cbor_metadata = false
+auto_detect_solc = false
+offline = false
+gas_reports = ["SwapLock"]
+
+[fuzz]
+runs = 1000
+seed = "0x4c544152"
+
+[invariant]
+runs = 256
+depth = 64
+fail_on_revert = false

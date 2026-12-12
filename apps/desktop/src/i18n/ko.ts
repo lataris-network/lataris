@@ -24,6 +24,8 @@ export const ko: Readonly<Record<string, string>> = {
   "app.peers_optional": "피어(선택)",
   "app.swap_servers": "스왑용 Bitcoin 서버",
   "app.swap_servers_hint": "스왑은 이 서버에서 Bitcoin을 읽고 서버끼리 대조하므로, 서로 다른 운영자가 운영하는 서버를 2~8개 사용하고 공백으로 구분하세요. 스왑을 끄려면 비워 두세요.",
+  "app.swap_eth_servers": "스왑용 Ethereum 서버",
+  "app.swap_eth_servers_hint": "ETH 및 USDC 스왑은 이 서버에서 Ethereum을 읽고 서버끼리 대조하므로, 서로 다른 운영자가 운영하는 서버를 2~8개 사용하고 공백으로 구분하세요. 해당 스왑을 끄려면 비워 두세요.",
   "app.restore_defaults": "기본값 복원",
   "app.the_node_finds_testnet_peers_on": "노드가 다른 테스트넷 노드를 스스로 찾아요. 특정 노드에도 연결하려면 {LOCAL_DEVNET_PEER}처럼 IP 주소와 포트를 입력하세요. 여러 개는 공백으로 구분하세요.",
   "app.a_regtest_node_usually_runs_alone": "Regtest 노드는 보통 혼자 실행돼요. IP 주소와 포트를 입력하세요. 여러 개는 공백으로 구분하세요.",

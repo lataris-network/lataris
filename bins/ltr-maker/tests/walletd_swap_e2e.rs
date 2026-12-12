@@ -291,6 +291,7 @@ fn world() -> World {
     );
     let app = Arc::new(App {
         engine: maker.clone(),
+        evm: None,
         config,
         limiter: Mutex::new(RateLimiter::default()),
         clock: Arc::new(SystemClock),

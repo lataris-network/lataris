@@ -78,6 +78,7 @@ const fn chain_name(c: ChainId) -> &'static str {
     match c {
         ChainId::Lataris => "lataris",
         ChainId::Bitcoin => "bitcoin",
+        ChainId::Ethereum => "ethereum",
     }
 }
 
@@ -85,6 +86,7 @@ const fn asset(c: ChainId) -> &'static str {
     match c {
         ChainId::Lataris => "LTR",
         ChainId::Bitcoin => "BTC",
+        ChainId::Ethereum => "ETH",
     }
 }
 
@@ -227,6 +229,8 @@ pub fn status_json(rec: &SwapRecord, facts: &ChainFacts, ctx: &StatusContext) ->
     let payout_address = match c2 {
         ChainId::Bitcoin => ctx.btc_payout.clone().unwrap_or_default(),
         ChainId::Lataris => rec.payout.ltr_address.clone(),
+        // A Bitcoin pair's record never names Ethereum.
+        ChainId::Ethereum => String::new(),
     };
     let claim = rec.claim.as_ref().map(|raw| {
         let mut v = leg(c2, &txid_text(raw), facts.claim, DONE_CONFIRMATIONS);

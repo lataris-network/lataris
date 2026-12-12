@@ -10,9 +10,15 @@ import { parseCoins } from "../amount";
 import { isReason, REASONS, reasonKey } from "../errorreason";
 import { t } from "../i18n/t";
 
-export type Direction = "sell_ltr_for_btc" | "sell_btc_for_ltr";
-export type Asset = "LTR" | "BTC";
-export type Chain = "lataris" | "bitcoin";
+export type Direction =
+  | "sell_ltr_for_btc"
+  | "sell_btc_for_ltr"
+  | "sell_ltr_for_eth"
+  | "sell_eth_for_ltr"
+  | "sell_ltr_for_usdc"
+  | "sell_usdc_for_ltr";
+export type Asset = "LTR" | "BTC" | "ETH" | "USDC";
+export type Chain = "lataris" | "bitcoin" | "ethereum";
 
 export interface Maker {
   name: string;
@@ -20,13 +26,23 @@ export interface Maker {
   source: "list" | "added";
 }
 
-export type UnavailableReason = "main_network" | "not_active" | "no_bitcoin_sources" | "no_wallet" | "watch_only";
+export type UnavailableReason =
+  | "main_network"
+  | "not_active"
+  | "no_bitcoin_sources"
+  | "no_wallet"
+  | "watch_only"
+  | "no_ethereum_sources"
+  | "no_ethereum_deployment"
+  | "ethereum_unreachable";
 
 export interface Pair {
   id: "btc" | "eth" | "usdc" | "usdt";
   asset: string;
   chain: string;
   available: boolean;
+  /** Why it is not available (each Ethereum pair has its own). */
+  reason?: UnavailableReason | null;
 }
 
 /** `getswapinfo` */
@@ -43,6 +59,8 @@ export interface SwapInfo {
   encrypted_db: boolean;
   /** The Bitcoin address prefix ("tb", "bcrt", "bc"). */
   btc_hrp: string;
+  /** The Ethereum network of the Ethereum pairs ("sepolia", "anvil"). */
+  ethereum_network?: string;
 }
 
 /** One maker's signed quote (`getswapquotes`). */
@@ -74,6 +92,9 @@ export interface Quote {
   min_units: number;
   max: string;
   max_units: number;
+  /** Ethereum pairs with a token: the ETH the swap address needs for gas, beside the token. */
+  gas_eth?: string;
+  gas_eth_units?: number;
 }
 
 export interface Quotes {
@@ -96,6 +117,7 @@ export type Next =
   | "wait_refund_time"
   | "wait_refund"
   | "unlock"
+  | "send_on"
   | "none";
 export type AttentionCode =
   | "sources_disagree"
@@ -108,6 +130,8 @@ export type AttentionCode =
   | "clock_off"
   | "refund_stuck"
   | "unattached_funds"
+  | "fees_high"
+  | "lock_too_small"
   | "other";
 
 export interface Leg {
@@ -119,10 +143,18 @@ export interface Leg {
 
 export interface Deposit {
   address: string;
+  /** Bitcoin: the BTC to send. Ethereum: the ETH to send (the amount when selling ETH, and the gas). */
   at_least: string;
   at_least_units: number;
   received: string;
   received_units: number;
+  /** Ethereum pairs: the asset of the swap ("ETH", "USDC"). */
+  asset?: string;
+  /** Selling a token: the token to send, and what arrived. */
+  token_at_least?: string;
+  token_at_least_units?: number;
+  token_received?: string;
+  token_received_units?: number;
 }
 
 /** `getswap`, and each row of `listswaps`. */
@@ -165,6 +197,10 @@ export interface SwapStatus {
   can_cancel: boolean;
   can_refund_now: boolean;
   keys_in_memory: boolean;
+  /** Ethereum pairs: the swap's own address, where the claim pays and deposits go. */
+  swap_address?: string | null;
+  /** Ethereum pairs: sending what the swap address holds on to the user's address once it ends. */
+  sweep?: { to: string; txid: string | null; done: boolean } | null;
 }
 
 export interface Restored {
@@ -175,12 +211,13 @@ export interface Restored {
 export const swaps = {
   info: () => rpc<SwapInfo>("getswapinfo"),
   quotes: (direction: Direction, amount: string) => rpc<Quotes>("getswapquotes", { direction, amount }),
-  /** `btcAddress`: where the claimed Bitcoin goes when selling LTR. */
-  start: (q: Quote, btcAddress?: string) =>
+  /** `btcAddress`: where the claimed Bitcoin goes when selling LTR. `ethAddress`: the user's Ethereum address (Ethereum pairs). */
+  start: (q: Quote, btcAddress?: string, ethAddress?: string) =>
     rpc<{ id: string; state: SwapState }>("startswap", {
       quote: q.quote,
       maker_url: q.maker.url,
       ...(btcAddress ? { btc_address: btcAddress } : {}),
+      ...(ethAddress ? { eth_address: ethAddress } : {}),
     }),
   get: (id: string) => rpc<SwapStatus>("getswap", { id }),
   list: () => rpc<SwapStatus[]>("listswaps"),
@@ -209,36 +246,72 @@ export function useSwapInfo(enabled = true) {
 // Directions and assets
 // ---------------------------------------------------------------------------------------------------
 
+/** The asset a direction swaps LTR with: BTC, ETH or USDC. */
+export function otherAssetOf(d: Direction): Asset {
+  if (d.endsWith("_btc") || d.startsWith("sell_btc")) return "BTC";
+  if (d.endsWith("_eth") || d.startsWith("sell_eth")) return "ETH";
+  return "USDC";
+}
+
+/** Whether the person pays LTR in this direction. */
+export function sellsLtr(d: Direction): boolean {
+  return d.startsWith("sell_ltr");
+}
+
+/** Whether the direction is an Ethereum pair's (ETH or USDC). */
+export function isEvm(d: Direction): boolean {
+  return otherAssetOf(d) !== "BTC";
+}
+
 export function payAssetOf(d: Direction): Asset {
-  return d === "sell_ltr_for_btc" ? "LTR" : "BTC";
+  return sellsLtr(d) ? "LTR" : otherAssetOf(d);
 }
 
 export function getAssetOf(d: Direction): Asset {
-  return d === "sell_ltr_for_btc" ? "BTC" : "LTR";
+  return sellsLtr(d) ? otherAssetOf(d) : "LTR";
+}
+
+/** The direction of `pair`, paying LTR or getting it. */
+export function directionOf(pair: Pair["id"], sellLtr: boolean): Direction {
+  const other = pair === "usdt" ? "usdc" : pair;
+  return (sellLtr ? `sell_ltr_for_${other}` : `sell_${other}_for_ltr`) as Direction;
+}
+
+/** The pair of a direction. */
+export function pairOf(d: Direction): Pair["id"] {
+  return otherAssetOf(d).toLowerCase() as Pair["id"];
 }
 
 export function flipped(d: Direction): Direction {
-  return d === "sell_ltr_for_btc" ? "sell_btc_for_ltr" : "sell_ltr_for_btc";
+  return directionOf(pairOf(d), !sellsLtr(d));
 }
 
 /** The chain an asset lives on. */
 export function chainOf(a: Asset): Chain {
-  return a === "LTR" ? "lataris" : "bitcoin";
+  if (a === "LTR") return "lataris";
+  return a === "BTC" ? "bitcoin" : "ethereum";
 }
 
 /** A chain's name as people say it. */
 export function chainName(c: Chain): string {
-  return c === "lataris" ? t("swap.lataris") : t("swap.bitcoin");
+  if (c === "lataris") return t("swap.lataris");
+  return c === "bitcoin" ? t("swap.bitcoin") : t("swap.ethereum");
 }
 
 /** An asset's name in full (for the ticker's title). */
 export function assetName(a: Asset): string {
-  return chainName(chainOf(a));
+  return a === "USDC" ? t("swap.usdc") : chainName(chainOf(a));
 }
 
-/** About how long a block takes, in seconds: Lataris one minute, Bitcoin ten. */
+/** About how long a block takes, in seconds: Lataris one minute, Bitcoin ten, Ethereum twelve seconds. */
 export function blockSeconds(c: Chain): number {
-  return c === "lataris" ? 60 : 600;
+  if (c === "lataris") return 60;
+  return c === "bitcoin" ? 600 : 12;
+}
+
+/** The most decimals an amount of `a` is typed with: 8 (LTR, BTC, ETH as the screens show it), USDC 6. */
+export function maxDecimals(a: Asset): number {
+  return a === "USDC" ? 6 : 8;
 }
 
 /**
@@ -246,6 +319,14 @@ export function blockSeconds(c: Chain): number {
  * design's timeouts, 12 h in both directions). The service does not report it before the swap starts.
  */
 export const REFUND_AFTER_HOURS = 12;
+
+/** The same for the Ethereum pairs (D1 of their timeouts: 7 h in both directions). */
+export const EVM_REFUND_AFTER_HOURS = 7;
+
+/** How long after the start a swap's own lock comes back if the maker never locks, in `d`. */
+export function refundAfterHours(d: Direction): number {
+  return isEvm(d) ? EVM_REFUND_AFTER_HOURS : REFUND_AFTER_HOURS;
+}
 
 // ---------------------------------------------------------------------------------------------------
 // Time
@@ -328,13 +409,16 @@ export function chosenQuote(quotes: readonly Quote[], url: string | null): Quote
   return quotes.find((q) => q.maker.url === url) ?? quotes[0];
 }
 
-/** The amount typed into You pay, checked: up to 8 decimals, and no more than is available (LTR). */
+/** The amount typed into You pay, checked: up to 8 decimals (`decimals`: fewer, as USDC's 6), and no more than is available (LTR). */
 export function checkAmount(
   text: string,
   availableUnits: number | null,
+  decimals = 8,
 ): { ok: true; units: number; text: string } | { ok: false; error: string } {
   const p = parseCoins(text);
   if (!p.ok) return p;
+  const frac = text.trim().split(".")[1] ?? "";
+  if (frac.length > decimals) return { ok: false, error: t("swap.at_most_n_decimal_places", { n: decimals }) };
   if (availableUnits !== null && p.units > BigInt(availableUnits)) return { ok: false, error: t("swap.that_is_more_than_you_have") };
   return { ok: true, units: Number(p.units), text: p.text };
 }
@@ -342,6 +426,14 @@ export function checkAmount(
 /** Whether `units` is outside the maker's limits for its quote. */
 export function outsideLimits(q: Quote, units: number): boolean {
   return units < q.min_units || units > q.max_units;
+}
+
+/** The person's Ethereum address, checked for its shape: `0x` and 40 hexadecimal digits, not the zero address. The wallet service checks a mixed-case address's EIP-55 checksum. */
+export function checkEthAddress(text: string): { ok: true; address: string } | { ok: false; error: string } {
+  const a = text.trim();
+  if (a === "") return { ok: false, error: t("swap.enter_your_ethereum_address") };
+  if (!/^0x[0-9a-fA-F]{40}$/.test(a) || /^0x0{40}$/.test(a)) return { ok: false, error: t("swap.that_is_not_an_ethereum_address") };
+  return { ok: true, address: a };
 }
 
 /** A `bitcoin:` link for a deposit, with the amount to send. */
@@ -473,6 +565,12 @@ export function reasonText(reason: UnavailableReason | null): string {
       return t("swap.a_watch_only_wallet_cannot_swap");
     case "no_wallet":
       return t("swap.open_a_wallet_to_swap");
+    case "no_ethereum_sources":
+      return t("swap.swaps_with_eth_need_ethereum_servers");
+    case "no_ethereum_deployment":
+      return t("swap.swaps_with_eth_are_not_open_here_yet");
+    case "ethereum_unreachable":
+      return t("swap.the_ethereum_servers_do_not_answer");
     default:
       return t("swap.swaps_are_not_available_here");
   }
@@ -481,7 +579,10 @@ export function reasonText(reason: UnavailableReason | null): string {
 /** The page's heading for a swap: `"800 LTR for Bitcoin"`. */
 export function headline(s: Pick<SwapStatus, "direction" | "pay_units">): string {
   const amount = formatCoins(s.pay_units);
-  return s.direction === "sell_ltr_for_btc" ? t("swap.amount_ltr_for_bitcoin", { amount }) : t("swap.amount_btc_for_ltr", { amount });
+  if (s.direction === "sell_ltr_for_btc") return t("swap.amount_ltr_for_bitcoin", { amount });
+  if (s.direction === "sell_btc_for_ltr") return t("swap.amount_btc_for_ltr", { amount });
+  const asset = otherAssetOf(s.direction);
+  return sellsLtr(s.direction) ? t("swap.amount_ltr_for_asset", { amount, asset }) : t("swap.amount_asset_for_ltr", { amount, asset });
 }
 
 export type Lamp = { kind: "done" | "pending" | "failed"; tone: "ok" | "warn" | "danger" | "muted"; text: string };
@@ -510,11 +611,14 @@ export function stateLamp(s: Pick<SwapStatus, "state" | "step" | "attention">): 
 }
 
 /** The next automatic action, or what the person must do: one sentence. Empty when there is nothing next. */
-export function nextText(s: Pick<SwapStatus, "next" | "maker">): string {
+export function nextText(s: Pick<SwapStatus, "next" | "maker" | "direction">): string {
   const maker = s.maker.name;
   switch (s.next) {
     case "send_deposit":
-      return t("swap.next_send_the_bitcoin_to_the_deposit");
+      if (!isEvm(s.direction)) return t("swap.next_send_the_bitcoin_to_the_deposit");
+      return sellsLtr(s.direction) ? t("swap.next_send_the_gas_to_the_swap_address") : t("swap.next_send_the_coins_and_gas_to_the_swap_address");
+    case "send_on":
+      return t("swap.next_your_wallet_sends_the_coins_on");
     case "fund":
       return t("swap.next_your_wallet_locks_your_coins");
     case "wait_maker_lock":
@@ -537,14 +641,18 @@ export function nextText(s: Pick<SwapStatus, "next" | "maker">): string {
 }
 
 /** A notice's words, by its code (the service's own detail goes in a disclosure under it). */
-export function attentionText(code: AttentionCode, maker: string): string {
+export function attentionText(code: AttentionCode, maker: string, evm = false): string {
   switch (code) {
     case "sources_disagree":
-      return t("swap.attention_sources_disagree");
+      return evm ? t("swap.attention_ethereum_sources_disagree") : t("swap.attention_sources_disagree");
     case "tip_stale":
       return t("swap.attention_tip_stale");
     case "waiting_for_deposit":
-      return t("swap.attention_waiting_for_deposit");
+      return evm ? t("swap.attention_waiting_for_the_swap_address") : t("swap.attention_waiting_for_deposit");
+    case "fees_high":
+      return t("swap.attention_fees_high");
+    case "lock_too_small":
+      return t("swap.attention_lock_too_small");
     case "maker_late":
       return t("swap.attention_maker_late", { maker });
     case "not_sent":

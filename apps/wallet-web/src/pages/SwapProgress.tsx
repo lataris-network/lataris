@@ -19,6 +19,7 @@ import {
   durationText,
   headline,
   isBrowserBuild,
+  isEvm,
   type Leg,
   needsUnlock,
   nextText,
@@ -101,6 +102,8 @@ function SwapRun({ s, readAt }: { s: SwapStatus; readAt: number }) {
   const attention = s.attention.filter((a) => !(unlockNotice && a.code === "unlock_needed"));
   const ltrUnits = s.pay_asset === "LTR" ? s.pay_units : s.get_units;
   const btcUnits = s.pay_asset === "LTR" ? s.get_units : s.pay_units;
+  const rateAsset = s.pay_asset === "LTR" ? s.get_asset : s.pay_asset;
+  const evm = isEvm(s.direction);
   return (
     <div className="swap-page">
       <div className="page-head swap-head">
@@ -123,7 +126,7 @@ function SwapRun({ s, readAt }: { s: SwapStatus; readAt: number }) {
           {attention.map((a, i) => (
             <div className="notice notice-warn swap-attention" role="status" key={`${a.code}${i}`}>
               <p>
-                <strong>{t("swap.needs_attention")}</strong> {attentionText(a.code, s.maker.name)}
+                <strong>{t("swap.needs_attention")}</strong> {attentionText(a.code, s.maker.name, evm)}
               </p>
               {a.detail && (
                 <details>
@@ -177,9 +180,17 @@ function SwapRun({ s, readAt }: { s: SwapStatus; readAt: number }) {
             <div className="ledger-row">
               <dt>{t("swap.rate")}</dt>
               <dd>
-                <Rate units={rateUnits(ltrUnits, btcUnits)} />
+                <Rate units={rateUnits(ltrUnits, btcUnits)} asset={rateAsset} />
               </dd>
             </div>
+            {s.sweep && (
+              <div className="ledger-row">
+                <dt>{t("swap.your_ethereum_address")}</dt>
+                <dd className="ledger-text">
+                  {rich(s.sweep.done ? t("swap.sent_on_to_address", { address: SLOT_A }) : t("swap.sending_on_to_address", { address: SLOT_A }), <Hash value={s.sweep.to} />)}
+                </dd>
+              </div>
+            )}
             <div className="ledger-row">
               <dt>{t("swap.started")}</dt>
               <dd>{s.created !== null ? formatDate(s.created) : "—"}</dd>
@@ -233,6 +244,7 @@ function PlateAmount({ units, asset }: { units: number; asset: Asset }) {
 function plateOf(s: SwapStatus, left: (secs: number) => number): { label: string; value: ReactNode; source?: ReactNode } | null {
   const pay = <CoinAmount units={s.pay_units} asset={s.pay_asset} />;
   const ltr = s.pay_asset === "LTR";
+  const evm = isEvm(s.direction);
   switch (s.state) {
     case "accepted":
     case "locked":
@@ -241,7 +253,11 @@ function plateOf(s: SwapStatus, left: (secs: number) => number): { label: string
         return {
           label: t("swap.time_left_to_lock"),
           value: <Duration seconds={left(s.fund_by_in)} />,
-          source: ltr ? t("swap.if_your_ltr_are_not_locked_by_then") : t("swap.if_your_bitcoin_is_not_locked_by_then"),
+          source: ltr
+            ? t("swap.if_your_ltr_are_not_locked_by_then")
+            : evm
+              ? t("swap.if_your_coins_are_not_locked_by_then", { asset: s.pay_asset })
+              : t("swap.if_your_bitcoin_is_not_locked_by_then"),
         };
       }
       if ((s.state === "claiming" || s.step === 3) && s.claim_window_in !== null) {
@@ -258,7 +274,9 @@ function plateOf(s: SwapStatus, left: (secs: number) => number): { label: string
         source: rich(
           ltr
             ? t("swap.if_the_swap_stops_your_ltr_come_back", { amount: SLOT_A, when })
-            : t("swap.if_the_swap_stops_your_bitcoin_comes_back", { amount: SLOT_A, when }),
+            : evm
+              ? t("swap.if_the_swap_stops_your_coins_come_back_eth", { amount: SLOT_A, when })
+              : t("swap.if_the_swap_stops_your_bitcoin_comes_back", { amount: SLOT_A, when }),
           pay,
         ),
       };
@@ -278,7 +296,14 @@ function plateOf(s: SwapStatus, left: (secs: number) => number): { label: string
         : {
             label: t("swap.refund_opens_in"),
             value: <Duration seconds={left(s.refund_in)} />,
-            source: rich(ltr ? t("swap.your_amount_come_back_to_this_wallet", { amount: SLOT_A }) : t("swap.your_amount_come_back_to_the_deposit_address", { amount: SLOT_A }), pay),
+            source: rich(
+              ltr
+                ? t("swap.your_amount_come_back_to_this_wallet", { amount: SLOT_A })
+                : evm
+                  ? t("swap.your_amount_come_back_to_your_ethereum_address", { amount: SLOT_A })
+                  : t("swap.your_amount_come_back_to_the_deposit_address", { amount: SLOT_A }),
+              pay,
+            ),
           };
     case "refunding":
       return { label: t("swap.coming_back"), value: <PlateAmount units={s.pay_units} asset={s.pay_asset} />, source: t("swap.the_refund_is_in_the_network") };
@@ -286,7 +311,11 @@ function plateOf(s: SwapStatus, left: (secs: number) => number): { label: string
       return {
         label: t("swap.refunded"),
         value: <PlateAmount units={s.pay_units} asset={s.pay_asset} />,
-        source: ltr ? t("swap.your_coins_came_back_to_this_wallet") : t("swap.your_bitcoin_came_back_to_the_deposit_address"),
+        source: ltr
+          ? t("swap.your_coins_came_back_to_this_wallet")
+          : evm
+            ? t("swap.your_coins_came_back_to_your_ethereum_address")
+            : t("swap.your_bitcoin_came_back_to_the_deposit_address"),
       };
     case "abandoned":
       return null;
@@ -372,6 +401,58 @@ function LegMeta({ leg }: { leg: Leg }) {
   );
 }
 
+/** An Ethereum pair: what the swap address needs (the token, and ETH for the amount and the gas), with what has arrived. */
+function EvmDepositBlock({ d, timeLeft }: { d: Deposit; timeLeft: number }) {
+  const token = d.token_at_least_units !== undefined && d.asset ? (d.asset as Asset) : null;
+  return (
+    <div className="deposit">
+      <div className="qr-sheet">
+        <QrCode text={d.address} label={t("swap.qr_code_of_the_deposit_address", { address: d.address })} size={176} />
+      </div>
+      <div className="deposit-main">
+        <p className="hint">{t("swap.swap_address")}</p>
+        <p className="deposit-address">
+          <Hash value={d.address} full copy group={4} />
+        </p>
+        <dl className="ledger">
+          {token && (
+            <>
+              <div className="ledger-row">
+                <dt>{t("swap.send_at_least")}</dt>
+                <dd>
+                  <CoinAmount units={d.token_at_least_units ?? 0} asset={token} mode="ledger" />
+                </dd>
+              </div>
+              <div className="ledger-row">
+                <dt>{t("swap.received_so_far")}</dt>
+                <dd>
+                  <CoinAmount units={d.token_received_units ?? 0} asset={token} mode="ledger" />
+                </dd>
+              </div>
+            </>
+          )}
+          <div className="ledger-row">
+            <dt>{token ? t("swap.gas_on_ethereum") : t("swap.send_at_least")}</dt>
+            <dd>
+              <CoinAmount units={d.at_least_units} asset="ETH" mode="ledger" />
+            </dd>
+          </div>
+          <div className="ledger-row">
+            <dt>{t("swap.received_so_far")}</dt>
+            <dd>
+              <CoinAmount units={d.received_units} asset="ETH" mode="ledger" />
+            </dd>
+          </div>
+          <div className="ledger-row">
+            <dt>{t("swap.time_left")}</dt>
+            <dd>{durationText(timeLeft)}</dd>
+          </div>
+        </dl>
+      </div>
+    </div>
+  );
+}
+
 /** Selling Bitcoin: where to send it, from any Bitcoin wallet, with what has arrived so far. */
 function DepositBlock({ d, timeLeft }: { d: Deposit; timeLeft: number }) {
   return (
@@ -424,10 +505,25 @@ function TrackStep({ n, kind, phase, s, left }: { n: number; kind: StepKind; pha
       const leg = s.own_lock;
       const deposit = phase === "now" && s.next === "send_deposit" && s.deposit;
       body = deposit ? (
-        <>
-          <p className="track-what">{rich(t("swap.send_at_least_amount_to_this_address", { amount: SLOT_A }), <CoinAmount units={deposit.at_least_units} asset="BTC" />)}</p>
-          <DepositBlock d={deposit} timeLeft={left(s.fund_by_in)} />
-        </>
+        isEvm(s.direction) ? (
+          <>
+            <p className="track-what">
+              {deposit.token_at_least_units !== undefined && deposit.asset
+                ? rich(
+                    t("swap.send_token_and_gas_to_the_swap_address", { token: SLOT_A, amount: SLOT_B }),
+                    <CoinAmount units={deposit.token_at_least_units} asset={deposit.asset as Asset} />,
+                    <CoinAmount units={deposit.at_least_units} asset="ETH" />,
+                  )
+                : rich(t("swap.send_at_least_amount_to_the_swap_address", { amount: SLOT_A }), <CoinAmount units={deposit.at_least_units} asset="ETH" />)}
+            </p>
+            <EvmDepositBlock d={deposit} timeLeft={left(s.fund_by_in)} />
+          </>
+        ) : (
+          <>
+            <p className="track-what">{rich(t("swap.send_at_least_amount_to_this_address", { amount: SLOT_A }), <CoinAmount units={deposit.at_least_units} asset="BTC" />)}</p>
+            <DepositBlock d={deposit} timeLeft={left(s.fund_by_in)} />
+          </>
+        )
       ) : (
         <>
           <p className="track-what">

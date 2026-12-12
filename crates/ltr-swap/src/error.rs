@@ -82,6 +82,18 @@ fn refused_reason(text: &str) -> &'static str {
             "swap_bitcoin_address_invalid",
         ),
         ("give no Bitcoin address", "swap_no_bitcoin_address_needed"),
+        (
+            "is not an Ethereum address",
+            "swap_ethereum_address_invalid",
+        ),
+        (
+            "give your Ethereum address",
+            "swap_ethereum_address_invalid",
+        ),
+        (
+            "the zero address cannot receive",
+            "swap_ethereum_address_invalid",
+        ),
         ("can no longer be called off", "swap_cannot_cancel"),
         ("nothing to refund", "swap_nothing_to_refund"),
         ("the refund opens in about", "swap_refund_not_open"),

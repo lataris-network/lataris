@@ -207,6 +207,7 @@ fn world() -> World {
     let maker_pk = maker.maker_identity().unwrap();
     let app = Arc::new(App {
         engine: maker.clone(),
+        evm: None,
         config,
         limiter: Mutex::new(RateLimiter::default()),
         clock: clock.clone(),

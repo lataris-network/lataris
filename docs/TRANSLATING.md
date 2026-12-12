@@ -354,3 +354,20 @@ the glossary's "shkyç". For native review: the face-unlock wording in every lan
 ### Swap screen: swaps while the wallet is locked (2026-12-12)
 
 `swap.swaps_wait_while_the_wallet_is_locked` (the Swap screen's help panel, shown on encrypted-database wallets) said swaps wait while the wallet is locked. After the security fix open swaps keep claiming, refunding and raising fees while locked, and only after the app restarts wait for the next unlock (pre-signed Bitcoin refunds still go out), so the English text and the twelve translations were rewritten (the key is unchanged). Drafted by the Codex CLI on `gpt-6-luna` (one call, with each catalogue's own words for claim, refund, fee and lock), then a separate fresh-context `gpt-6-luna` call per language gave a back-translation and any change of meaning against the three points of the English (open swaps do not stop; only a restart waits for the next unlock; signed Bitcoin refunds still go out). 11 of 12 drafts were flagged, all for term consistency with the catalogue ("claim" rendered as collect, demand, redeem or purchase; "refund fee" wording), none for a change of the safety meaning; the reviewer's sentences were applied (Spanish unchanged). `swap.attention_refund_stuck` ("Unlock the wallet so it can raise the fee") said the same thing about fee raises and got the same treatment (second sentence now: the wallet raises the fee by itself, even while locked; after an app restart, unlock it first); the checker asked each language to say "even while locked" explicitly, and its sentences were applied. `unlock_the_wallet_to_continue_this_swap` and `unlock_the_wallet_so_it_can_raise_the_fee` are shown only for a swap whose keys are not in memory, which now means after a restart, and stay as they are.
+
+### Swap screen: the Ethereum pairs (2026-12-12)
+
+34 new keys of the web wallet (the ETH and USDC pairs of the Swap screen: "Your Ethereum address", what to send to the
+swap address and the gas, the sending on to the user's address, the 7-hour refund of the Ethereum pairs, the pairs'
+reasons for waiting, the Ethereum notices, `err.swap_ethereum_address_invalid`) and 2 of the desktop app (Settings'
+"Ethereum servers for swaps" and its hint) in the 12 other languages. Drafts by the Codex CLI on `gpt-6-luna`, one call
+per language with that catalogue's own words for swap, maker, lock, claim, refund, deposit address and the Bitcoin
+pair's texts, validated for keys, placeholders and names. Then a separate fresh-context `gpt-6-luna` call per language:
+a back-translation of each of the 36 items and a correction for any change of meaning, placeholder, name or term. It
+flagged 36 (ko 22, pt-BR 4, ar 2, de 2, es 2, tr 2, sq 1 written inline, fr/it/ja/ru/zh-CN 0). Applied: the Albanian
+draft's stray `{maker}` (removed, as the checker wrote it), Portuguese "o endereço" before the address of the sending
+on. Spanish "sending on" became "Reenviando/Reenviado a" (forwarding) rather than the checker's "a continuación".
+Declined: Korean's 22 (each asked to write Ethereum in Hangul, 이더리움; names stay in Latin letters as written,
+Rules 1, though the Korean catalogue's older swap texts write 비트코인 and 이더리움, and the Russian ones Биткоин); the
+Arabic two (the proposed لاحقًا means "later", which changes the meaning); the German two and four Portuguese and Turkish
+items (identical to the draft, or an optional article).

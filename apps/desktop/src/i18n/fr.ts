@@ -24,6 +24,8 @@ export const fr: Readonly<Record<string, string>> = {
   "app.peers_optional": "Pairs (facultatif)",
   "app.swap_servers": "Serveurs de Bitcoin pour les échanges",
   "app.swap_servers_hint": "Les échanges lisent Bitcoin depuis ces serveurs et les vérifient les uns par rapport aux autres, alors utilisez-en deux à huit gérés par des opérateurs différents, séparés par des espaces. Laissez le champ vide pour désactiver les échanges.",
+  "app.swap_eth_servers": "Serveurs Ethereum pour les échanges",
+  "app.swap_eth_servers_hint": "Les échanges avec ETH et USDC lisent Ethereum depuis ces serveurs et les vérifient les uns par rapport aux autres. Utilisez-en donc deux à huit gérés par des opérateurs différents, séparés par des espaces. Laissez le champ vide pour désactiver ces échanges.",
   "app.restore_defaults": "Rétablir les valeurs par défaut",
   "app.the_node_finds_testnet_peers_on": "Le nœud trouve seul les autres nœuds du réseau de test. Pour vous connecter aussi à un nœud précis, saisissez son adresse IP et son port, par exemple {LOCAL_DEVNET_PEER}. Séparez-en plusieurs par des espaces.",
   "app.a_regtest_node_usually_runs_alone": "Un nœud Regtest fonctionne en général seul. Saisissez une adresse IP et un port. Séparez-en plusieurs par des espaces.",

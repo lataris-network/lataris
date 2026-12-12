@@ -15,6 +15,8 @@ import {
   forwardingSteps,
   defaultSwapServers,
   initialForm,
+  swapEthServersText,
+  defaultSwapEthServers,
   swapServersText,
   isLoopbackHost,
   linkProblemText,
@@ -61,6 +63,7 @@ const d: Defaults = {
   min_prune_mib_regtest: 1,
   settings_file: "/home/u/.config/org.lataris.desktop/settings.json",
   swap_esplora_devnet: ["https://mempool.space/signet/api", "https://blockstream.info/signet/api"],
+  swap_eth_rpc_devnet: ["https://ethereum-sepolia-rpc.publicnode.com", "https://sepolia.gateway.tenderly.co"],
 };
 
 const form: SetupForm = { ...initialForm(null, d), datadir: "~/.lataris-desktop" };
@@ -286,13 +289,14 @@ describe("modes in the form", () => {
       peers: ["127.0.0.1:47433"],
       accept_incoming: false,
       swap_esplora: null,
+      swap_eth_rpc: null,
     });
     // Accepting incoming connections is for the app's own node only.
     expect(choiceFromForm({ ...form, acceptIncoming: true }).accept_incoming).toBe(true);
     expect(choiceFromForm({ ...form, mode: "cold", acceptIncoming: true }).accept_incoming).toBe(false);
     expect(choiceFromForm({ ...remote, acceptIncoming: true }).accept_incoming).toBe(false);
     const cold = choiceFromForm({ ...form, mode: "cold", watchOnly: true, peers: "10.0.0.1", pruned: true });
-    expect(cold).toEqual({ network: "devnet", datadir: "~/.lataris-desktop", mode: "cold", watch_only: false, prune_mib: 0, peers: [], accept_incoming: false, swap_esplora: null });
+    expect(cold).toEqual({ network: "devnet", datadir: "~/.lataris-desktop", mode: "cold", watch_only: false, prune_mib: 0, peers: [], accept_incoming: false, swap_esplora: null, swap_eth_rpc: null });
     expect(choiceFromForm({ ...remote, remoteHost: " 10.0.0.2 " }).remote).toEqual({
       host: "10.0.0.2",
       rpc_port: 47432,
@@ -586,6 +590,25 @@ describe("the texts the app shows for the system", () => {
   });
 });
 
+
+describe("the Ethereum servers for swaps", () => {
+  const sepolia = ["https://ethereum-sepolia-rpc.publicnode.com", "https://sepolia.gateway.tenderly.co"];
+
+  it("start from the Sepolia pair on Testnet, none on regtest, and follow the Bitcoin field's rules", () => {
+    expect(defaultSwapEthServers("devnet", d)).toEqual(sepolia);
+    expect(defaultSwapEthServers("regtest", d)).toEqual([]);
+    expect(swapEthServersText(initialForm(null, d), d)).toBe(sepolia.join(" "));
+    expect(choiceFromForm(form).swap_eth_rpc).toBeNull();
+    const off = updateForm(form, { swapEthRpc: "" }, undefined);
+    expect(choiceFromForm(off).swap_eth_rpc).toEqual([]);
+    expect(hasErrors(checkSetup(off, d, true))).toBe(false);
+    const one = updateForm(form, { swapEthRpc: "https://a.example" }, undefined);
+    expect(checkSetup(one, d, true).swapEth).toBeTruthy();
+    const plain = updateForm(form, { swapEthRpc: "http://a.example https://b.example" }, undefined);
+    expect(checkSetup(plain, d, true).swapEth).toBeTruthy();
+    expect(updateForm(one, { network: "regtest" }, undefined).swapEthRpc).toBeNull();
+  });
+});
 
 describe("the Bitcoin servers for swaps", () => {
   const signet = ["https://mempool.space/signet/api", "https://blockstream.info/signet/api"];

@@ -13,7 +13,8 @@
 //!   [`WalletStore::hold_open_swaps`]), so those swaps go on; their changes reach the database at
 //!   the next unlock. After a restart the records are sealed until the first unlock.
 //! - **Chains.** Lataris is the wallet service's own node; Bitcoin is the configured quorum
-//!   (design §6).
+//!   (design §6); Ethereum, for the Ethereum pairs ([`super::evm`]), the configured JSON-RPC
+//!   operators and the pinned `SwapLock` deployment.
 //! - **Steps** happen in [`SwapRuntime::run`] every few seconds and at once after a change; every
 //!   change to a swap holds one lock, so a user's cancel never races a step.
 
@@ -35,6 +36,9 @@ use ltr_swap::client::MakerClient;
 use ltr_swap::clock::{Clock, SystemClock};
 use ltr_swap::engine::restore::GAP;
 use ltr_swap::engine::{Engine, EngineParts};
+use ltr_swap::eth::engine::EvmEngine;
+use ltr_swap::eth::keys::EthKeys;
+use ltr_swap::eth::store::{EvmSwapStore, EvmWalletStore};
 use ltr_swap::http::{Http, UreqHttp};
 use ltr_swap::keys::SwapKeys;
 use ltr_swap::lataris::node::NodeLataris;
@@ -48,7 +52,8 @@ use ltr_swap::{Result, SwapError};
 use ltr_wallet::{Wallet, WalletError, WalletKind};
 use serde_json::{Value, json};
 
-use super::config::{BitcoinSources, SwapConfig, networks_for};
+use super::config::{BitcoinSources, SwapConfig, evm_network_for, networks_for};
+use super::evm::{EvmFacts, evm_config_unavailable};
 use super::glue::{HostNode, WalletFunds, host, wallet_err};
 use super::quotes::{self, Fees, Maker, MakerSource};
 use super::revoke::Revocable;
@@ -60,6 +65,10 @@ use crate::methods::lock;
 const ADDED_MAKERS: &str = "makers";
 /// The wallet's swap setting set once its swaps were looked for in its recovery words.
 const RESTORE_CHECKED: &str = "restore-checked";
+/// The same for its Ethereum-pair swaps (looked for once the Ethereum operators answer).
+const RESTORE_CHECKED_EVM: &str = "restore-checked-evm";
+/// Seconds between attempts to reach the Ethereum operators while they do not answer.
+const EVM_RETRY_SECS: u64 = 60;
 /// Fee target (blocks) of a Bitcoin funding, as the engine uses it.
 const FUND_TARGET: u16 = 6;
 /// Fee target (blocks) of a Bitcoin claim.
@@ -75,18 +84,38 @@ enum KeysHeld {
 }
 
 /// The parts made once per loaded wallet.
-struct Parts {
-    wallet: Arc<Mutex<Wallet>>,
-    store: Arc<WalletStore>,
-    btc: Arc<BtcQuorum>,
-    ltr: Arc<NodeLataris>,
+pub(super) struct Parts {
+    pub(super) wallet: Arc<Mutex<Wallet>>,
+    pub(super) store: Arc<WalletStore>,
+    pub(super) evm_store: Arc<EvmWalletStore>,
+    pub(super) btc: Arc<BtcQuorum>,
+    pub(super) ltr: Arc<NodeLataris>,
 }
 
 /// The engine of the loaded wallet with the keys it holds now.
-struct Live {
-    parts: Arc<Parts>,
+pub(super) struct Live {
+    pub(super) parts: Arc<Parts>,
     engine: Arc<Engine>,
     keys: KeysHeld,
+    /// The engine of Ethereum pairs, once the Ethereum operators answered.
+    evm: Mutex<EvmSlot>,
+}
+
+impl Live {
+    /// Whether every key is in memory (the wallet is unlocked).
+    pub(super) fn full_keys(&self) -> bool {
+        self.keys == KeysHeld::Full
+    }
+}
+
+/// The engine of Ethereum pairs of a [`Live`]: built with the keys it waits with once the
+/// operators answer (tried again every [`EVM_RETRY_SECS`] while they do not).
+#[derive(Default)]
+struct EvmSlot {
+    engine: Option<Arc<EvmEngine>>,
+    pending: Option<(SwapKeys, EthKeys)>,
+    error: Option<String>,
+    tried: u64,
 }
 
 /// The swaps of a wallet service.
@@ -109,6 +138,10 @@ pub struct SwapRuntime {
     /// Every engine built with every key (the seed's): alive while loaded and unlocked, or while a
     /// request holds it.
     full_engines: Mutex<Vec<Weak<Engine>>>,
+    /// The same for the engines of Ethereum pairs.
+    full_evm: Mutex<Vec<Weak<EvmEngine>>>,
+    /// What the last step read of each Ethereum-pair swap.
+    evm_facts: Mutex<HashMap<[u8; 16], EvmFacts>>,
 }
 
 /// Why a maker gave no quote: its English text, the stable reason, and the amounts a maker takes.
@@ -194,6 +227,8 @@ impl SwapRuntime {
             wake: (Mutex::new(false), Condvar::new()),
             locks: Arc::new(AtomicU64::new(0)),
             full_engines: Mutex::new(Vec::new()),
+            full_evm: Mutex::new(Vec::new()),
+            evm_facts: Mutex::new(HashMap::new()),
         }
     }
 
@@ -210,7 +245,9 @@ impl SwapRuntime {
     pub fn full_keys_in_memory(&self) -> bool {
         let mut engines = guard(&self.full_engines);
         engines.retain(|e| e.strong_count() > 0);
-        !engines.is_empty()
+        let mut evm = guard(&self.full_evm);
+        evm.retain(|e| e.strong_count() > 0);
+        !engines.is_empty() || !evm.is_empty()
     }
 
     /// The HTTP of a start's or a quote's maker requests: they end at the next lock. Made before
@@ -311,6 +348,7 @@ impl SwapRuntime {
         store.hold_open_swaps();
         Ok(Parts {
             store,
+            evm_store: Arc::new(EvmWalletStore::new(wallet.clone())),
             wallet,
             btc: Arc::new(self.quorum()?),
             ltr,
@@ -376,6 +414,7 @@ impl SwapRuntime {
             Some(l) => l.parts.clone(),
             None => Arc::new(self.parts(&h, wallet.clone())?),
         };
+        let evm_keys = self.evm_keys(slot.as_ref(), &parts, &wallet, locked)?;
         let (keys, held) = if locked {
             let open = Self::open_indices(&parts.store);
             match slot.as_ref() {
@@ -403,12 +442,204 @@ impl SwapRuntime {
             engine: Arc::new(self.engine(&parts, keys, locked)?),
             parts,
             keys: held,
+            evm: Mutex::new(EvmSlot {
+                pending: evm_keys,
+                ..EvmSlot::default()
+            }),
         });
         if live.keys == KeysHeld::Full {
             guard(&self.full_engines).push(Arc::downgrade(&live.engine));
         }
         *slot = Some(live.clone());
         Ok(Some(live))
+    }
+
+    /// The keys the engine of Ethereum pairs of a new [`Live`] waits with: every key while
+    /// unlocked; locked, those of the open (or not yet swept) Ethereum-pair swaps the previous
+    /// engine held. `None` when Ethereum is not configured.
+    fn evm_keys(
+        &self,
+        prev: Option<&Arc<Live>>,
+        parts: &Parts,
+        wallet: &Arc<Mutex<Wallet>>,
+        locked: bool,
+    ) -> Result<Option<(SwapKeys, EthKeys)>> {
+        if evm_config_unavailable(&self.config).is_some() {
+            return Ok(None);
+        }
+        if !locked {
+            let seed = lock(wallet).swap_seed().map_err(wallet_err)?;
+            return Ok(Some((
+                SwapKeys::from_seed(&seed, self.networks)?,
+                EthKeys::from_seed(&seed)?,
+            )));
+        }
+        let prev_engine = prev.and_then(|l| guard(&l.evm).engine.clone());
+        let Some(prev) = prev_engine else {
+            return Ok(Some((
+                SwapKeys::without_keys(self.networks),
+                EthKeys::without_keys(),
+            )));
+        };
+        let keep: Vec<u32> = parts
+            .evm_store
+            .list()
+            .map_or_else(
+                |_| Vec::new(),
+                |l| {
+                    l.into_iter()
+                        .filter(|r| !r.state.is_final() || r.needs_sweep())
+                        .map(|r| r.n)
+                        .collect()
+                },
+            )
+            .into_iter()
+            .filter(|n| prev.eth_keys().key(*n).is_ok())
+            .collect::<BTreeSet<u32>>()
+            .into_iter()
+            .collect();
+        Ok(Some((
+            prev.keys().retain(&keep)?,
+            prev.eth_keys().retain(&keep)?,
+        )))
+    }
+
+    /// The engine of Ethereum pairs of `live`: built now if it waits for the operators and the
+    /// last attempt is old enough. `None` while they do not answer, or Ethereum is not set up.
+    pub(super) fn evm_engine(&self, live: &Live) -> Option<Arc<EvmEngine>> {
+        let mut slot = guard(&live.evm);
+        if let Some(e) = &slot.engine {
+            return Some(e.clone());
+        }
+        let now = self.clock.now();
+        if slot.pending.is_none()
+            || (slot.tried != 0 && now.saturating_sub(slot.tried) < EVM_RETRY_SECS)
+        {
+            return None;
+        }
+        slot.tried = now;
+        if let Err(e) = self.eth_quorum().and_then(|q| q.verify()) {
+            slot.error = Some(e.to_string());
+            return None;
+        }
+        let (keys, eth_keys) = slot.pending.take()?;
+        match self.build_evm(live, keys, eth_keys) {
+            Ok(e) => {
+                let e = Arc::new(e);
+                if live.keys == KeysHeld::Full {
+                    guard(&self.full_evm).push(Arc::downgrade(&e));
+                }
+                slot.engine = Some(e.clone());
+                slot.error = None;
+                Some(e)
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "swaps: the Ethereum pairs cannot run");
+                slot.error = Some(err.to_string());
+                None
+            }
+        }
+    }
+
+    /// Why the Ethereum pairs cannot run now, if they cannot.
+    pub(super) fn evm_reason(&self) -> Option<&'static str> {
+        if let Some(r) = self.unavailable() {
+            return Some(r);
+        }
+        if let Some(r) = evm_config_unavailable(&self.config) {
+            return Some(r);
+        }
+        let on_network = self
+            .config
+            .ethereum
+            .deployment
+            .as_ref()
+            .and_then(|d| d.deployment().ok())
+            .is_some_and(|d| d.network == evm_network_for(self.networks.lataris));
+        if !on_network {
+            return Some("no_ethereum_deployment");
+        }
+        let live = guard(&self.live).clone();
+        if let Some(l) = live {
+            let s = guard(&l.evm);
+            if s.engine.is_none() && s.error.is_some() {
+                return Some("ethereum_unreachable");
+            }
+        }
+        None
+    }
+
+    // Small accessors for the Ethereum pairs' module.
+
+    pub(super) const fn config(&self) -> &SwapConfig {
+        &self.config
+    }
+
+    pub(super) fn http_client(&self) -> Arc<dyn Http> {
+        self.http.clone()
+    }
+
+    pub(super) fn clock_arc(&self) -> Arc<dyn Clock> {
+        self.clock.clone()
+    }
+
+    pub(super) fn now(&self) -> u64 {
+        self.clock.now()
+    }
+
+    pub(super) fn revocable_http(&self) -> Arc<Revocable> {
+        self.revocable()
+    }
+
+    pub(super) fn live_engine(&self) -> Result<Arc<Live>> {
+        self.live()
+    }
+
+    pub(super) fn ltr_rate(&self) -> u64 {
+        self.ltr_fee_rate()
+    }
+
+    pub(super) fn maker_by_url(&self, url: &str) -> Result<Maker> {
+        self.maker(url)
+    }
+
+    pub(super) fn step_guard(&self) -> MutexGuard<'_, ()> {
+        guard(&self.step_lock)
+    }
+
+    pub(super) fn note_error(&self, id: [u8; 16], e: String) {
+        guard(&self.errors).insert(id, e);
+    }
+
+    pub(super) fn error_of(&self, id: &[u8; 16]) -> Option<String> {
+        guard(&self.errors).get(id).cloned()
+    }
+
+    pub(super) fn keep_evm_facts(&self, id: [u8; 16], f: EvmFacts) {
+        guard(&self.evm_facts).insert(id, f);
+    }
+
+    pub(super) fn evm_facts_of(&self, id: &[u8; 16]) -> Option<EvmFacts> {
+        guard(&self.evm_facts).get(id).cloned()
+    }
+
+    /// The maker's name and where it came from, by its URL.
+    pub(super) fn maker_label(&self, url: Option<&str>) -> Option<(String, String)> {
+        url.map(|url| {
+            self.makers()
+                .into_iter()
+                .find(|m| m.url == url)
+                .map_or_else(
+                    || (url.to_owned(), "added".to_owned()),
+                    |m| {
+                        let src = match m.source {
+                            MakerSource::List => "list",
+                            MakerSource::Added => "added",
+                        };
+                        (m.name, src.to_owned())
+                    },
+                )
+        })
     }
 
     /// Which swaps' keys the engine holds: `None` every key (the wallet is unlocked), else the
@@ -467,7 +698,88 @@ impl SwapRuntime {
             let f = self.read_facts(&live, rec);
             guard(&self.facts).insert(rec.id, f);
         }
+        self.tick_evm(&live);
         Ok(())
+    }
+
+    /// Step the open Ethereum-pair swaps (and send on what ended ones left), restore them once
+    /// for a wallet restored from its words, and read what the screens show of them.
+    fn tick_evm(&self, live: &Live) {
+        let Some(evm) = self.evm_engine(live) else {
+            return;
+        };
+        {
+            let _g = guard(&self.step_lock);
+            match evm.step_all() {
+                Ok(results) => {
+                    let mut errors = guard(&self.errors);
+                    for (id, r) in results {
+                        match r {
+                            Ok(_) => {
+                                errors.remove(&id);
+                            }
+                            Err(e) => {
+                                errors.insert(id, e.to_string());
+                            }
+                        }
+                    }
+                }
+                Err(SwapError::Locked(_)) => return,
+                Err(e) => tracing::warn!(error = %e, "swaps: an Ethereum step failed"),
+            }
+        }
+        self.restore_evm_once(live, &evm);
+        let Ok(records) = evm.store().list() else {
+            return;
+        };
+        let known: Vec<[u8; 16]> = guard(&self.evm_facts).keys().copied().collect();
+        for rec in records
+            .iter()
+            .filter(|r| !r.state.is_final() || r.needs_sweep() || !known.contains(&r.id))
+        {
+            let f = super::evm::evm_facts(live, &evm, rec, self.clock.now());
+            guard(&self.evm_facts).insert(rec.id, f);
+        }
+    }
+
+    /// [`Self::restore_once`] for the Ethereum pairs (its own setting: the Ethereum operators
+    /// may answer later than the first scan).
+    fn restore_evm_once(&self, live: &Live, evm: &EvmEngine) {
+        if live.keys != KeysHeld::Full {
+            return;
+        }
+        {
+            let g = lock(&live.parts.wallet);
+            if g.swap_setting(RESTORE_CHECKED_EVM).is_some()
+                || g.restore_scanning()
+                || g.pre_restore_receive_end().is_none()
+                || g.synced_height().is_none()
+            {
+                return;
+            }
+        }
+        let report = {
+            let _g = guard(&self.step_lock);
+            evm.restore(GAP)
+        };
+        match report {
+            Ok(r) => {
+                if !r.restored.is_empty() {
+                    tracing::info!(
+                        swaps = r.restored.len(),
+                        "Ethereum-pair swaps restored from the recovery words"
+                    );
+                }
+                if let Err(e) =
+                    lock(&live.parts.wallet).put_swap_setting(RESTORE_CHECKED_EVM, vec![1])
+                {
+                    tracing::warn!(error = %e, "swaps: could not note the restore");
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "swaps: looking for Ethereum-pair swaps failed");
+            }
+        }
     }
 
     /// Once per wallet restored from its recovery words, at its first unlock here after its first
@@ -640,6 +952,8 @@ impl SwapRuntime {
                     ),
                 ))
             }
+            // A Bitcoin pair's terms never name Ethereum.
+            ChainId::Ethereum => None,
         }
     }
 
@@ -792,13 +1106,27 @@ impl SwapRuntime {
             let mut g = lock(w);
             (g.is_locked(), g.db_encrypted())
         });
+        let evm_reason = self.evm_reason();
+        let usdc = self
+            .config
+            .ethereum
+            .deployment
+            .as_ref()
+            .and_then(|d| d.deployment().ok())
+            .is_some_and(|d| d.token(ltr_swap::eth::Asset::Usdc).is_ok());
+        let usdc_reason = evm_reason.or((!usdc).then_some("no_ethereum_deployment"));
         json!({
             "available": reason.is_none(),
             "reason": reason,
             "network": self.networks.lataris.to_string(),
             "bitcoin_network": self.networks.bitcoin,
             "btc_hrp": self.networks.bitcoin.hrp(),
-            "pairs": [{ "id": "btc", "asset": "BTC", "chain": "bitcoin", "available": reason.is_none() }],
+            "ethereum_network": evm_network_for(self.networks.lataris),
+            "pairs": [
+                { "id": "btc", "asset": "BTC", "chain": "bitcoin", "available": reason.is_none(), "reason": reason },
+                { "id": "eth", "asset": "ETH", "chain": "ethereum", "available": evm_reason.is_none(), "reason": evm_reason },
+                { "id": "usdc", "asset": "USDC", "chain": "ethereum", "available": usdc_reason.is_none(), "reason": usdc_reason },
+            ],
             "makers": self.makers().iter().map(Maker::json).collect::<Vec<_>>(),
             "locked": locked,
             "encrypted_db": encrypted_db,
@@ -908,6 +1236,11 @@ impl SwapRuntime {
         Ok(v)
     }
 
+    /// `getswapquotes` of an Ethereum pair: `amount` in C1's base units.
+    pub fn quotes_evm(&self, pair: ltr_swap::eth::terms::EvmPair, amount: u128) -> Result<Value> {
+        self.evm_quotes(pair, amount)
+    }
+
     /// The network fees of a swap in `direction`: this wallet's lock and its claim.
     fn fees(&self, live: &Live, direction: Direction) -> Result<Fees> {
         Ok(match direction {
@@ -941,12 +1274,14 @@ impl SwapRuntime {
 
     /// `startswap`: accept `quote` from the maker at `maker_url`, store the swap and fund it at
     /// once. Selling LTR, `btc_address` is where the claimed BTC goes (else the swap's own
-    /// deposit address in the wallet's swap account).
+    /// deposit address in the wallet's swap account). An Ethereum-pair quote needs
+    /// `eth_address`, where what the swap address receives is sent on.
     pub fn start(
         &self,
         quote: &Signed,
         maker_url: &str,
         btc_address: Option<&str>,
+        eth_address: Option<&str>,
     ) -> Result<Value> {
         let http = self.revocable();
         let live = self.live()?;
@@ -954,6 +1289,10 @@ impl SwapRuntime {
             return Err(SwapError::Locked(
                 "unlock the wallet to start a swap".into(),
             ));
+        }
+        if ltr_swap::eth::terms::EvmQuote::decode(&quote.bytes).is_ok() {
+            drop(live);
+            return self.evm_start(quote, maker_url, eth_address);
         }
         let q = Quote::decode(&quote.bytes)?;
         let payout = match (
@@ -1058,25 +1397,37 @@ impl SwapRuntime {
     pub fn swap(&self, id: &str) -> std::result::Result<Value, RpcError> {
         let id = parse_id(id)?;
         let live = self.live().map_err(|e| rpc_err(&e))?;
-        let rec = live
-            .parts
-            .store
-            .get(&id)
-            .map_err(|e| rpc_err(&e))?
-            .ok_or_else(|| {
-                RpcError::params("no swap with this id").with_reason("swap_not_found")
-            })?;
-        Ok(self.status(&live, &rec))
+        if let Some(rec) = live.parts.store.get(&id).map_err(|e| rpc_err(&e))? {
+            return Ok(self.status(&live, &rec));
+        }
+        if let Some(evm) = self.evm_engine(&live)
+            && let Some(rec) = evm.store().get(&id).map_err(|e| rpc_err(&e))?
+        {
+            return Ok(self.evm_status(&live, &evm, &rec));
+        }
+        Err(RpcError::params("no swap with this id").with_reason("swap_not_found"))
     }
 
     /// `listswaps`: newest first.
     pub fn list(&self) -> Result<Value> {
         let live = self.live()?;
-        let mut records = live.parts.store.list()?;
-        records.sort_by_key(|r| std::cmp::Reverse(r.log.first().map_or(0, |l| l.time)));
-        Ok(Value::Array(
-            records.iter().map(|r| self.status(&live, r)).collect(),
-        ))
+        let mut rows: Vec<(u64, Value)> = live
+            .parts
+            .store
+            .list()?
+            .iter()
+            .map(|r| (r.log.first().map_or(0, |l| l.time), self.status(&live, r)))
+            .collect();
+        if let Some(evm) = self.evm_engine(&live) {
+            for r in evm.store().list()? {
+                rows.push((
+                    r.log.first().map_or(0, |l| l.time),
+                    self.evm_status(&live, &evm, &r),
+                ));
+            }
+        }
+        rows.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+        Ok(Value::Array(rows.into_iter().map(|(_, v)| v).collect()))
     }
 
     /// `cancelswap`: before this wallet locks, simply drop the swap; selling LTR after its lock
@@ -1087,9 +1438,22 @@ impl SwapRuntime {
         let live = self.live().map_err(|e| rpc_err(&e))?;
         let stepping = guard(&self.step_lock);
         let store = &live.parts.store;
-        let mut rec = store.get(&id).map_err(|e| rpc_err(&e))?.ok_or_else(|| {
-            RpcError::params("no swap with this id").with_reason("swap_not_found")
-        })?;
+        let found = store.get(&id).map_err(|e| rpc_err(&e))?;
+        let Some(mut rec) = found else {
+            let evm = self.evm_engine(&live);
+            let rec = match &evm {
+                Some(e) => e.store().get(&id).map_err(|e| rpc_err(&e))?,
+                None => None,
+            };
+            let (Some(evm), Some(rec)) = (evm, rec) else {
+                return Err(RpcError::params("no swap with this id").with_reason("swap_not_found"));
+            };
+            let r = self.evm_cancel(&evm, rec)?;
+            guard(&self.evm_facts).remove(&id);
+            drop(stepping);
+            self.wake();
+            return Ok(r);
+        };
         let terms = rec.terms().map_err(|e| rpc_err(&e))?;
         // Read now, not from the last step: BTC may have reached the deposit address meanwhile.
         let deposit = self.read_facts(&live, &rec).deposit.map_or(0, |(_, v)| v);
@@ -1126,14 +1490,20 @@ impl SwapRuntime {
         let id = parse_id(id)?;
         let live = self.live().map_err(|e| rpc_err(&e))?;
         let _g = guard(&self.step_lock);
-        let rec = live
-            .parts
-            .store
-            .get(&id)
-            .map_err(|e| rpc_err(&e))?
-            .ok_or_else(|| {
-                RpcError::params("no swap with this id").with_reason("swap_not_found")
-            })?;
+        let found = live.parts.store.get(&id).map_err(|e| rpc_err(&e))?;
+        let Some(rec) = found else {
+            let evm = self.evm_engine(&live);
+            let rec = match &evm {
+                Some(e) => e.store().get(&id).map_err(|e| rpc_err(&e))?,
+                None => None,
+            };
+            let (Some(evm), Some(rec)) = (evm, rec) else {
+                return Err(RpcError::params("no swap with this id").with_reason("swap_not_found"));
+            };
+            let r = Self::evm_refund_now(&evm, &rec)?;
+            self.read_evm_facts(&live, &evm, &id);
+            return Ok(r);
+        };
         let terms = rec.terms().map_err(|e| rpc_err(&e))?;
         let view = live
             .engine
@@ -1172,6 +1542,13 @@ impl SwapRuntime {
             let _g = guard(&self.step_lock);
             live.engine.restore(GAP)?
         };
+        let evm_restored = match self.evm_engine(&live) {
+            Some(evm) => {
+                let _g = guard(&self.step_lock);
+                evm.restore(GAP)?.restored.len()
+            }
+            None => 0,
+        };
         self.wake();
         let deposits: Vec<Value> = report
             .deposits
@@ -1182,6 +1559,9 @@ impl SwapRuntime {
                 v
             })
             .collect();
-        Ok(json!({ "restored": report.restored.len(), "deposits": deposits }))
+        Ok(json!({
+            "restored": report.restored.len().saturating_add(evm_restored),
+            "deposits": deposits,
+        }))
     }
 }

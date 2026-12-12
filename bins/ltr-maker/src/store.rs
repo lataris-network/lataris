@@ -4,12 +4,15 @@
 
 use std::path::Path;
 
+use ltr_swap::eth::record::EvmSwapRecord;
+use ltr_swap::eth::store::{EvmSwapStore, check_newer_evm};
 use ltr_swap::record::SwapRecord;
 use ltr_swap::store::{SwapStore, check_newer};
 use ltr_swap::{Result, SwapError};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 
 const SWAPS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("swaps");
+const EVM_SWAPS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("evm_swaps");
 const META: TableDefinition<'_, &str, u32> = TableDefinition::new("meta");
 const COUNTER: &str = "counter";
 
@@ -28,6 +31,7 @@ impl RedbStore {
         let db = Database::create(path).map_err(err)?;
         let tx = db.begin_write().map_err(err)?;
         tx.open_table(SWAPS).map_err(err)?;
+        tx.open_table(EVM_SWAPS).map_err(err)?;
         tx.open_table(META).map_err(err)?;
         tx.commit().map_err(err)?;
         Ok(Self { db })
@@ -103,6 +107,45 @@ impl SwapStore for RedbStore {
     }
 }
 
+impl EvmSwapStore for RedbStore {
+    fn put(&self, record: &EvmSwapRecord) -> Result<()> {
+        let bytes = serde_json::to_vec(record).map_err(err)?;
+        // One write transaction at a time: the version check and the write are one step.
+        let tx = self.db.begin_write().map_err(err)?;
+        {
+            let mut t = tx.open_table(EVM_SWAPS).map_err(err)?;
+            let stored: Option<EvmSwapRecord> = match t.get(record.id.as_slice()).map_err(err)? {
+                Some(v) => Some(serde_json::from_slice(v.value()).map_err(err)?),
+                None => None,
+            };
+            check_newer_evm(stored.as_ref(), record)?;
+            t.insert(record.id.as_slice(), bytes.as_slice())
+                .map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
+
+    fn get(&self, id: &[u8; 16]) -> Result<Option<EvmSwapRecord>> {
+        let tx = self.db.begin_read().map_err(err)?;
+        let t = tx.open_table(EVM_SWAPS).map_err(err)?;
+        let Some(v) = t.get(id.as_slice()).map_err(err)? else {
+            return Ok(None);
+        };
+        serde_json::from_slice(v.value()).map(Some).map_err(err)
+    }
+
+    fn list(&self) -> Result<Vec<EvmSwapRecord>> {
+        let tx = self.db.begin_read().map_err(err)?;
+        let t = tx.open_table(EVM_SWAPS).map_err(err)?;
+        let mut out = Vec::new();
+        for row in t.iter().map_err(err)? {
+            let (_, v) = row.map_err(err)?;
+            out.push(serde_json::from_slice(v.value()).map_err(err)?);
+        }
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -120,9 +163,34 @@ mod tests {
         }
         let s = RedbStore::open(&p).unwrap();
         assert_eq!(s.next_index().unwrap(), 10);
-        assert_eq!(s.list().unwrap().len(), 0);
-        assert_eq!(s.get(&[0; 16]).unwrap(), None);
+        assert_eq!(SwapStore::list(&s).unwrap().len(), 0);
+        assert_eq!(SwapStore::get(&s, &[0; 16]).unwrap(), None);
     }
+
+    #[test]
+    fn redb_evm_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("swaps.redb");
+        let rec: EvmSwapRecord = serde_json::from_str(EVM_RECORD).unwrap();
+        {
+            let s = RedbStore::open(&p).unwrap();
+            EvmSwapStore::put(&s, &rec).unwrap();
+        }
+        let s = RedbStore::open(&p).unwrap();
+        assert_eq!(EvmSwapStore::get(&s, &rec.id).unwrap().unwrap(), rec);
+        assert_eq!(EvmSwapStore::list(&s).unwrap().len(), 1);
+        assert!(
+            matches!(EvmSwapStore::put(&s, &rec), Err(SwapError::Stale(_))),
+            "a write that is not newer is refused"
+        );
+        assert_eq!(
+            SwapStore::list(&s).unwrap().len(),
+            0,
+            "the Bitcoin pairs' table is apart"
+        );
+    }
+
+    const EVM_RECORD: &str = r#"{"id":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"role":"maker","n":0,"terms":{"bytes":"01","signature":"02"},"maker_pk":"03","state":"accepted","ltr_lock":null,"ltr_outpoint":null,"ltr_claim":null,"ltr_refund":null,"eth_memo":"","eth_lock":null,"eth_txs":[],"preimage":null,"payout_ltr":"x","payout_eth":"0x0000000000000000000000000000000000000001","memo_nonce":[0,0,0,0],"maker_url":null,"sibling":null,"restored":false,"attention":[],"log":[]}"#;
 
     #[test]
     fn a_stale_write_never_replaces_a_newer_record() {
@@ -160,17 +228,23 @@ mod tests {
             log: Vec::new(),
             version: 0,
         };
-        s.put(&base).unwrap();
-        assert!(s.put(&base).is_err(), "created once");
+        SwapStore::put(&s, &base).unwrap();
+        assert!(SwapStore::put(&s, &base).is_err(), "created once");
         // An abort stores Abandoned as version 1; a step that read version 0 then tries Locked.
         let mut abandoned = base.clone();
         abandoned.state = State::Abandoned;
         abandoned.version = 1;
-        s.put(&abandoned).unwrap();
+        SwapStore::put(&s, &abandoned).unwrap();
         let mut locked = base;
         locked.state = State::Locked;
         locked.version = 1;
-        assert!(matches!(s.put(&locked), Err(SwapError::Stale(_))));
-        assert_eq!(s.get(&[7; 16]).unwrap().unwrap().state, State::Abandoned);
+        assert!(matches!(
+            SwapStore::put(&s, &locked),
+            Err(SwapError::Stale(_))
+        ));
+        assert_eq!(
+            SwapStore::get(&s, &[7; 16]).unwrap().unwrap().state,
+            State::Abandoned
+        );
     }
 }

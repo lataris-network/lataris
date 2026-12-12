@@ -42,6 +42,12 @@ import {
   timeMore,
   track,
   type UnavailableReason,
+  checkEthAddress,
+  directionOf,
+  isEvm,
+  maxDecimals,
+  pairOf,
+  refundAfterHours,
 } from "./SwapApi";
 
 afterEach(() => {
@@ -225,7 +231,7 @@ describe("errors", () => {
 });
 
 const STATES: SwapState[] = ["accepted", "locked", "claiming", "done", "refund_pending", "refunding", "refunded", "abandoned"];
-const NEXTS: Next[] = ["send_deposit", "fund", "wait_maker_lock", "wait_confirmations", "claim", "wait_claim", "wait_refund_time", "wait_refund", "unlock", "none"];
+const NEXTS: Next[] = ["send_deposit", "fund", "wait_maker_lock", "wait_confirmations", "claim", "wait_claim", "wait_refund_time", "wait_refund", "unlock", "send_on", "none"];
 const CODES: AttentionCode[] = [
   "sources_disagree",
   "tip_stale",
@@ -237,6 +243,8 @@ const CODES: AttentionCode[] = [
   "clock_off",
   "refund_stuck",
   "unattached_funds",
+  "fees_high",
+  "lock_too_small",
   "other",
 ];
 const maker = { name: "Halden", url: "https://halden.example", source: "added" as const };
@@ -265,12 +273,12 @@ describe("the words for each state", () => {
   });
 
   it("says the next action for every value of next, and nothing for none", () => {
-    const texts = NEXTS.map((next) => nextText({ next, maker }));
+    const texts = NEXTS.map((next) => nextText({ next, maker, direction: "sell_btc_for_ltr" }));
     expect(texts.at(-1)).toBe("");
     const said = texts.slice(0, -1);
     expect(said.every((s) => s.length > 0)).toBe(true);
     expect(new Set(said).size).toBe(said.length);
-    expect(nextText({ next: "wait_maker_lock", maker })).toBe("Halden locks the coins next.");
+    expect(nextText({ next: "wait_maker_lock", maker, direction: "sell_btc_for_ltr" })).toBe("Halden locks the coins next.");
   });
 
   it("has words for every attention code", () => {
@@ -349,5 +357,46 @@ describe("the browser wallet", () => {
     // Where the service runs no swaps (or has not answered), the app shows no card.
     expect(render(false)).toBe("");
     expect(render()).toBe("");
+  });
+});
+
+describe("the Ethereum pairs", () => {
+  it("name their sides, flip and keep their pair", () => {
+    expect(payAssetOf("sell_ltr_for_eth")).toBe("LTR");
+    expect(getAssetOf("sell_ltr_for_eth")).toBe("ETH");
+    expect(payAssetOf("sell_usdc_for_ltr")).toBe("USDC");
+    expect(getAssetOf("sell_usdc_for_ltr")).toBe("LTR");
+    expect(flipped("sell_ltr_for_usdc")).toBe("sell_usdc_for_ltr");
+    expect(flipped("sell_btc_for_ltr")).toBe("sell_ltr_for_btc");
+    expect(directionOf("eth", true)).toBe("sell_ltr_for_eth");
+    expect(directionOf("usdc", false)).toBe("sell_usdc_for_ltr");
+    expect(pairOf("sell_eth_for_ltr")).toBe("eth");
+    expect(isEvm("sell_ltr_for_btc")).toBe(false);
+    expect(isEvm("sell_ltr_for_usdc")).toBe(true);
+    expect(refundAfterHours("sell_eth_for_ltr")).toBe(7);
+    expect(refundAfterHours("sell_btc_for_ltr")).toBe(12);
+    expect(maxDecimals("USDC")).toBe(6);
+    expect(maxDecimals("ETH")).toBe(8);
+  });
+
+  it("take USDC with at most 6 decimals", () => {
+    expect(checkAmount("5.123456", null, 6).ok).toBe(true);
+    expect(checkAmount("5.1234567", null, 6).ok).toBe(false);
+    expect(checkAmount("0.12345678", null).ok).toBe(true);
+  });
+
+  it("check the Ethereum address's shape", () => {
+    expect(checkEthAddress(" 0x5FbDB2315678afecb367f032d93F642f64180aa3 ")).toEqual({ ok: true, address: "0x5FbDB2315678afecb367f032d93F642f64180aa3" });
+    expect(checkEthAddress("").ok).toBe(false);
+    expect(checkEthAddress("0x5FbDB2315678afecb367f032d93F642f64180aa").ok).toBe(false);
+    expect(checkEthAddress("5FbDB2315678afecb367f032d93F642f64180aa3a").ok).toBe(false);
+    expect(checkEthAddress(`0x${"0".repeat(40)}`).ok).toBe(false);
+  });
+
+  it("say what to send to the swap address", () => {
+    expect(nextText({ next: "send_deposit", maker, direction: "sell_ltr_for_eth" })).toContain("gas");
+    expect(nextText({ next: "send_deposit", maker, direction: "sell_usdc_for_ltr" })).toContain("coins");
+    expect(nextText({ next: "send_deposit", maker, direction: "sell_btc_for_ltr" })).toContain("Bitcoin");
+    expect(headline({ direction: "sell_ltr_for_eth", pay_units: 100_000_000 })).toBe("1 LTR for ETH");
   });
 });

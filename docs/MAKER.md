@@ -1,6 +1,6 @@
 # Running a swap maker
 
-`ltr-maker` quotes LTR ↔ BTC swaps over HTTPS and runs the maker's side of each swap (`docs/SWAPS.md`,
+`ltr-maker` quotes LTR ↔ BTC swaps, and LTR ↔ ETH and USDC swaps (USDT on the main network only), over HTTPS and runs the maker's side of each swap (`docs/SWAPS.md`,
 `docs/lips/draft-swaps.md`). Anyone can run one.
 
 ## What it needs
@@ -8,6 +8,8 @@
   its activation height).
 - `bitcoind` with `txindex=1` and `blockfilterindex=1`, and a wallet holding the BTC the maker trades plus a
   fee reserve (`risk.btc_fee_reserve`).
+- For Ethereum pairs: an Ethereum node (or several operators) on the deployment's chain, the pinned
+  `SwapLock` deployment (address and runtime code hash), and ETH and USDC at the maker's inventory address.
 - Caddy (or any TLS proxy) in front of `listen`, which stays on localhost; set `behind_proxy = true`.
 
 ## Setting up
@@ -17,7 +19,9 @@ ltr-maker init --config maker.toml      # a fresh seed, sealed with the password
 ltr-maker identity --config maker.toml  # key_hash for contrib/makers/<net>.json
 ltr-maker run --config maker.toml
 ```
-Fund the LTR wallet (the seed's first receive address) and the `bitcoind` wallet.
+Fund the LTR wallet (the seed's first receive address) and the `bitcoind` wallet. For Ethereum pairs,
+`ltr-maker eth-address --config maker.toml` prints the inventory address (`m/44'/60'/7'/0/0` of the
+maker's seed): fund it with the ETH and USDC the maker trades, plus `evm_risk.eth_gas_reserve` for gas.
 
 ## Keys and backups
 - Use a fresh seed that is used nowhere else. The seed file is sealed like a wallet file ([WAL-3]), mode 0600,
@@ -40,6 +44,38 @@ M 8 h, D2 4 h, R 1 h).
 
 Rates: `rate_source = "fixed:<satoshis per LTR>"`, or `"file:<path>"` for a file your own price feed writes;
 `spread_bps` and `tiers` set the spread.
+
+## Ethereum pairs
+```toml
+[ethereum]
+rpc = ["http://127.0.0.1:8545"]      # the maker's own node; several URLs must then agree
+chain_id = 11155111                  # Sepolia with the Lataris testnet; 31337 with regtest
+contract = "0x…"                     # the SwapLock deployment
+code_hash = "0x…"                    # keccak256 of its runtime code
+usdc = "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238"   # Circle's USDC on Sepolia
+from_block = 0                       # the deployment's block
+
+[evm_pair.sell_ltr_for_eth]          # also sell_eth_for_ltr, sell_ltr_for_usdc, sell_usdc_for_ltr
+rate_source = "fixed:1000000000000000"   # base units of the asset per LTR (wei; USDC millionths)
+spread_bps = 100
+min = "100000000"                    # of what the taker locks, a decimal string
+max = "10000000000"
+
+[evm_risk]                           # base units, decimal strings
+max_locked_eth = "2000000000000000000"
+max_locked_usdc = "10000000000"
+daily_cap_eth = "5000000000000000000"
+daily_cap_usdc = "50000000000"
+eth_gas_reserve = "50000000000000000"
+```
+Amounts are strings because wei do not fit TOML's integers. Pairs selling USDT (`…_usdt…`) are accepted
+only on the main network. The timeouts are D1 7 h, M 4 h, D2 3 h, R 1 h in both directions. The maker locks
+from its inventory address with an exact approval (and `approve(0)` first when an allowance is left), reads
+`x` from the contract's `Claimed` event or the Lataris spend, and claims at once; its refunds are automatic.
+Quotes are refused when the inventory address cannot cover the amount and the gas reserve.
+
+The demo maker's Ethereum side runs only on Sepolia (chain id 11155111) or a local chain (31337), with
+Circle's USDC and no USDT; no flag overrides it.
 
 ## The kill switch
 `ltr-maker pause` (or creating the `kill_switch` file) stops quotes and new locks at once. Swaps already

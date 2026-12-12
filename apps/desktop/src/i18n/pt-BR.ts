@@ -24,6 +24,8 @@ export const ptBR: Readonly<Record<string, string>> = {
   "app.peers_optional": "Pares (opcional)",
   "app.swap_servers": "Servidores de Bitcoin para trocas",
   "app.swap_servers_hint": "As trocas leem Bitcoin desses servidores e os verificam entre si, então use de dois a oito administrados por operadores diferentes, separados por espaços. Deixe vazio para desativar as trocas.",
+  "app.swap_eth_servers": "Servidores de Ethereum para trocas",
+  "app.swap_eth_servers_hint": "As trocas com ETH e USDC leem Ethereum desses servidores e os verificam entre si, então use de dois a oito administrados por operadores diferentes, separados por espaços. Deixe vazio para desativar essas trocas.",
   "app.restore_defaults": "Restaurar padrões",
   "app.the_node_finds_testnet_peers_on": "O nó encontra sozinho outros nós da rede de teste. Para se conectar também a um nó em particular, informe o endereço IP e a porta dele, como {LOCAL_DEVNET_PEER}. Separe vários com espaços.",
   "app.a_regtest_node_usually_runs_alone": "Um nó regtest costuma funcionar sozinho. Informe um endereço IP e uma porta. Separe vários com espaços.",

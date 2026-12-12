@@ -24,6 +24,18 @@ pub fn demo_guard(lataris_genesis: &[u8; 32], core_chain: &str) -> Result<()> {
     Ok(())
 }
 
+/// The demo maker's Ethereum side runs only on Sepolia (11155111) or a local anvil (31337). No
+/// flag overrides it; USDT is refused there by the deployment check (main only).
+pub fn demo_guard_evm(chain_id: u64) -> Result<()> {
+    if matches!(chain_id, 11_155_111 | 31_337) {
+        Ok(())
+    } else {
+        Err(SwapError::Network(format!(
+            "the demo maker runs only on Sepolia or a local chain, not chain {chain_id}"
+        )))
+    }
+}
+
 /// Whether the kill switch is on.
 pub fn paused(kill_switch: &Path) -> bool {
     kill_switch.exists()
@@ -71,6 +83,14 @@ mod tests {
     fn demo_accepts_regtest_and_signet() {
         assert!(demo_guard(&genesis(Network::Regtest), "regtest").is_ok());
         assert!(demo_guard(&genesis(Network::Devnet), "signet").is_ok());
+    }
+
+    #[test]
+    fn demo_guard_refuses_other_chain_ids() {
+        assert!(demo_guard_evm(31_337).is_ok());
+        assert!(demo_guard_evm(11_155_111).is_ok());
+        assert!(demo_guard_evm(1).is_err(), "main");
+        assert!(demo_guard_evm(17_000).is_err(), "another testnet");
     }
 
     #[test]

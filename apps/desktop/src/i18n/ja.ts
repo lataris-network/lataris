@@ -24,6 +24,8 @@ export const ja: Readonly<Record<string, string>> = {
   "app.peers_optional": "ピア（任意）",
   "app.swap_servers": "スワップ用のBitcoinサーバー",
   "app.swap_servers_hint": "スワップはこれらのサーバーからBitcoinを読み取り、サーバー同士で照合するため、異なる運営者が運営するサーバーを2〜8台、スペースで区切って使用してください。スワップをオフにするには空欄にしてください。",
+  "app.swap_eth_servers": "スワップ用のEthereumサーバー",
+  "app.swap_eth_servers_hint": "ETHとUSDCのスワップはこれらのサーバーからEthereumを読み取り、サーバー同士で照合するため、異なる運営者が運営するサーバーを2〜8台、スペースで区切って使用してください。これらのスワップをオフにするには空欄にしてください。",
   "app.restore_defaults": "デフォルトに戻す",
   "app.the_node_finds_testnet_peers_on": "ノードは他のテストネットのノードを自動で見つけます。特定のノードにも接続するには、{LOCAL_DEVNET_PEER} のように IP アドレスとポートを入力してください。複数の場合はスペースで区切ります。",
   "app.a_regtest_node_usually_runs_alone": "Regtest のノードは通常、単独で動作します。IP アドレスとポートを入力してください。複数の場合はスペースで区切ります。",

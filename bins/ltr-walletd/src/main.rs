@@ -142,6 +142,15 @@ struct Args {
     /// Swaps: a file holding `user:password` of --swap-bitcoind (its first line).
     #[arg(long, value_name = "PATH", requires = "swap_bitcoind")]
     swap_bitcoind_auth_file: Option<PathBuf>,
+    /// Swaps, the Ethereum pairs (ETH and USDC): an Ethereum JSON-RPC server to read Ethereum
+    /// from (repeat; at least two of independent operators, checked against each other).
+    #[arg(long = "swap-eth-rpc", value_name = "URL")]
+    swap_eth_rpc: Vec<String>,
+    /// Swaps, the Ethereum pairs: a JSON file pinning the `SwapLock` deployment (`chain_id`,
+    /// `contract`, `code_hash`, `usdc`, `from_block`: what `contracts/evm/script/DeploySwapLock.s.sol`
+    /// prints). Without it the Ethereum pairs are unavailable.
+    #[arg(long, value_name = "PATH")]
+    swap_eth_deployment: Option<PathBuf>,
     /// Swaps: a maker to ask for quotes besides the built-in list and those added in the wallet
     /// (repeat; https, or http on this computer).
     #[arg(long = "swap-maker", value_name = "URL")]
@@ -440,7 +449,8 @@ fn spawn_threads(service: &Arc<Service>) -> std::io::Result<std::thread::JoinHan
     Ok(syncer)
 }
 
-/// The swap settings from the command line: Bitcoin sources, extra makers, the step interval.
+/// The swap settings from the command line: Bitcoin and Ethereum sources, extra makers, the step
+/// interval.
 fn swap_config(args: &Args) -> Result<SwapConfig, BoxError> {
     let bitcoin = if let (Some(url), Some(file)) =
         (&args.swap_bitcoind, &args.swap_bitcoind_auth_file)
@@ -462,8 +472,26 @@ fn swap_config(args: &Args) -> Result<SwapConfig, BoxError> {
     } else {
         BitcoinSources::Esplora(args.swap_esplora.clone())
     };
+    if args.swap_eth_rpc.len() == 1 {
+        return Err("--swap-eth-rpc needs at least two servers of independent operators".into());
+    }
+    let deployment = match &args.swap_eth_deployment {
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            Some(
+                ltr_wallet_api::swap::EthDeployment::from_json(&text)
+                    .map_err(|e| format!("{}: {e}", path.display()))?,
+            )
+        }
+        None => None,
+    };
     Ok(SwapConfig {
         bitcoin,
+        ethereum: ltr_wallet_api::swap::EthereumSources {
+            rpc: args.swap_eth_rpc.clone(),
+            deployment,
+        },
         makers: args.swap_makers.clone(),
         step_every: Duration::from_secs(args.swap_step_secs),
         // The service's node is a full node: it estimates fee rates.

@@ -38,6 +38,9 @@ pub const fn min_restored_lock(chain: ChainId) -> u64 {
     match chain {
         ChainId::Bitcoin => 100 * crate::btc::build::DUST_P2WSH,
         ChainId::Lataris => 100 * 6_000,
+        // Never: the Ethereum pairs' engine has its own minimum per asset
+        // (`eth::engine::restore::min_restored_lock`).
+        ChainId::Ethereum => u64::MAX,
     }
 }
 

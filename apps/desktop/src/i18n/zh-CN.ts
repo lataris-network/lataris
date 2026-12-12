@@ -24,6 +24,8 @@ export const zhCN: Readonly<Record<string, string>> = {
   "app.peers_optional": "对等节点（可选）",
   "app.swap_servers": "用于兑换的 Bitcoin 服务器",
   "app.swap_servers_hint": "兑换会从这些服务器读取 Bitcoin 并相互核对，因此请使用由不同运营者运行的两个到八个服务器，并以空格分隔。留空可关闭兑换。",
+  "app.swap_eth_servers": "用于兑换的 Ethereum 服务器",
+  "app.swap_eth_servers_hint": "ETH和USDC兑换会从这些服务器读取Ethereum并相互核对，因此请使用由不同运营者运行的两个到八个服务器，并以空格分隔。留空可关闭这些兑换。",
   "app.restore_defaults": "恢复默认设置",
   "app.the_node_finds_testnet_peers_on": "节点会自行发现其他测试网节点。如还要连接某个特定节点，请输入其 IP 地址和端口，例如 {LOCAL_DEVNET_PEER}。多个地址请用空格分隔。",
   "app.a_regtest_node_usually_runs_alone": "Regtest 节点通常独立运行。请输入 IP 地址和端口。多个地址请用空格分隔。",

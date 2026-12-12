@@ -2,7 +2,7 @@
 - **Number:** none yet (LIP numbers start at mainnet, `docs/LIP.md`)
 - **Title:** Atomic swaps between Lataris and Bitcoin: hash time-locked contracts on both chains, signed terms, keys and memos that restore from the recovery words
 - **Type:** wallet (no consensus change: it uses the policy-tree output of `draft-policy-tree.md`)
-- **Status:** `Draft`. Implemented in `crates/ltr-swap` and `bins/ltr-maker`; Ethereum, USDC and USDT follow in a later revision.
+- **Status:** `Draft`. Implemented in `crates/ltr-swap` and `bins/ltr-maker`; the Ethereum revision (ETH, USDC, USDT) in `contracts/evm`, `crates/ltr-swap/src/eth` and the same kit.
 - **Created:** 2026-12-11
 
 ## Motivation
@@ -121,6 +121,73 @@ HTLC built from `H_n`, `T1` and `maker_btc_pk` is a P2WSH output of it. The rest
 the chains show: claimed, refunded, or still open (a maker lock not seen at restore is not looked for, so
 that swap refunds at T1).
 
+## Ethereum revision: LTR ↔ ETH, USDC, USDT
+Everything above applies, with Ethereum in place of Bitcoin, except as follows.
+
+**The lock.** `SwapLock` (`contracts/evm/src/SwapLock.sol`, Solidity 0.8.28): no owner, upgrade, fee or
+pause; an immutable allowlist of at most three tokens (`address(0)` is ETH) with immutable per-lock and
+total caps; state `status[id]` (None, Locked, Claimed, Refunded), `owed[recipient][token]`,
+`locked[token]`.
+```
+id = keccak256(abi.encode(block.chainid, address(this), token, amount, recipient, refundTo,
+                          hashlock, timelock, keccak256(memo)))
+lock(token, amount, recipient, refundTo, hashlock, timelock, memo)        payable
+claim(token, amount, recipient, refundTo, hashlock, timelock, memoHash, preimage)
+refund(token, amount, recipient, refundTo, hashlock, timelock, memoHash)  from block.timestamp ≥ timelock
+release(…)  recipient only: back to refundTo        withdraw(token, to): what a failed payment credited
+event Locked(id indexed, hashlock indexed, recipient indexed, token, amount, refundTo, timelock, memo)
+event Claimed(id indexed, preimage)   Refunded(id indexed)   Released(id indexed)
+```
+`lock` refuses a token not on the list, a zero amount or address, a memo above 128 bytes, a timelock
+before `now + 1 h` or after `now + 30 days`, an amount above the caps, an existing id, a wrong
+`msg.value`, and a token whose balance does not grow by exactly `amount` (fee on transfer). `claim` needs
+`sha256(preimage) = hashlock` and pays the recipient; `refund` pays `refundTo`. Payments carry at most
+50,000 gas (ETH) or 100,000 (tokens); one that fails is credited to `owed` and withdrawn later. A
+wallet pins the chain id, the address and the runtime code hash of the deployment; new caps mean a new
+deployment and a new pin.
+
+**Pairs and timeouts.** Directions `sell_ltr` (C1 = Lataris, C2 = Ethereum) and `buy_ltr` (C1 =
+Ethereum, C2 = Lataris), each with ETH, USDC (testnet: Circle's Sepolia token) or USDT (main only). The
+Lataris lock is the same three-leaf tree. When the taker locks on Ethereum: `recipient` = the maker's
+address, `refundTo` = the taker's swap address, `timelock = T1`, `memo` = the memo below. When the maker
+locks: `recipient` = the taker's swap address, `refundTo` = the maker's address, `timelock = T2`, an empty
+memo. D1 7 h, M 4 h, D2 3 h, R 1 h in both directions. Ethereum's time is the latest block's timestamp:
+`T_c = timestamp(tip) + D_c`, and its refund opens when the lesser source's latest timestamp passes it.
+Freshness X: 5 minutes. K: the `finalized` block on main, 6 blocks on Sepolia, 2 on a local chain.
+
+**Keys.** `m/44'/60'/7'/0/n` (BIP32 from the [WAL-1] seed, BIP44 coin 60) is swap `n`'s key and its
+Ethereum address; claims and refunds pay there, and it pays its own gas. A maker uses index 0 of its own
+seed as its inventory address. `n` is one counter for every chain.
+
+**Memo.** Version `0x02`, the same keystream as above:
+`0x02 ‖ nonce[4] ‖ (T1 u32 ‖ T2 u32 ‖ sibling[32] ‖ asset u8 ‖ maker_eth[20] ‖ 0[12]) ⊕ ks`, asset 0 ETH,
+1 USDC, 2 USDT. A Bitcoin-pair restore reads only version `0x01`.
+
+**Messages.** `GET /v1/evm/info`, `POST /v1/evm/quote {pair, amount_c1}`, `POST /v1/evm/accept {quote,
+hash_lock, taker_ltr_pk, taker_eth}`, `GET /v1/evm/swap/{id}`; amounts are decimal strings. A quote has
+type byte `q` and terms `t` (version 1, little-endian, amounts as 16 bytes): id, Lataris network, chain id,
+contract, direction, asset, then (terms) token, both amounts, `H`, `T1`, `T2`, `fund_by`, `lock_by`, both
+confirmation counts, both Lataris keys, both Ethereum addresses, the Lataris root. Signatures as above.
+
+**Gas.** Before funding C1, the taker's swap address must hold what its later transactions need: the
+claim's gas (estimate × 3) when it buys ETH or a token; the amount and the gas of approval, lock and refund
+(× 3) when it sells them.
+
+**Chain access.** At least two independent JSON-RPC operators. Every operator must be on the chain and
+serve the pinned code. A lock is a fact when two operators show the identical `Locked` event, its id
+rebuilds from its fields and memo, its block is canonical on both and they agree on its status; decisions
+read at the decisive height with the same block hash on every operator; tips differ by at most 2 blocks and
+30 minutes. Every claim is simulated on every operator first. One operator showing `x` in a `Claimed` event
+with `sha256(x) = H` is enough to claim.
+
+**Restore.** For each `n`: the wallet's Lataris carriers of version `0x02` whose taker refund leaf and
+sibling rebuild a tree output (the taker sold LTR; the maker's lock is then the one of `H_n` paying swap
+address `n` from the memo's maker address at T2 with an empty memo); and every `Locked` event of `H_n` whose
+`refundTo` is swap address `n` and whose memo opens with matching T1, asset and maker (the taker sold ETH
+or a token). A copied lock with a bogus memo is ignored.
+
+**Main.** Refused in code until a legal opinion is recorded in the build.
+
 ## Rationale
 - The taker holds the secret, so the party that moves first cannot be robbed by a maker that never locks:
   without the maker's lock the taker never reveals and refunds at T1, or earlier through the joint leaf.
@@ -133,7 +200,9 @@ that swap refunds at T1).
 No consensus change. Older wallets do not see swap addresses (account 7' is not scanned by default).
 
 ## Test vectors
-BIP32 vectors 1 and 2 and BIP84's first addresses; BIP143's native P2WPKH sighash; the HTLC byte layout; the
+Ethereum revision: anvil's mnemonic at `m/44'/60'/7'/0/0` is `0xAF4311d557fBC876059e39306ec1f3343753df29`;
+an EIP-1559 transaction equal to `cast mktx`'s bytes; a lock id equal to `cast keccak` of the encoding
+above; the function selectors and event topics. BIP32 vectors 1 and 2 and BIP84's first addresses; BIP143's native P2WPKH sighash; the HTLC byte layout; the
 memo keystream; the canonical terms encoding round trip. The engine is tested against in-memory chains for
 every failure case, and end to end against `bitcoind` 32.1 regtest and `latarisd` regtest.
 
@@ -146,10 +215,14 @@ every failure case, and end to end against `bitcoind` 32.1 regtest and `latarisd
   (RBF), the app keeps a "keep open" notice while claiming.
 - Each maker sees the app's IP address, amounts and hashes.
 - Main networks are refused in code until a legal opinion is recorded in the build.
+- Ethereum: a dollar token's issuer can freeze or blacklist the contract or a party, or upgrade the token;
+  the immutable caps bound what that can strand, and a credited payment can be withdrawn to another
+  address. A bug in `SwapLock` would hit every lock: the contract stays minimal and is tested with fuzz and
+  invariants.
 
 ## Reference implementation
-`crates/ltr-swap` (engine, Bitcoin side, quorum, restore), `bins/ltr-maker` (maker kit), `docs/SWAPS.md`,
-`docs/MAKER.md`.
+`crates/ltr-swap` (engine, Bitcoin side, quorum, restore), `crates/ltr-swap/src/eth` and
+`contracts/evm` (the Ethereum revision), `bins/ltr-maker` (maker kit), `docs/SWAPS.md`, `docs/MAKER.md`.
 
 ## Deployment
 Wallet software only. It runs where the policy tree is active: regtest now, the public testnet at its

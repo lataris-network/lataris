@@ -24,6 +24,8 @@ export const it: Readonly<Record<string, string>> = {
   "app.peers_optional": "Peer (facoltativi)",
   "app.swap_servers": "Server di Bitcoin per gli scambi",
   "app.swap_servers_hint": "Gli scambi leggono Bitcoin da questi server e li confrontano tra loro, quindi usa da due a otto server gestiti da operatori diversi, separati da spazi. Lascia vuoto per disattivare gli scambi.",
+  "app.swap_eth_servers": "Server Ethereum per gli scambi",
+  "app.swap_eth_servers_hint": "Gli scambi con ETH e USDC leggono Ethereum da questi server e li confrontano tra loro, quindi usa da due a otto server gestiti da operatori diversi, separati da spazi. Lascia vuoto per disattivare questi scambi.",
   "app.restore_defaults": "Ripristina i valori predefiniti",
   "app.the_node_finds_testnet_peers_on": "Il nodo trova da solo gli altri nodi della rete di test. Per collegarti anche a un nodo in particolare, inserisci il suo indirizzo IP e la porta, ad esempio {LOCAL_DEVNET_PEER}. Separa più indirizzi con spazi.",
   "app.a_regtest_node_usually_runs_alone": "Un nodo Regtest di solito funziona da solo. Inserisci un indirizzo IP e una porta. Separa più indirizzi con spazi.",

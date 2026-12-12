@@ -198,6 +198,7 @@ impl Engine {
         match chain {
             ChainId::Bitcoin => self.btc.tip_view(),
             ChainId::Lataris => agree_tips(ChainId::Lataris, &[self.ltr.tip()?], 1),
+            ChainId::Ethereum => Err(not_ethereum()),
         }
     }
 
@@ -375,6 +376,7 @@ impl Engine {
                         o.value,
                     )
                 })),
+            ChainId::Ethereum => Err(not_ethereum()),
         }
     }
 
@@ -424,6 +426,7 @@ impl Engine {
                         o.value,
                     )
                 }),
+            ChainId::Ethereum => return Err(not_ethereum()),
         })
     }
 
@@ -587,6 +590,11 @@ impl Engine {
         rec.state = state;
         rec.note(self.clock.now(), format!("{state:?}: {why}"));
     }
+}
+
+/// This engine runs Lataris–Bitcoin swaps; Ethereum pairs run in [`crate::eth::engine::EvmEngine`].
+fn not_ethereum() -> SwapError {
+    SwapError::Refused("Ethereum swaps run in the EVM engine".into())
 }
 
 /// The value of the output a Bitcoin claim or refund spends, from the transaction itself.

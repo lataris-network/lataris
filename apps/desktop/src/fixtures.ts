@@ -35,7 +35,7 @@ export const base: Status = {
   preferences: { keep_running: true, start_at_login: false, payment_notifications: true, update_check: true, mine_percent: 25 },
   app: { version: "0.1.0", os: "Linux 6.8", log_dir: "/home/ada/.local/share/lataris/logs", tray: true },
   update: { keys_built_in: true, enabled: true, available: "0.2.0", download_url: "https://lataris.com/download", checked_at: NOW - 86_400 * 2, error: null, checking: false },
-  defaults: { datadir: "/home/ada/.lataris", prune_mib: 2_048, min_prune_mib_devnet: 1_024, min_prune_mib_regtest: 550, settings_file: "/home/ada/.config/org.lataris.desktop/settings.json", swap_esplora_devnet: ["https://mempool.space/signet/api", "https://blockstream.info/signet/api"] },
+  defaults: { datadir: "/home/ada/.lataris", prune_mib: 2_048, min_prune_mib_devnet: 1_024, min_prune_mib_regtest: 550, settings_file: "/home/ada/.config/org.lataris.desktop/settings.json", swap_esplora_devnet: ["https://mempool.space/signet/api", "https://blockstream.info/signet/api"], swap_eth_rpc_devnet: ["https://ethereum-sepolia-rpc.publicnode.com", "https://sepolia.gateway.tenderly.co"] },
   remote_password_saved: true,
   backup_reminder_dismissed_at: null,
 };

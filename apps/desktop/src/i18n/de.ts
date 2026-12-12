@@ -24,6 +24,8 @@ export const de: Readonly<Record<string, string>> = {
   "app.peers_optional": "Peers (optional)",
   "app.swap_servers": "Bitcoin-Server für Swaps",
   "app.swap_servers_hint": "Swaps lesen Bitcoin von diesen Servern und gleichen sie miteinander ab. Verwenden Sie daher zwei bis acht Server, die von unterschiedlichen Betreibern betrieben werden, durch Leerzeichen getrennt. Lassen Sie das Feld leer, um Swaps auszuschalten.",
+  "app.swap_eth_servers": "Ethereum-Server für Swaps",
+  "app.swap_eth_servers_hint": "Swaps mit ETH und USDC lesen Ethereum von diesen Servern und gleichen sie miteinander ab. Verwenden Sie daher zwei bis acht Server, die von unterschiedlichen Betreibern betrieben werden, durch Leerzeichen getrennt. Lassen Sie das Feld leer, um diese Swaps auszuschalten.",
   "app.restore_defaults": "Standardeinstellungen wiederherstellen",
   "app.the_node_finds_testnet_peers_on": "Der Node findet andere Testnetz-Nodes selbst. Um sich zusätzlich mit einem bestimmten Node zu verbinden, geben Sie dessen IP-Adresse und Port ein, zum Beispiel {LOCAL_DEVNET_PEER}. Mehrere trennen Sie mit Leerzeichen.",
   "app.a_regtest_node_usually_runs_alone": "Ein Regtest-Node läuft meist allein. Geben Sie eine IP-Adresse und einen Port ein. Mehrere trennen Sie mit Leerzeichen.",

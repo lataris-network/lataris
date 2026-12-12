@@ -1,4 +1,4 @@
-//! Atomic swaps between Lataris and Bitcoin (design: `swaps-design.md`, LIP draft
+//! Atomic swaps between Lataris and Bitcoin or Ethereum (design: `swaps-design.md`, LIP draft
 //! `docs/lips/draft-swaps.md`, overview `docs/SWAPS.md`).
 //!
 //! The taker holds the secret `x`; both locks open with `SHA256(x) = H`; each side can take its
@@ -8,6 +8,9 @@
 //! The Lataris side (policy-tree outputs, version 0x05) is reached through the
 //! [`lataris::TreeRules`] and [`lataris::LatarisChain`] traits; the `sim` feature provides an
 //! in-memory double used until the consensus side lands.
+//!
+//! Ethereum, USDC and USDT (wave 3) live in [`eth`]: the `SwapLock` contract client, the
+//! JSON-RPC quorum and their own engine, [`eth::engine::EvmEngine`].
 #![forbid(unsafe_code)]
 
 pub mod bip32;
@@ -17,6 +20,7 @@ pub mod client;
 pub mod clock;
 pub mod engine;
 pub mod error;
+pub mod eth;
 pub mod http;
 pub mod keys;
 pub mod lataris;

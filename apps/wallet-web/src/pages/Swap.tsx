@@ -25,17 +25,22 @@ import {
   bestFirst,
   checkAmount,
   checkBtcAddress,
+  checkEthAddress,
   chainName,
   chainOf,
   chosenQuote,
   clock,
   type Direction,
+  directionOf,
   DOWNLOAD_URL,
   flipped,
   getAssetOf,
   groupedCoins,
   isBrowserBuild,
+  isEvm,
+  maxDecimals,
   needsUnlock,
+  otherAssetOf,
   outsideLimits,
   type Pair,
   payAssetOf,
@@ -45,8 +50,9 @@ import {
   quoteExpired,
   rateParts,
   reasonText,
-  REFUND_AFTER_HOURS,
+  refundAfterHours,
   secondsLeft,
+  sellsLtr,
   type SwapInfo,
   swaps,
   useSwapInfo,
@@ -105,12 +111,12 @@ export function CoinAmount({
   );
 }
 
-/** A rate, always LTR per 1 BTC: `1 BTC = 414 650 LTR`. */
-export function Rate({ units }: { units: number }) {
+/** A rate, always LTR per 1 of the other asset: `1 BTC = 414 650 LTR`. */
+export function Rate({ units, asset = BTC }: { units: number; asset?: Asset }) {
   return (
     <span className="rate">
       1{NBSP}
-      <abbr title={assetName(BTC)}>{BTC}</abbr> = <Num parts={rateParts(units)} />
+      <abbr title={assetName(asset)}>{asset}</abbr> = <Num parts={rateParts(units)} />
       {NBSP}
       <abbr title={assetName(LTR)}>{LTR}</abbr>
     </span>
@@ -188,9 +194,14 @@ function pairName(p: Pair): string {
   }
 }
 
-/** The asset the maker locks, as the steps name it ("the Bitcoin", "the LTR"). */
+/** The asset the maker locks, as the steps name it ("the Bitcoin", "the LTR", "the ETH"). */
 function lockedName(a: Asset): string {
   return a === BTC ? t("swap.bitcoin") : a;
+}
+
+/** The asset of a quote other than LTR (what its rate is per one of). */
+function rateAsset(q: Pick<Quote, "pay_asset" | "get_asset">): Asset {
+  return q.pay_asset === LTR ? q.get_asset : q.pay_asset;
 }
 
 function NewSwap({ info }: { info: SwapInfo }) {
@@ -202,7 +213,7 @@ function NewSwap({ info }: { info: SwapInfo }) {
   const now = Date.now();
 
   const [pair, setPair] = useState<Pair["id"]>(() => info.pairs.find((p) => p.available)?.id ?? "btc");
-  const [direction, setDirection] = useState<Direction>("sell_ltr_for_btc");
+  const [direction, setDirection] = useState<Direction>(() => directionOf(pair, true));
   const [amount, setAmount] = useState("");
   const [asked, setAsked] = useState("");
   const [address, setAddress] = useState("");
@@ -215,10 +226,12 @@ function NewSwap({ info }: { info: SwapInfo }) {
 
   const payAsset = payAssetOf(direction);
   const getAsset = getAssetOf(direction);
+  const evm = isEvm(direction);
   const available = payAsset === LTR ? (wallet?.balances.confirmed_units ?? 0) : null;
-  const amountCheck = amount.trim() ? checkAmount(amount, available) : null;
+  const decimals = maxDecimals(payAsset);
+  const amountCheck = amount.trim() ? checkAmount(amount, available, decimals) : null;
   // Any amount the wallet can read is worth a quote, even one over the balance: the rate shows while it is fixed.
-  const parsed = amount.trim() ? checkAmount(amount, null) : null;
+  const parsed = amount.trim() ? checkAmount(amount, null, decimals) : null;
   const askable = parsed?.ok ? parsed.text : "";
 
   // Ask the makers once typing pauses.
@@ -248,7 +261,7 @@ function NewSwap({ info }: { info: SwapInfo }) {
     if (chosenLeft === 0 && !isFetching && now - lastAsk > 5000) void refetch();
   }, [chosenLeft, isFetching, now, lastAsk, refetch]);
 
-  const addressCheck = direction === "sell_ltr_for_btc" ? checkBtcAddress(address, info.btc_hrp) : null;
+  const addressCheck = evm ? checkEthAddress(address) : direction === "sell_ltr_for_btc" ? checkBtcAddress(address, info.btc_hrp) : null;
   const addressError = addressCheck && !addressCheck.ok && (tried || (addressLeft && address.trim() !== "")) ? addressCheck.error : null;
   const limitError =
     chosen && amountCheck?.ok && outsideLimits(chosen, amountCheck.units)
@@ -263,7 +276,7 @@ function NewSwap({ info }: { info: SwapInfo }) {
   const locked = wallet?.locked ?? info.locked;
 
   const start = useMutation({
-    mutationFn: ({ q, btc }: { q: Quote; btc?: string }) => swaps.start(q, btc),
+    mutationFn: ({ q, btc, eth }: { q: Quote; btc?: string; eth?: string }) => swaps.start(q, btc, eth),
     onSuccess: (r) => {
       void client.invalidateQueries({ queryKey: ["swaps"] });
       void navigate(`/swaps/${r.id}`);
@@ -285,7 +298,20 @@ function NewSwap({ info }: { info: SwapInfo }) {
       return;
     }
     if (!chosen || chosenLeft === 0 || asked !== amountCheck.text) return;
-    start.mutate({ q: chosen, ...(addressCheck?.ok ? { btc: addressCheck.address } : {}) });
+    const to = addressCheck?.ok ? addressCheck.address : undefined;
+    start.mutate({ q: chosen, ...(to ? (evm ? { eth: to } : { btc: to }) : {}) });
+  };
+
+  const choosePair = (id: Pair["id"]) => {
+    setPair(id);
+    setDirection(directionOf(id, sellsLtr(direction)));
+    setAmount("");
+    setAsked("");
+    setChosenUrl(null);
+    setTried(false);
+    setAddress("");
+    setAddressLeft(false);
+    start.reset();
   };
 
   const flip = () => {
@@ -318,7 +344,7 @@ function NewSwap({ info }: { info: SwapInfo }) {
                     value={p.id}
                     checked={pair === p.id}
                     disabled={!p.available}
-                    onChange={() => setPair(p.id)}
+                    onChange={() => choosePair(p.id)}
                   />
                   <span>
                     {pairName(p)}
@@ -337,6 +363,8 @@ function NewSwap({ info }: { info: SwapInfo }) {
                   <>
                     {t("swap.available")} <CoinAmount units={available} asset={LTR} />
                   </>
+                ) : evm ? (
+                  t("swap.you_send_it_from_any_ethereum_wallet")
                 ) : (
                   t("swap.you_send_it_from_any_bitcoin_wallet")
                 )
@@ -367,7 +395,15 @@ function NewSwap({ info }: { info: SwapInfo }) {
             <button
               type="button"
               className="button-secondary flip"
-              aria-label={direction === "sell_ltr_for_btc" ? t("swap.swap_the_sides_pay_bitcoin_get_ltr") : t("swap.swap_the_sides_pay_ltr_get_bitcoin")}
+              aria-label={
+                evm
+                  ? sellsLtr(direction)
+                    ? t("swap.swap_the_sides_pay_asset_get_ltr", { asset: otherAssetOf(direction) })
+                    : t("swap.swap_the_sides_pay_ltr_get_asset", { asset: otherAssetOf(direction) })
+                  : direction === "sell_ltr_for_btc"
+                    ? t("swap.swap_the_sides_pay_bitcoin_get_ltr")
+                    : t("swap.swap_the_sides_pay_ltr_get_bitcoin")
+              }
               onClick={flip}
             >
               <Icon name="transaction" size={20} />
@@ -390,6 +426,33 @@ function NewSwap({ info }: { info: SwapInfo }) {
               )}
             </Field>
           </div>
+          {evm && (
+            <Field
+              id={`${ids}-eth`}
+              label={t("swap.your_ethereum_address")}
+              hint={
+                sellsLtr(direction)
+                  ? t("swap.the_wallet_sends_the_asset_here_when_the_swap_ends", { asset: otherAssetOf(direction) })
+                  : t("swap.a_refund_and_unused_gas_go_here")
+              }
+              error={addressError}
+            >
+              {(p) => (
+                <input
+                  {...p}
+                  ref={addressInput}
+                  className="mono"
+                  type="text"
+                  spellCheck={false}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  onBlur={() => setAddressLeft(true)}
+                />
+              )}
+            </Field>
+          )}
           {direction === "sell_ltr_for_btc" && (
             <Field id={`${ids}-btc`} label={t("swap.your_bitcoin_address")} hint={t("swap.the_wallet_sends_the_bitcoin_here")} error={addressError}>
               {(p) => (
@@ -501,11 +564,15 @@ function NewSwap({ info }: { info: SwapInfo }) {
           <p className="hint">
             {payAsset === LTR
               ? chosen
-                ? t("swap.if_maker_never_locks_your_ltr", { maker: chosen.maker.name, count: REFUND_AFTER_HOURS })
-                : t("swap.if_the_maker_never_locks_your_ltr", { count: REFUND_AFTER_HOURS })
-              : chosen
-                ? t("swap.if_maker_never_locks_your_bitcoin", { maker: chosen.maker.name, count: REFUND_AFTER_HOURS })
-                : t("swap.if_the_maker_never_locks_your_bitcoin", { count: REFUND_AFTER_HOURS })}
+                ? t("swap.if_maker_never_locks_your_ltr", { maker: chosen.maker.name, count: refundAfterHours(direction) })
+                : t("swap.if_the_maker_never_locks_your_ltr", { count: refundAfterHours(direction) })
+              : evm
+                ? chosen
+                  ? t("swap.if_maker_never_locks_your_eth_coins", { maker: chosen.maker.name, asset: payAsset })
+                  : t("swap.if_the_maker_never_locks_your_eth_coins", { asset: payAsset })
+                : chosen
+                  ? t("swap.if_maker_never_locks_your_bitcoin", { maker: chosen.maker.name, count: refundAfterHours(direction) })
+                  : t("swap.if_the_maker_never_locks_your_bitcoin", { count: refundAfterHours(direction) })}
           </p>
         </section>
       </aside>
@@ -565,11 +632,19 @@ function QuoteLedger({ q, left }: { q: Quote; left: number }) {
             <CoinAmount units={q.get_units} asset={q.get_asset} mode="ledger" />
           </dd>
         </div>
+        {(q.gas_eth_units ?? 0) > 0 && (
+          <div className="ledger-row">
+            <dt>{t("swap.gas_on_ethereum")}</dt>
+            <dd>
+              <CoinAmount units={q.gas_eth_units ?? 0} asset="ETH" mode="ledger" />
+            </dd>
+          </div>
+        )}
       </dl>
       <p className="eff-rate">
         <span className="label">{t("swap.effective_rate")}</span>
         <span className="eff-value">
-          <Rate units={q.effective_rate_units} />
+          <Rate units={q.effective_rate_units} asset={rateAsset(q)} />
         </span>
       </p>
       <p className="hint">
@@ -646,13 +721,13 @@ function QuoteList({
                 <span className="q-rate">
                   <span className="q-k">{t("swap.rate")}</span>
                   <span className="q-v">
-                    <Rate units={q.rate_units} />
+                    <Rate units={q.rate_units} asset={rateAsset(q)} />
                   </span>
                 </span>
                 <span className="q-eff">
                   <span className="q-k">{t("swap.after_fees")}</span>
                   <span className="q-v">
-                    <Rate units={q.effective_rate_units} />
+                    <Rate units={q.effective_rate_units} asset={rateAsset(q)} />
                   </span>
                 </span>
                 <span className="q-get">
@@ -675,7 +750,7 @@ function QuoteList({
               <Status kind="failed" tone="muted">
                 {e.maker.name}
               </Status>{" "}
-              {t("swap.sent_no_quote_reason", { reason: quoteErrorText(e.error, e.reason, { ...e, asset: quotes.data?.direction === "sell_ltr_for_btc" ? "LTR" : "BTC" }) })}
+              {t("swap.sent_no_quote_reason", { reason: quoteErrorText(e.error, e.reason, { ...e, asset: quotes.data ? payAssetOf(quotes.data.direction) : "LTR" }) })}
             </li>
           ))}
         </ul>

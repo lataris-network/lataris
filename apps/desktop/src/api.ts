@@ -24,6 +24,8 @@ export interface Settings {
   accept_incoming?: boolean;
   /** The Bitcoin servers swaps read, when the user chose them; absent means the network's defaults. */
   swap_esplora?: string[];
+  /** The Ethereum servers the Ethereum pairs read, when the user chose them; absent: the defaults. */
+  swap_eth_rpc?: string[];
 }
 
 /** A node on another computer. The saved password never reaches this screen. */
@@ -182,6 +184,8 @@ export interface Defaults {
   settings_file: string;
   /** The Bitcoin (signet) servers the testnet's swaps start with; regtest has none. */
   swap_esplora_devnet: string[];
+  /** The Ethereum (Sepolia) servers the testnet's Ethereum pairs start with; regtest has none. */
+  swap_eth_rpc_devnet: string[];
 }
 
 export interface Status {
@@ -233,6 +237,8 @@ export interface Choice {
   accept_incoming: boolean;
   /** The Bitcoin servers for swaps; null for the network's defaults, [] to turn swaps off. */
   swap_esplora: string[] | null;
+  /** The Ethereum servers for the Ethereum pairs; null for the network's defaults, [] to turn them off. */
+  swap_eth_rpc: string[] | null;
   /** In the remote mode. An empty password keeps the saved one (same host, port and user only). */
   remote?: {
     host: string;

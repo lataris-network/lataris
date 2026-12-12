@@ -39,6 +39,7 @@ import {
   durationRange,
   hasErrors,
   initialForm,
+  swapEthServersText,
   swapServersText,
   keepsSavedPassword,
   LOCAL_DEVNET_PEER,
@@ -537,6 +538,24 @@ export function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone:
               </Field>
               <div className="actions">
                 <button type="button" className="button-quiet" onClick={() => set({ swapEsplora: null })} disabled={form.swapEsplora === null}>
+                  {tr("app.restore_defaults")}
+                </button>
+              </div>
+              <Field id="swap-eth-servers" label={tr("app.swap_eth_servers")} hint={tr("app.swap_eth_servers_hint")} error={shown.swapEth}>
+                {(c) => (
+                  <input
+                    {...c}
+                    type="text"
+                    className="path-input"
+                    spellCheck={false}
+                    autoComplete="off"
+                    value={swapEthServersText(form, d)}
+                    onChange={(e) => set({ swapEthRpc: e.target.value })}
+                  />
+                )}
+              </Field>
+              <div className="actions">
+                <button type="button" className="button-quiet" onClick={() => set({ swapEthRpc: null })} disabled={form.swapEthRpc === null}>
                   {tr("app.restore_defaults")}
                 </button>
               </div>

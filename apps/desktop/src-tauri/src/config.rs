@@ -355,6 +355,18 @@ pub struct Settings {
     /// screen (or by editing the file).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swap_esplora: Option<Vec<String>>,
+    /// Swaps, the Ethereum pairs: the Ethereum JSON-RPC servers (`--swap-eth-rpc`), none or at
+    /// least two of independent operators. Absent: the network's defaults
+    /// ([`default_swap_eth_rpc`]: two Sepolia servers on the testnet); present, the user's
+    /// choice; an empty list turns the Ethereum pairs off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_eth_rpc: Option<Vec<String>>,
+    /// Swaps, the Ethereum pairs: a JSON file pinning the `SwapLock` deployment
+    /// (`--swap-eth-deployment`, the values `contracts/evm/script/DeploySwapLock.s.sol` prints).
+    /// Absent: the release's own pin for the network ([`swaplock_deployment`], none yet), and
+    /// without one the Ethereum pairs show as unavailable. Set by editing the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_eth_deployment: Option<PathBuf>,
 }
 
 impl Settings {
@@ -372,6 +384,8 @@ impl Settings {
             watch_only: false,
             accept_incoming: false,
             swap_esplora: None,
+            swap_eth_rpc: None,
+            swap_eth_deployment: None,
         }
     }
 
@@ -382,6 +396,30 @@ impl Settings {
         self.swap_esplora
             .clone()
             .unwrap_or_else(|| default_swap_esplora(self.network))
+    }
+
+    /// The Ethereum JSON-RPC servers the wallet service is given: the user's choice, else the
+    /// network's defaults.
+    #[must_use]
+    pub fn swap_eth_servers(&self) -> Vec<String> {
+        self.swap_eth_rpc
+            .clone()
+            .unwrap_or_else(|| default_swap_eth_rpc(self.network))
+    }
+
+    /// The `SwapLock` deployment file the wallet service is given: the user's, else the
+    /// release's own pin for the network ([`swaplock_deployment`]) written to
+    /// `<datadir>/<network>/swaplock.json` when the wallet service starts; none without either.
+    #[must_use]
+    pub fn swap_eth_deployment_file(&self) -> Option<PathBuf> {
+        if let Some(d) = &self.swap_eth_deployment {
+            return Some(d.clone());
+        }
+        let pin = swaplock_deployment(self.network)?;
+        let path = self.net_dir().join("swaplock.json");
+        fs::create_dir_all(self.net_dir()).ok()?;
+        fs::write(&path, pin).ok()?;
+        Some(path)
     }
 
     /// The same settings without the remote node's password, for the screen.
@@ -449,6 +487,14 @@ impl Settings {
             check_peer(p)?;
         }
         check_swap_esplora(&self.swap_servers())?;
+        check_servers("swap_eth_rpc", "Ethereum JSON-RPC", &self.swap_eth_servers())?;
+        if self
+            .swap_eth_deployment
+            .as_ref()
+            .is_some_and(|d| !d.is_absolute())
+        {
+            return Err("swap_eth_deployment must be an absolute path".into());
+        }
         if let Some(d) = &self.bin_dir {
             check_dir("program directory (bin_dir)", d)?;
         }
@@ -490,18 +536,55 @@ pub fn default_swap_esplora(network: Network) -> Vec<String> {
     }
 }
 
+/// The Sepolia JSON-RPC servers the testnet's Ethereum pairs read by default: two public
+/// endpoints of independent operators (Allnodes' `PublicNode` and Tenderly), checked on 2026-12-12
+/// with real read-only requests (chain id 11155111, the finalized block, Circle's USDC code,
+/// `eth_getLogs` over 50 blocks). The user can change them on the Settings screen.
+pub const TESTNET_SWAP_ETH_RPC: [&str; 2] = [
+    "https://ethereum-sepolia-rpc.publicnode.com",
+    "https://sepolia.gateway.tenderly.co",
+];
+
+/// The Ethereum JSON-RPC servers a network starts with: the Sepolia pair on the testnet; none on
+/// regtest (its anvil is the developer's own) and none on main (no swaps there).
+pub fn default_swap_eth_rpc(network: Network) -> Vec<String> {
+    match network {
+        Network::Devnet => TESTNET_SWAP_ETH_RPC
+            .iter()
+            .map(|u| (*u).to_owned())
+            .collect(),
+        Network::Main | Network::Regtest => Vec::new(),
+    }
+}
+
+/// The release's own `SwapLock` deployment for a network, as the JSON the deployment script's
+/// values are written in (`chain_id`, `contract`, `code_hash`, `usdc`, `from_block`). None yet:
+/// the owner deploys the contract with `contracts/evm/script/DeploySwapLock.s.sol`, and its
+/// values go here (or, for one computer, in a file named by [`Settings::swap_eth_deployment`]).
+pub const fn swaplock_deployment(network: Network) -> Option<&'static str> {
+    match network {
+        Network::Devnet | Network::Main | Network::Regtest => None,
+    }
+}
+
 /// The most Esplora servers swaps read Bitcoin from.
 pub const MAX_SWAP_ESPLORA: usize = 8;
 
 /// The swap Esplora servers ([`Settings::swap_esplora`]): none, or two to
 /// [`MAX_SWAP_ESPLORA`] distinct `https://` URLs (plain `http://` only on this computer).
 pub fn check_swap_esplora(urls: &[String]) -> Result<(), String> {
+    check_servers("swap_esplora", "Esplora", urls)
+}
+
+/// Servers for swaps (`setting`, of `kind`): none, or two to [`MAX_SWAP_ESPLORA`] distinct
+/// `https://` URLs (plain `http://` only on this computer).
+pub fn check_servers(setting: &str, kind: &str, urls: &[String]) -> Result<(), String> {
     if urls.is_empty() {
         return Ok(());
     }
     if urls.len() < 2 || urls.len() > MAX_SWAP_ESPLORA {
         return Err(format!(
-            "swap_esplora needs 2 to {MAX_SWAP_ESPLORA} Esplora servers of independent operators"
+            "{setting} needs 2 to {MAX_SWAP_ESPLORA} {kind} servers of independent operators"
         ));
     }
     for (i, u) in urls.iter().enumerate() {
@@ -520,11 +603,11 @@ pub fn check_swap_esplora(urls: &[String]) -> Result<(), String> {
         };
         if !ok || u.chars().any(char::is_whitespace) {
             return Err(format!(
-                "'{u}' is not an Esplora server's address: use https:// (plain http:// only on this computer)"
+                "'{u}' is not an {kind} server's address: use https:// (plain http:// only on this computer)"
             ));
         }
         if urls.iter().take(i).any(|x| x == u) {
-            return Err(format!("'{u}' is listed twice in swap_esplora"));
+            return Err(format!("'{u}' is listed twice in {setting}"));
         }
     }
     Ok(())
@@ -1183,6 +1266,8 @@ mod tests {
             watch_only: false,
             accept_incoming: false,
             swap_esplora: None,
+            swap_eth_rpc: None,
+            swap_eth_deployment: None,
         }
     }
 

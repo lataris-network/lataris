@@ -2042,6 +2042,8 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
             watch_only: false,
             accept_incoming: false,
             swap_esplora: None,
+            swap_eth_rpc: None,
+            swap_eth_deployment: None,
         };
         let env = Env {
             search: SearchPath::default(),
