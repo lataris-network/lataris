@@ -3410,10 +3410,49 @@ fn messages_health_history_events_and_the_rescue_drill() {
         None,
     );
     assert!(printed.contains("\"reorg\""), "{printed}");
-    // Kept across a restart.
+    // Kept across a restart. An event is a record of what the reorganisation took out; `status` and
+    // `confirmations` of each transaction are where it stands now (docs/WALLET.md), so they are not part
+    // of the record and are checked on their own. The two coinbases were orphaned: no mempool holds them,
+    // so once a sync round has done its mempool step (a step after the blocks, which `synced_height`
+    // does not wait for) both read "dropped", and stay so across the restart.
+    let stored = |events: &Value| -> Value {
+        let mut v = events.clone();
+        for e in v.as_array_mut().unwrap() {
+            for t in e["txs"].as_array_mut().unwrap() {
+                let t = t.as_object_mut().unwrap();
+                t.remove("status");
+                t.remove("confirmations");
+            }
+        }
+        v
+    };
+    let all_dropped = |events: &Value| {
+        events[0]["txs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["status"] == json!("dropped") && t["confirmations"] == json!(0))
+    };
+    let wait_dropped = |w: &Walletd| -> Value {
+        let start = Instant::now();
+        loop {
+            let now = w.ok("listwalletevents", &json!([]));
+            if all_dropped(&now) {
+                return now;
+            }
+            assert!(
+                start.elapsed() < WAIT,
+                "the orphaned coinbases never read dropped: {now}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let events = wait_dropped(&w);
     w.stop();
     w.spawn();
-    assert_eq!(w.ok("listwalletevents", &json!([])), events);
+    let after = w.ok("listwalletevents", &json!([]));
+    assert_eq!(stored(&after), stored(&events), "the record is kept");
+    wait_dropped(&w);
 
     // The rescue drill: offline, on the wallet directory, refused on main.
     let coin = w.ok("listunspent", &json!([]))[0].clone();

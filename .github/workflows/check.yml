@@ -434,14 +434,19 @@ jobs:
       # as macOS has no flock).
       - name: build
         run: cargo build --workspace --all-targets --locked
+      # --no-fail-fast: every failing test shows in one run, not one per round (the step still fails).
       - name: tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
+      # The steps below do not depend on the tests passing: they run, and report, even when the tests failed.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: success() || failure()
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: pnpm, the version package.json names
+        if: success() || failure()
         run: npm install -g "pnpm@$PNPM_VERSION" && pnpm --version
       - name: desktop app (apps/desktop/src-tauri, its own Cargo workspace) - build, clippy -D warnings
+        if: success() || failure()
         run: |
           pnpm install --frozen-lockfile
           pnpm --filter @ltr/desktop run build
@@ -523,23 +528,35 @@ jobs:
       # P2P tests bind.
       - name: build (the whole workspace, every target)
         run: cargo build --workspace --all-targets --locked
+      # --no-fail-fast: every failing test shows in one run, not one per round (the step still fails).
       - name: tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
+      # The steps below do not depend on the tests passing: they run, and report, even when the tests failed.
       # RandomX on Windows (ADR 0022): the JIT's speed on this runner, in light mode (no 2 GiB dataset here).
       - name: RandomX timings on Windows (JIT, light mode)
+        if: success() || failure()
         run: cargo run --locked --release -p ltr-randomx --example rx_bench -- --no-dataset
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: success() || failure()
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: pnpm, the version package.json names
+        if: success() || failure()
         run: npm install -g "pnpm@$PNPM_VERSION" && pnpm --version
-      - name: desktop app (apps/desktop/src-tauri, its own Cargo workspace) - clippy -D warnings, tests
+      - name: desktop app (apps/desktop/src-tauri, its own Cargo workspace) - web build
+        if: success() || failure()
         run: |
           pnpm install --frozen-lockfile
           pnpm --filter @ltr/desktop run build
-          cd apps/desktop/src-tauri
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
+      - name: desktop app - clippy -D warnings
+        if: success() || failure()
+        working-directory: apps/desktop/src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+      # The tests need the web build (the frontend dist) but not clippy.
+      - name: desktop app - tests
+        if: success() || failure()
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --locked --no-fail-fast
 
   # The Windows program zip and installer as scripts/release.sh makes them, cross-built on Linux with the
   # same scripts (scripts/release-env.sh, apps/desktop/scripts/bundle-windows.sh) but Ubuntu's MinGW-w64 and

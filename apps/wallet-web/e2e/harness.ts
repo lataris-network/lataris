@@ -137,6 +137,13 @@ export async function accessible(page: Page) {
   // The page's h1 first: a screen still being drawn after a navigation would be checked without it (axe's
   // page-has-heading-one). The rule stays as it is: a page that never shows an h1 fails here instead.
   await expect(page.getByRole("heading", { level: 1 }).first(), "the page shows its h1 before axe checks it").toBeAttached();
+  // axe measures the colours the page has now. A link's colour moves over a short transition (--t-state)
+  // when the theme changes, and a check that starts inside it reads a colour between the two themes (the
+  // same links failed color-contrast on WebKit, and on Chromium with a longer transition). Finish the
+  // running transitions, so the check is of the colours the page settles on, on every engine alike.
+  await page.evaluate(() => {
+    for (const a of document.getAnimations()) if (a instanceof CSSTransition) a.finish();
+  });
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"])
     .analyze();
