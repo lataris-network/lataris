@@ -272,19 +272,24 @@ describe("the English catalogue", () => {
   it("is matched by every other language, key for key and placeholder for placeholder", async () => {
     await Promise.all(LANGUAGE_CODES.map(loadLanguage));
     expect(Object.keys(catalogues).sort()).toEqual([...LANGUAGE_CODES].sort());
+    // Every problem is collected and compared once at the end: some 18,000 texts, so one assertion per text
+    // made the test slow enough to time out on a CI runner.
+    const problems: string[] = [];
     for (const [code, c] of Object.entries(catalogues)) {
       expect(Object.keys(c).sort(), code).toEqual(keysFor(code).sort());
       for (const [key, text] of Object.entries(c as Record<string, string>)) {
         // A form for one, zero or two may write the number as a word, so it may leave {count} out; no form may add a placeholder.
         const source = (en as Record<string, string>)[key] ?? (en as Record<string, string>)[`${baseOf(key)}.other`] ?? "";
         const category = VARIANT.exec(key)?.[1];
-        const want = placeholders(source).filter((p) => !(p === "count" && (category === "zero" || category === "one" || category === "two")));
+        const inSource = placeholders(source);
+        const want = inSource.filter((p) => !(p === "count" && (category === "zero" || category === "one" || category === "two")));
         const got = placeholders(text);
         // A form may write the number ({count}) where English writes "a minute"; it may not add any other placeholder.
-        expect(got.filter((p) => p !== "count" && !placeholders(source).includes(p)), `${code} ${key} adds a placeholder`).toEqual([]);
-        expect(want.filter((p) => !got.includes(p)), `${code} ${key} drops a placeholder`).toEqual([]);
+        for (const p of got.filter((p) => p !== "count" && !inSource.includes(p))) problems.push(`${code} ${key} adds {${p}}`);
+        for (const p of want.filter((p) => !got.includes(p))) problems.push(`${code} ${key} drops {${p}}`);
       }
     }
+    expect(problems).toEqual([]);
   });
 
   it("has, for every counted text, every plural category of every language", async () => {
