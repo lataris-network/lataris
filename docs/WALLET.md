@@ -806,7 +806,7 @@ and refuses these methods (-32601).
 | `listswaps` | | every swap as `getswap` gives it, newest first |
 | `cancelswap` | `id` | `state`: before your lock the swap is dropped; selling LTR after your lock and before the maker's, the LTR come back at once through the joint leaf, which the maker co-signs |
 | `refundswap` | `id` | `state`: sends the refund now, once your lock's refund time has passed on its chain (the service would send it at its next step anyway) |
-| `restoreswaps` | | `restored` (count), `deposits` (`address`, `value`, `attached`): every swap rebuilt from the recovery words and the chains (design §4.4). Needs the wallet unlocked. The service does this once by itself, at a wallet's first unlock after its first scan, so a wallet restored from its words finds its swaps |
+| `restoreswaps` | | `restored` (count), `deposits` (`address`, `value`, `attached`): every swap rebuilt from the recovery words and the chains (design §4.4). Needs the wallet unlocked. The service does this once by itself, at the first unlock after its first scan of a wallet *restored from its words*, so such a wallet finds its swaps; a wallet made from new words never asks a Bitcoin server until a swap is open or `restoreswaps` is called (the scan sends 20 seed-derived deposit scripts) |
 | `addswapmaker` | `url` (`https://`, or `http://` on this computer), `name`? | the maker, pinned to the identity key it shows now |
 | `removeswapmaker` | `url` | null |
 

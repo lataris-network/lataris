@@ -1906,6 +1906,9 @@ impl Wallet {
     /// Decrypt the secrets with `password` and keep them for `timeout` (`None`: until
     /// [`Wallet::lock`]). Extends the key pool, and rescans if the address gap was exceeded.
     pub fn unlock(&mut self, password: &str, timeout: Option<Duration>) -> Result<()> {
+        if let Some(why) = self.store.refusal() {
+            return Err(WalletError::Db(why.to_owned()));
+        }
         // A sealed database ([WAL-13]) says whose keys it holds only once open; it was
         // encrypted under the secrets file's password, so that file must exist.
         if !self.store.is_sealed() && !self.holds_secrets() {

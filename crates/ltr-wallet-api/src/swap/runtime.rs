@@ -470,9 +470,13 @@ impl SwapRuntime {
         Ok(())
     }
 
-    /// Once per wallet, at its first unlock here after its first scan: look for its swaps in
-    /// its recovery words (design §4.4), so a wallet restored from its words finds and finishes
-    /// them without being asked. A failure is tried again at the next step.
+    /// Once per wallet restored from its recovery words, at its first unlock here after its first
+    /// scan: look for its swaps in those words (design §4.4), so a restored wallet finds and
+    /// finishes the swaps of the device it replaces without being asked. A wallet that was never
+    /// restored (made here, from new words) has no swaps this device does not know, and asks no
+    /// Esplora server anything until its owner opens the Swap screen or asks for the words to be
+    /// searched (`restoreswaps`): the scan sends 20 seed-derived deposit scripts (security review D,
+    /// L4). A failure is tried again at the next step.
     fn restore_once(&self, live: &Live) {
         if live.keys != KeysHeld::Full {
             return;
@@ -481,6 +485,7 @@ impl SwapRuntime {
             let g = lock(&live.parts.wallet);
             if g.swap_setting(RESTORE_CHECKED).is_some()
                 || g.restore_scanning()
+                || g.pre_restore_receive_end().is_none()
                 || g.synced_height().is_none()
             {
                 return;

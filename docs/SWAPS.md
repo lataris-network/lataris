@@ -54,6 +54,12 @@ for its wallet: `--swap-esplora` (two or more) or `--swap-bitcoind` for Bitcoin,
 The desktop app gives the testnet's wallet service two Bitcoin signet Esplora servers by default
 (`https://mempool.space/signet/api` and `https://blockstream.info/signet/api`, different operators); the user can
 change them in Settings and restore the defaults (docs/DESKTOP.md, "Swaps"). Regtest and main have no default.
+- **When a Bitcoin server is asked** (security review D, L4): only for an open swap (the records are the reason), when
+  the user opens the Swap screen to quote or start one, or when they ask `restoreswaps` ("Look for swaps in the
+  recovery words"). An unlock of a wallet with no swap records asks none, so a testnet user who never swaps sends no
+  seed-derived deposit script to mempool.space or Blockstream. The one scan by itself is for a wallet *restored from its
+  words* ([WAL-8]), once, after its first scan: the device it replaces may have had open swaps whose refunds only
+  this wallet can send, which is the safety the restore design needs; a wallet made here from new words has none.
 - The wallet funds its lock with a PSLT of its own (`Wallet::create_tree_funding_pslt`: the tree output and the
   memo), under the service's send lock, and records it as sent before the engine stores and broadcasts it.
   Claims and refunds pay a receive address of the wallet (Lataris) or, selling LTR, the Bitcoin address the

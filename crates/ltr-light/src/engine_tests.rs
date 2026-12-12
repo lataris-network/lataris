@@ -901,6 +901,60 @@ fn headers_the_engine_could_not_check_are_asked_for_again() {
 }
 
 #[test]
+fn a_header_that_failed_is_refused_unchecked_when_sent_again_and_its_sender_banned() {
+    // Blocks 73 to 82 are keyed by block 64's id ([POW-2]), on a chain only this test makes (tag 97).
+    let c = Arc::new(grow(None, 0, 80, &Spec::default(), 97));
+    let mut sim = Sim::new(|_| {});
+    sim.add(1, SimPeer::honest(&c));
+    sim.settle();
+    assert_eq!(tip_height(&sim.status()), Some(80));
+    // Two headers on the tip, the second without proof of work: in the window, so it is checked.
+    let ext = grow(Some(&c), 80, 82, &Spec::default(), 5);
+    let mut bad = ext.blocks[82].header;
+    let target = ltr_consensus::pow::target_from_compact(bad.bits).unwrap();
+    while ltr_consensus::pow::hash_meets_target(bad.hash().as_hash(), target) {
+        bad.nonce += 1;
+    }
+    let batch = vec![ext.blocks[81].header, bad];
+    sim.add(2, SimPeer::honest(&c));
+    sim.feed(Input::Message {
+        id: 2,
+        msg: Message::Headers(batch.clone()),
+    });
+    assert!(sim.banned(2));
+    // Sent again by another peer while the engine could hash nothing under the batch's key: refused and banned
+    // all the same, so no RandomX was asked for (a check would have been "try again later", not a verdict).
+    let key = c.hash(64);
+    ltr_consensus::testkit::hold_key_busy(key, true);
+    sim.add(3, SimPeer::honest(&c));
+    sim.feed(Input::Message {
+        id: 3,
+        msg: Message::Headers(batch),
+    });
+    let banned = sim.banned(3);
+    ltr_consensus::testkit::hold_key_busy(key, false);
+    assert!(banned, "{:?}", sim.disconnected);
+    // A header built on the failed one is refused as well.
+    let mut on_bad = Block {
+        header: BlockHeader {
+            prev_hash: bad.hash(),
+            time: bad.time + 600,
+            ..bad
+        },
+        txs: vec![],
+    };
+    mine(&mut on_bad);
+    sim.add(4, SimPeer::honest(&c));
+    sim.feed(Input::Message {
+        id: 4,
+        msg: Message::Headers(vec![on_bad.header]),
+    });
+    assert!(sim.banned(4), "{:?}", sim.disconnected);
+    assert!(!sim.banned(1));
+    assert_eq!(tip_height(&sim.status()), Some(80));
+}
+
+#[test]
 fn headers_that_never_connect_drop_the_peer_without_a_ban() {
     let c = chain(10, &Spec::default());
     let other = grow(None, 0, 20, &Spec::default(), 7);

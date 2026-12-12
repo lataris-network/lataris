@@ -21,6 +21,7 @@
 //!   restarting the app extends it.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,42 @@ pub struct Moment {
     pub wall: u64,
     /// Seconds since boot, suspend included (`/proc/uptime`), when it can be read.
     pub since_boot: Option<u64>,
+    /// Which boot of the phone this is (a hash of its boot id, or of Android's boot count): it
+    /// differs after every restart, whatever the clocks say. `None` when neither can be read, and
+    /// in a file written before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<u64>,
+}
+
+/// A boot's key: the first eight bytes of the SHA-256 of what names it.
+fn boot_key(name: &str) -> u64 {
+    let d = Sha256::digest(name.as_bytes());
+    let mut b = [0u8; 8];
+    b.copy_from_slice(d.get(..8).unwrap_or(&[0; 8]));
+    u64::from_be_bytes(b)
+}
+
+/// Android's boot count (`Settings.Global.BOOT_COUNT`) as the phone's side last said it; -1: not
+/// known. Used when the boot id cannot be read.
+static BOOT_COUNT: AtomicI64 = AtomicI64::new(-1);
+
+/// Note the boot count the phone gave (a negative one is no answer).
+pub fn note_boot_count(count: Option<i64>) {
+    BOOT_COUNT.store(count.filter(|n| *n >= 0).unwrap_or(-1), Ordering::Relaxed);
+}
+
+/// This boot's key: the kernel's boot id (`/proc/sys/kernel/random/boot_id`), else Android's boot
+/// count.
+fn current_boot() -> Option<u64> {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if let Some(id) = id {
+        return Some(boot_key(&format!("id:{id}")));
+    }
+    let count = BOOT_COUNT.load(Ordering::Relaxed);
+    (count >= 0).then(|| boot_key(&format!("count:{count}")))
 }
 
 impl Moment {
@@ -61,7 +98,11 @@ impl Moment {
         let since_boot = std::fs::read_to_string("/proc/uptime")
             .ok()
             .and_then(|s| s.split_whitespace().next()?.split('.').next()?.parse().ok());
-        Self { wall, since_boot }
+        Self {
+            wall,
+            since_boot,
+            boot: current_boot(),
+        }
     }
 }
 
@@ -162,10 +203,25 @@ pub fn wallet_digest(path: &Path) -> std::io::Result<Option<[u8; 32]>> {
     }
 }
 
+/// The phone restarted since the password was used at `then` (security review D, L2): a restart
+/// ends the biometric unlock whatever the clocks say, because they can be set.
+fn restarted(then: Moment, now: Moment) -> bool {
+    match (then.boot, now.boot) {
+        (Some(a), Some(b)) => a != b,
+        // Kept before the boot was known: the password once, which then keeps it.
+        (None, Some(_)) => true,
+        // No boot to compare: a shorter time since boot than at the password is a restart.
+        (_, None) => matches!((then.since_boot, now.since_boot), (Some(a), Some(b)) if b < a),
+    }
+}
+
 /// The password is needed for `on` at `now`, and why.
 fn needs_password(on: &On, now: Moment) -> Option<NeedsPassword> {
     if on.failures >= MAX_FAILURES {
         return Some(NeedsPassword::Attempts);
+    }
+    if restarted(on.confirmed, now) {
+        return Some(NeedsPassword::Time);
     }
     let set_back = now.wall.saturating_add(CLOCK_SLACK) < on.seen;
     let by_wall = now.wall.saturating_sub(on.confirmed.wall);
@@ -306,13 +362,31 @@ impl Biometric {
         Ok(true)
     }
 
-    /// `n` failed biometric attempts.
-    pub fn failed(&mut self, n: u32) -> std::io::Result<()> {
-        if n == 0 {
-            return Ok(());
+    /// A prompt is about to be shown: every attempt it allows counts as spent, saved before it
+    /// opens (security review D, L1). Killing the app while it is open therefore leaves the
+    /// attempts used, not handed back; [`Biometric::settle`] returns those it did not use.
+    pub fn begin_prompt(&mut self) -> std::io::Result<()> {
+        if let Some(on) = self.on_mut() {
+            on.failures = MAX_FAILURES;
+            self.save()?;
         }
+        Ok(())
+    }
+
+    /// `n` more failed biometric attempts (tests: [`Biometric::settle`] is what the app uses).
+    #[cfg(test)]
+    pub fn failed(&mut self, n: u32) -> std::io::Result<()> {
         if let Some(on) = self.on_mut() {
             on.failures = on.failures.saturating_add(n);
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// The prompt ended with `n` failed attempts, after `base` failed ones before it.
+    pub fn settle(&mut self, base: u32, n: u32) -> std::io::Result<()> {
+        if let Some(on) = self.on_mut() {
+            on.failures = base.saturating_add(n).min(MAX_FAILURES);
             self.save()?;
         }
         Ok(())
@@ -355,7 +429,19 @@ mod tests {
     }
 
     fn at(wall: u64, since_boot: Option<u64>) -> Moment {
-        Moment { wall, since_boot }
+        Moment {
+            wall,
+            since_boot,
+            boot: None,
+        }
+    }
+
+    fn at_boot(wall: u64, since_boot: u64, boot: &str) -> Moment {
+        Moment {
+            wall,
+            since_boot: Some(since_boot),
+            boot: Some(boot_key(boot)),
+        }
     }
 
     const WALLET: [u8; 32] = [7; 32];
@@ -601,6 +687,77 @@ mod tests {
         );
         // A few seconds back (a network time correction) does not.
         assert!(b.ready(at(T0 + 10 * HOUR - 30, None)).is_some());
+    }
+
+    /// Turned on at `T0` in boot `boot` of the phone.
+    fn on_in_boot(dir: &Path, boot: &str) -> Biometric {
+        let mut b = Biometric::open(&dir.join("devnet.biometric"));
+        b.enable(sealed(), WALLET, at_boot(T0, 100, boot)).unwrap();
+        b
+    }
+
+    #[test]
+    fn a_restart_of_the_phone_asks_for_the_password() {
+        // Security review D, L2: after a reboot the password is needed again, inside the 72 hours.
+        let dir = tempfile::tempdir().unwrap();
+        let b = on_in_boot(dir.path(), "boot-a");
+        assert!(b.ready(at_boot(T0 + HOUR, 100 + HOUR, "boot-a")).is_some());
+        let after = at_boot(T0 + HOUR, 60, "boot-b");
+        assert_eq!(b.ready(after), None);
+        assert_eq!(
+            b.status(Sensor::Strong, after).needs_password,
+            Some(NeedsPassword::Time)
+        );
+    }
+
+    #[test]
+    fn a_restart_and_a_clock_set_to_match_still_ask_for_the_password() {
+        // Someone with the device PIN restarts the phone and sets the clock so that neither the
+        // wall clock nor the time since boot shows a thing: only the boot differs.
+        let dir = tempfile::tempdir().unwrap();
+        let b = on_in_boot(dir.path(), "boot-a");
+        let looks_like_the_same_phone = at_boot(T0 + 2 * HOUR, 100 + 2 * HOUR, "boot-b");
+        assert_eq!(b.ready(looks_like_the_same_phone), None);
+    }
+
+    #[test]
+    fn the_password_after_a_restart_ends_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = on_in_boot(dir.path(), "boot-a");
+        let now = at_boot(T0 + HOUR, 60, "boot-b");
+        assert_eq!(b.ready(now), None);
+        b.password_confirmed(now).unwrap();
+        assert!(
+            b.ready(at_boot(T0 + 2 * HOUR, 60 + HOUR, "boot-b"))
+                .is_some()
+        );
+        // And it is kept across a restart of the app.
+        let again = Biometric::open(&dir.path().join("devnet.biometric"));
+        assert!(
+            again
+                .ready(at_boot(T0 + 2 * HOUR, 60 + HOUR, "boot-b"))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_file_without_a_boot_asks_once_when_the_boot_is_known() {
+        // Written before the boot was kept (or while it could not be read).
+        let dir = tempfile::tempdir().unwrap();
+        let b = on(dir.path());
+        assert_eq!(b.ready(at_boot(T0 + HOUR, 100 + HOUR, "boot-a")), None);
+        let old = r#"{"state":"on","sealed":{"iv":"aXY=","data":"ZGF0YQ=="},"wallet":"07","failures":0,"confirmed":{"wall":1800000000,"since_boot":100},"seen":1800000000}"#;
+        let path = dir.path().join("old.biometric");
+        std::fs::write(&path, old).unwrap();
+        assert!(Biometric::open(&path).is_on(), "an old file still reads");
+    }
+
+    #[test]
+    fn without_a_boot_a_shorter_uptime_shows_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = on(dir.path());
+        assert!(b.ready(at(T0 + HOUR, Some(100 + HOUR))).is_some());
+        assert_eq!(b.ready(at(T0 + HOUR, Some(30))), None);
     }
 
     #[test]

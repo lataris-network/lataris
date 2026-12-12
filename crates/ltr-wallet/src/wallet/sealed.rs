@@ -43,6 +43,52 @@ pub(super) fn new_key(
     }
 }
 
+// Tests only: how many of the next `open_db` calls fail, as an antivirus scanner holding the
+// renamed file would make them.
+#[cfg(all(test, feature = "native"))]
+thread_local! {
+    static FAIL_OPENS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Open `wallet.redb` after a rewrite.
+#[cfg(feature = "native")]
+fn open_db(path: &Path) -> Result<Store> {
+    #[cfg(test)]
+    if FAIL_OPENS.with(|n| {
+        let left = n.get();
+        n.set(left.saturating_sub(1));
+        left > 0
+    }) {
+        return Err(WalletError::Db("injected open failure".into()));
+    }
+    Store::open(path)
+}
+
+/// How often, and how far apart, the database is reopened after a rewrite: a scanner or indexer
+/// holding the renamed file lets go within moments.
+#[cfg(feature = "native")]
+const REOPEN_TRIES: u32 = 8;
+#[cfg(all(feature = "native", not(test)))]
+const REOPEN_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+#[cfg(all(feature = "native", test))]
+const REOPEN_PAUSE: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// [`open_db`], tried again briefly when it fails.
+#[cfg(feature = "native")]
+fn open_db_retrying(path: &Path) -> Result<Store> {
+    let mut last = None;
+    for attempt in 0..REOPEN_TRIES {
+        if attempt > 0 {
+            std::thread::sleep(REOPEN_PAUSE);
+        }
+        match open_db(path) {
+            Ok(s) => return Ok(s),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| WalletError::Db("the database was not opened".into())))
+}
+
 impl Wallet {
     /// True when `wallet.redb` is encrypted ([WAL-13]).
     pub fn db_encrypted(&self) -> bool {
@@ -203,12 +249,28 @@ impl Wallet {
             Ok(()) => (keys, sync_dir(&dir)),
             Err(e) => (old_keys, Err(e.into())),
         };
-        let mut store = Store::open(&path)?;
-        if let Some(k) = keys {
-            store.set_sealer(k);
+        match open_db_retrying(&path) {
+            Ok(mut store) => {
+                if let Some(k) = keys {
+                    store.set_sealer(k);
+                }
+                self.store = store;
+                outcome
+            }
+            Err(e) => {
+                // Security review D, M2: the default store is an in-memory vault whose commits
+                // succeed and are lost at the next start. Never leave it in place: a closed store
+                // refuses every read and write until the wallet is restarted.
+                tracing::error!("the wallet database could not be reopened: {e}");
+                let why = format!(
+                    "the wallet database could not be reopened after it was rewritten ({e}); \
+                     nothing more can be saved: restart the wallet. Nothing is lost, the files on \
+                     disk are complete"
+                );
+                self.store = Store::closed(why.clone());
+                Err(WalletError::Db(why))
+            }
         }
-        self.store = store;
-        outcome
     }
 
     /// Encrypt `wallet.redb` under the wallet password ([WAL-13]), keeping everything in it.
@@ -328,5 +390,69 @@ impl Wallet {
             self.reseal();
         }
         result
+    }
+}
+
+#[cfg(all(test, feature = "native"))]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::file::KdfParams;
+    use crate::{KeyChain, Mnemonic, WalletOptions};
+    use ltr_primitives::Network;
+
+    const PW: &str = "test password";
+
+    fn options() -> WalletOptions {
+        WalletOptions {
+            kdf: KdfParams::INSECURE_TEST,
+            lookahead: 20,
+            allow_weak_kdf: false,
+            encrypt_db: true,
+        }
+    }
+
+    fn create(dir: &Path) -> Wallet {
+        Wallet::create(
+            dir,
+            Network::Regtest,
+            PW,
+            &Mnemonic::from_entropy(&[4; 32]),
+            "",
+            0,
+            options(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_reopen_that_keeps_failing_refuses_every_write() {
+        // Security review D, M2: when the database cannot be reopened after the rename, the
+        // wallet must not carry on over an in-memory store that loses what it acknowledges.
+        let tmp = tempfile::tempdir().unwrap();
+        let mut w = create(&tmp.path().join("w"));
+        FAIL_OPENS.with(|n| n.set(u32::MAX));
+        let err = w.change_password(PW, "new password").unwrap_err();
+        assert!(err.to_string().contains("restart"), "{err}");
+        FAIL_OPENS.with(|n| n.set(0));
+        assert!(
+            w.new_address(KeyChain::Receive).is_err(),
+            "no write is accepted"
+        );
+        let a = w.new_address(KeyChain::Change);
+        assert!(a.is_err(), "{a:?}");
+        assert!(w.change_password("new password", "x").is_err());
+    }
+
+    #[test]
+    fn a_reopen_that_fails_once_is_retried() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut w = create(&tmp.path().join("w"));
+        FAIL_OPENS.with(|n| n.set(2));
+        w.change_password(PW, "new password").unwrap();
+        assert!(w.new_address(KeyChain::Receive).is_ok());
+        drop(w);
+        let mut w = Wallet::open(&tmp.path().join("w"), Network::Regtest, options()).unwrap();
+        w.unlock("new password", None).unwrap();
     }
 }

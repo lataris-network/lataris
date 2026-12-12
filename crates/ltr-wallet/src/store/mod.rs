@@ -212,6 +212,10 @@ enum Backend {
     Redb(redb::RedbStore),
     /// A browser vault's rows.
     Vault(SnapshotStore),
+    /// A database that could not be reopened after it was rewritten (security review D, M2): every
+    /// read and write fails with the reason, so nothing is acknowledged that cannot be saved.
+    #[cfg(feature = "native")]
+    Closed(String),
 }
 
 /// The wallet database, on disk or in a browser vault.
@@ -262,6 +266,23 @@ impl Store {
             #[cfg(feature = "native")]
             Backend::Redb(s) => s.plain_meta(key),
             Backend::Vault(s) => Ok(s.plain_meta(key)),
+            #[cfg(feature = "native")]
+            Backend::Closed(why) => Err(WalletError::Db(why.clone())),
+        }
+    }
+
+    /// A closed store: it could not be reopened, and fails every read and write with `why`.
+    #[cfg(feature = "native")]
+    pub(crate) fn closed(why: String) -> Self {
+        Self::of(Backend::Closed(why))
+    }
+
+    /// Why this store refuses everything, when it was closed after a failed reopen.
+    pub(crate) fn refusal(&self) -> Option<&str> {
+        match &self.backend {
+            #[cfg(feature = "native")]
+            Backend::Closed(why) => Some(why),
+            _ => None,
         }
     }
 
@@ -276,6 +297,8 @@ impl Store {
             #[cfg(feature = "native")]
             Backend::Redb(s) => s.is_encrypted(),
             Backend::Vault(_) => true,
+            #[cfg(feature = "native")]
+            Backend::Closed(_) => true,
         }
     }
 
@@ -285,6 +308,8 @@ impl Store {
             #[cfg(feature = "native")]
             Backend::Redb(s) => s.is_sealed(),
             Backend::Vault(s) => s.is_sealed(),
+            #[cfg(feature = "native")]
+            Backend::Closed(_) => true,
         }
     }
 
@@ -294,6 +319,8 @@ impl Store {
         match &self.backend {
             Backend::Redb(s) => s.header(),
             Backend::Vault(_) => None,
+            #[cfg(feature = "native")]
+            Backend::Closed(_) => None,
         }
     }
 
@@ -323,6 +350,8 @@ impl Store {
             #[cfg(feature = "native")]
             Backend::Redb(_) => Err(WalletError::Db("not a browser vault".into())),
             Backend::Vault(s) => s.unseal(sealer),
+            #[cfg(feature = "native")]
+            Backend::Closed(why) => Err(WalletError::Db(why.clone())),
         }
     }
 
@@ -332,6 +361,8 @@ impl Store {
         match &self.backend {
             Backend::Redb(s) => s.keys(),
             Backend::Vault(_) => None,
+            #[cfg(feature = "native")]
+            Backend::Closed(_) => None,
         }
     }
 
@@ -341,6 +372,8 @@ impl Store {
             #[cfg(feature = "native")]
             Backend::Redb(s) => s.forget_keys(),
             Backend::Vault(s) => s.forget_keys(),
+            #[cfg(feature = "native")]
+            Backend::Closed(_) => {}
         }
     }
 
@@ -351,6 +384,8 @@ impl Store {
             #[cfg(feature = "native")]
             Backend::Redb(s) => s.load(),
             Backend::Vault(s) => s.load(),
+            #[cfg(feature = "native")]
+            Backend::Closed(why) => Err(WalletError::Db(why.clone())),
         }
     }
 
@@ -368,6 +403,8 @@ impl Store {
             #[cfg(feature = "native")]
             Backend::Redb(s) => s.commit(b),
             Backend::Vault(s) => s.commit(b),
+            #[cfg(feature = "native")]
+            Backend::Closed(why) => Err(WalletError::Db(why.clone())),
         }
     }
 
@@ -376,7 +413,7 @@ impl Store {
     pub(crate) const fn vault_id(&self) -> Option<[u8; 16]> {
         match &self.backend {
             #[cfg(feature = "native")]
-            Backend::Redb(_) => None,
+            Backend::Redb(_) | Backend::Closed(_) => None,
             Backend::Vault(s) => Some(s.id()),
         }
     }
@@ -385,7 +422,7 @@ impl Store {
     pub(crate) fn vault_epoch(&self) -> Option<u64> {
         match &self.backend {
             #[cfg(feature = "native")]
-            Backend::Redb(_) => None,
+            Backend::Redb(_) | Backend::Closed(_) => None,
             Backend::Vault(s) => s.epoch(),
         }
     }
@@ -394,7 +431,7 @@ impl Store {
     pub(crate) fn take_vault_changes(&mut self) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
         match &mut self.backend {
             #[cfg(feature = "native")]
-            Backend::Redb(_) => Vec::new(),
+            Backend::Redb(_) | Backend::Closed(_) => Vec::new(),
             Backend::Vault(s) => s.take_changes(),
         }
     }

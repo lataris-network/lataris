@@ -110,7 +110,9 @@ jobs:
         run: rustup toolchain install && rustc -vV
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.26"
+          # An exact version, not the newest 1.26.x (security review D, L6): the Go that builds the cross-check is the
+          # one it was run with here. A newer one is a change to this line.
+          go-version: "1.26.1"
           cache: false
       - name: the vendored source is v2.0.1 plus the salt line
         run: scripts/vendor_randomx.sh

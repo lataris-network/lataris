@@ -9,6 +9,12 @@ import org.junit.Test
 
 class BiometricRulesTest {
   @Test
+  fun aPassiveFaceUnlockNeedsATap() {
+    // Security review D, L3: with a strong face sensor the prompt would otherwise succeed as soon as the owner looks.
+    assertTrue(BiometricRules.CONFIRMATION_REQUIRED)
+  }
+
+  @Test
   fun onlyAStrongSensorWithAFingerprintOrFaceIsOffered() {
     assertEquals("strong", BiometricRules.sensor(BiometricManager.BIOMETRIC_SUCCESS))
     assertEquals("none_enrolled", BiometricRules.sensor(BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED))

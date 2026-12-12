@@ -992,6 +992,114 @@ mod tests {
         assert!(e.message.contains("no_fee_estimates"), "{}", e.message);
     }
 
+    /// A server that counts the connections it takes and drops each at once: an Esplora that
+    /// never answers usefully, so every request to it is counted and fails fast.
+    fn counting_esplora() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let taken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&taken);
+        std::thread::spawn(move || {
+            for s in listener.incoming().flatten() {
+                count.fetch_add(1, Ordering::SeqCst);
+                drop(s);
+            }
+        });
+        (url, taken)
+    }
+
+    /// A service over a new wallet, synced to the memory node's chain, with swaps over two counting
+    /// Esplora servers. Returns it with the two counts.
+    fn swap_service_over_counting_esplora(
+        dir: &Path,
+        restored: bool,
+    ) -> (Arc<Service>, [Arc<std::sync::atomic::AtomicUsize>; 2]) {
+        let options = WalletOptions {
+            kdf: KdfParams::INSECURE_TEST,
+            lookahead: 25,
+            ..WalletOptions::default()
+        };
+        let config = ServiceConfig {
+            network: Network::Regtest,
+            dir: dir.to_owned(),
+            options,
+            poll: Duration::from_secs(60),
+        };
+        let svc = Arc::new(Service::open(config, MemoryNode).unwrap());
+        let create = if restored {
+            Wallet::create_restored
+        } else {
+            Wallet::create
+        };
+        svc.install(
+            create(
+                dir,
+                Network::Regtest,
+                PW,
+                &Mnemonic::from_entropy(&[3; 32]),
+                "",
+                0,
+                options,
+            )
+            .unwrap(),
+        );
+        svc.sync_once().unwrap().unwrap();
+        let (a, hits_a) = counting_esplora();
+        let (b, hits_b) = counting_esplora();
+        assert!(svc.attach_swaps(SwapConfig {
+            bitcoin: ltr_wallet_api::swap::BitcoinSources::Esplora(vec![a, b]),
+            ..SwapConfig::none()
+        }));
+        (svc, [hits_a, hits_b])
+    }
+
+    fn hits(h: &[Arc<std::sync::atomic::AtomicUsize>; 2]) -> usize {
+        h.iter().map(|c| c.load(Ordering::SeqCst)).sum()
+    }
+
+    #[test]
+    fn an_unlock_without_swap_records_asks_no_esplora_server() {
+        // covers: security review D, L4 (a wallet that never swapped sent its seed-derived
+        // deposit scripts to the default Esplora servers at its first unlock)
+        let tmp = tempfile::tempdir().unwrap();
+        let (svc, counts) = swap_service_over_counting_esplora(&tmp.path().join("w"), false);
+        let rt = Arc::clone(svc.swaps().unwrap());
+        assert_eq!(rt.unavailable(), None);
+        methods::call(&svc, "unlock", &json!([PW, 600])).unwrap();
+        rt.tick().unwrap();
+        rt.tick().unwrap();
+        assert_eq!(hits(&counts), 0, "no request to any Esplora server");
+        // Opening the Swap screen (its info, its list) asks none either.
+        methods::call(&svc, "getswapinfo", &json!([])).unwrap();
+        methods::call(&svc, "listswaps", &json!([])).unwrap();
+        assert_eq!(hits(&counts), 0);
+    }
+
+    #[test]
+    fn a_wallet_restored_from_its_words_still_looks_for_its_swaps_by_itself() {
+        // covers: docs/SWAPS.md (a restored wallet finds the swaps of the device it replaces); the
+        // restore is what asks, and a wallet made here never has any
+        let tmp = tempfile::tempdir().unwrap();
+        let (svc, counts) = swap_service_over_counting_esplora(&tmp.path().join("w"), true);
+        assert!(
+            !svc.wallet().unwrap().lock().unwrap().restore_scanning(),
+            "the first scan is done (the test's premise)"
+        );
+        methods::call(&svc, "unlock", &json!([PW, 600])).unwrap();
+        svc.swaps().unwrap().tick().unwrap();
+        assert!(hits(&counts) > 0, "the restored wallet looked");
+    }
+
+    #[test]
+    fn looking_for_swaps_in_the_words_is_an_explicit_request() {
+        // covers: security review D, L4 ("Look for swaps in the recovery words" still reads the chains)
+        let tmp = tempfile::tempdir().unwrap();
+        let (svc, counts) = swap_service_over_counting_esplora(&tmp.path().join("w"), false);
+        methods::call(&svc, "unlock", &json!([PW, 600])).unwrap();
+        let _ = methods::call(&svc, "restoreswaps", &json!([]));
+        assert!(hits(&counts) > 0, "the request reached the servers");
+    }
+
     #[test]
     fn locked_runtime_keeps_open_swap_keys_only() {
         // covers: docs/SWAPS.md "Keys while locked"

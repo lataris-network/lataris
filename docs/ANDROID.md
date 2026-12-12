@@ -78,7 +78,8 @@ defined by `src/shim.js`), never in a browser, the desktop app or the browser wa
   (`setUserAuthenticationRequired(true)`, from Android 11 `setUserAuthenticationParameters(0, AUTH_BIOMETRIC_STRONG)`,
   before it the per-use default; `setInvalidatedByBiometricEnrollment(true)`; in StrongBox when the phone has one) and
   seals the password with it after a biometric prompt (`BiometricPrompt` with a `CryptoObject`, strong biometrics only, no
-  device PIN). The IV and ciphertext are kept in `wallet/<network>.biometric` in the app's private storage, which is
+  device PIN; `setConfirmationRequired(true)`, so a face or iris that recognises the person passively still needs a tap).
+  The IV and ciphertext are kept in `wallet/<network>.biometric` in the app's private storage, which is
   never backed up (`allowBackup="false"`, every domain excluded from cloud backup and device transfer).
 - **Unlocking**: the unlock screen shows **Unlock with fingerprint or face** above the password form. The prompt opens the
   sealed password and the app gives it to the wallet service's own `unlock` (in the page's session, 5 minutes, the
@@ -86,10 +87,16 @@ defined by `src/shim.js`), never in a browser, the desktop app or the browser wa
   page gets `{outcome, status, error}`.
 - **The password stays**: for sending while the wallet is locked (the send rules are unchanged), checking the recovery
   words, changing the password, and before the next biometric unlock after **5 failed biometric attempts** in a row
-  (counted across prompts and restarts; the prompt closes itself at the limit; Android's own lockout counts as reaching it)
-  or **72 hours** after the password was last used. The 72 hours are the longer of the wall clock's and the time since
-  boot's (`/proc/uptime`), and a wall clock set back more than 5 minutes behind the latest one seen counts as the time
-  having passed, so neither setting the clock back nor restarting the app extends them. A password unlock on the page
+  (counted across prompts and restarts; the prompt closes itself at the limit; Android's own lockout counts as reaching it;
+  the attempts a prompt allows are saved as spent before it opens and given back as it ends, so killing the app while a
+  prompt is open leaves them spent)
+  or **72 hours** after the password was last used, or **a restart of the phone** since then (the kernel's boot id,
+  `/proc/sys/kernel/random/boot_id`, else Android's `Settings.Global.BOOT_COUNT`, is kept with the time the password was
+  used and compared at the next unlock; a file written before it was kept asks once; with neither readable, a shorter
+  time since boot than at the password counts as a restart). The 72 hours are the longer of the wall clock's and the time
+  since boot's (`/proc/uptime`), and a wall clock set back more than 5 minutes behind the latest one seen counts as the
+  time having passed, so neither setting the clock back nor restarting the app extends them, and a restart with the
+  clock set to match does not hide itself. A password unlock on the page
   starts both again; a biometric unlock clears the failed attempts only when the wallet actually unlocked.
 - **The count of wrong passwords** is the wallet service's: a biometric unlock goes through it like a typed password, waits
   when it says wait (-52, the page shows the wait), and clears it only by unlocking the wallet.
@@ -106,7 +113,7 @@ defined by `src/shim.js`), never in a browser, the desktop app or the browser wa
 | | |
 |---|---|
 | Code | `src/biometric.rs` (rules, file), `src/biometric_unlock.rs` (the steps over the prompt and the wallet service), `src/phone.rs` (the plugin), `src/bridge.rs` (`app_rpc`, `watch`), `gen/android/.../BiometricPlugin.kt`, `apps/wallet-web/src/biometric.ts`, `src/pages/Biometric.tsx` |
-| Tests | Rust: the rules (`biometric::tests`: off by default, kept, failures, 72 h by either clock, a clock set back, each reason to turn off, an unreadable file), the steps with a scripted phone and wallet (`biometric_unlock::tests`), one against the real wallet service (`the_wrong_password_count_is_cleared_only_by_an_unlock_that_unlocked`), the bridge's watching and its own unlock in the page's session; Kotlin unit tests (`BiometricRulesTest`: the sensor's and prompt's endings, the failure counter); Vitest (`src/biometric.test.ts`); `signing_test.sh` (the permissions) |
+| Tests | Rust: the rules (`biometric::tests`: off by default, kept, failures, 72 h by either clock, a clock set back, a restart, each reason to turn off, an unreadable file), the steps with a scripted phone and wallet (`biometric_unlock::tests`), one against the real wallet service (`the_wrong_password_count_is_cleared_only_by_an_unlock_that_unlocked`), the bridge's watching and its own unlock in the page's session; Kotlin unit tests (`BiometricRulesTest`: the sensor's and prompt's endings, the failure counter); Vitest (`src/biometric.test.ts`); `signing_test.sh` (the permissions) |
 | On the emulator | The smoke test checks that the plugin is in the release-optimised APK and answers through the app (a sensor, no print enrolled, nothing offered) |
 | Not covered | The prompt and the Keystore key on a device: no phone with a sensor was at hand, and the emulator cannot enrol a print (below); StrongBox; Android 8's `USE_FINGERPRINT` path; the prompt's look in each language |
 
@@ -120,7 +127,7 @@ unlock can be driven, so the step was left out; a phone, or an image whose enrol
 
 ## Proof of work
 
-The light client checks RandomX-LTR on its window and its samples ([LIGHT.md](LIGHT.md)), so the app installs the engine
+The light client checks RandomX-LTR on the headers it selects ([LIGHT.md](LIGHT.md)), so the app installs the engine
 every other program installs (`ltr_randomx::RandomxEngine`) before the light client starts (`src/pow.rs`, called from
 `node::start`). Without an engine the client accepts no header at all: that was the case from the RandomX merge (447c977)
 until this change, and the phone wallet could not sync.
@@ -129,7 +136,7 @@ until this change, and the phone wallet could not sync.
 |---|---|
 | Build | `crates/ltr-randomx/build.rs` compiles the vendored RandomX with the NDK 27.1 clang and clang++ for each ABI (`tauri android build` sets `CC_`/`CXX_<target>`; `scripts/env.sh` sets them too, for clippy): `aarch64` with `-march=armv8-a+crypto` and the ARMv8 JIT, `x86_64` with the x86 JIT. The C++ runtime is static: the NDK's `libc++_static.a` and `libc++abi.a` are copied into the build's `OUT_DIR` and linked from there, never from their sysroot folder, which also holds a static `libc.a` (a first build that searched it linked bionic into the library, and the app crashed at load); on `aarch64`, compiler-rt's builtins archive supplies the JIT's `__clear_cache`. No `libc++_shared.so` is packaged; the library needs only `libc.so`, `libm.so`, `libdl.so`, `liblog.so` and `libandroid.so`. The APKs grew by 559 KiB (arm64) and 486 KiB (x86_64) and stay 16 KB aligned. |
 | Mode | Light mode: a 256 MiB cache per key (Argon2d), 2 MiB per hashing thread. The JIT runs in RandomX's secure mode, where each JIT page is writable or executable but never both (Android's W^X), as long as the process may make anonymous memory executable (the library tries `mprotect(PROT_EXEC)` first); otherwise the interpreter, with the same hashes, about 9 times slower. On the android-37.0 x86_64 emulator the app logs `proof of work: RandomX-LTR in light mode, jit+aes+ssse3`. |
-| Memory | At most 2 caches, and 1 unless a batch crosses a key change: the engine drops a cache as soon as the light client no longer pins its key (`RandomxEngine::holding_only_pinned`). 5 s after the app leaves the screen (`MainActivity.onPause` without `onResume`, which call the library through `NativeBuild.onScreen`; Tauri's own `WindowEvent::Suspended` did not reach the app's window on Android) the caches are given back, once per stay (`pow::Keeper`, `RandomxEngine::release_idle`). The next header check builds one again (the light client treats an engine that cannot hash now as "ask again in 2 s", never as a verdict), and a cache it builds while the app is still in the background is kept. 5 s, because Android freezes a cached app's process within seconds and a frozen process gives nothing back, while a biometric prompt or a glance at another app costs nothing. |
+| Memory | At most 2 caches, and 1 unless a batch crosses a key change: the engine drops a cache as soon as the light client no longer pins its key (`RandomxEngine::holding_only_pinned`). Only a batch that extends the chain pins its keys; a peer's fork never does, so a key of the fork's own gets the second cache at most (once every 10 s, never the active chain's), until the next batch pins again. 5 s after the app leaves the screen (`MainActivity.onPause` without `onResume`, which call the library through `NativeBuild.onScreen`; Tauri's own `WindowEvent::Suspended` did not reach the app's window on Android) the caches are given back, once per stay (`pow::Keeper`, `RandomxEngine::release_idle`). The next header check builds one again (the light client treats an engine that cannot hash now as "ask again in 2 s", never as a verdict), and a cache it builds while the app is still in the background is kept. 5 s, because Android freezes a cached app's process within seconds and a frozen process gives nothing back, while a biometric prompt or a glance at another app costs nothing. |
 | Tests | `pow::tests::the_app_s_light_client_checks_real_randomx_headers`, run by `cargo test` of the mobile crate and so by the CI android job: the app's engine installed as the app installs it, the light client's header chain (`HeaderChain::connect`) takes a real RandomX-LTR regtest header and refuses one that misses its target (an app without an engine fails it: nothing connects). Also `starting_the_wallet_installs_the_engine`, the background rule, `ltr-randomx`'s `release_idle` and `holding_only_pinned` tests, clippy for both Android targets (which compiles the C++ with the NDK), the APK build (which links it), and `check-apk.sh`, which fails a library that does not need `libc.so` (the C library linked statically) or that needs `libc++_shared.so`. |
 
 **Timing.** `rx_bench` (`crates/ltr-randomx/examples`, built for x86_64-linux-android with 16 KB pages) on the smoke AVD

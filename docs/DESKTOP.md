@@ -681,7 +681,7 @@ defaults" button. The offline signer does not show it. The app passes each addre
 In `settings.json`, `"swap_esplora"` is the user's own list and always wins: `["https://…", "https://…"]`, or `[]`
 for none. When the key is absent the network's defaults apply (and follow a later version's defaults); "Restore
 defaults" removes the key. Changing the network in the screen starts again from the new network's defaults, as another
-network's servers serve another chain. These servers see the swap addresses the wallet asks about, so a user who minds can name their own.
+network's servers serve another chain. These servers see the swap addresses the wallet asks about, so a user who minds can name their own. They are asked nothing until the Swap screen is used, a swap is open, or "Look for swaps in the recovery words" is pressed; a wallet restored from its words looks once by itself (docs/SWAPS.md).
 Wherever the network has not activated the swap outputs, the tab does not show.
 
 ## Translations

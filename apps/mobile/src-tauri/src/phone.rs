@@ -68,6 +68,7 @@ impl Device for PhoneDevice {
             .unwrap_or(Ok(DeviceState {
                 sensor: Sensor::Unavailable,
                 has_key: false,
+                boot_count: None,
             }))
     }
 
@@ -163,5 +164,9 @@ mod tests {
             serde_json::from_str(r#"{"sensor":"none_enrolled","has_key":true}"#).unwrap();
         assert_eq!(state.sensor, Sensor::NoneEnrolled);
         assert!(state.has_key);
+        assert_eq!(state.boot_count, None, "an older plugin says none");
+        let state: DeviceState =
+            serde_json::from_str(r#"{"sensor":"strong","has_key":false,"boot_count":42}"#).unwrap();
+        assert_eq!(state.boot_count, Some(42));
     }
 }

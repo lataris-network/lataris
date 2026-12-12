@@ -1,18 +1,26 @@
 //! How much RandomX proof of work ([POW-3]) a light client checks (docs/LIGHT.md).
 //!
 //! Every header gets the cheap checks (links, the exact ASERT `bits`, the time rules). RandomX costs tens of
-//! milliseconds a header on a phone, so it is checked for:
-//! - **every header among the last [`ltr_consensus::Params::light_window`]** of each batch: a fake recent payment
-//!   needs real work on all of them;
-//! - **a sample of the rest**, each header drawn independently with probability `min(1, λ·w)`, `w` its claimed work
-//!   and `λ = ln(10⁶) / F`, `F` the work of one day of blocks at the batch tip's `bits`. A run of headers without
-//!   proof of work claiming work `X` then escapes with probability at most `e^(−λX)`, which is 10⁻⁶ at `X = F`: the
-//!   expected number of samples is `ln(10⁶) × (work of the gap) / F`, so it grows with the gap, with no cap.
-//!   The draws use the client's own randomness after the headers arrived, so a peer cannot know which headers will
-//!   be checked;
-//! - **nothing up to the release checkpoint** ([`ltr_consensus::params::LightCheckpoint`]), through which every chain
-//!   must pass. Past [`LIGHT_CHECKPOINT_MAX_AGE`] the client still syncs and samples, but reports
-//!   [`Verification::NotVerifiedEnough`], and a wallet shows no payment as final.
+//! milliseconds a header on a phone. Above the release checkpoint ([`ltr_consensus::params::LightCheckpoint`]),
+//! through which every chain must pass and up to which nothing is hashed, it is checked:
+//! - **in a fork with more work than the active chain, on every header above the fork point** ([`every_header`]),
+//!   before the fork replaces it: never samples. A branch with no more work is not hashed until it overtakes;
+//! - **in a batch that extends the active chain** ([`select`]), on every header among the last
+//!   [`ltr_consensus::Params::light_window`] of the batch and every header of the last [`ALWAYS_CHECKED_SECS`] by
+//!   the client's clock, and on a sample of the rest: each drawn independently with probability `min(1, λ·w)`, `w`
+//!   its claimed work and `λ = ln(10⁶) / F`, `F` the work of one day of blocks at the batch tip's `bits`. The
+//!   expected number of samples is `ln(10⁶) × (work of the gap) / F`: it grows with the gap, with no cap. The draws
+//!   use the client's own randomness after the headers arrived, so a peer cannot know which headers will be checked.
+//!
+//! What the samples bound: a run of headers without proof of work claiming work `X` escapes them with probability at
+//! most `e^(−λX)`, 10⁻⁶ only at `X = F`; a run of three hours of blocks escapes about one try in five (security
+//! review D, H1). Sampling is therefore used only on headers more than a day old in a batch that extends the chain:
+//! such a run forks off a block more than a day old and must outweigh the honest work above it, less the attacker's
+//! real work, which bounds its escape by `10^(−6·(1 − q/(1−q)))` for a fraction `q` of the hash rate (docs/LIGHT.md).
+//! A header that fails is remembered by the caller, so the same chain gets no fresh draws.
+//!
+//! Past [`LIGHT_CHECKPOINT_MAX_AGE`] the client still syncs and samples, but reports
+//! [`Verification::NotVerifiedEnough`], and a wallet shows no payment as final.
 
 use ltr_consensus::ConsensusError;
 use ltr_consensus::Params;
@@ -20,6 +28,12 @@ use ltr_consensus::params::LIGHT_CHECKPOINT_MAX_AGE;
 use ltr_consensus::pow::{U256, U512, block_work, target_from_compact, widen};
 use ltr_consensus::validation::check_pow;
 use ltr_primitives::{BlockHash, BlockHeader};
+
+/// Headers whose own time is at most this old by the client's clock are always checked: a fork made while the
+/// client was away arrives as an extension of its chain, and a fake run in it is found whatever the draws. A header's
+/// time can lag its parent's by little ([BLK-7]), so a run without work escapes this rule only if it forks off a
+/// block more than a day old, under a day of honest blocks it must outweigh in claimed work.
+pub const ALWAYS_CHECKED_SECS: u64 = 86_400;
 
 /// `ln(10⁶)`, the failure probability's exponent, as `LN_EPS_NUM / LN_EPS_DEN` (13.8155…).
 const LN_EPS_NUM: u64 = 138_155;
@@ -104,9 +118,10 @@ impl Draws {
 /// One new header of a batch: the header, its height and its key ([POW-2]).
 pub type Keyed = (BlockHeader, u32, BlockHash);
 
-/// Which headers of `batch` get RandomX: those above the checkpoint that are among the last `light_window` of the
-/// batch, or drawn ([`sample_threshold`]).
-pub fn select(batch: &[Keyed], params: &Params, draws: &mut Draws) -> Vec<usize> {
+/// Which headers of a batch that extends the active chain get RandomX: those above the checkpoint that are among the
+/// last `light_window` of the batch, or made in the last [`ALWAYS_CHECKED_SECS`] before `now` by their own time, or
+/// drawn ([`sample_threshold`]).
+pub fn select(batch: &[Keyed], params: &Params, now: u64, draws: &mut Draws) -> Vec<usize> {
     let Some(last) = batch.last() else {
         return Vec::new();
     };
@@ -114,6 +129,7 @@ pub fn select(batch: &[Keyed], params: &Params, draws: &mut Draws) -> Vec<usize>
     let floor = params.light_checkpoint.map_or(0, |c| c.height);
     let window = usize::try_from(params.light_window).unwrap_or(usize::MAX);
     let window_from = batch.len().saturating_sub(window);
+    let recent_from = now.saturating_sub(ALWAYS_CHECKED_SECS);
     batch
         .iter()
         .enumerate()
@@ -121,7 +137,7 @@ pub fn select(batch: &[Keyed], params: &Params, draws: &mut Draws) -> Vec<usize>
             if *height <= floor {
                 return false;
             }
-            if *i >= window_from {
+            if *i >= window_from || h.time >= recent_from {
                 return true;
             }
             let work = target_from_compact(h.bits).map_or(U256::ZERO, block_work);
@@ -131,22 +147,59 @@ pub fn select(batch: &[Keyed], params: &Params, draws: &mut Draws) -> Vec<usize>
         .collect()
 }
 
-/// Check the proof of work of the selected headers on every core. The first failure (lowest index) is returned.
-pub fn verify(batch: &[Keyed], picked: &[usize], params: &Params) -> Result<(), ConsensusError> {
-    let items: Vec<&Keyed> = picked.iter().filter_map(|&i| batch.get(i)).collect();
+/// Every header of `batch` above the checkpoint: what a fork must show before it replaces the active chain.
+pub fn every_header(batch: &[Keyed], params: &Params) -> Vec<usize> {
+    let floor = params.light_checkpoint.map_or(0, |c| c.height);
+    batch
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, height, _))| *height > floor)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Pin the keys of the selected headers of a batch that extends the active chain: the engine keeps their caches and
+/// does not hold them to its limit on keys nobody asked for (a batch crossing an epoch needs two at once). Only such a
+/// batch is the client's own chain; a fork's keys are never pinned, so a peer's fork waits for the engine's limit on
+/// other keys and never takes the active chain's cache ([`ltr_consensus::pow::PowHasher::pin`]).
+pub fn pin_keys(batch: &[Keyed], picked: &[usize]) {
+    let Some(engine) = ltr_consensus::pow::engine() else {
+        return;
+    };
+    let mut keys: Vec<BlockHash> = Vec::with_capacity(2);
+    for (_, _, k) in picked.iter().filter_map(|&i| batch.get(i)) {
+        if !keys.contains(k) {
+            keys.push(*k);
+        }
+    }
+    engine.pin(&keys);
+}
+
+/// The selected headers of a fork split in two: those under a key whose cache the engine holds, to check first, and
+/// the rest. A fork without work then fails before any cache is built for it, unless it carries real work on every
+/// header under the keys already held.
+pub fn held_keys_first(batch: &[Keyed], picked: &[usize]) -> (Vec<usize>, Vec<usize>) {
+    let engine = ltr_consensus::pow::engine();
+    picked.iter().copied().partition(|&i| {
+        batch
+            .get(i)
+            .is_some_and(|(_, _, k)| engine.is_none_or(|e| e.has_key(k)))
+    })
+}
+
+/// Check the proof of work of the selected headers on every core. The first failure (lowest index) is returned with
+/// the index in `batch` of the header that failed.
+pub fn verify(
+    batch: &[Keyed],
+    picked: &[usize],
+    params: &Params,
+) -> Result<(), (usize, ConsensusError)> {
+    let items: Vec<(usize, &Keyed)> = picked
+        .iter()
+        .filter_map(|&i| batch.get(i).map(|k| (i, k)))
+        .collect();
     if items.is_empty() {
         return Ok(());
-    }
-    // The batch is this client's own chain: its keys are pinned, so the engine keeps their caches and does not
-    // hold them to its limit on keys nobody asked for (a batch crossing an epoch needs two at once).
-    if let Some(engine) = ltr_consensus::pow::engine() {
-        let mut keys: Vec<BlockHash> = Vec::with_capacity(2);
-        for (_, _, k) in &items {
-            if !keys.contains(k) {
-                keys.push(*k);
-            }
-        }
-        engine.pin(&keys);
     }
     let threads = std::thread::available_parallelism()
         .map_or(1, usize::from)
@@ -155,11 +208,10 @@ pub fn verify(batch: &[Keyed], picked: &[usize], params: &Params) -> Result<(), 
     let results: Vec<Result<(), (usize, ConsensusError)>> = std::thread::scope(|s| {
         let handles: Vec<_> = items
             .chunks(per)
-            .enumerate()
-            .map(|(c, chunk)| {
+            .map(|chunk| {
                 s.spawn(move || {
-                    for (j, (h, _, key)) in chunk.iter().enumerate() {
-                        check_pow(h, key, params).map_err(|e| (c * per + j, e))?;
+                    for (i, (h, _, key)) in chunk {
+                        check_pow(h, key, params).map_err(|e| (*i, e))?;
                     }
                     Ok(())
                 })
@@ -178,7 +230,7 @@ pub fn verify(batch: &[Keyed], picked: &[usize], params: &Params) -> Result<(), 
         .filter_map(Result::err)
         .min_by_key(|(i, _)| *i)
     {
-        Some((_, e)) => Err(e),
+        Some(failed) => Err(failed),
         None => Ok(()),
     }
 }
@@ -248,7 +300,8 @@ mod tests {
             .map(|h| (header_with_bits(0x1d00_ffff), h, p.genesis_hash))
             .collect();
         // Bits much harder than the batch tip's: F counts in their work, so samples are rare; the window is not.
-        let picked = select(&batch, p, &mut Draws::Seeded(1));
+        let later = p.genesis.header.time + 10_000_000;
+        let picked = select(&batch, p, later, &mut Draws::Seeded(1));
         let window: Vec<usize> = (40 - p.light_window as usize..40).collect();
         assert!(window.iter().all(|i| picked.contains(i)), "{picked:?}");
         let mut with_cp = p.clone();
@@ -257,10 +310,46 @@ mod tests {
             hash: p.genesis_hash,
             time: 0,
         });
+        // Not even headers of the last day, below the checkpoint.
         assert_eq!(
-            select(&batch, &with_cp, &mut Draws::Seeded(1)),
+            select(
+                &batch,
+                &with_cp,
+                p.genesis.header.time,
+                &mut Draws::Seeded(1)
+            ),
             Vec::<usize>::new()
         );
+    }
+
+    #[test]
+    fn every_header_of_the_last_day_is_checked_and_older_ones_sampled() {
+        let p = params(Network::Regtest);
+        let t0 = p.genesis.header.time;
+        let batch: Vec<Keyed> = (1..=40u32)
+            .map(|h| {
+                let mut x = header_with_bits(p.pow_limit_bits);
+                x.time = t0 + 600 * u64::from(h);
+                (x, h, p.genesis_hash)
+            })
+            .collect();
+        // A minute after the last header: all 40 are of the last day.
+        let all: Vec<usize> = (0..40).collect();
+        assert_eq!(
+            select(&batch, p, batch[39].0.time + 60, &mut Draws::Seeded(1)),
+            all
+        );
+        // A day after the 21st: it and the 19 after it are checked; of the 20 before, a sample (p ≈ 9.6 %).
+        let picked = select(&batch, p, batch[20].0.time + 86_400, &mut Draws::Seeded(1));
+        assert!((20..40).all(|i| picked.contains(&i)), "{picked:?}");
+        assert!(
+            picked.iter().filter(|&&i| i < 20).count() < 10,
+            "{picked:?}"
+        );
+        // Long after: the window and samples only.
+        let picked = select(&batch, p, t0 + 10_000_000, &mut Draws::Seeded(1));
+        assert!((34..40).all(|i| picked.contains(&i)), "{picked:?}");
+        assert!(picked.len() < 20, "{picked:?}");
     }
 
     #[test]

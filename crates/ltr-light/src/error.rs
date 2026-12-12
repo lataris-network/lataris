@@ -1,6 +1,7 @@
 //! The light client's errors.
 
 use ltr_consensus::ConsensusError;
+use ltr_primitives::BlockHash;
 
 /// A store file could not be used.
 #[derive(Debug, thiserror::Error)]
@@ -49,6 +50,9 @@ pub enum HeaderError {
     /// A header breaks a consensus rule ([POW-1]–[POW-3], [BLK-6]–[BLK-8], [DIFF-1]).
     #[error("invalid header: {0}")]
     Invalid(ConsensusError),
+    /// A header already found without valid proof of work, sent again (or a header on it): refused without RandomX.
+    #[error("a header already found invalid: {0}")]
+    KnownInvalid(BlockHash),
     /// A chain that does not pass through this release's light checkpoint (docs/LIGHT.md).
     #[error("a chain that does not pass through the release's checkpoint at height {0}")]
     Checkpoint(u32),

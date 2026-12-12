@@ -691,13 +691,17 @@ wallet_tree() {   # wallet_tree DIR: what apps/wallet-web's browser build writes
   printf 'console.log(1)\n' >"$1/assets/index-0a1b2c3d.js"
   printf 'body{}\n' >"$1/assets/index-4e5f6a7b.css"
   printf 'worker\n' >"$1/vault/worker-0123456789ab.js"
+  # The installable page's web app manifest (vite/manifest.ts) and its icons, files of the build like the rest.
+  printf '{"name":"Lataris Wallet"}\n' >"$1/manifest.webmanifest"
+  printf 'png\n' >"$1/icon-192.png"
+  printf 'png\n' >"$1/icon-512.png"
   printf '\0asm\1\0\0\0' >"$1/vault/core-0123456789ab.wasm"
 }
 wallet_tree "$tmp/wt1"
 release_wallet_files "$tmp/wt1" 0.1.0
-want="$(printf 'wallet/assets/index-0a1b2c3d.js\nwallet/assets/index-4e5f6a7b.css\nwallet/build.json\nwallet/index.html\nwallet/release/current.json\nwallet/sw.js\nwallet/vault/core-0123456789ab.wasm\nwallet/vault/worker-0123456789ab.js')"
+want="$(printf 'wallet/assets/index-0a1b2c3d.js\nwallet/assets/index-4e5f6a7b.css\nwallet/build.json\nwallet/icon-192.png\nwallet/icon-512.png\nwallet/index.html\nwallet/manifest.webmanifest\nwallet/release/current.json\nwallet/sw.js\nwallet/vault/core-0123456789ab.wasm\nwallet/vault/worker-0123456789ab.js')"
 got="$(sed -E 's/^[0-9a-f]{64}  //' "$tmp/wt1/release/SHA256SUMS")"
-[ "$got" = "$want" ] && ok "release/SHA256SUMS lists every served file once, sorted, by its path in web/ (wallet/sw.js, wallet/release/current.json, the app's files)" ||
+[ "$got" = "$want" ] && ok "release/SHA256SUMS lists every served file once, sorted, by its path in web/ (wallet/sw.js, wallet/release/current.json, the manifest and its icons, the app's files)" ||
   bad "release/SHA256SUMS lists: $got"
 (mkdir -p "$tmp/wt1p" && ln -sfn "$tmp/wt1" "$tmp/wt1p/wallet" && cd "$tmp/wt1p" && sha256sum --strict -c wallet/release/SHA256SUMS >/dev/null) &&
   ok "the listed hashes are the files' SHA-256 (checked from web/, as the names say)" || bad "the hashes of release/SHA256SUMS do not match the files"

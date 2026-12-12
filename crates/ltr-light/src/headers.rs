@@ -3,7 +3,7 @@
 //! headers [`crate::powcheck`] selects, the chain with the most work kept as the active one, in a
 //! [`RecordFile`] so a restart continues where it stopped.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 use ltr_consensus::ConsensusError;
@@ -28,6 +28,8 @@ pub const RECENT: u32 = 50_000;
 pub const MAX_BRANCH: usize = 20_000;
 /// Most hashes in a locator ([P2P-4]).
 pub const MAX_LOCATOR: usize = 101;
+/// Headers found invalid that are remembered (32 KiB).
+pub const MAX_FAILED: usize = 1_024;
 
 const FILE: &str = "headers.dat";
 const TAG: [u8; 8] = *b"LTRLHDR1";
@@ -77,14 +79,15 @@ pub enum Connected {
 #[derive(Clone, Debug, Default)]
 pub struct Branch {
     base: Option<(u32, BlockHash)>,
-    headers: Vec<BlockHeader>,
+    /// Its headers above `base`, each with its height and key.
+    headers: Vec<Keyed>,
     walker: Option<Walker>,
 }
 
 impl Branch {
     /// The branch's last header, if any.
     pub fn tip(&self) -> Option<BlockHash> {
-        self.headers.last().map(BlockHeader::hash)
+        self.headers.last().map(|(h, _, _)| h.hash())
     }
 
     /// Headers held.
@@ -215,6 +218,37 @@ pub struct HeaderChain {
     recent_limit: u32,
     /// Which headers get RandomX ([`crate::powcheck`]).
     draws: Draws,
+    /// Headers found without valid proof of work.
+    failed: Failed,
+}
+
+/// The ids of the last [`MAX_FAILED`] headers found without valid proof of work: a batch holding one, or building on
+/// one, is refused without RandomX, so sending a chain again draws no fresh samples and costs no hashing.
+#[derive(Debug, Default)]
+struct Failed {
+    set: HashSet<BlockHash>,
+    order: VecDeque<BlockHash>,
+}
+
+impl Failed {
+    fn insert(&mut self, id: BlockHash) {
+        if self.set.insert(id) {
+            self.order.push_back(id);
+            if self.order.len() > MAX_FAILED
+                && let Some(old) = self.order.pop_front()
+            {
+                self.set.remove(&old);
+            }
+        }
+    }
+
+    /// The first header of `headers` (or the parent of the first) found invalid before.
+    fn hit(&self, headers: &[BlockHeader]) -> Option<BlockHash> {
+        let first = headers.first()?;
+        std::iter::once(first.prev_hash)
+            .chain(headers.iter().map(BlockHeader::hash))
+            .find(|id| self.set.contains(id))
+    }
 }
 
 impl std::fmt::Debug for Draws {
@@ -255,6 +289,7 @@ impl HeaderChain {
             recent_order: VecDeque::new(),
             recent_limit: RECENT,
             draws: Draws::System,
+            failed: Failed::default(),
         };
         // Records are checked one by one; their links are checked here, from the top down, as
         // far as the recent window reaches.
@@ -474,6 +509,20 @@ impl HeaderChain {
         Ok(height)
     }
 
+    /// RandomX on the headers of `batch` at `picked`. A header that fails is remembered ([`Failed`]).
+    fn check(&mut self, batch: &[Keyed], picked: &[usize]) -> Result<(), HeaderError> {
+        powcheck::verify(batch, picked, self.params).map_err(|(i, e)| {
+            if e.is_permanent() {
+                if let Some((h, _, _)) = batch.get(i) {
+                    self.failed.insert(h.hash());
+                }
+                HeaderError::Invalid(e)
+            } else {
+                HeaderError::PowUnavailable(e)
+            }
+        })
+    }
+
     /// Take `headers` from a peer whose weaker branch so far is `branch`. `hints` are hashes the
     /// peer was sent in a locator, with their heights; `now` is the local time ([BLK-8]).
     pub fn connect(
@@ -492,6 +541,10 @@ impl HeaderChain {
             {
                 return Err(HeaderError::NotAChain);
             }
+        }
+        if let Some(id) = self.failed.hit(headers) {
+            *branch = Branch::default();
+            return Err(HeaderError::KnownInvalid(id));
         }
         // Continuing the peer's weaker branch, if its base is still on the active chain.
         let continues = match (branch.tip(), branch.base) {
@@ -527,27 +580,45 @@ impl HeaderChain {
             let (height, key) = walker.step(self.params, h, now)?;
             keyed.push((*h, height, key));
         }
-        // RandomX on the window and the drawn samples (docs/LIGHT.md), before anything is kept.
-        let picked = powcheck::select(&keyed, self.params, &mut self.draws);
-        powcheck::verify(&keyed, &picked, self.params).map_err(|e| {
-            if e.is_permanent() {
-                HeaderError::Invalid(e)
-            } else {
-                HeaderError::PowUnavailable(e)
-            }
-        })?;
-        kept.extend_from_slice(new);
-        if parent == self.tip.height {
-            let to = self.adopt(parent, &kept)?;
+        if parent == self.tip.height && kept.is_empty() {
+            // Extending the active chain: RandomX on the window, the last day and the drawn samples
+            // (docs/LIGHT.md), before anything is kept. Its keys are the chain's own: pinned.
+            let picked = powcheck::select(&keyed, self.params, now, &mut self.draws);
+            powcheck::pin_keys(&keyed, &picked);
+            self.check(&keyed, &picked)?;
+            let to = self.adopt(parent, new)?;
             return Ok(Connected::Extended {
                 from: parent.saturating_add(1),
                 to,
             });
         }
         if walker.work > self.tip.work {
-            let to = self.adopt(parent, &kept)?;
-            return Ok(Connected::Reorged { fork: parent, to });
+            // A fork with more claimed work: before it replaces the active chain, RandomX on every header above the
+            // fork point (and the checkpoint), never samples. Honest reorganisations are a block or two deep, under
+            // the key the engine holds already. The fork's keys are not pinned: a key the engine does not hold waits
+            // for its limit on other keys and never takes a pinned key's cache, and the headers under keys it holds
+            // are checked first, so a fork without work fails before any cache is built for it. A failure bans the
+            // sender (`crate::engine`) and is remembered.
+            kept.extend(keyed);
+            let every = powcheck::every_header(&kept, self.params);
+            let (held, others) = powcheck::held_keys_first(&kept, &every);
+            self.check(&kept, &held)?;
+            self.check(&kept, &others)?;
+            let headers: Vec<BlockHeader> = kept.iter().map(|(h, _, _)| *h).collect();
+            let extends = parent == self.tip.height;
+            let to = self.adopt(parent, &headers)?;
+            return Ok(if extends {
+                Connected::Extended {
+                    from: parent.saturating_add(1),
+                    to,
+                }
+            } else {
+                Connected::Reorged { fork: parent, to }
+            });
         }
+        // A branch with no more claimed work than the tip: kept without RandomX (checked whole if it overtakes), so
+        // it costs no hashing and no cache.
+        kept.extend(keyed);
         if kept.len() > MAX_BRANCH {
             return Err(HeaderError::TooLong(MAX_BRANCH));
         }
@@ -580,12 +651,24 @@ mod tests {
     /// `n` headers on top of `parent` at `height`, each 600 s after the last; `tag` makes chains
     /// differ.
     fn chain_from(parent: &BlockHeader, height: u32, n: u32, tag: u8) -> Vec<BlockHeader> {
+        chain_with_fakes(parent, height, n, tag, &[])
+    }
+
+    /// [`chain_from`], except that the headers at the heights in `fake` carry no proof of work: their nonce is moved
+    /// until their hash misses the target ([POW-3]). Every other check passes.
+    fn chain_with_fakes(
+        parent: &BlockHeader,
+        height: u32,
+        n: u32,
+        tag: u8,
+        fake: &[u32],
+    ) -> Vec<BlockHeader> {
         let key = TestKey::new(tag);
         let mut out = Vec::new();
         let mut prev = *parent;
         for i in 0..n {
             let h = height + i;
-            let b = build_block(
+            let mut header = build_block(
                 params(),
                 &prev,
                 h,
@@ -593,9 +676,16 @@ mod tests {
                 &key.lock(),
                 Amount::ZERO,
                 vec![],
-            );
-            prev = b.header;
-            out.push(b.header);
+            )
+            .header;
+            if fake.contains(&h) {
+                let target = target_from_compact(header.bits).unwrap();
+                while ltr_consensus::pow::hash_meets_target(header.hash().as_hash(), target) {
+                    header.nonce += 1;
+                }
+            }
+            prev = header;
+            out.push(header);
         }
         out
     }
@@ -677,6 +767,124 @@ mod tests {
         );
         assert!(b.is_empty());
         assert_eq!(c.tip().hash, fork[3].hash());
+    }
+
+    #[test]
+    fn a_fork_of_headers_without_work_under_a_real_work_tail_is_refused() {
+        // Security review D, H1, on regtest: the honest chain has 40 blocks; an attacker's fork from block 30 carries
+        // 10 headers without proof of work under 6 mined for real (the window). 16 headers against 10: it claims more
+        // work. Sampled at ln(10^6)/144 ≈ 9.6 % each, the 10 fake headers all escaped about one try in three.
+        let a = chain_from(&genesis(), 1, 40, 1);
+        let fakes: Vec<u32> = (31..=40).collect();
+        let fork = chain_with_fakes(&a[29], 31, 16, 2, &fakes);
+        for seed in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let mut c = open(dir.path());
+            c.seed_draws(seed);
+            c.connect(&a, &mut Branch::default(), &[], NOW).unwrap();
+            let got = c.connect(&fork, &mut Branch::default(), &[], NOW);
+            assert!(
+                matches!(
+                    got,
+                    Err(HeaderError::Invalid(ConsensusError::InsufficientWork))
+                ),
+                "seed {seed}: {got:?}"
+            );
+            assert_eq!(c.tip().hash, a[39].hash(), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn a_client_that_was_away_checks_every_header_of_the_last_day() {
+        // The same fork offered to a client whose tip is the fork point (offline while the fork was made): it extends
+        // the client's chain, so it is not a reorganisation, and the honest chain, when it comes, claims less work.
+        // Every header of the last day is checked when extending, whatever the draws.
+        let a = chain_from(&genesis(), 1, 30, 1);
+        let fakes: Vec<u32> = (31..=40).collect();
+        let ext = chain_with_fakes(&a[29], 31, 16, 2, &fakes);
+        let now = ext[15].time + 600;
+        for seed in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let mut c = open(dir.path());
+            c.seed_draws(seed);
+            c.connect(&a, &mut Branch::default(), &[], now).unwrap();
+            let got = c.connect(&ext, &mut Branch::default(), &[], now);
+            assert!(
+                matches!(
+                    got,
+                    Err(HeaderError::Invalid(ConsensusError::InsufficientWork))
+                ),
+                "seed {seed}: {got:?}"
+            );
+            assert_eq!(c.tip().hash, a[29].hash(), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn a_weaker_branch_costs_no_randomx() {
+        // Security review D, M1: a branch with no more claimed work than the tip is kept without RandomX, so a peer's
+        // branch can neither have a cache built for its keys nor evict the active chain's. Blocks 73 to 80 are keyed
+        // by block 64's id ([POW-2]), on a chain only this test makes (tag 96), and the engine can hash nothing under
+        // it here.
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = open(dir.path());
+        let a = chain_from(&genesis(), 1, 80, 96);
+        c.connect(&a, &mut Branch::default(), &[], NOW).unwrap();
+        let key = a[63].hash();
+        ltr_consensus::testkit::hold_key_busy(key, true);
+        let fork = chain_from(&a[74], 76, 4, 95);
+        let got = c.connect(&fork, &mut Branch::default(), &[], NOW);
+        ltr_consensus::testkit::hold_key_busy(key, false);
+        assert_eq!(got.unwrap(), Connected::Weaker { more: false });
+        assert_eq!(c.tip().hash, a[79].hash());
+    }
+
+    #[test]
+    fn a_branch_kept_unchecked_is_checked_in_full_when_it_overtakes() {
+        // The fork of `a_fork_of_headers_without_work_under_a_real_work_tail_is_refused` in two batches: the 10
+        // headers without work have the tip's claimed work and are
+        // kept without RandomX; the 6 real ones make the branch the chain with more work, and it is checked whole.
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = open(dir.path());
+        let a = chain_from(&genesis(), 1, 40, 1);
+        let fakes: Vec<u32> = (31..=40).collect();
+        let fork = chain_with_fakes(&a[29], 31, 16, 2, &fakes);
+        c.connect(&a, &mut Branch::default(), &[], NOW).unwrap();
+        let mut b = Branch::default();
+        assert_eq!(
+            c.connect(&fork[..10], &mut b, &[], NOW).unwrap(),
+            Connected::Weaker { more: false }
+        );
+        let got = c.connect(&fork[10..], &mut b, &[], NOW);
+        assert!(
+            matches!(
+                got,
+                Err(HeaderError::Invalid(ConsensusError::InsufficientWork))
+            ),
+            "{got:?}"
+        );
+        assert_eq!(c.tip().hash, a[39].hash());
+    }
+
+    #[test]
+    fn an_honest_reorg_of_one_or_two_blocks_still_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = open(dir.path());
+        let a = chain_from(&genesis(), 1, 40, 1);
+        c.connect(&a, &mut Branch::default(), &[], NOW).unwrap();
+        // Another block at the tip's height, then one on it: one block replaced.
+        let one = chain_from(&a[38], 40, 2, 2);
+        assert_eq!(
+            c.connect(&one, &mut Branch::default(), &[], NOW).unwrap(),
+            Connected::Reorged { fork: 39, to: 41 }
+        );
+        // Back to the first side over two blocks.
+        let two = chain_from(&a[38], 40, 3, 3);
+        assert_eq!(
+            c.connect(&two, &mut Branch::default(), &[], NOW).unwrap(),
+            Connected::Reorged { fork: 39, to: 42 }
+        );
+        assert_eq!(c.tip().hash, two[2].hash());
     }
 
     #[test]

@@ -832,10 +832,14 @@ impl Engine {
                     self.ask_headers(id, None);
                 }
             }
-            // A failed RandomX sample or window header, or a chain past the release's checkpoint:
-            // the peer served a chain that is not the one it claims (docs/LIGHT.md).
+            // A failed RandomX check (or a header that failed one before), or a chain past the
+            // release's checkpoint: the peer served a chain that is not the one it claims
+            // (docs/LIGHT.md).
             Err(
-                e @ (HeaderError::NotAChain | HeaderError::Invalid(_) | HeaderError::Checkpoint(_)),
+                e @ (HeaderError::NotAChain
+                | HeaderError::Invalid(_)
+                | HeaderError::KnownInvalid(_)
+                | HeaderError::Checkpoint(_)),
             ) => {
                 self.ban(id, &format!("{e}"));
             }

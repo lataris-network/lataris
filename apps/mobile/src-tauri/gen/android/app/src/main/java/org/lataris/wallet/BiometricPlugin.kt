@@ -3,6 +3,7 @@ package org.lataris.wallet
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
@@ -32,6 +33,12 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** The words that do not depend on Android: how the sensor and a prompt's ending are named for the library. */
 object BiometricRules {
+  /**
+   * A face (or iris) that recognises the person passively must still be confirmed with a tap, so that a phone
+   * pointed at its owner's face does not unlock the wallet for a page that opened the prompt.
+   */
+  const val CONFIRMATION_REQUIRED = true
+
   /** `BiometricManager.canAuthenticate(BIOMETRIC_STRONG)` as the library names it. */
   fun sensor(canAuthenticate: Int): String = when (canAuthenticate) {
     BiometricManager.BIOMETRIC_SUCCESS -> "strong"
@@ -139,8 +146,20 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun status(invoke: Invoke) {
     val can = BiometricManager.from(activity).canAuthenticate(BIOMETRIC_STRONG)
-    invoke.resolve(JSObject().put("sensor", BiometricRules.sensor(can)).put("has_key", UnlockKey.exists()))
+    invoke.resolve(
+      JSObject()
+        .put("sensor", BiometricRules.sensor(can))
+        .put("has_key", UnlockKey.exists())
+        .put("boot_count", bootCount()),
+    )
   }
+
+  /**
+   * Android's boot count: it changes at every restart, so the library asks for the password again after one even
+   * when the clocks were set to look the same. -1 when the phone does not say.
+   */
+  private fun bootCount(): Int =
+    runCatching { Settings.Global.getInt(activity.contentResolver, Settings.Global.BOOT_COUNT) }.getOrDefault(-1)
 
   /** A new key, then `secret` sealed with it after a prompt: `{iv, data}` (base64). */
   @Command
@@ -258,7 +277,7 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
         .setTitle(title)
         .setNegativeButtonText(cancel)
         .setAllowedAuthenticators(BIOMETRIC_STRONG)
-        .setConfirmationRequired(false)
+        .setConfirmationRequired(BiometricRules.CONFIRMATION_REQUIRED)
         .build()
       try {
         shown.authenticate(info, BiometricPrompt.CryptoObject(cipher))

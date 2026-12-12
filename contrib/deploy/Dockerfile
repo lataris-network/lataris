@@ -23,9 +23,16 @@ ARG CADDY_IMAGE=caddy:2.11-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d46109903
 
 FROM ${RUST_IMAGE} AS rustsrc
 WORKDIR /lataris
-# A C++ compiler for RandomX, which crates/ltr-randomx builds from its vendored sources.
+# A C++ compiler for RandomX, which crates/ltr-randomx builds from its vendored sources: the packages are pinned to
+# the versions the base image's Debian carries (security review D, L6), as contrib/build-image/Dockerfile pins its own;
+# a release that moves RUST_IMAGE re-reads them with `apt-get install -s --no-install-recommends g++` in that image.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends g++ \
+ && apt-get install -y --no-install-recommends \
+      g++=4:14.2.0-1 \
+      g++-x86-64-linux-gnu=4:14.2.0-1 \
+      g++-14=14.2.0-19 \
+      g++-14-x86-64-linux-gnu=14.2.0-19 \
+      libstdc++-14-dev=14.2.0-19 \
  && rm -rf /var/lib/apt/lists/*
 ENV CARGO_TERM_COLOR=never \
     RUSTFLAGS="--remap-path-prefix=/lataris=/lataris --remap-path-prefix=/usr/local/cargo=/cargo"

@@ -1167,7 +1167,8 @@ wallet_site() {
               "require-trusted-types-for 'script'" "trusted-types lataris-vault lataris-sw" "base-uri 'none'" "object-src 'none'" \
               'Permissions-Policy "camera=(self), microphone=(), geolocation=(), payment=(), usb=()"' \
               'Cross-Origin-Opener-Policy "same-origin"' 'Integrity-Policy "blocked-destinations=(script)"' \
-              'handle @service' 'reverse_proxy 127.0.0.1:47435' 'root * /srv/lataris/wallet'; do
+              'handle @service' 'reverse_proxy 127.0.0.1:47435' 'root * /srv/lataris/wallet' \
+              "manifest-src 'self'" 'import static_cache'; do
     grep -qF -- "$want" <<< "$site" || { echo "the wallet site lacks: $want"; return 1; }
   done
   grep -q '^\s*log\b' <<< "$site" && { echo "the wallet site logs requests"; return 1; }

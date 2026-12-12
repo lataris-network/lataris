@@ -41,6 +41,10 @@ pub struct DeviceState {
     pub sensor: Sensor,
     /// Whether the Keystore key exists.
     pub has_key: bool,
+    /// Android's boot count (`Settings.Global.BOOT_COUNT`), when the phone says it: which boot
+    /// this is, for a phone whose boot id the app cannot read.
+    #[serde(default)]
+    pub boot_count: Option<i64>,
 }
 
 /// How a biometric prompt ended.
@@ -223,6 +227,7 @@ impl BiometricUnlock {
             .state()
             .await
             .map_err(|e| self.answer(Outcome::Failed, Sensor::Unavailable, Some(failure(e))))?;
+        crate::biometric::note_boot_count(state.boot_count);
         let digest = wallet_digest(&self.wallet_file)
             .map_err(|e| self.answer(Outcome::Failed, state.sensor, Some(failure(e))))?;
         let (turned_off, on) = {
@@ -372,13 +377,22 @@ impl BiometricUnlock {
         let Some((sealed, left)) = ready else {
             return self.answer(Outcome::NeedsPassword, sensor, None);
         };
+        // The attempts the prompt allows are saved as spent before it opens, so that killing the
+        // app while it is open does not hand them back (security review D, L1).
+        let base = MAX_FAILURES.saturating_sub(left);
+        if let Err(e) = self.policy().begin_prompt() {
+            return self.answer(Outcome::Failed, sensor, Some(failure(e)));
+        }
         let prompted = match device.open(&sealed, left, texts).await {
             Ok(p) => p,
-            Err(e) => return self.answer(Outcome::Failed, sensor, Some(failure(e))),
+            Err(e) => {
+                self.note_failures(base, 0);
+                return self.answer(Outcome::Failed, sensor, Some(failure(e)));
+            }
         };
         let (outcome, error) = match prompted {
             Prompted::Done { value, failures } => {
-                self.note_failures(failures);
+                self.note_failures(base, failures);
                 if self.policy().ready(Moment::now()).is_none() {
                     (Outcome::NeedsPassword, None)
                 } else {
@@ -386,15 +400,15 @@ impl BiometricUnlock {
                 }
             }
             Prompted::Cancelled { failures } => {
-                self.note_failures(failures);
+                self.note_failures(base, failures);
                 (Outcome::Cancelled, None)
             }
             Prompted::TooMany { failures } => {
-                self.note_failures(failures);
+                self.note_failures(base, failures);
                 (Outcome::NeedsPassword, None)
             }
             Prompted::Lockout { .. } => {
-                self.note_failures(MAX_FAILURES);
+                self.note_failures(base, MAX_FAILURES);
                 (Outcome::NeedsPassword, None)
             }
             Prompted::Invalidated => {
@@ -402,7 +416,7 @@ impl BiometricUnlock {
                 (Outcome::TurnedOff, None)
             }
             Prompted::Failed { message, failures } => {
-                self.note_failures(failures);
+                self.note_failures(base, failures);
                 (Outcome::Failed, Some(failure(message)))
             }
         };
@@ -436,8 +450,9 @@ impl BiometricUnlock {
         }
     }
 
-    fn note_failures(&self, n: u32) {
-        if let Err(e) = self.policy().failed(n) {
+    /// The prompt, which began after `base` failed attempts, ended with `n` more.
+    fn note_failures(&self, base: u32, n: u32) {
+        if let Err(e) = self.policy().settle(base, n) {
             log::warn!("biometric unlock: could not keep the failed attempts: {e}");
         }
     }
@@ -508,6 +523,11 @@ mod tests {
         opened: Mutex<Vec<u32>>,
         sealed_secrets: Mutex<Vec<String>>,
         forgot: AtomicU32,
+        /// The policy file the app keeps, to read while a prompt is open (what a killed app
+        /// leaves behind).
+        policy_file: Mutex<Option<PathBuf>>,
+        /// The failures left, as that file says, while each prompt was open.
+        left_in_file: Mutex<Vec<u32>>,
     }
 
     impl FakeDevice {
@@ -523,6 +543,8 @@ mod tests {
                 opened: Mutex::new(Vec::new()),
                 sealed_secrets: Mutex::new(Vec::new()),
                 forgot: AtomicU32::new(0),
+                policy_file: Mutex::new(None),
+                left_in_file: Mutex::new(Vec::new()),
             }
         }
 
@@ -540,6 +562,7 @@ mod tests {
             Ok(DeviceState {
                 sensor: *self.sensor.lock().unwrap(),
                 has_key: *self.has_key.lock().unwrap(),
+                boot_count: None,
             })
         }
 
@@ -557,6 +580,12 @@ mod tests {
         ) -> Result<Prompted<Zeroizing<String>>, String> {
             assert_eq!(*got, sealed());
             self.opened.lock().unwrap().push(failures_left);
+            if let Some(file) = &*self.policy_file.lock().unwrap() {
+                let left = Biometric::open(file)
+                    .status(Sensor::Strong, Moment::now())
+                    .failures_left;
+                self.left_in_file.lock().unwrap().push(left);
+            }
             let next = self.opens.lock().unwrap().pop_front().unwrap();
             Ok(next.map(Zeroizing::new))
         }
@@ -627,10 +656,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let wallet_file = dir.path().join("wallet.ltw");
         std::fs::write(&wallet_file, b"sealed secrets").unwrap();
+        let device = FakeDevice::new();
+        *device.policy_file.lock().unwrap() = Some(dir.path().join("devnet.biometric"));
         Setup {
             bio: BiometricUnlock::new(&dir.path().join("devnet.biometric"), wallet_file.clone()),
             _dir: dir,
-            device: FakeDevice::new(),
+            device,
             wallet: FakeWallet::unlocked(),
             wallet_file,
         }
@@ -734,6 +765,27 @@ mod tests {
         assert!(a.status.enabled);
         assert_eq!(a.status.failures_left, MAX_FAILURES - 2);
         assert!(*s.wallet.locked.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_prompt_is_counted_as_spent_before_it_is_shown() {
+        // Security review D, L1: killing the app while the prompt is open must not hand back the
+        // attempts it was allowed. The file says no attempts are left while the prompt is open,
+        // and the answer gives back those it did not use.
+        let s = turned_on().await;
+        s.device.will_open(Prompted::Cancelled { failures: 1 });
+        let a = s.bio.unlock(&s.device, &s.wallet, 300, &texts()).await;
+        assert_eq!(*s.device.left_in_file.lock().unwrap(), vec![0]);
+        assert_eq!(a.status.failures_left, MAX_FAILURES - 1);
+        // A success clears them, and not before.
+        s.device.will_open(Prompted::Done {
+            value: PASSWORD.into(),
+            failures: 0,
+        });
+        let a = s.bio.unlock(&s.device, &s.wallet, 300, &texts()).await;
+        assert_eq!(a.outcome, Outcome::Done);
+        assert_eq!(*s.device.left_in_file.lock().unwrap(), vec![0, 0]);
+        assert_eq!(a.status.failures_left, MAX_FAILURES);
     }
 
     #[tokio::test]
