@@ -23,6 +23,10 @@ ARG CADDY_IMAGE=caddy:2.11-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d46109903
 
 FROM ${RUST_IMAGE} AS rustsrc
 WORKDIR /lataris
+# A C++ compiler for RandomX, which crates/ltr-randomx builds from its vendored sources.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends g++ \
+ && rm -rf /var/lib/apt/lists/*
 ENV CARGO_TERM_COLOR=never \
     RUSTFLAGS="--remap-path-prefix=/lataris=/lataris --remap-path-prefix=/usr/local/cargo=/cargo"
 COPY rust-toolchain.toml Cargo.toml Cargo.lock ./

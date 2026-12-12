@@ -989,11 +989,25 @@ test("move a payment: the camera goes off when closed while asking, and a refuse
   // A new tab has no session of its own (the CSRF token is kept per tab): it signs in with a link.
   await cam.goto(await loginLink(s.alice));
   await expect(cam.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
-  // The fake camera needs navigator.mediaDevices and canvas.captureStream; an engine build without them (Playwright's
-  // WebKit on Linux) has no camera to fake, so the app is never asked for one and no track ever exists.
-  const canFake = await cam.evaluate(() => !!navigator.mediaDevices && typeof HTMLCanvasElement.prototype.captureStream === "function");
+  // The fake camera needs navigator.mediaDevices and a canvas.captureStream that gives a video track; an engine build
+  // without them (Playwright's WebKit on Linux has the function, but its stream has no track) has no camera to fake.
+  const canFake = await cam.evaluate(() => {
+    if (!navigator.mediaDevices || typeof HTMLCanvasElement.prototype.captureStream !== "function") return false;
+    const c = document.createElement("canvas");
+    c.width = 2;
+    c.height = 2;
+    c.getContext("2d")?.fillRect(0, 0, 2, 2);
+    try {
+      const stream = c.captureStream(1);
+      const ok = stream.getVideoTracks().length > 0;
+      for (const t of stream.getTracks()) t.stop();
+      return ok;
+    } catch {
+      return false;
+    }
+  });
   if (!canFake) await cam.close();
-  test.skip(!canFake, "this engine has no navigator.mediaDevices or canvas.captureStream to fake a camera with");
+  test.skip(!canFake, "this engine cannot fake a camera: no navigator.mediaDevices, or no video track from canvas.captureStream");
   await cam.goto("/transfer");
   const read = cam.getByRole("region", { name: "Read a payment", exact: true });
 

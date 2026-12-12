@@ -326,11 +326,13 @@ fn a_plaintext_wallet_migrates_to_encrypted_and_back() {
     );
     assert!(matches!(w.encrypt_db(PW), Err(WalletError::Invalid(_))));
     assert!(!wdir.join("wallet.redb.new").exists());
+    // The raw file is read with the wallet closed: an open database holds a lock on its file,
+    // and Windows refuses other reads of a locked range.
+    drop(w);
     let bytes = std::fs::read(wdir.join("wallet.redb")).unwrap();
     for (what, needle) in &needles {
         assert!(!contains(&bytes, needle), "encrypted file shows the {what}");
     }
-    drop(w);
 
     // After a restart, everything is there once unlocked.
     let mut w = Wallet::open(&wdir, NET, opts(false)).unwrap();
@@ -347,6 +349,7 @@ fn a_plaintext_wallet_migrates_to_encrypted_and_back() {
     let w = Wallet::open(&wdir, NET, opts(false)).unwrap();
     assert!(!w.db_encrypted());
     assert_eq!(seen(&w), before);
+    drop(w);
     let bytes = std::fs::read(wdir.join("wallet.redb")).unwrap();
     assert!(contains(&bytes, LABEL.as_bytes()));
 }
@@ -412,8 +415,11 @@ fn an_interrupted_migration_leaves_a_working_wallet() {
 
     // Stopped before wallet.ltw changed: the old password still opens both, and the new
     // database beside them is dropped.
+    drop(w);
     let old_db = std::fs::read(wdir.join("wallet.redb")).unwrap();
     let old_ltw = std::fs::read(wdir.join("wallet.ltw")).unwrap();
+    let mut w = Wallet::open(&wdir, NET, opts(false)).unwrap();
+    w.unlock("new password", None).unwrap();
     w.change_password("new password", "third password").unwrap();
     drop(w);
     std::fs::rename(wdir.join("wallet.redb"), wdir.join("wallet.redb.new")).unwrap();

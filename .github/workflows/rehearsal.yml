@@ -134,7 +134,11 @@ jobs:
       - name: devnet/up.sh --build (release builds, the two web apps, nodes, wallets, miner, explorer)
         run: devnet/up.sh --build
       - name: Playwright's Chromium and its system libraries (the check pays from the web wallet)
-        run: pnpm --filter @ltr/wallet-web exec playwright install --with-deps chromium
+        # The runner's Microsoft package source is not needed here, and when it fails (403s happen)
+        # apt-get update fails and with it the install of the browsers' libraries.
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          pnpm --filter @ltr/wallet-web exec playwright install --with-deps chromium
       - name: devnet.py check (maturity, payment in the browser, confirmation, reorganisation, kill -9)
         run: |
           mkdir -p devnet-logs
@@ -196,7 +200,11 @@ jobs:
       - name: the services the wallet suite starts (debug builds of latarisd, ltr-walletd, ltr-explorer)
         run: scripts/heavy.sh cargo build --locked -p latarisd -p ltr-walletd -p ltr-explorer
       - name: Playwright's Firefox and WebKit and their system libraries
-        run: pnpm --filter @ltr/wallet-web exec playwright install --with-deps firefox webkit
+        # The runner's Microsoft package source is not needed here, and when it fails (403s happen)
+        # apt-get update fails and with it the install of the browsers' libraries.
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          pnpm --filter @ltr/wallet-web exec playwright install --with-deps firefox webkit
       # Each step runs whatever the one before it did, so a failure on one engine does not hide the others.
       - name: website on Firefox
         run: LTR_E2E_ENGINE=firefox pnpm --filter @ltr/website run e2e
