@@ -306,7 +306,7 @@ export function Amount({
   const negative = parts.sign === "−";
   const tone = !signed || zero ? "" : negative ? " amount-out" : " amount-in";
   return (
-    <span className={`amount${tone}${mode === "ledger" ? " amount-ledger" : ""}`}>
+    <bdi dir="ltr" className={`amount${tone}${mode === "ledger" ? " amount-ledger" : ""}`}>
       <NumberParts parts={parts} />
       {ticker && (
         <>
@@ -314,7 +314,7 @@ export function Amount({
           <abbr title="Lataris">{TICKER}</abbr>
         </>
       )}
-    </span>
+    </bdi>
   );
 }
 

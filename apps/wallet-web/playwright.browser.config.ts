@@ -25,5 +25,7 @@ export default defineConfig({
   projects: [
     { name: "flows", testMatch: /(flows|security)\.spec\.ts/, use: { ...devices["Desktop Chrome"] } },
     { name: "views", testMatch: /views\.spec\.ts/, dependencies: ["flows"], use: { ...devices["Desktop Chrome"] } },
+    // The browser wallet in every language and its language offer (e2e-browser/languages.spec.ts).
+    { name: "languages", testMatch: /languages\.spec\.ts/, dependencies: ["flows"], use: { ...devices["Desktop Chrome"] } },
   ],
 });

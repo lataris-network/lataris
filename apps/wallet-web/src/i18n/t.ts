@@ -1,6 +1,7 @@
 // The translation helper: t("key") is the text of `key` in the current language, English by
 // default (see docs/WALLET.md and docs/DESKTOP.md, "Translations"). Placeholders in the text are
 // written {name} and filled from `vars`; a value is turned into text as a template literal would.
+import { isolateLtrValue, isolateNumbers, localeDir, isLocale } from "@ltr/ui-kit";
 import { en, type MessageKey } from "./en";
 
 export type { MessageKey };
@@ -31,6 +32,8 @@ const loaders: Readonly<Record<string, () => Promise<Catalogue>>> = {
 export const LANGUAGE_CODES: readonly string[] = ["en", ...Object.keys(loaders)];
 
 let current: Catalogue = en;
+/** A right-to-left language: figures, amounts and addresses in a sentence are isolated as left-to-right units. */
+let rtl = false;
 
 /** Fetch the catalogue of `code` (a no-op for English or one already loaded). Await it before the first render. */
 export async function loadLanguage(code: string): Promise<void> {
@@ -45,13 +48,15 @@ export async function loadLanguage(code: string): Promise<void> {
  */
 export function setLanguage(code: string): void {
   current = catalogues[code] ?? en;
+  rtl = isLocale(code) && localeDir(code) === "rtl" && catalogues[code] !== undefined;
 }
 
 /** The text of `key`, with each {name} replaced by `vars[name]`. */
 export function t(key: MessageKey, vars?: Readonly<Record<string, unknown>>): string {
   const text = current[key];
-  if (vars === undefined) return text;
-  return text.replace(/\{(\w+)\}/g, (whole, name: string) =>
-    Object.hasOwn(vars, name) ? String(vars[name]) : whole,
+  if (vars === undefined) return rtl ? isolateNumbers(text) : text;
+  const filled = text.replace(/\{(\w+)\}/g, (whole, name: string) =>
+    Object.hasOwn(vars, name) ? (rtl ? isolateLtrValue(String(vars[name])) : String(vars[name])) : whole,
   );
+  return rtl ? isolateNumbers(filled) : filled;
 }

@@ -1,4 +1,5 @@
 // @ltr/ui-kit/i18n: language groundwork shared by every Lataris app. See docs/TRANSLATING.md.
+export { isolateLtrValue, isolateNumbers } from "./bidi";
 export { checkCatalogues, type CheckOptions } from "./completeness";
 export { acceptedLocales, detectedLocale, detectLocale, type DetectSources, needsRegionHint, parseAcceptLanguage, suggestedLocale } from "./detect";
 export { GLOSSARY, type GlossaryTerm, glossaryTerm } from "./glossary";

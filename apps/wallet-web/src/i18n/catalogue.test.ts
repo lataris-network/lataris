@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { parseAst } from "vite";
 import { describe, expect, it } from "vitest";
 import { en } from "./en";
-import { catalogues, LANGUAGE_CODES, loadLanguage, t } from "./t";
+import { catalogues, LANGUAGE_CODES, loadLanguage, setLanguage, t } from "./t";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const LETTER = /\p{L}/u;
@@ -271,5 +271,19 @@ describe("the English catalogue", () => {
     expect(t(key, vars)).toBe(en[key].replace(/\{(\w+)\}/g, "<$1>"));
     const plain = (Object.keys(en) as (keyof typeof en)[]).find((k) => placeholders(en[k]).length === 0);
     if (plain !== undefined) expect(t(plain)).toBe(en[plain]);
+  });
+  it("keeps an amount, a figure and an address one left-to-right unit inside Arabic text, and adds nothing in English", async () => {
+    await loadLanguage("ar");
+    setLanguage("ar");
+    try {
+      const amount = t("send.amount_ltr", { amount: "2 551.499 942 64" });
+      expect(amount).toBe("\u20662 551.499 942 64 LTR\u2069");
+      const hint = t("send.n_recipients_x_ltr_in_all", { n: 2, amount: "5.000 000 00" });
+      expect(hint).toContain("\u20662\u2069");
+      expect(hint).toContain("\u20665.000 000 00 LTR\u2069");
+    } finally {
+      setLanguage("en");
+    }
+    expect(t("send.amount_ltr", { amount: "2 551.499 942 64" })).toBe("2 551.499 942 64 LTR");
   });
 });
