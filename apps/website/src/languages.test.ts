@@ -330,7 +330,7 @@ const PINNED = [
   "It keeps no logs of those requests.",
   "keeps a count of claims for each address and each client network",
   "height 0 is the genesis block, which pays nothing",
-  "except one small Windows-only crate that calls the operating system",
+  "except two small crates: one Windows-only crate that calls the operating system",
   "Every rule of sections 3–6 also has test vectors",
   "The Lataris desktop app runs a node and a wallet on your computer.",
   "It never calls a payment final",

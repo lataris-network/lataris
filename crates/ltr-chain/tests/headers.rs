@@ -179,7 +179,7 @@ fn bad_headers() {
     // Wrong difficulty: permanently invalid, remembered, and so are its children.
     let mut wrong = blocks[0].header;
     wrong.bits = 0x2000_ffff;
-    while ltr_consensus::validation::check_pow(&wrong, p()).is_err() {
+    while ltr_consensus::validation::check_pow(&wrong, &p().genesis_hash, p()).is_err() {
         wrong.nonce += 1;
     }
     assert!(matches!(
@@ -192,7 +192,7 @@ fn bad_headers() {
     ));
     let mut child = blocks[1].header;
     child.prev_hash = wrong.hash();
-    while ltr_consensus::validation::check_pow(&child, p()).is_err() {
+    while ltr_consensus::validation::check_pow(&child, &p().genesis_hash, p()).is_err() {
         child.nonce += 1;
     }
     assert!(matches!(
@@ -203,7 +203,7 @@ fn bad_headers() {
     // the sender batched the headers does not change what this node learns.
     let mut grandchild = blocks[2].header;
     grandchild.prev_hash = child.hash();
-    while ltr_consensus::validation::check_pow(&grandchild, p()).is_err() {
+    while ltr_consensus::validation::check_pow(&grandchild, &p().genesis_hash, p()).is_err() {
         grandchild.nonce += 1;
     }
     assert!(matches!(
@@ -221,7 +221,7 @@ fn bad_headers() {
 
     // No proof of work: rejected and not even stored.
     let mut weak = blocks[0].header;
-    while ltr_consensus::validation::check_pow(&weak, p()).is_ok() {
+    while ltr_consensus::validation::check_pow(&weak, &p().genesis_hash, p()).is_ok() {
         weak.nonce += 1;
     }
     assert!(matches!(

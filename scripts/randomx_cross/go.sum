@@ -1,0 +1,10 @@
+git.gammaspectra.live/P2Pool/blake2b v0.42.1 h1:Y8wR9XTCA95MWXULzydAvj/8+td2/oHb7SWtbwAXpOA=
+git.gammaspectra.live/P2Pool/blake2b v0.42.1/go.mod h1:BYEHzMel96uAsRcarHolru4XoteQvZclIQl639MzyF8=
+git.gammaspectra.live/P2Pool/go-randomx/v5 v5.0.1 h1:ynubhsja2WLLg3+FE/feW9RtDmz4bNiWLvW4xPSaVPM=
+git.gammaspectra.live/P2Pool/go-randomx/v5 v5.0.1/go.mod h1:wyEHprwcDq5+7G0QQPnkrxcTyobalndsDj8r+vMskSU=
+github.com/klauspost/cpuid/v2 v2.4.0 h1:S6Hrbc7+ywsr0r+RLapfGBHfyefhCTwEh3A0tV913Dw=
+github.com/klauspost/cpuid/v2 v2.4.0/go.mod h1:19jmZ9mjzoF//ddRSUsv0zfBTJWh3QJh9FNxZTMrGxU=
+golang.org/x/crypto v0.54.0 h1:YLIA59K4fiNzHzjnZt2tUJQjQtUWfWbeHBqKtk3eScw=
+golang.org/x/crypto v0.54.0/go.mod h1:KWL8ny2AZdGR2cWmzeHrp2azQPGogOv+HeQaVEXC2dk=
+golang.org/x/sys v0.47.0 h1:o7XGOvZQCADBQQ4Y7VNq2dRWQR7JmOUW8Kxx4ZsNgWs=
+golang.org/x/sys v0.47.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=

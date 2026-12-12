@@ -4,3 +4,5 @@ allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
 allow-print-in-tests = true
 msrv = "1.100"
+# Product names that are not code: written plainly in docs (".." keeps clippy's own list).
+doc-valid-idents = ["RandomX", "SHA256d", "MinGW", "Argon2d", ".."]

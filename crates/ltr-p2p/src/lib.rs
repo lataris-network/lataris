@@ -30,6 +30,8 @@ pub mod overlay;
 #[cfg(feature = "node")]
 mod peer;
 #[cfg(feature = "node")]
+pub mod powbudget;
+#[cfg(feature = "node")]
 pub mod presync;
 pub mod seeds;
 #[cfg(feature = "node")]

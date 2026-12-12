@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The genesis ceremony (docs/GENESIS.md): mine the genesis blocks for a launch-day headline, check the
+# The genesis ceremony (docs/GENESIS.md): build the genesis blocks for a launch-day headline, check the
 # result independently, and print the exact diff for params.rs, SPEC §6.1 and the Python reference.
+# Genesis is exempt from proof of work and is not mined (ADR 0022): every block has nonce 0.
 # It never edits a tracked file: a maintainer reviews the diff and applies it in a commit.
 #
 #   scripts/genesis_ceremony.sh --headline TEXT [--time UNIX] [--threads N] [--out FILE] [--patch FILE]
@@ -8,10 +9,10 @@
 #   scripts/genesis_ceremony.sh --verify-current   re-check the genesis blocks SPEC §6.1 states today
 #   scripts/genesis_ceremony.sh --self-test        check that the diff it writes can be read back
 #
-# Mining runs crates/ltr-consensus/examples/mine_genesis.rs through scripts/heavy.sh (the machine-wide
-# lock). The checks are Python written from docs/SPEC.md (§1-§3, §6), sharing no code with the node:
-# they rebuild each block from the message, time, bits and nonce, hash it, and check its proof of work
-# against SPEC's genesis bits and pow_limit.
+# The blocks come from crates/ltr-consensus/examples/mine_genesis.rs through scripts/heavy.sh (the
+# machine-wide lock). The checks are Python written from docs/SPEC.md (§1-§3, §6), sharing no code with
+# the node: they rebuild each block from the message, time, bits and nonce, hash it, and check its bits
+# against SPEC's genesis bits and pow_limit and its nonce against 0.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
@@ -76,7 +77,7 @@ def var_bytes(b):  # [SER-3]
     return compact_size(len(b)) + b
 
 
-def target(bits):  # [BLK-1], the compact encoding
+def target(bits):  # [POW-1], the compact encoding
     size, word = bits >> 24, bits & 0x007FFFFF
     t = word >> (8 * (3 - size)) if size <= 3 else word << (8 * (size - 3))
     if (word and bits & 0x00800000) or t == 0 or t >= 1 << 256:
@@ -100,10 +101,6 @@ def genesis_header(network, message, time, bits, nonce):
 def block_hash(header):  # [HASH-3]; displayed in natural byte order, [CONV-2]
     assert len(header) == 120
     return sha256(sha256(header))
-
-
-def meets(h, bits):  # [CONV-3]
-    return int.from_bytes(h, "big") <= target(bits)
 
 
 # ---- what SPEC §6.1 says today --------------------------------------------------------------------
@@ -165,15 +162,10 @@ def check(result, facts, quiet=False):
             lines.append(f"bits {bits:#010x} are not SPEC's genesis bits {facts['bits'][n]:#010x}")
         if target(bits) > target(facts["pow_limit"][n]):
             lines.append("target above pow_limit")
-        if not meets(h, bits):
-            lines.append("the hash does not meet the target")
+        if nonce != 0:
+            lines.append(f"nonce {nonce}: genesis is exempt from proof of work and not mined; its nonce is 0")
         if r.get("hash") is not None and h.hex() != r["hash"]:
             lines.append(f"the block hashes to {h.hex()}, not {r['hash']}")
-        if nonce <= 200_000:  # cheap enough to show it is the smallest nonce, as the miner reports
-            for lower in range(nonce):
-                if meets(block_hash(genesis_header(n, message, int(result["time"]), bits, lower)), bits):
-                    lines.append(f"nonce {lower} also works: not the smallest")
-                    break
         if lines:
             ok = False
             print(f"  {n}: FAIL: " + "; ".join(lines))

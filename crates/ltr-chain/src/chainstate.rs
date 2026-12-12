@@ -31,11 +31,13 @@ mod assume;
 mod headers;
 mod presync;
 mod reindex;
+mod seeds;
 use assume::{Background, decode_record};
 pub use assume::{BackgroundOutcome, DumpInfo, SnapshotStatus};
 pub use headers::{HeadersOutcome, MAX_LOCATOR};
-pub use presync::HeaderWalker;
+pub use presync::{HeaderWalker, PowCheck};
 pub use reindex::{REINDEX_DIR, ReindexError, ReindexProgress, ReindexReport, reindex};
+pub use seeds::verify_pow_batch;
 
 type Result<T> = std::result::Result<T, ChainError>;
 
@@ -161,6 +163,10 @@ pub struct Chainstate {
     validated_snapshot: Option<BlockHash>,
     /// Damage found in this data directory's database or block files ([CHAIN-7]).
     damage: Arc<Damage>,
+    /// Recent RandomX keys of the header tree ([POW-2]).
+    seeds: seeds::SeedCache,
+    /// The keys last pinned in the proof-of-work engine.
+    pinned: Vec<BlockHash>,
 }
 
 fn outpoint_key(op: &OutPoint) -> Vec<u8> {
@@ -255,6 +261,8 @@ impl Chainstate {
             background: None,
             validated_snapshot: None,
             damage,
+            seeds: seeds::SeedCache::default(),
+            pinned: Vec::new(),
         };
         cs.load()?;
         cs.verify_files(report.repaired)?;
@@ -835,6 +843,29 @@ impl Chainstate {
             });
         };
 
+        let height = parent.height + 1;
+        let ctx = HeaderContext {
+            height,
+            expected_bits: self.bits_after(&parent),
+            parent_mtp: self.median_time_past(&parent_hash),
+        };
+        // [POW-3] once per header: a header already in the index passed it when it was stored. Otherwise the cheap
+        // header checks come first, and a block is stored as failed only once its proof of work has passed.
+        let header_known = self.index.contains_key(&hash);
+        if !header_known {
+            let cheap = check_header_contextual(&block.header, &ctx, now);
+            if let Err(e) = &cheap
+                && !e.is_permanent()
+            {
+                return Err(ChainError::Invalid(e.clone()));
+            }
+            self.check_header_pow(&block.header, &parent)
+                .map_err(ChainError::Invalid)?;
+            if let Err(e) = cheap {
+                self.store_failed(&block.header, &parent, FAILED)?;
+                return Err(ChainError::Invalid(e));
+            }
+        }
         if let Err(e) = check_block(block, self.params) {
             if !e.is_mutation() {
                 self.store_failed(&block.header, &parent, FAILED)?;
@@ -845,12 +876,6 @@ impl Chainstate {
             self.store_failed(&block.header, &parent, FAILED_CHILD)?;
             return Err(ChainError::InvalidAncestor(hash));
         }
-        let height = parent.height + 1;
-        let ctx = HeaderContext {
-            height,
-            expected_bits: self.bits_after(&parent),
-            parent_mtp: self.median_time_past(&parent_hash),
-        };
         let contextual = check_header_contextual(&block.header, &ctx, now)
             .and_then(|()| check_block_contextual(block, &ctx));
         if let Err(e) = contextual {
@@ -1083,6 +1108,7 @@ impl Chainstate {
         if self.unflushed_blocks >= self.config.flush_every_blocks {
             self.flush()?;
         }
+        self.pin_tip_keys();
         refused.map_or(Ok(()), |h| Err(ChainError::Pruned(h)))
     }
 

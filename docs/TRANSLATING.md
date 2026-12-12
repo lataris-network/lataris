@@ -171,6 +171,17 @@ Checked 2026-12-11. Each language's safety-critical strings (security, download 
 
 Terms that need native review: Albanian "çip", "kërkesë pagese" and portofol/portofoli; Japanese and Korean UI names of Windows and macOS dialogs and the web wallet's button names ("Move a payment", "Choose coins", "Test a restore") against the wallet's own catalogue; Arabic "نبذة عن هذا الـ Mac"; Turkish phrasing that avoids a suffix on the name (Lataris projesi / uygulaması / ağı); the sentence order of the Russian plural forms of the launch notes.
 
+### RandomX texts (2026-12-12)
+
+The proof-of-work change (ADR 0022) rewrote 15 website texts and added 10 (mining page, FAQ, home, how it works,
+cryptography, developers). Each was drafted in all twelve languages by the Codex CLI on `gpt-6-luna`, checked
+mechanically, then reviewed by a separate, fresh-context `gpt-6-luna` run against the glossary and each catalogue's
+own terms. Pass 1 flagged 43 of 300 (mostly "free memory" read as disk space, "earlier block" read as "the previous
+block", glossary words for node and test coins, the German catalogue's "minen"); the rewrites went through pass 2
+(12 flagged, all glossary words) and pass 3 (1 flagged, the Chinese mining verb). Two Turkish sentences that declined
+RandomX with an apostrophe were rephrased; `BRAND_NAMES` now holds RandomX, so the completeness check keeps it as
+written in every language.
+
 ### Explorer and faucet (2026-12-11)
 
 `apps/explorer-web` (568 English keys) and `apps/faucet-web` (120 keys) are translated into the twelve languages (catalogues in each app's `src/i18n`, completeness test `catalogue.test.ts`). The check was run with the Codex CLI on `gpt-6-luna` (`codex exec -m gpt-6-luna --skip-git-repo-check --ephemeral -s read-only`), one fresh call per language and app, independent of the translator. Each call got the safety-critical lines with a request for a literal back-translation and a `FIX key: ...` line for any change of meaning: the faucet's address entry and refusals (74 lines: every `addr.*`, `form.*`, `claim.*`, `refusal.*`, the paid / signed / queued sentences, the network names) and the explorer's lines about payments and confirmations (51 lines: transaction status and spent / unspent, balance and unconfirmed notes, the work behind a confirmation, the supply check's verdict, search misses, errors, the stopped-explorer notice, CSV caps). One pass each.

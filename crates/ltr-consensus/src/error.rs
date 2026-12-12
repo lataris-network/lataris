@@ -167,15 +167,18 @@ pub enum ConsensusError {
     },
 
     // ----- blocks -----
-    /// [BLK-1]
-    #[error("[BLK-1] invalid bits: {0}")]
+    /// [POW-1]
+    #[error("[POW-1] invalid bits: {0}")]
     BadBits(crate::pow::CompactError),
-    /// [BLK-1]
-    #[error("[BLK-1] target above the proof-of-work limit")]
+    /// [POW-1]
+    #[error("[POW-1] target above the proof-of-work limit")]
     TargetAboveLimit,
-    /// [BLK-1]
-    #[error("[BLK-1] block hash does not meet its target")]
+    /// [POW-3]
+    #[error("[POW-3] the proof-of-work hash does not meet the target")]
     InsufficientWork,
+    /// [POW-3] could not be checked now (no engine, or no memory for a cache). Temporary: never a verdict.
+    #[error("[POW-3] proof of work not checked: {0}")]
+    PowUnavailable(crate::pow::PowError),
     /// [BLK-2]
     #[error("[BLK-2] block has no transactions")]
     NoTransactions,
@@ -279,7 +282,8 @@ impl ConsensusError {
             E::TreeLockNotMet { .. } => "PT-TIME",
             E::BadHashLock { .. } => "PT-HASH",
             E::BadTreeSignature { .. } => "PT-SIG",
-            E::BadBits(_) | E::TargetAboveLimit | E::InsufficientWork => "BLK-1",
+            E::BadBits(_) | E::TargetAboveLimit => "POW-1",
+            E::InsufficientWork | E::PowUnavailable(_) => "POW-3",
             E::NoTransactions | E::FirstNotCoinbase | E::ExtraCoinbase => "BLK-2",
             E::BadMerkleRoot | E::BadWitnessRoot => "BLK-3",
             E::TxTooHeavy(_) | E::BlockTooHeavy(_) => "BLK-4",
@@ -302,6 +306,7 @@ impl ConsensusError {
             Self::BadBits(_)
                 | Self::TargetAboveLimit
                 | Self::InsufficientWork
+                | Self::PowUnavailable(_)
                 | Self::NoTransactions
                 | Self::BadMerkleRoot
                 | Self::BadWitnessRoot
@@ -311,7 +316,7 @@ impl ConsensusError {
     /// False for failures that may pass later ([BLK-8]); a block failing those must not be
     /// marked permanently invalid.
     pub fn is_permanent(&self) -> bool {
-        !matches!(self, Self::TimeTooNew { .. })
+        !matches!(self, Self::TimeTooNew { .. } | Self::PowUnavailable(_))
     }
 }
 
@@ -453,6 +458,14 @@ mod tests {
             (E::BadBits(CompactError::Zero), no_t, no_w, m, p),
             (E::TargetAboveLimit, no_t, no_w, m, p),
             (E::InsufficientWork, no_t, no_w, m, p),
+            // Not checked is not a verdict: never stored as failed, tried again later.
+            (
+                E::PowUnavailable(crate::pow::PowError::Busy("x")),
+                no_t,
+                no_w,
+                m,
+                no_p,
+            ),
             (E::NoTransactions, no_t, no_w, m, p),
             (E::FirstNotCoinbase, no_t, no_w, no_m, p),
             (E::ExtraCoinbase, no_t, no_w, no_m, p),
@@ -478,7 +491,7 @@ mod tests {
     #[test]
     fn every_variant_is_classified_exactly() {
         let all = every_variant();
-        assert_eq!(all.len(), 44, "one entry per ConsensusError variant");
+        assert_eq!(all.len(), 45, "one entry per ConsensusError variant");
         for (e, tip, witness, mutation, permanent) in all {
             assert_eq!(e.depends_on_tip(), tip, "depends_on_tip of {e}");
             assert_eq!(e.is_witness_failure(), witness, "is_witness_failure of {e}");

@@ -62,6 +62,10 @@ pub struct PoolConfig {
     pub write_timeout: Duration,
     /// Consecutive refused requests or shares after which a connection is closed.
     pub max_errors: u32,
+    /// Shares a second one connection may send once it has had a share accepted (each costs a RandomX hash).
+    pub max_submits_per_sec: usize,
+    /// Shares a second one connection may send before its first accepted share.
+    pub max_submits_per_sec_new: usize,
 }
 
 impl PoolConfig {
@@ -74,13 +78,16 @@ impl PoolConfig {
             window_factor: 2,
             vardiff: VarDiffConfig::default(),
             max_connections: 1024,
-            max_per_ip: 32,
+            // Each share costs the pool a RandomX hash (docs/POOL.md §6).
+            max_per_ip: 4,
             max_per_subnet: 64,
             handshake_timeout: Duration::from_secs(30),
             first_share_timeout: Duration::from_secs(90),
             idle_timeout: Duration::from_secs(600),
             write_timeout: Duration::from_secs(10),
             max_errors: 50,
+            max_submits_per_sec: SUBMITS_PER_SEC,
+            max_submits_per_sec_new: SUBMITS_PER_SEC_NEW,
         }
     }
 }
@@ -281,6 +288,30 @@ struct Session {
     mined: bool,
     /// When the last share was accepted.
     last_share: tokio::time::Instant,
+    /// When the shares of the last second arrived (docs/POOL.md §6: each costs a RandomX hash).
+    recent_submits: std::collections::VecDeque<tokio::time::Instant>,
+}
+
+/// Shares a second a connection may send before its first accepted share, and after.
+pub const SUBMITS_PER_SEC_NEW: usize = 1;
+/// See [`SUBMITS_PER_SEC_NEW`].
+pub const SUBMITS_PER_SEC: usize = 4;
+
+/// Whether one more share fits the connection's rate (`per_sec` once it has mined, `new` before); records it if so.
+fn submit_allowed(s: &mut Session, now: tokio::time::Instant, per_sec: usize, new: usize) -> bool {
+    let limit = if s.mined { per_sec } else { new };
+    while s
+        .recent_submits
+        .front()
+        .is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(1))
+    {
+        s.recent_submits.pop_front();
+    }
+    if s.recent_submits.len() >= limit {
+        return false;
+    }
+    s.recent_submits.push_back(now);
+    true
 }
 
 /// Read one line of at most `max` bytes (newline included) into `buf`, without it. `false`
@@ -588,6 +619,7 @@ impl Pool {
             authorized_at: now,
             mined: false,
             last_share: now,
+            recent_submits: std::collections::VecDeque::new(),
         };
         let mut tick = tokio::time::interval(Duration::from_secs(
             self.cfg.vardiff.retarget_secs.clamp(1, 3600),
@@ -680,6 +712,16 @@ impl Pool {
         let params = if params.is_null() { json!({}) } else { params };
         match method.as_str() {
             "subscribe" => match parse_name(&params, "agent") {
+                // Version 2 only (RandomX-LTR, docs/POOL.md §3): a miner that does not ask for it would
+                // hash with the wrong algorithm.
+                Ok(_) if params.get("protocol").and_then(Value::as_str) != Some(PROTOCOL) => {
+                    vec![self.refuse(
+                        s,
+                        &id,
+                        ErrorCode::WrongProtocol,
+                        &format!("this pool speaks {PROTOCOL} (RandomX-LTR); update the miner"),
+                    )]
+                }
                 Ok(agent) => {
                     s.subscribed = true;
                     tracing::debug!(peer = %s.peer, %agent, "subscribed");
@@ -758,11 +800,26 @@ impl Pool {
             Ok(x) => x,
             Err(e) => return vec![self.refuse(s, id, ErrorCode::BadParams, &e)],
         };
+        if !submit_allowed(
+            s,
+            tokio::time::Instant::now(),
+            self.cfg.max_submits_per_sec,
+            self.cfg.max_submits_per_sec_new,
+        ) {
+            return vec![self.refuse(s, id, ErrorCode::TooFast, "too many shares a second")];
+        }
         let tip = self.templates.borrow().as_ref().map(|t| t.prev_hash);
         let acc = match s.book.check(&sub, &s.extranonce1, tip, unix_now()) {
             Ok(a) => a,
             Err(r) => {
                 self.metrics.reject(r.label());
+                // The pool's own trouble, not the miner's.
+                if r == Reject::Unavailable {
+                    tracing::warn!(
+                        "a share could not be checked: the RandomX engine is unavailable"
+                    );
+                    return vec![response_err(id, r.code(), &r.to_string())];
+                }
                 // A stale share is an ordinary race with a new block, not misbehaviour.
                 if r == Reject::Stale {
                     return vec![response_err(id, r.code(), &r.to_string())];

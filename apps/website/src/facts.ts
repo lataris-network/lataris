@@ -55,15 +55,15 @@ export const STATUS = {
     doc: "docs/DESKTOP.md",
     quote: "the app offers Testnet and, for developers, regtest",
   },
-  gpuMiner: {
+  cpuMiner: {
     status: "done",
     doc: "docs/MINING.md",
-    quote: "GPU mining is behind the cargo feature `gpu` (off by default",
+    quote: "There is no GPU miner: RandomX is built from the operations CPUs do best.",
   },
   pool: {
     status: "done",
     doc: "docs/POOL.md",
-    quote: "Version 1 of the protocol is what `bins/ltr-pool` (the pool) and `ltr-miner --pool` (a miner) implement today",
+    quote: "Version 2 of the protocol is what `bins/ltr-pool` (the pool) and `ltr-miner --pool` (a miner) implement today",
   },
   poolPayouts: {
     // Paid by the operator, by hand: the site says so and claims no automatic payouts.
@@ -199,32 +199,25 @@ export const STATUS = {
 /** Hash rates of `ltr-miner`, as docs/MINING.md §5 measured them: one run each, on one laptop. */
 export const MINING_MACHINE = {
   doc: "docs/MINING.md",
-  machine: "a laptop with an AMD Ryzen 5 5600H (6 cores, 12 threads, SHA-NI), on AC power, Linux 7.1.5 (Kali)",
-  date: "2026-12-06",
+  machine: "a laptop with an AMD Ryzen 5 5600H (6 cores, 12 threads, 16 MB L3), on AC power, Linux 7.1.5 (Kali)",
+  date: "2026-12-11",
 } as const;
 
 export interface HashRate {
+  /** Threads and mode. */
   device: string;
+  /** The memory the mode needs. */
   driver: string;
   rate: string;
   command: string;
 }
 
 export const HASH_RATES: readonly HashRate[] = [
-  { device: "CPU, 12 threads", driver: "–", rate: "80.39 MH/s (6.69 MH/s per thread)", command: "--bench 20" },
-  { device: "CPU, 1 thread", driver: "–", rate: "9.09 MH/s", command: "--bench 20 --threads 1" },
-  {
-    device: "NVIDIA GeForce RTX 3050 Laptop GPU (GA107)",
-    driver: "Mesa 26.1.6 NVK",
-    rate: "271.69 MH/s",
-    command: "--gpu-bench 20",
-  },
-  {
-    device: "AMD Radeon Graphics (Renoir, Vega iGPU)",
-    driver: "Mesa 26.1.6 RADV",
-    rate: "135.02 MH/s",
-    command: "--gpu-bench 20",
-  },
+  { device: "12 threads, fast mode", driver: "2.1 GB", rate: "1.68 kH/s", command: "--bench 20 --threads 12 --mode fast" },
+  { device: "8 threads, fast mode", driver: "2.1 GB", rate: "1.81 kH/s", command: "--bench 20 --threads 8 --mode fast" },
+  { device: "1 thread, fast mode", driver: "2.1 GB", rate: "0.58 kH/s", command: "--bench 20 --threads 1 --mode fast" },
+  { device: "12 threads, light mode", driver: "256 MB", rate: "0.41 kH/s", command: "--bench 20 --threads 12 --mode light" },
+  { device: "1 thread, light mode", driver: "256 MB", rate: "0.07 kH/s", command: "--bench 20 --threads 1 --mode light" },
 ];
 
 /** docs/BENCHMARKS.md, "Worst-case blocks": a block filled with one kind of spend, verified cold. */
@@ -322,7 +315,7 @@ export const TESTNET = {
   walletPort: 47434,
   explorerPort: 47435,
   faucetPort: 47437,
-  genesis: "00000004e7b65c489fbae1485c6e603f5097c457c13c16cbb71877c9bbdd478e",
+  genesis: "dbcd246cb4b8a7b5b1858684ec328938f49e3db4377e05397bdfd246aaeb9f66",
   faucet: {
     amountLtr: "1",
     powBits: 22,

@@ -113,11 +113,20 @@ def mtp(times):
 
 GENESIS_TIME = 1_796_428_800
 MESSAGE = b"Lataris genesis 2026-12-06: post-quantum sound money, ML-DSA-65 + SHA-256"
-NETS = {  # name: (pow_limit_bits, genesis_bits, nonce, spacing, half_life)
-    "main": (0x1E00FFFF, 0x1E00FFFF, 57_865_469, 60, 172_800),
-    "devnet": (0x1F00FFFF, 0x1D0FFFFF, 169_624_456, 30, 1_800),
+NETS = {  # name: (pow_limit_bits, genesis_bits, nonce, spacing, half_life) -- SPEC §6.1 (ADR 0022)
+    "main": (0x1F00FFFF, 0x1F00FFFF, 0, 60, 172_800),
+    "devnet": (0x1F3FFFFF, 0x1F00FFFF, 0, 30, 1_800),
     "regtest": (0x207FFFFF, 0x207FFFFF, 0, 600, 172_800),
 }
+
+
+RANDOMX = {"main": (4_096, 128), "devnet": (2_048, 64), "regtest": (64, 8)}  # E, G: SPEC §6.1, [POW-2]
+
+
+def seed_height(network, h):
+    """[POW-2]: the height of the block whose id keys a block at height h."""
+    e, g = RANDOMX[network]
+    return 0 if h <= e + g else (h - g - 1) // e * e
 
 
 def genesis_hash(name, bits, nonce):
@@ -127,9 +136,8 @@ def genesis_hash(name, bits, nonce):
     txid = ref.tagged("LTR/txid", ref.enc_base(cb))
     wtxid = ref.tagged("LTR/wtxid", ref.enc_wire(cb))
     header = (ref.u32(1) + bytes(32) + txid + wtxid + ref.u64(GENESIS_TIME) + ref.u32(bits) + ref.u64(nonce))
-    h = ref.sha256(ref.sha256(header))
-    assert int.from_bytes(h, "big") <= target_from_compact(bits), name
-    return h.hex()
+    # The block id ([HASH-3]). Genesis is exempt from proof of work ([GEN-1]): its nonce is 0, not mined.
+    return ref.sha256(ref.sha256(header)).hex()
 
 
 def main():
@@ -185,6 +193,10 @@ def main():
         "mtp": [{"times": ts, "mtp": mtp(ts)} for ts in
                 [[5], [5, 1], [3, 1, 2], list(range(20)), [9, 1, 8, 2, 7, 3, 6, 4, 5, 0, 10, 100]]],
         "genesis": {name: genesis_hash(name, gbits, nonce) for name, (_, gbits, nonce, _, _) in NETS.items()},
+        "seed_height": [{"network": net, "height": h, "seed_height": seed_height(net, h)}
+                        for net, (e, g) in RANDOMX.items()
+                        for h in sorted({0, 1, e - 1, e, e + g, e + g + 1, 2 * e + g, 2 * e + g + 1,
+                                         5 * e + g, 5 * e + g + 1, 1_000_003, 4_294_967_295})],
     }
     path = HERE.parents[1] / "testdata" / "consensus" / "consensus.json"
     path.write_text(json.dumps(out, indent=1) + "\n")

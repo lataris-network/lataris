@@ -100,8 +100,8 @@ wallet service accepts that name in `Host` only because it is started with `--al
 
 Checked with Docker 28.5 and Compose 2.40 (host ports moved to 484xx):
 - all six containers came up healthy, and each node had two peers;
-- the miner created alice's wallet and mined blocks 1–3 at 8.7 MH/s (one thread), and all three nodes
-  followed;
+- the miner created alice's wallet and mined blocks 1–3 at 8.7 MH/s (one thread, with the SHA-256d proof of
+  work of the time: RandomX-LTR replaced it on 2026-12-11, ADR 0022), and all three nodes followed;
 - the explorer answered `/api/health`;
 - Prometheus (`prom/prometheus:v3.5.0`) scraped all three nodes (`up`), and `ltr_chain_height` was 3 on
   each.
@@ -206,8 +206,9 @@ The steady run also checks that ASERT keeps time: after 600 blocks with two hash
 elapsed time is within 1,800 s of 600 × 30 s.
 
 ### A real run
-One `latarisd` and `ltr-miner --threads 2 --blocks 201` on a fresh devnet chain, on a 12-core x86-64
-machine with SHA-NI. The miner did 17.2 MH/s on average, about 1.85× the hash rate the genesis difficulty
+Recorded with the SHA-256d proof of work of the time (RandomX-LTR replaced it on 2026-12-11, ADR 0022; the run
+is to be redone). One `latarisd` and `ltr-miner --threads 2 --blocks 201` on a fresh devnet chain, on a 12-core
+x86-64 machine with SHA-NI. The miner did 17.2 MH/s on average, about 1.85× the hash rate the genesis difficulty
 assumes (one thread). The machine was running other builds and tests at the same time, so the rate varied
 from 13.7 to 20.5 MH/s between windows. `scripts/chainstats.py --window 25`:
 

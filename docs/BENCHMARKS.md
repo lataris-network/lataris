@@ -9,6 +9,31 @@ Measured 2026-12-05 on the reference machine: AMD Ryzen 5 5600H (6 cores, 12 thr
 build, stable Rust 1.100.1, nothing else heavy running. Times are criterion's median, with its 95%
 interval in brackets.
 
+## RandomX-LTR proof of work (`rx_bench`, 2026-12-11)
+
+```sh
+scripts/heavy.sh cargo run --release -p ltr-randomx --example rx_bench -- --threads 12
+```
+
+Same machine (AMD Ryzen 5 5600H, 12 threads, 16 MB L3), release build, mode `jit+aes+avx2` (the JIT with W^X,
+hardware AES, the AVX2 Argon2d), normal pages. Another project's miner used about two cores during the run, so the
+multi-thread figure is low. One run each.
+
+| What | Time | Note |
+|---|---|---|
+| Cache build (256 MiB, Argon2d, one thread) | 324 ms | average of 3; once per key, at most 2 keys at once in a node |
+| Light-mode hash, JIT | **14.71 ms** (68 H/s per thread) | what a node pays to check one header ([POW-3]) |
+| Light-mode hash, interpreter and software AES | 163.39 ms | the reference path: asked only when the JIT says a header misses its target |
+| Dataset build (2,080 MiB) on 12 threads | 3.9 s | once per key in fast mode (a miner) |
+| Fast-mode hash, one thread | 1.639 ms (610 H/s) | pipelined |
+| Fast-mode hashes, 12 threads | 1,612 H/s | memory-bound: RandomX wants 2 MiB of L3 per thread, so 8 threads fill this CPU's 16 MB |
+
+What this gives a node: initial sync of a year of main (525,600 headers) is about 7,700 s of light-mode hashing,
+**about 2.1 core-hours**, some 11 minutes on 12 threads; a new block costs one hash, 15 ms, at each hop. Memory: one
+256 MiB cache steady, two (512 MiB) across an epoch change or a reorganisation across one, plus 2 MiB per thread
+that is hashing. A Windows build runs the same JIT code (only the Win64 prologue and epilogue differ), so the
+same machine should give the same light-mode figure; the Windows CI job prints `rx_bench` on its runner.
+
 ## Signatures and hashing (`--bench crypto`, one thread)
 | Operation | Time | Rate |
 |---|---|---|

@@ -31,6 +31,10 @@ pub struct Params {
     pub pow_limit: U256,
     /// `pow_limit` in compact form.
     pub pow_limit_bits: u32,
+    /// Blocks per RandomX key ([POW-2]): the key changes every this many blocks.
+    pub randomx_epoch: u32,
+    /// Blocks between a key's block and the first block it keys ([POW-2]).
+    pub randomx_lag: u32,
     /// Target seconds between blocks.
     pub target_spacing: u64,
     /// ASERT half-life in seconds.
@@ -72,6 +76,12 @@ pub struct Params {
     /// at genesis; devnet gets a height in a later release, after end-to-end swaps pass; main is
     /// decided with the audit.
     pub policy_tree_activation: Option<u32>,
+    /// Light clients check the RandomX proof of work of every header among the last this many
+    /// of each batch they receive (docs/LIGHT.md, not consensus).
+    pub light_window: u32,
+    /// The checkpoint this release gives light clients (docs/LIGHT.md, not consensus): headers up
+    /// to it skip RandomX and every chain must pass through it. `None`: none yet.
+    pub light_checkpoint: Option<LightCheckpoint>,
     /// UTXO snapshots this release trusts for `loadtxoutset` ([CHAIN-6], not consensus): a
     /// snapshot file is loaded only if its base block, height, coin count and hash are one of
     /// these. Empty on every network until a release adds a reviewed entry; tests inject their
@@ -93,6 +103,22 @@ pub struct AssumeUtxo {
     /// Number of coins in it.
     pub coin_count: u64,
 }
+
+/// A light client's release checkpoint (docs/LIGHT.md): the block at `height` is `hash`, made at
+/// `time`. Past [`LIGHT_CHECKPOINT_MAX_AGE`] a light client no longer relies on sampling alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LightCheckpoint {
+    /// Its height.
+    pub height: u32,
+    /// Its id.
+    pub hash: BlockHash,
+    /// Its time.
+    pub time: u64,
+}
+
+/// How old a light checkpoint may be before light clients report "not verified enough": 180
+/// days. A release renews it.
+pub const LIGHT_CHECKPOINT_MAX_AGE: u64 = 180 * 86_400;
 
 /// Which output meanings beyond the always-active ones a spend is checked against. They depend
 /// on the height of the block ([`Params::witness_rules`]), which block connection, the mempool
@@ -134,6 +160,8 @@ impl WitnessRules {
 
 struct NetDef {
     pow_limit_bits: u32,
+    randomx_epoch: u32,
+    randomx_lag: u32,
     genesis_bits: u32,
     genesis_nonce: u64,
     spacing: u64,
@@ -148,6 +176,7 @@ struct NetDef {
     launch_until: u32,
     slh_dsa_activation: Option<u32>,
     policy_tree_activation: Option<u32>,
+    light_window: u32,
     /// [`Params::minimum_chain_work`] as little-endian 64-bit limbs.
     minimum_chain_work: [u64; 4],
 }
@@ -157,9 +186,15 @@ const COIN: u64 = ltr_primitives::COIN;
 const fn def(network: Network) -> NetDef {
     match network {
         Network::Main => NetDef {
-            pow_limit_bits: 0x1E00_FFFF,
-            genesis_bits: 0x1E00_FFFF,
-            genesis_nonce: 57_865_469,
+            // [POW-1], ADR 0022: about 2^16 RandomX hashes a block at the limit, a minute or so of one
+            // laptop in fast mode.
+            pow_limit_bits: 0x1F00_FFFF,
+            // [POW-2]: a new key about every 2.8 days, announced about 2.1 hours ahead (ADR 0022).
+            randomx_epoch: 4_096,
+            randomx_lag: 128,
+            genesis_bits: 0x1F00_FFFF,
+            // [GEN-1]: genesis is exempt from proof of work, so it is not mined (ADR 0022).
+            genesis_nonce: 0,
             // One-minute blocks (ADR 0011): a tenth of the subsidy, ten times the halving
             // interval, the same maturity time as ten-minute blocks. The weight is half of the
             // ten-minute equivalent: 48,000,000 WU an hour (ADR 0011 amendment 1).
@@ -179,13 +214,21 @@ const fn def(network: Network) -> NetDef {
             slh_dsa_activation: None,
             // ADR 0019: decided with the audit, after swaps have run on the testnet ([LOCK-5]).
             policy_tree_activation: None,
+            // An hour of blocks (docs/LIGHT.md).
+            light_window: 60,
             // No chain yet: raised in a release to a recent block's work once main has one.
             minimum_chain_work: [0; 4],
         },
         Network::Devnet => NetDef {
-            pow_limit_bits: 0x1F00_FFFF,
-            genesis_bits: 0x1D0F_FFFF,
-            genesis_nonce: 169_624_456,
+            // [POW-1], ADR 0022: about 2^10 hashes a block at the limit, so any machine can mine it.
+            pow_limit_bits: 0x1F3F_FFFF,
+            // [POW-2]: a new key about every 17 hours at 30 s blocks, so the test network changes key daily.
+            randomx_epoch: 2_048,
+            randomx_lag: 64,
+            // About 2^16 hashes: about 38-second blocks for one laptop mining at 1.7 kH/s, the rate measured on
+            // the reference machine (docs/MINING.md), so ASERT starts near the testnet's rate at opening.
+            genesis_bits: 0x1F00_FFFF,
+            genesis_nonce: 0,
             spacing: 30,
             half_life: 1_800,
             no_retarget: false,
@@ -202,12 +245,17 @@ const fn def(network: Network) -> NetDef {
             // ADR 0019: a later release sets a height at least 20,160 blocks (7 days) ahead, once
             // an end-to-end swap per pair has passed on regtest. Until then 0x05 is reserved.
             policy_tree_activation: None,
+            // An hour of 30-second blocks.
+            light_window: 120,
             // The public testnet starts from genesis at launch: raised in a release once its
             // chain has work worth requiring.
             minimum_chain_work: [0; 4],
         },
         Network::Regtest => NetDef {
             pow_limit_bits: 0x207F_FFFF,
+            // [POW-2]: short, so tests cross key changes in a few dozen blocks.
+            randomx_epoch: 64,
+            randomx_lag: 8,
             genesis_bits: 0x207F_FFFF,
             genesis_nonce: 0,
             spacing: 600,
@@ -226,6 +274,7 @@ const fn def(network: Network) -> NetDef {
             slh_dsa_activation: Some(0),
             // ADR 0019's policy tree, active from genesis so swaps can be tested end to end.
             policy_tree_activation: Some(0),
+            light_window: 6,
             // Regtest chains are made on demand; tests set their own through the chain config.
             minimum_chain_work: [0; 4],
         },
@@ -280,6 +329,8 @@ fn build(network: Network) -> Params {
         network,
         pow_limit,
         pow_limit_bits: d.pow_limit_bits,
+        randomx_epoch: d.randomx_epoch,
+        randomx_lag: d.randomx_lag,
         target_spacing: d.spacing,
         asert_half_life: d.half_life,
         no_retarget: d.no_retarget,
@@ -295,6 +346,10 @@ fn build(network: Network) -> Params {
         minimum_chain_work: U256::from_limbs(d.minimum_chain_work),
         slh_dsa_activation: d.slh_dsa_activation,
         policy_tree_activation: d.policy_tree_activation,
+        light_window: d.light_window,
+        // No light checkpoint on any network yet: a release adds one once its chain is long
+        // enough to need it (docs/LIGHT.md).
+        light_checkpoint: None,
         // [CHAIN-6]: no trusted snapshot on any network yet. An entry is added only with a
         // release, from a UTXO set that independent fully validating nodes agree on.
         assume_utxo: Vec::new(),
@@ -392,7 +447,6 @@ impl Params {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pow::hash_meets_target;
 
     #[test]
     fn no_network_trusts_a_snapshot_yet() {
@@ -414,15 +468,16 @@ mod tests {
 
     #[test]
     fn genesis_hashes_are_pinned() {
+        // covers: [GEN-1]
         // SPEC §6.1. Also reproduced by the independent scripts/vectors/consensus_ref.py.
         let expect = [
             (
                 Network::Main,
-                "00000067dbff2b2927404ae4ccf71fc6fecf3e6b9cc28d1ee0e3b6bb72d1529b",
+                "988bd4c956c6782aaf1377b71a88586b52af213e81579c1aefefc09d9e093fc9",
             ),
             (
                 Network::Devnet,
-                "00000004e7b65c489fbae1485c6e603f5097c457c13c16cbb71877c9bbdd478e",
+                "dbcd246cb4b8a7b5b1858684ec328938f49e3db4377e05397bdfd246aaeb9f66",
             ),
             (
                 Network::Regtest,
@@ -444,15 +499,16 @@ mod tests {
     }
 
     #[test]
-    fn genesis_blocks_have_valid_pow() {
+    fn genesis_blocks_are_rebuilt_not_mined() {
+        // covers: [GEN-1] [POW-1]
+        // ADR 0022: genesis is exempt from proof of work, so it carries nonce 0 and bits within the limit; its id
+        // keys blocks 1 to E + G ([POW-2]).
         for n in Network::ALL {
             let p = params(n);
             let target = target_from_compact(p.genesis.header.bits).expect("bits");
             assert!(target <= p.pow_limit, "{n}");
-            assert!(
-                hash_meets_target(p.genesis_hash.as_hash(), target),
-                "{n}: genesis nonce not mined"
-            );
+            assert_eq!(p.genesis.header.nonce, 0, "{n}");
+            assert_eq!(p.seed_height(p.randomx_epoch + p.randomx_lag), 0, "{n}");
         }
     }
 
@@ -652,30 +708,6 @@ mod tests {
             assert_eq!(
                 WitnessRules::for_genesis(p.genesis_hash),
                 p.witness_rules(0)
-            );
-        }
-    }
-
-    /// Mines the genesis nonces. Run once with
-    /// `cargo test -p ltr-consensus --release -- --ignored mine_genesis --nocapture`
-    /// and paste the result into `def()`.
-    #[test]
-    #[ignore = "one-off tool"]
-    #[allow(clippy::maybe_infinite_iter)]
-    fn mine_genesis() {
-        for n in Network::ALL {
-            let bits = def(n).genesis_bits;
-            let target = target_from_compact(bits).expect("bits");
-            let mut header = build_genesis(n, bits, 0).header;
-            let nonce = (0u64..)
-                .find(|&nonce| {
-                    header.nonce = nonce;
-                    hash_meets_target(header.hash().as_hash(), target)
-                })
-                .expect("a nonce exists");
-            println!(
-                "{n}: bits {bits:#010x} nonce {nonce} hash {}",
-                build_genesis(n, bits, nonce).hash()
             );
         }
     }

@@ -81,7 +81,7 @@ def _load(name, path):
 propagation = _load("propagation", ROOT / "scripts" / "propagation.py")
 
 NETWORK = "devnet"
-DEVNET_GENESIS = "00000004e7b65c489fbae1485c6e603f5097c457c13c16cbb71877c9bbdd478e"
+DEVNET_GENESIS = "dbcd246cb4b8a7b5b1858684ec328938f49e3db4377e05397bdfd246aaeb9f66"
 DEVNET_SPACING = 30
 SPACINGS = [DEVNET_SPACING] + list(propagation.SPACINGS)
 CRITERION = 0.02

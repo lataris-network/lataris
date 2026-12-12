@@ -169,6 +169,8 @@ pub(crate) struct Handler {
     fixed_seeded: bool,
     /// This node's secret for header pre-sync commitments ([P2P-19]).
     presync_secret: crate::presync::Secret,
+    /// What peers may make this node hash ([P2P-30]).
+    pow_budget: crate::powbudget::PowBudget,
     total_sent: u64,
     total_recv: u64,
     /// The network's payload caps ([P2P-1]).
@@ -309,6 +311,12 @@ impl Handler {
             dns_seeded: false,
             fixed_seeded: false,
             presync_secret,
+            pow_budget: crate::powbudget::PowBudget::new(
+                crate::powbudget::PowLimits::for_cores(
+                    std::thread::available_parallelism().map_or(1, usize::from),
+                ),
+                now,
+            ),
             total_sent: 0,
             total_recv: 0,
             limits,
@@ -527,6 +535,8 @@ impl Handler {
                 self.next_rebroadcast = now + mean / 2 + Duration::from_millis(jitter);
             }
             self.maintain_connections(now);
+            self.retry_pow_deferred(now);
+            self.pow_budget.sweep(now);
             self.schedule_downloads();
             self.orphans.sweep(now, None);
             self.txs_requested

@@ -44,7 +44,8 @@ for pkg in ltr-wasm-check ltr-wallet-web; do
     exit 1
   fi
   # Nothing native in the wasm tree: no database, no node, no sockets.
-  for crate in redb ltr-node ltr-chain ltr-mempool ltr-p2p ltr-rpc ltr-storage tokio ureq; do
+  # Nor RandomX or any C++: the browser wallet trusts its wallet service and checks no proof of work (ADR 0022).
+  for crate in redb ltr-node ltr-chain ltr-mempool ltr-p2p ltr-rpc ltr-storage ltr-randomx cc tokio ureq; do
     if grep -q "^$crate v" <<<"$tree"; then
       echo "wasm_check.sh: $crate is in the wasm tree of $pkg" >&2
       exit 1

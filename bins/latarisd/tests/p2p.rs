@@ -233,7 +233,7 @@ fn a_peer_sending_an_invalid_block_is_banned() {
     let tip = n0.tip();
     let header_hex = n0.call("getblockheader", json!([tip, false]));
     let parent: BlockHeader = decode(&hex::decode(header_hex.as_str().unwrap()).unwrap()).unwrap();
-    let bad = build_block(
+    let mut bad = build_block(
         params(),
         &parent,
         5 + 1,
@@ -242,6 +242,19 @@ fn a_peer_sending_an_invalid_block_is_banned() {
         Amount::from_units(1),
         vec![],
     );
+    // Real proof of work, as the node checks it (RandomX-LTR, keyed by genesis below height 73), so the
+    // block fails for its coinbase alone ([BLK-11]).
+    let _ = ltr_randomx::RandomxEngine::install(1);
+    let engine = ltr_consensus::pow::engine().unwrap();
+    let target = ltr_consensus::pow::target_from_compact(bad.header.bits).unwrap();
+    while !ltr_consensus::pow::hash_meets_target(
+        &engine
+            .hash(&params().genesis_hash, &bad.header.to_bytes())
+            .unwrap(),
+        target,
+    ) {
+        bad.header.nonce += 1;
+    }
     raw.send(&Message::Block(Box::new(bad.clone())));
     assert!(raw.closed_within(10), "the peer is disconnected");
 

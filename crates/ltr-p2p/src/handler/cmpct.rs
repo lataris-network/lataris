@@ -80,6 +80,11 @@ impl Handler {
             self.start_headers_sync(id);
             return;
         }
+        // [P2P-30]: its header's proof of work comes out of the peer's budget (the reserved lane
+        // when it extends this node's chain); without budget the block is fetched later.
+        if !self.charge_pow(id, std::slice::from_ref(&cb.header)) {
+            return;
+        }
         // The header first, as for `headers` ([P2P-4]): checked, and on a low-work chain
         // pre-synced instead of stored ([P2P-19]).
         match self.start_presync(id, std::slice::from_ref(&cb.header)) {
@@ -89,6 +94,9 @@ impl Handler {
                 self.on_chain_error(id, &e, false);
                 return;
             }
+        }
+        if !self.charge_rest(id, std::slice::from_ref(&cb.header)) {
+            return;
         }
         match self.node.submit_headers(std::slice::from_ref(&cb.header)) {
             Ok(_) => self.note_peer_has(id, hash),

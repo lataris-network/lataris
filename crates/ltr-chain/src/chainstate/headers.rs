@@ -3,7 +3,7 @@
 
 use ltr_consensus::ConsensusError;
 use ltr_consensus::pow::{block_work, target_from_compact};
-use ltr_consensus::validation::{HeaderContext, check_header_contextual, check_pow};
+use ltr_consensus::validation::{HeaderContext, check_bits, check_header_contextual};
 use ltr_primitives::encode::Encode;
 use ltr_primitives::{BlockHash, BlockHeader};
 
@@ -35,6 +35,8 @@ impl Chainstate {
         let result = self.process_headers_into(headers, now, &mut pending);
         // Whatever stopped the batch, the headers before it are stored.
         self.persist_batch(&mut pending)?;
+        // The best header may have moved: the keys of the sync frontier change with it.
+        self.pin_tip_keys();
         result
     }
 
@@ -90,23 +92,33 @@ impl Chainstate {
                     parent: h.prev_hash,
                 });
             };
-            // Proof of work first: a header without it is not worth storing, even as invalid.
-            check_pow(h, self.params).map_err(ChainError::Invalid)?;
-            if parent.is_failed() {
-                self.persist_batch(pending)?;
-                self.store_failed(h, &parent, FAILED_CHILD)?;
-                return Err(ChainError::InvalidAncestor(hash));
-            }
+            // The cheap checks first ([POW-1], [BLK-6]–[BLK-8]), then RandomX ([POW-3]). A header is stored, even
+            // as invalid, only once its proof of work has passed: one without it is not worth keeping.
             let ctx = HeaderContext {
                 height: parent.height + 1,
                 expected_bits: self.bits_after(&parent),
                 parent_mtp: self.median_time_past(&parent.hash),
             };
-            if let Err(e) = check_header_contextual(h, &ctx, now) {
-                if e.is_permanent() {
-                    self.persist_batch(pending)?;
-                    self.store_failed(h, &parent, FAILED)?;
+            let cheap =
+                check_bits(h, self.params).and_then(|_| check_header_contextual(h, &ctx, now));
+            match &cheap {
+                // Not yet acceptable ([BLK-8]), or bits that cannot carry proof of work at all: no hash.
+                Err(e) if !e.is_permanent() => return Err(ChainError::Invalid(e.clone())),
+                Err(e @ (ConsensusError::BadBits(_) | ConsensusError::TargetAboveLimit)) => {
+                    return Err(ChainError::Invalid(e.clone()));
                 }
+                _ => {}
+            }
+            self.check_header_pow(h, &parent)
+                .map_err(ChainError::Invalid)?;
+            if parent.is_failed() {
+                self.persist_batch(pending)?;
+                self.store_failed(h, &parent, FAILED_CHILD)?;
+                return Err(ChainError::InvalidAncestor(hash));
+            }
+            if let Err(e) = cheap {
+                self.persist_batch(pending)?;
+                self.store_failed(h, &parent, FAILED)?;
                 return Err(ChainError::Invalid(e));
             }
             let target = target_from_compact(h.bits)

@@ -56,6 +56,8 @@ mod small {
     pub(crate) const PRUNE_MIB: u64 = 4_096;
     /// Signature-cache entries ([POL-10]; default 100,000, about 6 MB).
     pub(crate) const SIG_CACHE_ENTRIES: usize = 25_000;
+    /// `--randomxcaches` (default 2, 512 MiB): one 256 MiB RandomX cache.
+    pub(crate) const RANDOMX_CACHES: usize = 1;
 }
 
 /// Tor's usual SOCKS5 port, for `--tor-only` without `--proxy` or `--onion` ([OPS-2]).
@@ -158,6 +160,11 @@ struct Args {
     /// Save the mempool this often (seconds), so a hard kill loses little. 0 disables.
     #[arg(long, default_value_t = 300)]
     mempool_save_interval: u64,
+    /// RandomX caches kept for checking proof of work (SPEC [POW-2]; 256 MiB each): 2 keeps the
+    /// current and the next (or previous) key's, so an epoch change or a reorganisation across one
+    /// costs no rebuild; 1 halves the memory (`--profile small`).
+    #[arg(long, env = "LTR_RANDOMXCACHES", value_name = "N", default_value_t = 2, value_parser = clap::value_parser!(u64).range(1..=4))]
+    randomxcaches: u64,
     /// Address the P2P listener binds to. Loopback by default: this build is for local
     /// networks; bind a public address only on purpose.
     #[arg(long, env = "LTR_P2PBIND", default_value_t = IpAddr::V4(Ipv4Addr::LOCALHOST))]
@@ -253,8 +260,8 @@ struct Args {
     #[arg(long, conflicts_with_all = ["onlynet", "dnsseed", "onion", "onionbind"])]
     i2p_only: bool,
     /// Preset for a kind of machine ([OPS-3]). `small` (4–8 GB of memory, such as a Raspberry Pi
-    /// 5): --maxconnections 40, --maxmempool 50, --prune 4096 (unless an index is on) and a
-    /// signature cache of 25,000 entries. Settings given explicitly win.
+    /// 5): --maxconnections 40, --maxmempool 50, --prune 4096 (unless an index is on),
+    /// --randomxcaches 1 and a signature cache of 25,000 entries. Settings given explicitly win.
     #[arg(long, env = "LTR_PROFILE", value_enum)]
     profile: Option<Profile>,
     /// Shift this node's clock by this many seconds (negative: back), for clock-skew tests
@@ -290,6 +297,9 @@ fn apply_profile(a: &mut Args, m: &ArgMatches) {
     }
     if default("prune") && !a.txindex && !a.blockfilterindex {
         a.prune = small::PRUNE_MIB;
+    }
+    if default("randomxcaches") {
+        a.randomxcaches = small::RANDOMX_CACHES as u64;
     }
 }
 
@@ -877,6 +887,13 @@ fn main() -> ExitCode {
         Err(e) => e.exit(),
     };
     init_logging(&args);
+    // [POW-4]: RandomX-LTR checks every header's proof of work in this process.
+    if let Err(other) =
+        ltr_randomx::RandomxEngine::install(usize::try_from(args.randomxcaches).unwrap_or(2))
+    {
+        eprintln!("latarisd: another proof-of-work engine is installed: {other}");
+        return ExitCode::FAILURE;
+    }
     // Review finding L21: credentials other users of the machine can read, said once at start.
     for w in &merged.warnings {
         tracing::warn!("{w}");

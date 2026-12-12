@@ -10,8 +10,9 @@ pub mod snapshot;
 
 pub use chainstate::{
     BackgroundOutcome, BlockOutcome, ChainConfig, ChainEvent, Chainstate, DumpInfo, HeaderWalker,
-    HeadersOutcome, MAX_LOCATOR, MIN_BLOCKS_TO_KEEP, REINDEX_DIR, REINDEX_NEEDED, ReindexError,
-    ReindexProgress, ReindexReport, STARTUP_CHECK_BLOCKS, SnapshotStatus, UtxoSetInfo, reindex,
+    HeadersOutcome, MAX_LOCATOR, MIN_BLOCKS_TO_KEEP, PowCheck, REINDEX_DIR, REINDEX_NEEDED,
+    ReindexError, ReindexProgress, ReindexReport, STARTUP_CHECK_BLOCKS, SnapshotStatus,
+    UtxoSetInfo, reindex, verify_pow_batch,
 };
 pub use error::ChainError;
 pub use index::BlockEntry;

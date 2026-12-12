@@ -17,9 +17,15 @@ organised.
 The workspace lints in the root `Cargo.toml` apply to every crate, and CI runs clippy with `-D warnings`, so
 each of them is an error.
 
-- **No `unsafe`.** `unsafe_code = "forbid"` in every crate. The only exception is `crates/ltr-windows`, the
-  Windows API calls for owner-only file permissions, which denies `unsafe` and allows it on its modules by name;
-  every `unsafe` block there says in a `// SAFETY:` comment why it is sound. Do not add another.
+- **No `unsafe`.** `unsafe_code = "forbid"` in every crate. There are two exceptions, each denying `unsafe` and
+  allowing it on named modules only, with a `// SAFETY:` comment on every `unsafe` block saying why it is sound:
+  `crates/ltr-windows` (the Windows API calls for owner-only file permissions) and `crates/ltr-randomx` (the
+  RandomX proof of work, ADR 0022: the vendored C++ reached through `src/shim.cpp`, with all unsafe code in its
+  module `sys`). Do not add another. `ltr-consensus` must not depend on `ltr-randomx`: it stays pure Rust for the
+  browser wallet (`scripts/wasm_check.sh`), and programs install the engine (`ltr_consensus::pow::set_engine`).
+- **C++ in the build.** `ltr-randomx` compiles the vendored RandomX with the `cc` crate: building the workspace
+  needs a C and a C++ compiler (g++ or clang++; MinGW-w64 g++ for Windows). Do not change `vendor/RandomX/` by
+  hand: `crates/ltr-randomx/VENDOR.md` says how to update it, and `scripts/vendor_randomx.sh` checks it.
 - **No `unwrap`, `expect`, `panic!`, `todo!` or `unimplemented!` outside tests**, above all in consensus,
   storage and network code, where a panic is a remote crash. Return an error instead. Tests may use them
   (`clippy.toml`). Where a value truly cannot be absent, restructure the code so the type says so.

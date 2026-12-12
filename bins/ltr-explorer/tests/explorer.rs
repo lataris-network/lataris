@@ -549,20 +549,21 @@ fn refuses_blocks_that_fail_its_checks_and_says_what_it_trusts() {
     harder.header.bits = 0x2000_ffff;
     ltr_consensus::testkit::mine(&mut harder);
     let h = harder.header.hash();
-    assert!(ltr_consensus::validation::check_pow(&harder.header, ex.params).is_ok());
+    let key = ex.params.genesis_hash; // [POW-2]: every block below E + G is keyed by genesis
+    assert!(ltr_consensus::validation::check_pow(&harder.header, &key, ex.params).is_ok());
     assert!(
         refused(&harder, &h).contains("BLK-6"),
         "{}",
         refused(&harder, &h)
     );
-    // The same target not met by its hash: the proof-of-work check ([BLK-1]).
+    // The same target not met by its hash: the proof-of-work check ([POW-3]).
     let mut unmet = harder.clone();
-    while ltr_consensus::validation::check_pow(&unmet.header, ex.params).is_ok() {
+    while ltr_consensus::validation::check_pow(&unmet.header, &key, ex.params).is_ok() {
         unmet.header.nonce += 1;
     }
     let h = unmet.header.hash();
     assert!(
-        refused(&unmet, &h).contains("does not meet its target"),
+        refused(&unmet, &h).contains("does not meet the target"),
         "{}",
         refused(&unmet, &h)
     );
@@ -1115,7 +1116,8 @@ fn insight_pages_add_up_on_a_chain_built_by_hand() {
                     value: units(0),
                     lock: ltr_primitives::OutputLock::data(b"insight").unwrap(),
                 }),
-                // 1 coin to a reserved version (anyone-can-spend, [LOCK-5]).
+                // 1 coin to a version-5 output: a policy tree on regtest, where [PT-TREE] is active from
+                // genesis, so the explorer names it p2pt (it was reserved, [LOCK-5], before ADR 0019).
                 9 => {
                     cb.outputs[0].value = units(49 * COIN);
                     cb.outputs.push(TxOut {
@@ -1250,8 +1252,8 @@ fn insight_pages_add_up_on_a_chain_built_by_hand() {
     assert_eq!(class("data")["created"], pair(2, 0));
     assert_eq!(class("data")["unspent"], pair(0, 0));
     assert_eq!(class("data")["spent"], pair(0, 0));
-    assert_eq!(class("reserved")["version"], 5);
-    assert_eq!(class("reserved")["unspent"], pair(1, COIN));
+    assert_eq!(class("p2pt")["version"], 5);
+    assert_eq!(class("p2pt")["unspent"], pair(1, COIN));
     assert_eq!(
         outputs["total"]["unspent"],
         pair(105, 102 * 50 * COIN - 3_500)

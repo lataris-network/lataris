@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use ltr_chain::{BlockEntry, ChainError};
+use ltr_chain::{BlockEntry, ChainError, PowCheck};
 use ltr_consensus::ConsensusError;
 use ltr_primitives::{Block, BlockHash, BlockHeader};
 
@@ -90,7 +90,124 @@ impl Handler {
         }
     }
 
+    /// [P2P-30]: take the RandomX hashes `headers` may cost from the peer's budgets. False: none
+    /// left now; the message is set aside and the peer asked again shortly, with no score.
+    ///
+    /// Headers not in a pre-sync are charged in two parts, as they are hashed: first the pre-sync's
+    /// sample (a new chain is probed that way, [P2P-19]), then the rest when they go on to [P2P-4],
+    /// which checks every header ([`Self::charge_rest`]).
+    pub(super) fn charge_pow(&mut self, id: PeerId, headers: &[BlockHeader]) -> bool {
+        self.charge(id, headers, false)
+    }
+
+    /// The second part of [`Self::charge_pow`]: the headers the sample left out, now hashed in full.
+    pub(super) fn charge_rest(&mut self, id: PeerId, headers: &[BlockHeader]) -> bool {
+        self.charge(id, headers, true)
+    }
+
+    fn charge(&mut self, id: PeerId, headers: &[BlockHeader], rest: bool) -> bool {
+        let Some(first) = headers.first() else {
+            return true;
+        };
+        let (new, own_chain, phase) = {
+            let st = self.node.state();
+            let in_presync = self.peers.get(&id).is_some_and(|p| p.presync.is_some());
+            if !in_presync && st.chain.entry(&first.prev_hash).is_none() {
+                return true; // not connected: nothing is hashed, the headers in between are asked for
+            }
+            let new = headers
+                .iter()
+                .filter(|h| st.chain.entry(&h.hash()).is_none())
+                .count();
+            let own = first.prev_hash == st.chain.tip().hash
+                || first.prev_hash == st.chain.best_header().hash;
+            let phase = self.peers.get(&id).and_then(|p| {
+                p.presync
+                    .as_ref()
+                    .map(|ps| matches!(ps.phase, crate::presync::Phase::Presync(_)))
+            });
+            (new, own, phase)
+        };
+        let all = u64::try_from(new).unwrap_or(u64::MAX);
+        let sample = if all == 0 { 0 } else { all / 32 + 1 };
+        let now = Instant::now();
+        match phase {
+            // The pre-sync's first pass hashes one header in 32 and the last.
+            Some(true) => return self.charge_group(id, sample, false, now),
+            // Its redownload was earned: the peer showed the threshold's work by samples it could not
+            // predict. Only the global ceiling applies.
+            Some(false) => return self.charge_global(id, all, now),
+            None => {}
+        }
+        let cost = if rest { all - sample } else { sample };
+        let tip = own_chain && new <= MAX_ANNOUNCE_HEADERS;
+        self.charge_group(id, cost, tip, now)
+    }
+
+    /// [`Self::charge_pow`] against the global ceiling of the peer's direction alone.
+    fn charge_global(&mut self, id: PeerId, cost: u64, now: Instant) -> bool {
+        let inbound = self
+            .peers
+            .get(&id)
+            .is_some_and(|p| p.kind == crate::peer::ConnKind::Inbound);
+        if self.pow_budget.take_global(inbound, cost, now) {
+            return true;
+        }
+        self.defer_pow(id, cost, now);
+        false
+    }
+
+    /// Set a message aside for want of budget ([P2P-30]).
+    fn defer_pow(&mut self, id: PeerId, cost: u64, now: Instant) {
+        tracing::debug!(
+            peer = id,
+            cost,
+            "proof-of-work budget spent: headers set aside"
+        );
+        if let Some(p) = self.peers.get_mut(&id) {
+            p.pow_deferred = Some(now + std::time::Duration::from_secs(2));
+        }
+    }
+
+    /// [`Self::charge_pow`] against the peer's group, direction and the global ceiling.
+    fn charge_group(&mut self, id: PeerId, cost: u64, tip: bool, now: Instant) -> bool {
+        let Some(p) = self.peers.get(&id) else {
+            return false;
+        };
+        let group = self.addrman.group(&p.addr.ip());
+        let inbound = p.kind == crate::peer::ConnKind::Inbound;
+        if self.pow_budget.take(&group, inbound, tip, cost, now) {
+            return true;
+        }
+        self.defer_pow(id, cost, now);
+        false
+    }
+
+    /// Ask again the peers whose headers were set aside for want of budget ([P2P-30]).
+    pub(super) fn retry_pow_deferred(&mut self, now: Instant) {
+        let due: Vec<PeerId> = self
+            .peers
+            .iter()
+            .filter(|(_, p)| p.pow_deferred.is_some_and(|t| now >= t))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in due {
+            let resume = self.peers.get_mut(&id).and_then(|p| {
+                p.pow_deferred = None;
+                p.presync.as_ref().map(|ps| (ps.last(), ps.fork))
+            });
+            match resume {
+                Some((last, fork)) if last != fork => self.presync_getheaders(id, Some(last), fork),
+                Some((_, fork)) => self.presync_getheaders(id, None, fork),
+                None => self.start_headers_sync(id),
+            }
+        }
+    }
+
     pub(super) fn on_headers(&mut self, id: PeerId, headers: &[BlockHeader]) {
+        if !self.charge_pow(id, headers) {
+            return;
+        }
         if self.peers.get(&id).is_some_and(|p| p.presync.is_some()) {
             self.continue_presync(id, headers);
             return;
@@ -120,6 +237,9 @@ impl Handler {
                 self.misbehave(id, 20, "10 headers messages that do not connect");
             }
             self.start_headers_sync(id);
+            return;
+        }
+        if !self.charge_rest(id, headers) {
             return;
         }
         match self.node.submit_headers(headers) {
@@ -170,16 +290,27 @@ impl Handler {
             let Some(walker) = st.chain.header_walker(&first.prev_hash) else {
                 return Ok(false); // not connected: the caller asks for what is between
             };
-            let threshold = st.chain.presync_threshold();
-            let mut check = walker.clone();
-            for h in new {
-                check.step(h, now)?;
-                if check.work() >= threshold {
-                    return Ok(false);
-                }
-            }
-            (walker, threshold, new)
+            (walker, st.chain.presync_threshold(), new)
         };
+        // The work is counted as the pre-sync counts it: every cheap check, and RandomX for a salted sample and
+        // the last header, computed on every core and outside the node's lock. A chain that reaches the threshold
+        // goes to [P2P-4], which checks every header's proof of work before it stores one.
+        let secret = self.presync_secret;
+        let last = new.len().saturating_sub(1);
+        let sampled = |i: usize, h: &BlockHeader| i == last || secret.samples(&h.hash());
+        walker.preverify(new, now, sampled);
+        let mut check = walker.clone();
+        for (i, h) in new.iter().enumerate() {
+            let pow = if sampled(i, h) {
+                PowCheck::Full
+            } else {
+                PowCheck::Skip
+            };
+            check.step_with(h, now, pow)?;
+            if check.work() >= threshold {
+                return Ok(false);
+            }
+        }
         let Some(p) = self.peers.get_mut(&id) else {
             return Ok(false);
         };
@@ -309,6 +440,11 @@ impl Handler {
                     return;
                 }
             }
+        }
+        // [P2P-30]: a block whose header is not stored yet costs a hash.
+        let header_known = self.node.state().chain.entry(&hash).is_some();
+        if !header_known && !self.charge_pow(id, std::slice::from_ref(&block.header)) {
+            return;
         }
         let result = self.node.submit_block(block);
         if matches!(&result, Err(ChainError::Invalid(c)) if is_mutated(c)) {

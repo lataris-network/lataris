@@ -14,7 +14,7 @@ _spec.loader.exec_module(ref)
 
 
 def header(n):
-    """A 120-byte header: version, prev, merkle root, witness root, time, bits, nonce ([BLK-1])."""
+    """A 120-byte header: version, prev, merkle root, witness root, time, bits, nonce ([HASH-3])."""
     return (ref.u32(1) + ref.sha256(b"prev %d" % n) + ref.sha256(b"merkle %d" % n)
             + ref.sha256(b"witness %d" % n) + ref.u64(1_800_000_000 + n) + ref.u32(0x207FFFFF) + ref.u64(n))
 

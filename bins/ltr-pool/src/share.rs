@@ -4,7 +4,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
-use ltr_consensus::pow::{U256, block_work, hash_to_u256};
+use ltr_consensus::pow::{PowError, U256, block_work, hash_to_u256};
 use ltr_primitives::{Block, BlockHash};
 
 use crate::job::{EXTRANONCE2_SIZE, JOB_SALT_SIZE, Template};
@@ -16,8 +16,9 @@ pub const MAX_JOBS: usize = 16;
 /// Shares one connection may have credited on one tip. Vardiff keeps the real number near a share
 /// per 10 s and a block comes about every minute; reaching this means the share target is far too
 /// easy for the miner. It also bounds the hashes a connection's [`Book`] remembers. A share over
-/// it met its target: the server answers [`Reject::TooMany`] without counting an error, and counts
-/// the share for vardiff, which then makes the target harder at once.
+/// it is refused before its RandomX hash is computed: the server answers [`Reject::TooMany`]
+/// without counting an error, and counts the share for vardiff, which then makes the target harder
+/// at once.
 pub const MAX_SHARES_PER_TIP: usize = 1024;
 
 /// One job as sent to one connection.
@@ -64,6 +65,9 @@ pub enum Reject {
     /// [`MAX_SHARES_PER_TIP`] reached.
     #[error("too many shares on this tip")]
     TooMany,
+    /// The pool could not compute RandomX now (no engine, no memory for a cache): not the miner's fault.
+    #[error("the pool cannot check shares right now")]
+    Unavailable,
 }
 
 impl Reject {
@@ -76,7 +80,7 @@ impl Reject {
             Self::BadTime { .. } => ErrorCode::BadTime,
             Self::Duplicate => ErrorCode::Duplicate,
             Self::LowDifficulty => ErrorCode::LowDifficulty,
-            Self::TooMany => ErrorCode::Other,
+            Self::TooMany | Self::Unavailable => ErrorCode::Other,
         }
     }
 
@@ -90,6 +94,7 @@ impl Reject {
             Self::Duplicate => "duplicate",
             Self::LowDifficulty => "low_difficulty",
             Self::TooMany => "too_many",
+            Self::Unavailable => "unavailable",
         }
     }
 }
@@ -97,7 +102,7 @@ impl Reject {
 /// An accepted share.
 #[derive(Clone, Debug)]
 pub struct Accepted {
-    /// The header hash.
+    /// The header's id ([HASH-3]); duplicates are found by it, before any RandomX hash.
     pub hash: BlockHash,
     /// Expected hashes per share at the job's share target ([CHAIN-1]'s work formula),
     /// saturated to `u128`: the share's PPLNS weight.
@@ -222,20 +227,25 @@ impl Book {
         if s.time < min || s.time > max {
             return Err(Reject::BadTime { min, max });
         }
-        // 5. The header (with this job's salt) and its hash.
+        // 5. The header (with this job's salt) and its id, which costs a microsecond.
         let header = t.header(&job.salt, extranonce1, &s.extranonce2, s.time, s.nonce);
         let hash = header.hash();
-        // 6. Not credited before.
+        // 6. Not credited before: duplicates are found by the id, before any RandomX hash.
         if kept.seen.contains(&hash) {
             return Err(Reject::Duplicate);
         }
-        // 7. The share target.
-        let value = hash_to_u256(hash.as_hash());
-        if value > job.share_target {
-            return Err(Reject::LowDifficulty);
-        }
         if on_tip >= MAX_SHARES_PER_TIP {
             return Err(Reject::TooMany);
+        }
+        // 7. The share target, by the proof-of-work hash under the job's key ([POW-2], [POW-3]): the one
+        //    expensive step, last.
+        let engine = ltr_consensus::pow::engine().ok_or(Reject::Unavailable)?;
+        let pow = engine
+            .hash(&t.seed_hash, &header.to_bytes())
+            .map_err(|_: PowError| Reject::Unavailable)?;
+        let value = hash_to_u256(&pow);
+        if value > job.share_target {
+            return Err(Reject::LowDifficulty);
         }
         kept.seen.insert(hash);
         // 8. A block?
@@ -270,6 +280,7 @@ mod tests {
             "network": "regtest", "version": 1, "height": 5, "bits": bits,
             "previousblockhash": prev.repeat(32), "mintime": 1000, "curtime": 2000,
             "coinbasevalue": 1_000u64, "fees": 0, "transactions": [], "longpollid": "1:1",
+            "seed_hash": "00".repeat(32),
         });
         Arc::new(
             Template::from_gbt(&v, 1, Network::Regtest, &TestKey::new(3).lock(), b"/t/")

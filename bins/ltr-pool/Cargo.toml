@@ -17,6 +17,7 @@ path = "src/main.rs"
 ltr-crypto.workspace = true
 ltr-primitives.workspace = true
 ltr-consensus.workspace = true
+ltr-randomx.workspace = true
 ltr-rpc.workspace = true
 axum.workspace = true
 clap.workspace = true

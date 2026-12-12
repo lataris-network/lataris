@@ -18,6 +18,13 @@ struct File {
     supply: std::collections::BTreeMap<String, u64>,
     mtp: Vec<MtpCase>,
     genesis: std::collections::BTreeMap<String, String>,
+    seed_height: Vec<SeedCase>,
+}
+#[derive(Deserialize)]
+struct SeedCase {
+    network: String,
+    height: u32,
+    seed_height: u32,
 }
 #[derive(Deserialize)]
 struct CompactCase {
@@ -62,7 +69,7 @@ fn u256_hex(s: &str) -> U256 {
 
 #[test]
 fn compact_matches_reference() {
-    // covers: [BLK-1]
+    // covers: [POW-1]
     for c in load().compact {
         let ours = target_from_compact(c.bits).ok();
         assert_eq!(
@@ -169,5 +176,22 @@ fn genesis_matches_reference() {
     for (name, hash) in load().genesis {
         let p = params(name.parse().expect("network"));
         assert_eq!(p.genesis_hash.to_string(), hash, "{name}");
+    }
+}
+
+#[test]
+fn seed_heights_match_reference() {
+    // covers: [POW-2]
+    let cases = load().seed_height;
+    assert!(cases.len() >= 30);
+    for c in cases {
+        let net: Network = c.network.parse().expect("network");
+        assert_eq!(
+            params(net).seed_height(c.height),
+            c.seed_height,
+            "{} height {}",
+            c.network,
+            c.height
+        );
     }
 }

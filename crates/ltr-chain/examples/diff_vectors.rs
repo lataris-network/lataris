@@ -14,6 +14,10 @@
 //!
 //! The output is a deterministic function of the seed: blocks are mined from nonce 0 and every
 //! signature is deterministic ML-DSA.
+//!
+//! Proof of work: the walk runs on the tests' stand-in engine (`SHA256d(header)`, the key ignored), so it
+//! is quick to mine and the Python check can compute it; the file says so (`"pow": "sha256d-stand-in"`).
+//! RandomX-LTR itself ([POW-3], [POW-4]) is checked by `testdata/consensus/rules.json` against go-randomx.
 
 #![allow(
     clippy::expect_used,
@@ -30,6 +34,7 @@
 use std::collections::BTreeMap;
 
 use ltr_chain::{BlockOutcome, ChainConfig, ChainError, Chainstate};
+use ltr_consensus::pow::PowHasher;
 use ltr_consensus::testkit::{TestKey, build_block, finalize, mine};
 use ltr_consensus::{Params, params};
 use ltr_crypto::{Hash256, TX_SIGNING_CONTEXT};
@@ -750,6 +755,11 @@ impl Walk {
 }
 
 fn main() {
+    // The file says its proof of work is the stand-in: make sure it is.
+    assert_eq!(
+        ltr_consensus::testkit::use_sha256d_pow(),
+        ltr_consensus::testkit::Sha256dPow.name()
+    );
     let args: Vec<String> = std::env::args().collect();
     let seed: u64 = args
         .get(1)
@@ -770,6 +780,7 @@ fn main() {
     let doc = json!({
         "_comment": format!("A random walk from scripts diff_vectors, seed {seed}: the verdicts are the Rust chainstate's."),
         "network": "regtest",
+        "pow": "sha256d-stand-in",
         "genesis": w.p.genesis_hash.to_string(),
         "scenarios": [{ "name": format!("walk {seed}"), "steps": w.steps }],
         "addresses": [],

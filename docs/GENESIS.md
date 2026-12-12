@@ -74,33 +74,20 @@ The checks are Python inside the script, written from SPEC §1–§3 and §6, sh
 each network of the result file it:
 - rebuilds the genesis block from the message, time, bits and nonce (the coinbase's base and wire
   encodings, its txid and wtxid with the tagged hashes of [HASH-1] and [TX-1], the 120-byte header), and
-  hashes it with SHA256d ([HASH-3]);
+  takes its id with SHA256d ([HASH-3]);
 - checks that the bits are SPEC §6.1's genesis bits for that network and that their target is not above
   the network's `pow_limit`;
-- checks that the hash, read big-endian ([CONV-3]), meets the target, and equals the hash in the file;
-- for a nonce of at most 200,000 (regtest's), checks that no smaller nonce works. Main's and devnet's
-  nonces are normally far larger; there it does not search, so "smallest" rests on the miner. The
-  smallest nonce is a convention, not a rule: any nonce that meets the target makes a valid block.
+- checks that the nonce is 0 and that the id equals the one in the file.
+
+Genesis is exempt from proof of work ([GEN-1]) and is **not mined** (ADR 0022): mining it under its own id would
+be circular, since its id is the RandomX key of the blocks after it ([POW-2]). Each network's genesis block
+has nonce 0, and the ceremony only builds the blocks and checks them; it takes seconds.
 
 `scripts/genesis_ceremony.sh --verify-current` runs the same checks on the genesis blocks SPEC §6.1 states
-today. It passes on the placeholder blocks (main nonce 57,865,469, devnet 169,624,456, regtest 0).
-
-## How long it takes
-Each nonce is one SHA256d of the 120-byte header. The expected number of tries is about 2^256 divided by the
-target: about 2^24 (17 million) for main's genesis bits `0x1e00ffff`, about 2^28 (268 million) for the
-devnet's `0x1d0fffff`, and 1 or 2 for regtest. The placeholder's nonces (58 and 170 million) are of that
-order. The time depends on the machine and thread count; the miner reports none.
-
-**Dry run.** `scripts/genesis_ceremony.sh --headline "Ceremony dry run, not a real headline
-2026-12-07" --time 1796601600 --threads 4` runs the whole procedure with a test message: main nonce
-24,031,596, devnet 133,339,544, regtest 1. The independent check passed, `--verify` on the result file passed
-again on its own, and `git apply --check` accepted the printed diff (it was not applied). This shows that the
-steps work end to end, from mining to a diff ready to apply; that message is a test, not a genesis. The run's
-wall time (about 15 minutes, most of it spent waiting behind other jobs for the lock of `scripts/heavy.sh`)
-says little about mining speed.
+today. It passes on the placeholder blocks (nonce 0 on every network).
 
 ## What the ceremony does not give
-- It shows one thing about time: a block whose message quotes a headline was mined after the headline
+- It shows one thing about time: a block whose message quotes a headline was made after the headline
   appeared, so no chain on top of it can be older. It says nothing about who mines after that moment; the
   launch rules handle that (`docs/LAUNCH.md`, ADR 0013).
 - It does not choose or check the headline's source; people do.

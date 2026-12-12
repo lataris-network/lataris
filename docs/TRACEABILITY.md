@@ -11,7 +11,7 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | CONV-3 | 1 | rules_check.py |  |
 | HASH-1 | 1 | spec_ref.py |  |
 | HASH-2 | 1 | ptree_ref.py, spec_ref.py |  |
-| HASH-3 | 1 | rules_check.py |  |
+| HASH-3 | 1 | cmpct_ref.py, consensus_ref.py, rules_check.py |  |
 | HASH-4 | 2 | spec_ref.py |  |
 | HASH-5 | 1 | rules_check.py |  |
 | SER-1 | 1 | rules_check.py, spec_ref.py |  |
@@ -48,7 +48,10 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | SIG-3 | 1 | ptree_ref.py, rules_check.py |  |
 | SIG-4 | 1 | mldsa_ref.py, rules_check.py |  |
 | SIG-5 | 2 | rules_check.py, slhdsa_ref.py | 2 |
-| BLK-1 | 2 | cmpct_ref.py, rules_check.py | 4 |
+| POW-1 | 3 | rules_check.py | 3 |
+| POW-2 | 4 | consensus_ref.py, rules_check.py |  |
+| POW-3 | 5 | rules_check.py | 2 |
+| POW-4 | 1 | rules_check.py |  |
 | BLK-2 | 1 | rules_check.py | 4 |
 | BLK-3 | 1 | rules_check.py | 4 |
 | BLK-4 | 1 | rules_check.py | 1 |
@@ -62,13 +65,13 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | BLK-12 | 3 | rules_check.py |  |
 | BLK-13 | 1 | rules_check.py |  |
 | SUBSIDY-1 | 2 | consensus_ref.py, rules_check.py |  |
-| CHAIN-1 | 2 | rules_check.py |  |
+| CHAIN-1 | 3 | rules_check.py |  |
 | DIFF-1 | 5 | consensus_ref.py, rules_check.py |  |
-| GEN-1 | 2 | consensus_ref.py, rules_check.py |  |
+| GEN-1 | 3 | consensus_ref.py, rules_check.py |  |
 | P2P-1 | 2 | n/a (not consensus) |  |
 | P2P-2 | 3 | n/a (not consensus) |  |
 | P2P-3 | 1 | n/a (not consensus) |  |
-| P2P-4 | 2 | n/a (not consensus) |  |
+| P2P-4 | 3 | n/a (not consensus) |  |
 | P2P-5 | 4 | n/a (not consensus) |  |
 | P2P-6 | 1 | n/a (not consensus) |  |
 | P2P-7 | 2 | n/a (not consensus) |  |
@@ -83,7 +86,7 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | P2P-16 | 3 | n/a (not consensus) |  |
 | P2P-17 | 2 | cmpct_ref.py |  |
 | P2P-18 | 1 | n/a (not consensus) |  |
-| P2P-19 | 3 | n/a (not consensus) |  |
+| P2P-19 | 4 | n/a (not consensus) |  |
 | P2P-20 | 3 | filter_ref.py |  |
 | P2P-21 | 1 | n/a (not consensus) |  |
 | P2P-22 | 4 | n/a (not consensus) |  |
@@ -94,6 +97,7 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | P2P-27 | 5 | n/a (not consensus) |  |
 | P2P-28 | 4 | n/a (not consensus) |  |
 | P2P-29 | 2 | n/a (not consensus) |  |
+| P2P-30 | 1 | n/a (not consensus) |  |
 | RPC-1 | 2 | n/a (not consensus) |  |
 | POL-1 | 1 | n/a (not consensus) |  |
 | POL-2 | 2 | n/a (not consensus) |  |

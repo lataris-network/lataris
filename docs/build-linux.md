@@ -15,10 +15,11 @@ sudo apt-get update
 sudo apt-get install -y build-essential git curl ca-certificates python3 python3-venv
 ```
 
-The Rust programs need only a C compiler and the C library headers (`build-essential`): `ring` compiles a
-little C and assembly. Python 3 runs the test-vector checks, traceability and the tooling tests. Optional:
-`shellcheck` (the devnet scripts check), `docker` with the compose plugin (the Docker devnet, the
-reproducible-build checks), `libvulkan-dev` and a Vulkan driver (GPU mining).
+The Rust programs need a C and C++ compiler and the C library headers (`build-essential`): `ring` compiles a
+little C and assembly, and `ltr-randomx` compiles the vendored RandomX (C++, ADR 0022). Python 3 runs the
+test-vector checks, traceability and the tooling tests; Go runs the second RandomX check
+(`scripts/randomx_cross.sh`). Optional: `shellcheck` (the devnet scripts check), `docker` with the compose plugin
+(the Docker devnet, the reproducible-build checks), `g++-mingw-w64-x86-64-win32` (Windows builds).
 
 ## 2. Rust
 
@@ -58,7 +59,7 @@ writes every program to `target/release`:
 |---|---|---|
 | `latarisd`, `lataris-cli` | `latarisd` | the full node and its RPC client |
 | `ltr-walletd`, `ltr-wallet-cli` | `ltr-walletd` | the wallet service and its CLI |
-| `ltr-miner` | `ltr-miner` | the miner (CPU; GPU with `--features gpu`, which needs Vulkan) |
+| `ltr-miner` | `ltr-miner` | the miner (RandomX-LTR on the CPU; fast mode needs about 2.1 GB of memory) |
 | `ltr-explorer` | `ltr-explorer` | the block explorer server |
 | `ltr-faucet` | `ltr-faucet` | the testnet faucet server |
 | `ltr-pool` | `ltr-pool` | the reference mining pool |

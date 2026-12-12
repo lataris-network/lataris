@@ -114,5 +114,7 @@ pub fn template_json(t: &BlockTemplate, network: Network, longpollid: &str) -> V
         "weightlimit": t.max_weight,
         "transactions": txs,
         "longpollid": longpollid,
+        "seed_hash": t.seed_hash.to_string(),
+        "next_seed_hash": t.next_seed_hash.map(|h| h.to_string()),
     })
 }

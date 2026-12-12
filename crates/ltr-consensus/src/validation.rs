@@ -28,7 +28,7 @@ use ltr_primitives::{
 use crate::coin::Coin;
 use crate::error::ConsensusError;
 use crate::params::{MAX_FUTURE_BLOCK_TIME, Params, WitnessRules};
-use crate::pow::{hash_meets_target, target_from_compact};
+use crate::pow::{PowError, PowHasher, U256, hash_meets_target, target_from_compact};
 
 type Result<T = ()> = std::result::Result<T, ConsensusError>;
 
@@ -99,26 +99,78 @@ pub fn check_transaction(tx: &Transaction, max_weight: u64) -> Result {
     Ok(())
 }
 
-/// [BLK-1]: `bits` is a valid target within the limit and the header hash meets it.
-pub fn check_pow(header: &BlockHeader, params: &Params) -> Result {
+/// [POW-1]: `bits` is a valid compact target no easier than the network's `pow_limit`. Returns the target. Costs
+/// nothing; checked before any hash.
+pub fn check_bits(
+    header: &BlockHeader,
+    params: &Params,
+) -> std::result::Result<U256, ConsensusError> {
     let target = target_from_compact(header.bits).map_err(ConsensusError::BadBits)?;
     if target > params.pow_limit {
         return Err(ConsensusError::TargetAboveLimit);
     }
-    if !hash_meets_target(header.hash().as_hash(), target) {
-        return Err(ConsensusError::InsufficientWork);
+    Ok(target)
+}
+
+/// [POW-1] and [POW-3] with the program's engine ([`crate::pow::engine`]): `bits` is valid and RandomX-LTR of the
+/// header under the key `seed` ([POW-2], the id of the block's ancestor at [`Params::seed_height`]) meets the target.
+/// Without an engine the check fails as [`ConsensusError::PowUnavailable`] (temporary).
+///
+/// A header that passed once under the same key is not hashed again ([`crate::pow::already_verified`]).
+pub fn check_pow(header: &BlockHeader, seed: &BlockHash, params: &Params) -> Result {
+    let Some(engine) = crate::pow::engine() else {
+        check_bits(header, params)?;
+        return Err(ConsensusError::PowUnavailable(PowError::NoEngine));
+    };
+    let id = header.hash();
+    if crate::pow::already_verified(&id, seed) {
+        check_bits(header, params)?;
+        return Ok(());
     }
+    check_pow_with(header, seed, params, engine.as_ref())?;
+    crate::pow::note_verified(id, *seed);
     Ok(())
 }
 
-/// Context-free block checks: [BLK-1]–[BLK-5] and [`check_transaction`] for each transaction.
+/// [`check_pow`] with a given engine. The fast path decides a pass; a miss is hashed again by the reference path
+/// ([`PowHasher::hash_reference`]), which decides, so a JIT fault cannot make the node reject a valid header.
+pub fn check_pow_with(
+    header: &BlockHeader,
+    seed: &BlockHash,
+    params: &Params,
+    engine: &dyn PowHasher,
+) -> Result {
+    let target = check_bits(header, params)?;
+    let bytes = header.to_bytes();
+    let fast = engine
+        .hash(seed, &bytes)
+        .map_err(ConsensusError::PowUnavailable)?;
+    if hash_meets_target(&fast, target) {
+        return Ok(());
+    }
+    let reference = engine
+        .hash_reference(seed, &bytes)
+        .map_err(ConsensusError::PowUnavailable)?;
+    if reference != fast {
+        engine.report_mismatch(seed, &bytes);
+    }
+    if hash_meets_target(&reference, target) {
+        Ok(())
+    } else {
+        Err(ConsensusError::InsufficientWork)
+    }
+}
+
+/// Context-free block checks: [BLK-2]–[BLK-5] and [`check_transaction`] for each transaction. Proof of work is not
+/// among them: it needs the block's ancestry for its key ([POW-2]), and a block's header is checked once, when it
+/// joins the header tree ([`check_pow`]).
 ///
 /// The merkle roots are checked before any rule about the transactions themselves. A failure
 /// before that point ([`ConsensusError::is_mutation`]) means the data doesn't match its header,
 /// so the header must not be marked invalid: a peer could otherwise get a valid block rejected
 /// for good by sending it with reordered or altered transactions.
 pub fn check_block(block: &Block, params: &Params) -> Result {
-    check_pow(&block.header, params)?;
+    check_bits(&block.header, params)?;
     if block.txs.is_empty() {
         return Err(ConsensusError::NoTransactions);
     }

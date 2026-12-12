@@ -23,8 +23,12 @@ pub struct Job {
     pub version: u32,
     /// Required bits.
     pub bits: u32,
-    /// The target as big-endian bytes: a header hash at or below it wins ([BLK-1]).
+    /// The target as big-endian bytes: a proof-of-work hash at or below it wins ([POW-3]).
     pub target: [u8; 32],
+    /// The RandomX key of the block ([POW-2]).
+    pub seed_hash: BlockHash,
+    /// The next epoch's key, once its block exists.
+    pub next_seed_hash: Option<BlockHash>,
     /// Earliest valid time.
     pub min_time: u64,
     /// What the coinbase may pay.
@@ -77,6 +81,17 @@ impl Job {
             let bytes = hex::decode(str_field(t, "data")?).map_err(|_| "transaction is not hex")?;
             txs.push(decode::<Transaction>(&bytes).map_err(|e| format!("transaction: {e}"))?);
         }
+        let seed_hash: BlockHash = str_field(v, "seed_hash")?
+            .parse()
+            .map_err(|_| "bad seed_hash")?;
+        let next_seed_hash = match v.get("next_seed_hash") {
+            None | Some(Value::Null) => None,
+            Some(n) => Some(
+                n.as_str()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("bad next_seed_hash")?,
+            ),
+        };
         Ok(Self {
             id,
             height,
@@ -84,6 +99,8 @@ impl Job {
             version,
             bits,
             target,
+            seed_hash,
+            next_seed_hash,
             min_time: u64_field(v, "mintime")?,
             coinbase_value: Amount::from_units(u64_field(v, "coinbasevalue")?),
             fees: Amount::from_units(u64_field(v, "fees")?),
@@ -152,7 +169,7 @@ mod tests {
             "version": 1, "height": 7, "bits": "207fffff",
             "previousblockhash": "11".repeat(32),
             "mintime": 100, "curtime": 150, "coinbasevalue": 5_000_000_000u64, "fees": 0,
-            "transactions": [], "longpollid": "3:4",
+            "transactions": [], "longpollid": "3:4", "seed_hash": "33".repeat(32),
         });
         let job = Job::from_template(&tmpl, 1).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!((job.height, job.bits, job.min_time), (7, 0x207f_ffff, 100));

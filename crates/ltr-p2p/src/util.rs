@@ -120,17 +120,38 @@ impl TokenBucket {
 
     /// Take one token if there is one.
     pub fn take(&mut self, now: Instant) -> bool {
+        self.take_n(1, now)
+    }
+
+    /// Add what has accrued since the last call.
+    fn refill(&mut self, now: Instant) {
         let micros = now.saturating_duration_since(self.last).as_micros();
         self.last = now;
         let gained = self.rate * micros + self.carry;
         self.carry = gained % MICRO;
         self.tokens = (self.tokens + gained / MICRO).min(self.burst);
-        if self.tokens >= MICRO {
-            self.tokens -= MICRO;
+    }
+
+    /// Whether `n` tokens are there now (refilling first), without taking them.
+    pub fn has(&mut self, n: u64, now: Instant) -> bool {
+        self.refill(now);
+        self.tokens >= u128::from(n) * MICRO
+    }
+
+    /// Take `n` tokens if all of them are there; otherwise take none.
+    pub fn take_n(&mut self, n: u64, now: Instant) -> bool {
+        if self.has(n, now) {
+            self.tokens -= u128::from(n) * MICRO;
             true
         } else {
             false
         }
+    }
+
+    /// Whether the bucket is full (it carries no state worth keeping).
+    pub fn is_full(&mut self, now: Instant) -> bool {
+        self.refill(now);
+        self.tokens >= self.burst
     }
 }
 

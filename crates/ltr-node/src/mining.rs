@@ -38,6 +38,10 @@ pub struct BlockTemplate {
     pub coinbase_value: Amount,
     /// The block weight limit.
     pub max_weight: u64,
+    /// The RandomX key of the new block ([POW-2]): the id of its ancestor at the seed height.
+    pub seed_hash: BlockHash,
+    /// The key the next epoch will use, once its block exists (miners prepare its dataset early).
+    pub next_seed_hash: Option<BlockHash>,
 }
 
 /// Build a template on the active tip from the mempool ([POL-8]).
@@ -63,6 +67,10 @@ pub fn template(state: &State, now: u64) -> BlockTemplate {
         txs,
         fees,
         max_weight: params.max_block_weight,
+        seed_hash: chain.seed_for_child(tip).unwrap_or(params.genesis_hash),
+        next_seed_hash: params
+            .next_seed_height(tip.height)
+            .and_then(|h| chain.block_hash(h)),
     }
 }
 
@@ -119,14 +127,21 @@ pub fn update_roots(block: &mut Block) {
     }
 }
 
-/// Try up to `max_tries` nonces from the current one. True when the header meets its target.
-pub fn solve(header: &mut BlockHeader, max_tries: u64) -> bool {
+/// Try up to `max_tries` nonces from the current one, hashing with the program's proof-of-work engine under the key
+/// `seed` ([POW-2], [POW-3]). True when the header meets its target; false also when no engine is installed or it
+/// cannot hash.
+pub fn solve(header: &mut BlockHeader, seed: &BlockHash, max_tries: u64) -> bool {
     let Ok(target) = target_from_compact(header.bits) else {
         return false;
     };
+    let Some(engine) = ltr_consensus::pow::engine() else {
+        return false;
+    };
     for _ in 0..max_tries {
-        if hash_meets_target(header.hash().as_hash(), target) {
-            return true;
+        match engine.hash(seed, &header.to_bytes()) {
+            Ok(h) if hash_meets_target(&h, target) => return true,
+            Ok(_) => {}
+            Err(_) => return false,
         }
         header.nonce = header.nonce.wrapping_add(1);
     }

@@ -1,14 +1,17 @@
-# Lataris pool protocol v1, and the reference pool `ltr-pool`
+# Lataris pool protocol v2, and the reference pool `ltr-pool`
 
-Status: **draft, unaudited**, like the rest of Lataris before launch. Version 1 of the protocol is
+Status: **draft, unaudited**, like the rest of Lataris before launch. Version 2 of the protocol is
 what `bins/ltr-pool` (the pool) and `ltr-miner --pool` (a miner) implement today; it may still change
-before mainnet. Mining in general (solo CPU, solo GPU, pool) is in `docs/MINING.md`.
+before mainnet. Mining in general (solo and pool) is in `docs/MINING.md`.
 
-**This is not Stratum.** The Lataris header is 120 bytes with a 64-bit time and a 64-bit nonce
-([HASH-3], SPEC §6), so Stratum v1 jobs, built for an 80-byte header with a 32-bit nonce, cannot describe it
-and no SHA-256 ASIC sold today can mine it. Lataris keeps this header (ADR 0017, option A). Existing
-SHA-256 pools, Stratum proxies and ASIC firmware cannot be pointed at Lataris; this protocol is for Lataris miners
-(CPUs and GPUs today).
+**Version 2** carries the RandomX-LTR keys ([POW-2], ADR 0022): every `notify` names the key the job is
+hashed under (`seed_hash`) and, once its block exists, the next epoch's (`next_seed_hash`), so a miner
+can prepare the next dataset early. A miner asks for version 2 in `subscribe`; a miner that does not
+(a version 1 miner, which would hash SHA-256d) is refused with error 30.
+
+The Lataris header is 120 bytes with a 64-bit time and a 64-bit nonce ([HASH-3], SPEC §6), so Stratum
+jobs, built for an 80-byte header with a 32-bit nonce, cannot describe it. This protocol is for Lataris
+miners.
 
 ## 1. Overview
 
@@ -24,7 +27,7 @@ SHA-256 pools, Stratum proxies and ASIC firmware cannot be pointed at Lataris; t
 
 ## 2. Framing
 
-- Plain TCP (no TLS in v1, see §10). Each message is one JSON object on one line, UTF-8, ended by
+- Plain TCP (no TLS in v2, see §10). Each message is one JSON object on one line, UTF-8, ended by
   `\n` (a `\r` before it is ignored). Empty lines are ignored.
 - A miner's line is at most **4,096 bytes** including the newline; a longer line closes the
   connection. The pool's lines are much shorter in practice (a job with a 16-step branch is
@@ -32,9 +35,9 @@ SHA-256 pools, Stratum proxies and ASIC firmware cannot be pointed at Lataris; t
 - Hashes (`prev`, `merkle_root`, branch entries) are 64 hex digits in **header byte order**: the
   32 bytes exactly as they appear in the 120-byte header, which is also how `getblocktemplate`,
   `getblock` and the explorer print them (Lataris does not reverse hashes for display).
-- Targets are 64 hex digits, **big-endian**: a hash meets a target when its 32 digest bytes, read as a
-  big-endian number, are at most the target ([BLK-1], [CONV-3]).
-- `bits` is the header's `bits` as 8 hex digits of the `u32` value (`"1e00ffff"`).
+- Targets are 64 hex digits, **big-endian**: a proof-of-work hash meets a target when its 32 bytes, read as
+  a big-endian number, are at most the target ([POW-3], [CONV-3]).
+- `bits` is the header's `bits` as 8 hex digits of the `u32` value (`"1f00ffff"`).
 - `time` and `nonce` are JSON integers up to 2^64 − 1. A client must read and write them as exact
   64-bit integers (not as floating point).
 
@@ -73,12 +76,15 @@ including between a request and its response.
 | 27 | `time` outside the allowed window |
 | 28 | `extranonce2` has the wrong length |
 | 29 | The payout address is not valid for the pool's network |
+| 30 | The miner did not ask for this protocol version in `subscribe` |
+| 31 | More shares a second than the connection may send (§6) |
 
 ### `subscribe`
-Params: `agent` (optional, printable ASCII, at most 64 bytes). Result:
+Params: `protocol` (required: `"lataris-pool/2"`; anything else, or nothing, is error 30), `agent`
+(optional, printable ASCII, at most 64 bytes). Result:
 
 ```json
-{"protocol": "lataris-pool/1", "network": "main", "extranonce1": "1c68263c", "extranonce2_size": 4}
+{"protocol": "lataris-pool/2", "network": "main", "extranonce1": "1c68263c", "extranonce2_size": 4}
 ```
 
 `extranonce1` is unique among the pool's open connections (a counter from a random start, so a
@@ -100,7 +106,8 @@ After a successful `authorize` the pool sends `set_target`, then `notify` for th
   "job_id": "0", "height": 1234, "version": 1,
   "prev": "<64 hex>", "coinbase1": "<hex>", "coinbase2": "<hex>",
   "merkle_root": "<64 hex>", "witness_branch": ["<64 hex>", ...],
-  "bits": "1e00ffff", "target": "<64 hex>", "share_target": "<64 hex>",
+  "bits": "1f00ffff", "target": "<64 hex>", "share_target": "<64 hex>",
+  "seed_hash": "<64 hex>", "next_seed_hash": null,
   "min_time": 1796585000, "time": 1796585661, "max_time_ahead": 600, "clean": true}}
 ```
 
@@ -113,6 +120,8 @@ After a successful `authorize` the pool sends `set_target`, then `notify` for th
 | `witness_branch` | Siblings of the coinbase's wtxid on its way to `witness_root` (§5). Empty when the block has only the coinbase. |
 | `target` | The block target (from `bits`). |
 | `share_target` | The target **this job** is judged at. It is the connection's target when the job was sent, or the block target if that is easier, so every block is also a share. |
+| `seed_hash` | The RandomX key of the block ([POW-2]): the id of its ancestor at the seed height. The job is hashed under it. |
+| `next_seed_hash` | The key the next epoch will use, once its block exists (`null` before): a miner may build that dataset ahead of the switch. |
 | `min_time` | Earliest header time (median time past + 1, [BLK-7]). |
 | `time` | The pool's clock when it sent the job (never below `min_time`). |
 | `max_time_ahead` | How far past the pool's clock a share's `time` may be (seconds). |
@@ -124,7 +133,7 @@ are among the last 16 jobs of the connection.
 ### `set_target` (pool to miner)
 
 ```json
-{"id": null, "method": "set_target", "params": {"target": "<64 hex>", "work": "16777216"}}
+{"id": null, "method": "set_target", "params": {"target": "<64 hex>", "work": "16384"}}
 ```
 
 The connection's new share target, and its `work`: the expected number of hashes per share,
@@ -182,11 +191,9 @@ For a choice of `extranonce2`, `time` and `nonce`:
    element of a level of two or more, so no step is a bare carry. The result is `witness_root`.
 4. `header = version (u32 LE) ‖ prev (32) ‖ merkle_root (32) ‖ witness_root (32) ‖ time (u64 LE) ‖
    bits (u32 LE) ‖ nonce (u64 LE)`: 120 bytes (SPEC §6). `time` is at byte 100, `nonce` at byte 112.
-5. `hash = SHA256d(header)` ([HASH-3]); it is a share when it is at most `share_target`, and a block
-   when it is also at most `target`.
-
-Bytes 0–63 of the header do not depend on `time` or `nonce`, so a miner computes their SHA-256 midstate
-once per (job, `extranonce2`) and pays three compressions per nonce (`docs/MINING.md`).
+5. `hash = RandomX-LTR(key = seed_hash, input = header)` ([POW-3], [POW-4]); it is a share when it is at
+   most `share_target`, and a block when it is also at most `target`. The block's id, which the pool
+   reports, is `SHA256d(header)` ([HASH-3]).
 
 ### What the miner may choose (and nothing else)
 
@@ -201,13 +208,15 @@ A change to any of them, or a share sent under another job id than the one it wa
 pool compute a different header from the one the miner hashed, and the share fails with error 23.
 
 `ltr-miner` gives worker `i` the `extranonce2` values `i (2 bytes, big-endian) ‖ roll (2 bytes)`, so
-no two of its threads or GPUs hash the same header, and moves to the next roll after 2^32 nonces.
+no two of its threads hash the same header, and moves to the next roll after 2^32 nonces.
 
 ## 6. How the pool checks a share
 
 In this order; the first failure is the answer:
 
-1. The connection has subscribed and authorized (24 otherwise); the parameters parse (−32602).
+1. The connection has subscribed and authorized (24 otherwise); the parameters parse (−32602); the share is
+   within the connection's rate (31): **one a second** until a share of the connection has been accepted,
+   **four a second** after, since every share that reaches step 8 costs the pool a RandomX hash.
 2. `job_id` is one of the last 16 jobs sent on this connection (21).
 3. The job's parent is the parent of the pool's newest template (26, stale). The pool's newest template
    is used even if this connection has not yet been sent the job for it.
@@ -215,16 +224,18 @@ In this order; the first failure is the answer:
 5. `min_time ≤ time ≤ max(pool clock, template curtime) + 600` (27). 600 s is well inside the node's
    7,200 s future limit ([BLK-8]), so a block found by a share is never refused as too new.
 6. The pool builds the header as in §5 (with this job's salt and this connection's `extranonce1`) and
-   hashes it.
-7. The header hash was not already credited on this job (22). A header belongs to one job (its salt),
-   so the hashes are remembered per job and forgotten with it: after 16 newer jobs, or when the parent
-   changes (the job's shares can then only be stale).
-8. The hash is at most the job's `share_target` (23).
-9. At most 1,024 shares per connection per parent (20): vardiff keeps the real number near one per
+   takes its id (`SHA256d`, a microsecond).
+7. The header's id was not already credited on this job (22). A header belongs to one job (its salt),
+   so the ids are remembered per job and forgotten with it: after 16 newer jobs, or when the parent
+   changes (the job's shares can then only be stale). Duplicates are found here, before any RandomX
+   hash.
+8. At most 1,024 shares per connection per parent (20): vardiff keeps the real number near one per
    10 s and a block comes about every minute, so reaching this means the target is far too easy. It
-   also bounds the hashes a connection's duplicate check remembers. Such a share met its target: the
-   refusal is not counted as an error (§9), and the share counts for vardiff, which makes the target
-   harder at once (§7).
+   also bounds the ids a connection's duplicate check remembers. The refusal is not counted as an
+   error (§9), and the share counts for vardiff, which makes the target harder at once (§7).
+9. The RandomX-LTR hash under the job's `seed_hash` is at most the job's `share_target` (23). This is
+   the one expensive step: about 15 ms in light mode on a desktop. A pool that cannot compute it (no
+   memory for a cache) answers 20 without counting it against the miner.
 10. The share is credited to the address in the ledger with the job's share work (§8).
 11. If the hash is also at most the block target, the pool splits the reward over the ledger as it
     stands (§8), assembles the block (the template's transactions after this coinbase) and calls the
@@ -241,8 +252,8 @@ Each connection has its own share target, stored as a target (not a difficulty).
 |---|---|---|
 | Wanted seconds per share | 10 | `--share-secs` |
 | Retarget interval | 30 s | (fixed) |
-| Starting work per share | 2^24 = 16,777,216 hashes | `--start-work` |
-| Easiest share | 2^16 = 65,536 hashes | `--min-work` |
+| Starting work per share | 2^14 = 16,384 hashes | `--start-work` |
+| Easiest share | 2^10 = 1,024 hashes | `--min-work` |
 | Hardest share | 2^64 − 1 hashes, and never harder than the block | (fixed) |
 
 At each accepted share, and every 30 s without one, the pool looks at the time since the last
@@ -407,7 +418,7 @@ refuses payouts and the wallet's options, and the payer listens on nothing.
 | Limit | Default | Option |
 |---|---|---|
 | Connections | 1,024 | `--max-connections` |
-| Connections per IPv4 address or IPv6 /64 (an IPv4-mapped IPv6 address counts as IPv4) | 32 | `--max-per-ip` |
+| Connections per IPv4 address or IPv6 /64 (an IPv4-mapped IPv6 address counts as IPv4) | 4 | `--max-per-ip` |
 | Connections per IPv4 /24 or IPv6 /48 | 64 | `--max-per-subnet` |
 | Time to subscribe and authorize | 30 s | (fixed) |
 | First accepted share after `authorize` | 90 s, then the connection is closed | (fixed) |
@@ -464,7 +475,7 @@ and pass on only `/stats` or the page.
 miner may put anything in them. Shares are counted per minute for the last hour only (at most 60
 entries), so the memory `/stats` uses does not grow with the uptime or the share rate.
 
-## 10. Security notes and limits of v1
+## 10. Security notes and limits of v2
 
 - **No TLS, no miner authentication.** Anyone can submit shares for any address (they still have to do
   the work). Someone on the network path can read jobs and shares, or change jobs: a changed job makes
@@ -473,7 +484,11 @@ entries), so the memory `/stats` uses does not grow with the uptime or the share
   a tunnel (WireGuard, SSH, stunnel).
 - **The operator holds the coins.** Every block pays the pool's address; miners trust the operator to
   pay the ledger. This is the usual trust model of pools; it is not removed by this protocol.
-- **One pool, one node.** No failover between nodes or pools in v1.
+- **One pool, one node.** No failover between nodes or pools in v2.
+- **Checking costs the pool a RandomX hash per share.** Duplicates and stale shares are refused first, by
+  the header's id; each connection may send one share a second until one is accepted, four a second
+  after; at most 4 connections per IP address (`--max-per-ip`). A pool process holds the RandomX
+  caches of the current and next key (512 MiB at most).
 - **Unaudited.** Like all of Lataris before launch.
 
 ## 11. Running the reference pool

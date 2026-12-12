@@ -1,6 +1,6 @@
 // The languages of the Lataris apps and sites: thirteen, each with its own name (endonym), its
-// writing direction and the face its script is drawn in. Brand names (Lataris, LTR) are never
-// translated in any of them.
+// writing direction and the face its script is drawn in. Brand and product names (Lataris, LTR, RandomX) are
+// never translated in any of them.
 
 export const LOCALES = ["en", "es", "pt-BR", "fr", "de", "zh-CN", "ja", "it", "tr", "ko", "ru", "ar", "sq"] as const;
 export type Locale = (typeof LOCALES)[number];
@@ -8,7 +8,7 @@ export type Locale = (typeof LOCALES)[number];
 export const DEFAULT_LOCALE: Locale = "en";
 
 /** The names that stay as written in every language and script. */
-export const BRAND_NAMES = ["Lataris", "LTR"] as const;
+export const BRAND_NAMES = ["Lataris", "LTR", "RandomX"] as const;
 
 export interface LocaleInfo {
   code: Locale;

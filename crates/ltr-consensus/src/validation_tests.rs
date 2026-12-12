@@ -1,12 +1,20 @@
 //! Valid and invalid cases for every consensus rule enforced in `validation.rs`.
 //! Each test names the rules it covers (`covers:`), which `tests/rule_coverage.rs` checks.
 
-use ltr_primitives::{Amount, Network, OutPoint, OutputLock, SEQUENCE_FINAL, Txid, Witness};
+use std::sync::atomic::Ordering;
+
+use ltr_crypto::Hash256;
+use ltr_primitives::{
+    Amount, BlockHash, HEADER_SIZE, Network, OutPoint, OutputLock, SEQUENCE_FINAL, Txid, Witness,
+};
 
 use crate::coin::Coin;
 use crate::error::ConsensusError as E;
 use crate::params::{MAX_BLOCK_WEIGHT, params};
-use crate::testkit::{TestKey, build_block, coinbase, finalize, mine, sign_p2pqh, spend};
+use crate::pow::{PowError, PowHasher};
+use crate::testkit::{
+    SeedSensitivePow, TestKey, build_block, coinbase, finalize, mine, sign_p2pqh, spend,
+};
 use crate::validation::*;
 
 fn op(i: u8) -> OutPoint {
@@ -560,31 +568,160 @@ fn lock5_reserved_versions_are_anyone_can_spend() {
 
 // ------------------------------- blocks -------------------------------
 
-#[test]
-fn blk1_proof_of_work() {
-    // covers: [BLK-1] [HASH-3] [CONV-3]
-    let p = regtest();
-    let k = TestKey::new(1);
-    let mut block = build_block(
+/// An engine whose fast path (the JIT) says every header misses, and whose reference path (the interpreter) is
+/// right: a JIT fault.
+#[derive(Default)]
+struct FaultyJit {
+    mismatches: std::sync::atomic::AtomicU64,
+}
+
+impl PowHasher for FaultyJit {
+    fn name(&self) -> &'static str {
+        "faulty JIT (tests only)"
+    }
+    fn hash(&self, _: &BlockHash, _: &[u8; HEADER_SIZE]) -> Result<Hash256, PowError> {
+        Ok(Hash256::from_bytes([0xFF; 32]))
+    }
+    fn hash_reference(&self, seed: &BlockHash, h: &[u8; HEADER_SIZE]) -> Result<Hash256, PowError> {
+        Ok(SeedSensitivePow::compute(seed, h))
+    }
+    fn report_mismatch(&self, _: &BlockHash, _: &[u8; HEADER_SIZE]) {
+        self.mismatches.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// An engine that cannot hash now (no memory for a cache).
+struct NoMemory;
+
+impl PowHasher for NoMemory {
+    fn name(&self) -> &'static str {
+        "no memory (tests only)"
+    }
+    fn hash(&self, _: &BlockHash, _: &[u8; HEADER_SIZE]) -> Result<Hash256, PowError> {
+        Err(PowError::Unavailable("no memory for a cache"))
+    }
+}
+
+fn block_one(p: &crate::Params) -> ltr_primitives::Block {
+    build_block(
         p,
         &p.genesis.header,
         1,
         p.genesis.header.time + 30,
-        &k.lock(),
+        &TestKey::new(1).lock(),
         Amount::ZERO,
         vec![],
-    );
-    assert_eq!(check_block(&block, p), Ok(()));
-    // Find a nonce whose hash misses the target (about half of all nonces do on regtest).
-    while check_pow(&block.header, p).is_ok() {
-        block.header.nonce = block.header.nonce.wrapping_add(1);
-    }
-    assert_eq!(check_pow(&block.header, p), Err(E::InsufficientWork));
+    )
+}
+
+#[test]
+fn pow1_bits_are_a_valid_target_within_the_limit_checked_before_any_hash() {
+    // covers: [POW-1]
+    let p = regtest();
+    let engine = SeedSensitivePow::default();
+    let mut header = block_one(p).header;
+    assert_eq!(check_bits(&header, p), Ok(p.pow_limit));
     // A valid compact target that is easier than the regtest limit (0xffff << 240 > 0x7fffff << 232).
-    block.header.bits = 0x2100_FFFF;
-    assert_eq!(check_pow(&block.header, p), Err(E::TargetAboveLimit));
-    block.header.bits = 0x0480_0001;
-    assert!(matches!(check_pow(&block.header, p), Err(E::BadBits(_))));
+    header.bits = 0x2100_FFFF;
+    assert_eq!(
+        check_pow_with(&header, &p.genesis_hash, p, &engine),
+        Err(E::TargetAboveLimit)
+    );
+    header.bits = 0x0480_0001;
+    assert!(matches!(
+        check_pow_with(&header, &p.genesis_hash, p, &engine),
+        Err(E::BadBits(_))
+    ));
+    assert_eq!(
+        engine.calls.load(Ordering::Relaxed),
+        0,
+        "no hash for bad bits"
+    );
+    assert_eq!(E::TargetAboveLimit.rule(), "POW-1");
+}
+
+#[test]
+fn pow3_the_hash_under_the_blocks_own_key_meets_its_target() {
+    // covers: [POW-3] [POW-2] [HASH-3] [CONV-3]
+    let p = regtest();
+    let engine = SeedSensitivePow::default();
+    let key = p.genesis_hash;
+    let neighbour = BlockHash(ltr_crypto::sha256(b"the next epoch's key"));
+    let mut header = block_one(p).header;
+    // A nonce valid under the block's key and not under the neighbouring epoch's (half of all are, on regtest).
+    loop {
+        SeedSensitivePow::mine(&mut header, &key);
+        if check_pow_with(&header, &neighbour, p, &engine).is_err() {
+            break;
+        }
+        header.nonce += 1;
+    }
+    assert_eq!(check_pow_with(&header, &key, p, &engine), Ok(()));
+    assert_eq!(
+        check_pow_with(&header, &neighbour, p, &engine),
+        Err(E::InsufficientWork)
+    );
+    assert_eq!(E::InsufficientWork.rule(), "POW-3");
+    // The block id is still SHA256d of the 120 header bytes, whatever the proof of work ([HASH-3]).
+    assert_eq!(header.hash().0, ltr_crypto::sha256d(&header.to_bytes()));
+    // The context-free block checks no longer hash: a block whose header misses its target passes them.
+    let mut block = block_one(p);
+    block.header = header;
+    assert_eq!(check_block(&block, p), Ok(()));
+}
+
+#[test]
+fn a_header_that_misses_a_tiny_target_fails_without_searching_for_a_nonce() {
+    // covers: [POW-3]
+    let p = regtest();
+    let mut header = p.genesis.header;
+    header.bits = 0x0300_0001; // the target is 1
+    let engine = SeedSensitivePow::default();
+    assert_eq!(
+        check_pow_with(&header, &p.genesis_hash, p, &engine),
+        Err(E::InsufficientWork)
+    );
+}
+
+#[test]
+fn the_reference_path_decides_when_the_fast_path_says_a_header_misses() {
+    // covers: [POW-3]
+    let p = regtest();
+    let key = p.genesis_hash;
+    let jit = FaultyJit::default();
+    let mut good = block_one(p).header;
+    SeedSensitivePow::mine(&mut good, &key);
+    assert_eq!(
+        check_pow_with(&good, &key, p, &jit),
+        Ok(()),
+        "the interpreter accepts"
+    );
+    assert_eq!(
+        jit.mismatches.load(Ordering::Relaxed),
+        1,
+        "and the fault is reported"
+    );
+    let mut bad = good;
+    bad.bits = 0x0300_0001;
+    bad.nonce = 0;
+    assert_eq!(
+        check_pow_with(&bad, &key, p, &jit),
+        Err(E::InsufficientWork)
+    );
+}
+
+#[test]
+fn an_engine_that_cannot_hash_now_gives_a_temporary_error_not_a_verdict() {
+    // covers: [POW-3]
+    let p = regtest();
+    let header = block_one(p).header;
+    let err = check_pow_with(&header, &p.genesis_hash, p, &NoMemory).expect_err("unavailable");
+    assert!(
+        matches!(err, E::PowUnavailable(PowError::Unavailable(_))),
+        "{err}"
+    );
+    assert!(!err.is_permanent(), "tried again later");
+    assert!(err.is_mutation(), "never stored as a failed header");
 }
 
 #[test]
@@ -872,13 +1009,4 @@ fn an_on_schedule_chain_keeps_its_bits_when_retargeting_is_on() {
         assert_eq!(block.header.bits, p.genesis.header.bits, "height {height}");
         parent = block.header;
     }
-}
-
-#[test]
-fn a_header_that_misses_a_tiny_target_fails_without_searching_for_a_nonce() {
-    // covers: [BLK-1]
-    let p = regtest();
-    let mut header = p.genesis.header;
-    header.bits = 0x0300_0001; // the target is 1
-    assert_eq!(check_pow(&header, p), Err(E::InsufficientWork));
 }

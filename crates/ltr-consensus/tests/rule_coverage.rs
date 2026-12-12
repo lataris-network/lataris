@@ -1,6 +1,7 @@
 //! Every consensus rule defined in docs/SPEC.md (written `**[RULE-N]**`) must be named by at least one
 //! test comment that starts with `covers:` followed by the bracketed rule ids, under `crates/` or
-//! `bins/` (the same places scripts/trace.py reads).
+//! `bins/` (the same places scripts/trace.py reads). A withdrawn rule (written `[RULE-N] *Withdrawn*`)
+//! is defined no more, and no test may claim to cover it.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -58,6 +59,18 @@ fn every_spec_rule_has_a_test() {
     assert!(
         missing.is_empty(),
         "rules without a `// covers:` test: {missing:?}"
+    );
+    // `[RULE-N] *Withdrawn*`: the id right before the word, not the ids that replace it later on the line.
+    let withdrawn: BTreeSet<String> = spec
+        .lines()
+        .filter_map(|l| l.find("] *Withdrawn*").map(|end| &l[..end]))
+        .filter_map(|head| head.rfind('[').map(|start| head[start + 1..].to_owned()))
+        .collect();
+    assert!(withdrawn.contains("BLK-1"), "ADR 0022 withdrew [BLK-1]");
+    let stale: Vec<_> = covered.intersection(&withdrawn).collect();
+    assert!(
+        stale.is_empty(),
+        "tests claim to cover withdrawn rules: {stale:?}"
     );
     let unknown: Vec<_> = covered.difference(&defined).collect();
     assert!(

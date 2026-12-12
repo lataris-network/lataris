@@ -30,7 +30,7 @@ MAIN = {
     "halving_interval": 2_100_000,
     "launch_free_blocks": 4_320,  # ADR 0013
     "max_block_weight": 800_000,  # [BLK-4], ADR 0011 amendment 1
-    "pow_limit_bits": 0x1E00_FFFF,  # also main's genesis bits, the ASERT anchor ([DIFF-1])
+    "pow_limit_bits": 0x1F00_FFFF,  # also main's genesis bits, the ASERT anchor ([POW-1], [DIFF-1])
 }
 TOTAL_SUPPLY = 2_097_839_472_700_000  # params.rs total_supply and the SPEC ([SUBSIDY-1])
 
@@ -54,9 +54,9 @@ NODE_COINBASE_WEIGHT_RESERVE = 8_000
 GENERATE_EXTRA_BYTES = 8
 
 # ---- Measured in this repository ------------------------------------------------------------------
-# One ltr-miner thread (SHA extensions): ADR 0005 amendment 2, on the development machine that
-# docs/BENCHMARKS.md names (AMD Ryzen 5 5600H).
-CPU_THREAD_HASHES_PER_S = 9_300_000
+# One ltr-miner thread in fast mode (RandomX-LTR, ADR 0022): docs/MINING.md section 5, on the development
+# machine that docs/BENCHMARKS.md names (AMD Ryzen 5 5600H).
+CPU_THREAD_HASHES_PER_S = 584
 # The wallet's default fee-rate cap, units/vB (crates/ltr-wallet/src/fees.rs).
 WALLET_DEFAULT_MAX_FEE_RATE = 100
 # ADR 0011's propagation measurement: one block of real 1-input, 2-output ML-DSA payments.
@@ -68,7 +68,7 @@ YEARS = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16, 20, 24, 28, 32, 40, 48, 60, 80, 100
 Q_PERCENT = [10, 15, 20, 25, 30, 35, 40, 45]  # the attacker's share of all hash rate
 Z_BLOCKS = [1, 2, 3, 6, 10, 20, 30, 60, 120]  # confirmations the recipient waits for
 WORK_Z = [1, 10, 60, 360, 1_440]
-NETWORK_RATES = [10**9, 10**12, 10**15]  # assumed network hash rates, H/s: examples, not estimates
+NETWORK_RATES = [10**6, 10**8, 10**10]  # assumed network hash rates, H/s: examples, not estimates
 ATTACKER_MULTIPLES = [1, 2, 10]  # an attacker with k times the network's hash rate
 COINBASE_EXTRA_BYTES = GENERATE_EXTRA_BYTES  # the coinbase assumed in a full block: one P2PQH output and this
 THRESHOLDS = [Fraction(1, 1_000), Fraction(1, 1_000_000)]
@@ -118,8 +118,8 @@ def check_repository():
     ]:
         if needle not in spec:
             bad.append(f"SPEC no longer says: {needle}")
-    if "one `ltr-miner` thread does 9.3 MH/s" not in _read("docs/adr/0005-asert.md"):
-        bad.append("ADR 0005 amendment 2 no longer gives 9.3 MH/s for one ltr-miner thread")
+    if f"{CPU_THREAD_HASHES_PER_S} hashes a second" not in _read("docs/MINING.md"):
+        bad.append(f"docs/MINING.md no longer gives {CPU_THREAD_HASHES_PER_S} hashes a second for one ltr-miner thread")
     if "266 real ML-DSA payments: 1,549,006 WU" not in _read("docs/adr/0011-one-minute-blocks.md"):
         bad.append("ADR 0011's propagation block (266 payments, 1,549,006 WU) changed")
     if f"pub const MAX_COINBASE_DATA_LEN: usize = {MAX_COINBASE_DATA_LEN};" not in _read(
@@ -595,7 +595,7 @@ def print_tables(d):
                                       for k in ("poisson_1e3", "rosenfeld_1e3", "rosenfeld_1e6")] for w in c["wait"]])
     w = d["work"]
     table(f"Work behind z blocks: z × hashes per block (inputs except the genesis row); hours of one "
-          f"ltr-miner CPU thread at {w['cpu_thread_rate'] / 1e6:g} MH/s (measured, ADR 0005)",
+          f"ltr-miner CPU thread at {w['cpu_thread_rate']:,} H/s (measured, fast mode, docs/MINING.md)",
           ["network"] + [f"z={z}" for z in w["z"]] + [f"thread-hours z={w['z'][-1]:,}"],
           [[("genesis bits " + hex(w["genesis_bits"])) if r["label"] == "genesis" else f"assumed {r['network_rate']:.0e} H/s"]
            + [f"{h:.3e}" for h in r["hashes"]] + [f"{r['cpu_thread_hours'][-1]:.3g}"] for r in w["rows"]])
@@ -755,7 +755,7 @@ def doc_figures(d):
         f"Minutes assume blocks on schedule at {par['spacing']} s.",
         f"At a steady network hash rate `H`, a block's work is about `H × {par['spacing']} s`",
         f"`z × {par['spacing']} s / k`",
-        f"**{w['cpu_thread_rate'] / 1e6:g} MH/s, measured**",
+        f"**{w['cpu_thread_rate']:,} H/s, measured**",
     ]
 
 

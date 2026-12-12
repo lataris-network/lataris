@@ -5,12 +5,18 @@
 //! cargo run -p ltr-chain --example rule_vectors > testdata/consensus/rules.json
 //! ```
 //!
-//! The output is deterministic: regtest blocks are mined from nonce 0 and every signature is
+//! The output is deterministic: regtest blocks are mined from nonce 0 with RandomX-LTR under each
+//! block's key ([POW-2], [POW-3]; this program installs the RandomX engine) and every signature is
 //! deterministic ML-DSA (`rnd = 0`) or deterministic SLH-DSA (`opt_rand = PK.seed`). Each step
 //! is run through a real chainstate as it is generated, and generation stops if a block does not
 //! give the result its label says. Then
 //! `crates/ltr-chain/tests/rule_vectors.rs` replays the file, and `scripts/vectors/rules_check.py`
 //! (written from SPEC alone) checks every step a second time.
+//!
+//! It also writes `testdata/consensus/pow_oracle.json`: the key and the 120 header bytes of every
+//! block of the file, with the hashes left empty. `scripts/randomx_cross.sh --write-oracle` fills
+//! them in with go-randomx, an implementation that shares no code with this one, and the Python
+//! check reads its RandomX outputs from there.
 
 #![allow(
     clippy::expect_used,
@@ -25,11 +31,14 @@
     clippy::print_stdout
 )]
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{LazyLock, Mutex};
+
 use ltr_chain::{BlockOutcome, ChainConfig, Chainstate};
 use ltr_consensus::pow::{hash_meets_target, target_from_compact};
 use ltr_consensus::testkit::{
-    TestKey, TestSlhKey, build_block, finalize, mine, sign_p2hyb, sign_p2slh, spend,
-    tree_signature, tree_witness,
+    TestKey, TestSlhKey, build_block, finalize, sign_p2hyb, sign_p2slh, spend, tree_signature,
+    tree_witness,
 };
 use ltr_consensus::{ConsensusError, Params, params};
 use ltr_crypto::hash::{Tag, sha256, tagged_hash};
@@ -144,6 +153,69 @@ fn rle(bytes: &[u8]) -> Value {
     json!(parts)
 }
 
+/// Every block this program has mined: id → (height, parent), for the keys of their children.
+static KNOWN: LazyLock<Mutex<BTreeMap<BlockHash, (u32, BlockHash)>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+/// The (key, header) pairs of the file's blocks, for `pow_oracle.json`.
+static ORACLE: LazyLock<Mutex<BTreeSet<(String, String)>>> =
+    LazyLock::new(|| Mutex::new(BTreeSet::new()));
+
+/// The height of `hash` (genesis or a block mined here).
+fn height_of(hash: &BlockHash) -> Option<u32> {
+    let p = params(Network::Regtest);
+    if *hash == p.genesis_hash {
+        return Some(0);
+    }
+    KNOWN.lock().unwrap().get(hash).map(|(h, _)| *h)
+}
+
+/// [POW-2]: the key of a child of `prev`: the id of `prev`'s ancestor at the child's seed height.
+fn key_for_child(prev: &BlockHash) -> BlockHash {
+    let p = params(Network::Regtest);
+    let Some(parent_height) = height_of(prev) else {
+        return p.genesis_hash; // an unknown parent: the block is an orphan, never hashed
+    };
+    let s = p.seed_height(parent_height + 1);
+    let known = KNOWN.lock().unwrap();
+    let mut cursor = *prev;
+    let mut h = parent_height;
+    while h > s {
+        let (_, parent) = known[&cursor];
+        cursor = parent;
+        h -= 1;
+    }
+    cursor
+}
+
+/// RandomX-LTR of `header` under its own key ([POW-3]).
+fn pow_hash(header: &ltr_primitives::BlockHeader) -> Hash256 {
+    let engine = ltr_consensus::pow::engine().expect("the RandomX engine");
+    engine
+        .hash(&key_for_child(&header.prev_hash), &header.to_bytes())
+        .expect("RandomX")
+}
+
+/// Remember `b` as mined at the height after its parent's.
+fn register(b: &Block) {
+    if let Some(h) = height_of(&b.header.prev_hash) {
+        KNOWN
+            .lock()
+            .unwrap()
+            .insert(b.hash(), (h + 1, b.header.prev_hash));
+    }
+}
+
+/// Search nonces from 0 until the header meets its own target with RandomX-LTR under its key.
+fn mine(b: &mut Block) {
+    b.header.nonce = 0;
+    if let Ok(target) = target_from_compact(b.header.bits) {
+        while !hash_meets_target(&pow_hash(&b.header), target) {
+            b.header.nonce += 1;
+        }
+    }
+    register(b);
+}
+
 /// Recompute the roots and mine.
 fn remine(mut b: Block, edit: impl FnOnce(&mut Block)) -> Block {
     edit(&mut b);
@@ -222,7 +294,7 @@ impl Scenario {
     /// A block on the tip paying key 1, with `txs`; the coinbase claims the subsidy plus `fees`.
     fn build(&self, txs: Vec<Transaction>, fees: u64) -> Block {
         let tip = self.tip();
-        build_block(
+        let mut b = build_block(
             self.p,
             &tip.header,
             self.next_height(),
@@ -230,7 +302,9 @@ impl Scenario {
             &key(1).lock(),
             units(fees),
             txs,
-        )
+        );
+        mine(&mut b);
+        b
     }
 
     /// Build on the tip and run it as a step.
@@ -266,6 +340,11 @@ impl Scenario {
             ),
             Ok(block) => {
                 assert!(!matches!(expect, Expect::Decode), "{at}: decodes");
+                register(&block);
+                ORACLE.lock().unwrap().insert((
+                    key_for_child(&block.header.prev_hash).to_string(),
+                    hex::encode(block.header.to_bytes()),
+                ));
                 let r = self.cs.process_block(&block, now);
                 match (expect, &r) {
                     (Expect::Tip, Ok(BlockOutcome::NewTip)) => self.track(&block),
@@ -1269,7 +1348,10 @@ fn main_scenario() -> Value {
             "GEN-1",
             "DIFF-1",
             "SUBSIDY-1",
-            "BLK-1",
+            "POW-1",
+            "POW-2",
+            "POW-3",
+            "POW-4",
             "BLK-2",
             "BLK-3",
             "BLK-4",
@@ -1885,27 +1967,27 @@ fn main_scenario() -> Value {
         "valid: a coinbase witness of one empty item",
     );
 
-    // ---- [BLK-1]–[BLK-7] -----------------------------------------------------------------------
+    // ---- [POW-1]–[POW-3], [BLK-2]–[BLK-7] --------------------------------------------------------
     {
         let mut b = s.build(vec![], 0);
         let target = target_from_compact(b.header.bits).unwrap();
         b.header.nonce = 0;
-        while hash_meets_target(b.header.hash().as_hash(), target) {
+        while hash_meets_target(&pow_hash(&b.header), target) {
             b.header.nonce += 1;
         }
         s.step(
             &b,
             NOW,
-            Invalid("BLK-1"),
-            &["BLK-1"],
-            "the header hash is above its target",
+            Invalid("POW-3"),
+            &["POW-3", "POW-4"],
+            "the RandomX-LTR hash under the block's key is above its target",
         );
         let b = remine_header(s.build(vec![], 0), |b| b.header.bits = 0x2100_ffff);
         s.step(
             &b,
             NOW,
-            Invalid("BLK-1"),
-            &["BLK-1"],
+            Invalid("POW-1"),
+            &["POW-1"],
             "bits 0x2100ffff: a valid compact target above the regtest pow_limit",
         );
         for (bits, why) in [(0x2080_0000u32, "negative"), (0x0000_0000, "zero")] {
@@ -1914,11 +1996,45 @@ fn main_scenario() -> Value {
             s.step(
                 &b,
                 NOW,
-                Invalid("BLK-1"),
-                &["BLK-1"],
+                Invalid("POW-1"),
+                &["POW-1"],
                 &format!("bits {bits:#010x}: a {why} compact target"),
             );
         }
+        // [POW-2]: past height E + G = 72 the key is block 64's id, not genesis: a header that
+        // meets its target under genesis's key and not under its own is invalid.
+        assert!(
+            s.next_height() > 72,
+            "the scenario is past the first key change here"
+        );
+        let mut b = s.build(vec![], 0);
+        let target = target_from_compact(b.header.bits).unwrap();
+        let engine = ltr_consensus::pow::engine().unwrap();
+        b.header.nonce = 0;
+        loop {
+            let under_genesis = engine
+                .hash(&s.p.genesis_hash, &b.header.to_bytes())
+                .unwrap();
+            if hash_meets_target(&under_genesis, target)
+                && !hash_meets_target(&pow_hash(&b.header), target)
+            {
+                break;
+            }
+            b.header.nonce += 1;
+        }
+        s.step(
+            &b,
+            NOW,
+            Invalid("POW-3"),
+            &["POW-2", "POW-3"],
+            "valid under the previous epoch's key (genesis), not under its own (block 64)",
+        );
+        s.add(
+            vec![],
+            Tip,
+            &["POW-1", "POW-2", "POW-3"],
+            "valid: mined under its own key, block 64's id",
+        );
     }
     {
         let mut b = s.build(vec![], 0);
@@ -2356,7 +2472,7 @@ fn main_scenario() -> Value {
             &["CHAIN-1"],
             "valid: block T, the first seen at its height",
         );
-        let x1 = build_block(
+        let mut x1 = build_block(
             s.p,
             &parent.header,
             height,
@@ -2365,6 +2481,7 @@ fn main_scenario() -> Value {
             units(0),
             vec![],
         );
+        mine(&mut x1);
         s.step(
             &x1,
             NOW,
@@ -2372,7 +2489,7 @@ fn main_scenario() -> Value {
             &["CHAIN-1"],
             "valid: a competing block at T's height: equal work, so the block seen first stays the tip",
         );
-        let x2 = build_block(
+        let mut x2 = build_block(
             s.p,
             &x1.header,
             height + 1,
@@ -2381,6 +2498,7 @@ fn main_scenario() -> Value {
             units(0),
             vec![],
         );
+        mine(&mut x2);
         s.step(
             &x2,
             NOW,
@@ -2412,7 +2530,9 @@ fn future_time_scenario() -> Value {
     let g = s.p.genesis.header;
     let now = g.time + 1_000_000;
     let at = |time: u64, parent: &ltr_primitives::BlockHeader, height: u32| {
-        build_block(s.p, parent, height, time, &key(1).lock(), units(0), vec![])
+        let mut b = build_block(s.p, parent, height, time, &key(1).lock(), units(0), vec![]);
+        mine(&mut b);
+        b
     };
     let b1 = at(now + 7_201, &g, 1);
     let b2 = at(now + 7_202, &b1.header, 2);
@@ -2590,6 +2710,7 @@ fn address_vectors() -> Value {
 }
 
 fn main() {
+    ltr_randomx::RandomxEngine::install(2).expect("the RandomX engine");
     let p = params(Network::Regtest);
     let doc = json!({
         "_comment": [
@@ -2609,4 +2730,25 @@ fn main() {
         "addresses": address_vectors(),
     });
     println!("{}", serde_json::to_string_pretty(&doc).unwrap());
+    // The oracle's requests: every block's key and header; go-randomx fills in the hashes.
+    let entries: Vec<Value> = ORACLE
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(seed, header)| json!({"seed": seed, "header": header, "hash": ""}))
+        .collect();
+    let oracle = json!({
+        "_comment": [
+            "RandomX-LTR outputs ([POW-4]) for every block of rules.json: `seed` is the block's key ([POW-2]),",
+            "`header` its 120 bytes, `hash` the output. The keys and headers come from",
+            "crates/ltr-chain/examples/rule_vectors.rs; the hashes only from go-randomx",
+            "(scripts/randomx_cross.sh --write-oracle). scripts/vectors/rules_check.py reads them from here."
+        ],
+        "entries": entries,
+    });
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/consensus/pow_oracle.json"
+    );
+    std::fs::write(path, serde_json::to_string_pretty(&oracle).unwrap() + "\n").unwrap();
 }

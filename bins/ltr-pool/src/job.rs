@@ -129,8 +129,12 @@ pub struct Template {
     pub prev_hash: BlockHash,
     /// Required `bits` ([BLK-6]).
     pub bits: u32,
-    /// The block target ([BLK-1]).
+    /// The block target ([POW-1]).
     pub target: U256,
+    /// The RandomX key of the block ([POW-2]): shares are hashed under it.
+    pub seed_hash: BlockHash,
+    /// The next epoch's key once known, so miners can prepare its dataset early.
+    pub next_seed_hash: Option<BlockHash>,
     /// Earliest valid header time (median time past + 1, [BLK-7]).
     pub min_time: u64,
     /// The node's suggested time.
@@ -188,6 +192,17 @@ impl Template {
             txs.push(decode::<Transaction>(&bytes).map_err(|e| JobError::Template(e.to_string()))?);
         }
         let coinbase_value = Amount::from_units(u64_field(v, "coinbasevalue")?);
+        let seed_hash: BlockHash = str_field(v, "seed_hash")?
+            .parse()
+            .map_err(|_| bad("seed_hash"))?;
+        let next_seed_hash = match v.get("next_seed_hash") {
+            None | Some(Value::Null) => None,
+            Some(n) => Some(
+                n.as_str()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| bad("next_seed_hash"))?,
+            ),
+        };
 
         // A coinbase with a zeroed salt and extranonces, split around them.
         let mut data = tag.to_vec();
@@ -229,6 +244,8 @@ impl Template {
             prev_hash,
             bits,
             target,
+            seed_hash,
+            next_seed_hash,
             min_time: u64_field(v, "mintime")?,
             cur_time: u64_field(v, "curtime")?,
             coinbase_value,
@@ -342,6 +359,8 @@ impl Template {
             "bits": format!("{:08x}", self.bits),
             "target": target_hex(self.target),
             "share_target": target_hex(share_target),
+            "seed_hash": self.seed_hash.to_string(),
+            "next_seed_hash": self.next_seed_hash.map(|h| h.to_string()),
             "min_time": self.min_time,
             "time": now.max(self.cur_time).max(self.min_time),
             "max_time_ahead": MAX_TIME_AHEAD,
@@ -381,6 +400,7 @@ mod tests {
             "network": "regtest", "version": 1, "height": 9, "bits": "207fffff",
             "previousblockhash": "33".repeat(32), "mintime": 10, "curtime": 20,
             "coinbasevalue": 5_000_000_000u64, "fees": 0, "transactions": [], "longpollid": "1:1",
+            "seed_hash": "00".repeat(32),
         });
         let payout = ltr_consensus::testkit::TestKey::new(2).lock();
         let t = Template::from_gbt(&tmpl, 1, Network::Regtest, &payout, b"/pool/")

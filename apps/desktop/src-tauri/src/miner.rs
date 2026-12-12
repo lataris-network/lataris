@@ -3,6 +3,8 @@
 //! Rules, each of them checked here and not only by the screen:
 //! - Testnet only. The main network has not launched, and regtest has its own instant mining.
 //! - The CPU only, a share of the cores (25 % to begin with), at least one.
+//! - RandomX-LTR fast mode (about 2.1 GB of memory) only on a computer with 8 GB or more and 3 GB
+//!   free when mining starts; light mode (256 MB, slower) otherwise ([`mode`]).
 //! - It pauses while the computer runs on battery, where the system says so ([`power`]), and goes
 //!   on when the charger is back.
 //! - Windows shows it only in a build whose miner is code-signed (`windows-miner` feature); Linux
@@ -69,9 +71,42 @@ pub fn decide(wanted: bool, network: Network, on_battery: Option<bool>) -> Actio
     }
 }
 
-/// `ltr-miner`'s arguments: solo mining to `address` against the app's own node.
-pub fn args(s: &Settings, ports: Ports, threads: usize, address: &str) -> Vec<OsString> {
+/// Memory a computer needs in all before the app mines in fast mode.
+pub const FAST_MODE_MIN_TOTAL: u64 = 8 << 30;
+/// Memory that must be free when mining starts for fast mode.
+pub const FAST_MODE_MIN_FREE: u64 = 3 << 30;
+
+/// The miner's mode (`--mode`) for a computer with `total` memory and `free` of it available, where the system
+/// says: `fast` with at least [`FAST_MODE_MIN_TOTAL`] and [`FAST_MODE_MIN_FREE`], `light` otherwise, and `auto`
+/// (the miner tries the dataset and falls back) where the system does not say.
+pub fn mode(total: Option<u64>, free: Option<u64>) -> &'static str {
+    match (total, free) {
+        (Some(t), Some(f)) if t >= FAST_MODE_MIN_TOTAL && f >= FAST_MODE_MIN_FREE => "fast",
+        (Some(_), Some(_)) => "light",
+        _ => "auto",
+    }
+}
+
+/// This computer's memory in all and available now, from Linux's `/proc/meminfo` (`None` elsewhere).
+pub fn memory() -> (Option<u64>, Option<u64>) {
+    let Ok(text) = std::fs::read_to_string("/proc/meminfo") else {
+        return (None, None);
+    };
+    let field = |name: &str| {
+        text.lines()
+            .find(|l| l.starts_with(name))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|kib| kib.parse::<u64>().ok())
+            .and_then(|kib| kib.checked_mul(1024))
+    };
+    (field("MemTotal:"), field("MemAvailable:"))
+}
+
+/// `ltr-miner`'s arguments: solo mining to `address` against the app's own node, in `mode` ([`mode`]).
+pub fn args(s: &Settings, ports: Ports, threads: usize, address: &str, mode: &str) -> Vec<OsString> {
     vec![
+        "--mode".into(),
+        mode.into(),
         "--network".into(),
         s.network.name().into(),
         "--address".into(),
@@ -251,7 +286,7 @@ mod tests {
     fn the_miner_mines_to_the_wallet_on_the_apps_own_node_with_the_cpu_only() {
         let s = settings(Network::Devnet);
         let ports = Ports::of(Network::Devnet);
-        let a: Vec<String> = args(&s, ports, 2, "tlt1qpzry9")
+        let a: Vec<String> = args(&s, ports, 2, "tlt1qpzry9", "light")
             .into_iter()
             .map(|a| a.into_string().unwrap())
             .collect();
@@ -265,6 +300,19 @@ mod tests {
         );
         assert_eq!(at("--node-cookie").as_deref(), Some("/data/devnet/.cookie"));
         assert!(!a.iter().any(|x| x.contains("gpu")), "{a:?}");
+        assert_eq!(at("--mode").as_deref(), Some("light"));
+    }
+
+    #[test]
+    fn fast_mode_only_with_8_gb_and_3_gb_free() {
+        const GB: u64 = 1 << 30;
+        assert_eq!(mode(Some(16 * GB), Some(6 * GB)), "fast");
+        assert_eq!(mode(Some(8 * GB), Some(3 * GB)), "fast");
+        assert_eq!(mode(Some(8 * GB), Some(3 * GB - 1)), "light", "too little free");
+        assert_eq!(mode(Some(8 * GB - 1), Some(6 * GB)), "light", "too small a computer");
+        assert_eq!(mode(Some(4 * GB), Some(3 * GB)), "light");
+        assert_eq!(mode(None, Some(6 * GB)), "auto", "the system does not say");
+        assert_eq!(mode(None, None), "auto");
     }
 
     fn supply(kind: &str, status: Option<&str>, online: Option<bool>) -> Supply {

@@ -15,6 +15,7 @@ pub mod engine;
 pub mod error;
 pub mod headers;
 pub mod node;
+pub mod powcheck;
 pub mod scan;
 pub mod source;
 pub mod store;

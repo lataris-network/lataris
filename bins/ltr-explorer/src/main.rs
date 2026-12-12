@@ -402,6 +402,12 @@ async fn run(args: Args) -> Result<(), BoxError> {
 async fn main() -> std::process::ExitCode {
     let args = Args::parse();
     init_logging(&args);
+    // [POW-4]: the explorer checks each block's proof of work itself (review finding R-16); one
+    // cache is enough for a chain read in order.
+    if let Err(other) = ltr_randomx::RandomxEngine::install(1) {
+        eprintln!("ltr-explorer: another proof-of-work engine is installed: {other}");
+        return std::process::ExitCode::FAILURE;
+    }
     match run(args).await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {

@@ -2,11 +2,13 @@
 //!
 //! - A **template thread** keeps the current [`Job`] fresh with `getblocktemplate` long-polls:
 //!   the node answers when its tip changes, when new transactions have waited 5 s, or after 60 s.
-//! - **Worker threads** search nonces. Each puts `tag ‖ worker ‖ extranonce` in its coinbase, so
-//!   every worker has its own header (the coinbase witness feeds the header's witness root) and
-//!   nonce space. After [`ROLL_AFTER`] nonces a worker rolls its extranonce: a new coinbase, a
-//!   new witness root, a fresh nonce space. The header
-//!   time follows the clock (never below the template's `mintime`).
+//! - **Worker threads** search nonces with RandomX-LTR under the template's key ([POW-2], [POW-3]),
+//!   each with its own virtual machine on the shared dataset (fast mode) or cache (light mode,
+//!   `hasher.rs`). Each puts `tag ‖ worker ‖ extranonce` in its coinbase, so every worker has its
+//!   own header (the coinbase witness feeds the header's witness root) and nonce space. After
+//!   [`ROLL_AFTER`] nonces a worker rolls its extranonce: a new coinbase, a new witness root, a
+//!   fresh nonce space. The header time follows the clock (never below the template's `mintime`).
+//!   When the key changes, workers drop their machines and the dataset is rebuilt for the new key.
 //! - The **calling thread** submits solutions with `submitblock` and keeps the statistics.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,12 +22,10 @@ use ltr_primitives::{Block, OutputLock};
 use ltr_rpc::client::Client;
 use serde_json::{Value, json};
 
-use crate::hasher::HEADER_LEN;
-use crate::search::{Cpu, Search, set_time};
+use crate::hasher::{HEADER_LEN, Mode, Preparer};
+use crate::search::{RxSearch, set_time};
 use crate::work::Job;
 
-/// Nonces searched between checks for new work and clock updates.
-pub const CHUNK: u64 = 1 << 16;
 /// Nonces searched before a worker rolls its extranonce.
 pub const ROLL_AFTER: u64 = 1 << 32;
 
@@ -44,6 +44,10 @@ pub struct MinerConfig {
     pub stats_every: Duration,
     /// Roll the extranonce after this many nonces (tests shorten it).
     pub roll_after: u64,
+    /// Fast, light or auto ([`Mode`]).
+    pub mode: Mode,
+    /// Ask for large pages (falls back quietly).
+    pub large_pages: bool,
 }
 
 /// What a run achieved.
@@ -154,21 +158,39 @@ fn template_loop(shared: &Shared, fetch: &dyn Fn(Option<&str>) -> Result<Value, 
     }
 }
 
-fn worker(index: usize, shared: &Shared, config: &MinerConfig, found: &Sender<Block>) {
-    worker_with(index, shared, config, found, &mut Cpu);
-}
-
-fn worker_with(
+fn worker(
     index: usize,
     shared: &Shared,
     config: &MinerConfig,
     found: &Sender<Block>,
-    search: &mut dyn Search,
+    preparer: &Preparer,
 ) {
     let mut extranonce = 0u64;
+    let mut slot: Option<RxSearch> = None;
     while !shared.stop.load(Ordering::Relaxed) {
         let Some(job) = shared.current().filter(|j| !j.is_stale()) else {
             std::thread::sleep(Duration::from_millis(20));
+            continue;
+        };
+        // The template's key: drop the machine of another key before asking for this one's.
+        if slot
+            .as_ref()
+            .is_none_or(|s| s.prepared().seed != job.seed_hash)
+        {
+            slot = None;
+            match preparer
+                .get(&job.seed_hash)
+                .and_then(|p| RxSearch::new(p, preparer.large_pages()))
+            {
+                Ok(s) => slot = Some(s),
+                Err(e) => {
+                    tracing::error!(error = %e, "RandomX not ready; retrying");
+                    std::thread::sleep(Duration::from_secs(1));
+                    continue;
+                }
+            }
+        }
+        let Some(search) = slot.as_mut() else {
             continue;
         };
         'roll: loop {
@@ -183,7 +205,12 @@ fn worker_with(
             };
             let mut nonce = 0u64;
             while nonce < config.roll_after {
-                if job.is_stale() || shared.stop.load(Ordering::Relaxed) {
+                if job.is_stale()
+                    || shared.stop.load(Ordering::Relaxed)
+                    || shared
+                        .current()
+                        .is_some_and(|c| c.seed_hash != search.prepared().seed)
+                {
                     break 'roll;
                 }
                 let time = unix_now().max(job.min_time);
@@ -192,7 +219,7 @@ fn worker_with(
                 let out = match search.search(&bytes, nonce, count, &job.target, 1) {
                     Ok(o) => o,
                     Err(e) => {
-                        tracing::error!(backend = search.name(), error = %e, "search failed; worker stops");
+                        tracing::error!(error = %e, "RandomX search failed; worker stops");
                         return;
                     }
                 };
@@ -217,17 +244,6 @@ fn worker_with(
 
 /// Mine with `client` until `stop` is set or `config.max_blocks` blocks were accepted.
 pub fn run(client: &Arc<Client>, config: &MinerConfig, stop: &Arc<AtomicBool>) -> Summary {
-    run_with(client, config, Vec::new(), stop)
-}
-
-/// As [`run`], with `extra` backends (GPUs) each driven by a worker thread of its own beside
-/// the `config.threads` CPU workers.
-pub fn run_with(
-    client: &Arc<Client>,
-    config: &MinerConfig,
-    extra: Vec<Box<dyn Search>>,
-    stop: &Arc<AtomicBool>,
-) -> Summary {
     let shared = Arc::new(Shared {
         job: RwLock::new(None),
         stop: AtomicBool::new(false),
@@ -249,27 +265,15 @@ pub fn run_with(
             template_loop(&shared, &fetch);
         }));
     }
-    let cpu_threads = if extra.is_empty() {
-        config.threads.max(1)
-    } else {
-        config.threads
-    };
+    let cpu_threads = config.threads.max(1);
+    let preparer = Arc::new(Preparer::new(config.mode, cpu_threads, config.large_pages));
     for i in 0..cpu_threads {
         let shared = Arc::clone(&shared);
         let config = config.clone();
         let found_tx = found_tx.clone();
+        let preparer = Arc::clone(&preparer);
         handles.push(std::thread::spawn(move || {
-            worker(i, &shared, &config, &found_tx);
-        }));
-    }
-    for (k, mut search) in extra.into_iter().enumerate() {
-        let shared = Arc::clone(&shared);
-        let config = config.clone();
-        let found_tx = found_tx.clone();
-        // Worker indices after the CPU threads': every worker has its own coinbase.
-        let i = cpu_threads + k;
-        handles.push(std::thread::spawn(move || {
-            worker_with(i, &shared, &config, &found_tx, search.as_mut());
+            worker(i, &shared, &config, &found_tx, &preparer);
         }));
     }
     drop(found_tx);
@@ -351,7 +355,7 @@ mod tests {
             "version": 1, "height": 3, "bits": "207fffff",
             "previousblockhash": "22".repeat(32),
             "mintime": 1, "curtime": 1, "coinbasevalue": 1000, "fees": 0,
-            "transactions": [], "longpollid": "0:0",
+            "transactions": [], "longpollid": "0:0", "seed_hash": "44".repeat(32),
         });
         let shared = Arc::new(Shared {
             job: RwLock::new(Some(Arc::new(
@@ -368,19 +372,25 @@ mod tests {
             max_blocks: 1,
             stats_every: Duration::from_secs(60),
             roll_after: 1,
+            mode: Mode::Light,
+            large_pages: false,
         };
+        let preparer = Preparer::new(Mode::Light, 1, false);
         let (tx, rx) = mpsc::channel();
         let handle = {
             let shared = Arc::clone(&shared);
-            std::thread::spawn(move || worker(0, &shared, &config, &tx))
+            std::thread::spawn(move || worker(0, &shared, &config, &tx, &preparer))
         };
         let found = rx.recv_timeout(Duration::from_secs(30));
         shared.stop.store(true, Ordering::Relaxed);
         assert!(handle.join().is_ok(), "the worker stops when asked");
         let block = found.unwrap_or_else(|e| panic!("{e}"));
         let target = ltr_consensus::pow::target_from_compact(block.header.bits).unwrap_or_default();
+        // The block's RandomX-LTR hash under the job's key meets its target ([POW-3]).
+        let pow = ltr_randomx::hash_once(&[0x44; 32], &block.header.to_bytes(), true)
+            .unwrap_or([0xFF; 32]);
         assert!(ltr_consensus::pow::hash_meets_target(
-            block.hash().as_hash(),
+            &ltr_crypto::Hash256::from_bytes(pow),
             target
         ));
         assert_eq!(block.header.nonce, 0, "one nonce per roll here");

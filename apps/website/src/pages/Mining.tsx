@@ -10,8 +10,8 @@ import { net } from "../networks";
 
 function rateColumns(x: I18n): Column<HashRate>[] {
   return [
-    { header: x.t("mining.rates.col.device"), cell: (r) => r.device, rowHeader: true },
-    { header: x.t("mining.rates.col.driver"), cell: (r) => (r.driver === "–" ? x.t("mining.rates.no_driver") : r.driver) },
+    { header: x.t("mining.rates.col.mode"), cell: (r) => r.device, rowHeader: true },
+    { header: x.t("mining.rates.col.memory"), cell: (r) => r.driver },
     { header: x.t("mining.rates.col.rate"), cell: (r) => r.rate, align: "end" },
     { header: x.t("mining.rates.col.command"), cell: (r) => <code>ltr-miner {r.command}</code> },
   ];
@@ -36,21 +36,20 @@ export function MiningPage() {
   const maturityHours = hoursFor(MAIN.coinbaseMaturity);
   return (
     <Page path="/mining" aside={<RatesDrawing rates={HASH_RATES} />} lede={x.t("mining.lede")}>
-      <Section id="asics" title={x.t("mining.asics.title")}>
-        <p>{x.t("mining.asics.p1")}</p>
-        <p>{x.t("mining.asics.p2")}</p>
+      <Section id="randomx" title={x.t("mining.randomx.title")}>
+        <p>{x.t("mining.randomx.p1")}</p>
+        <p>{x.rich("mining.randomx.p2")}</p>
       </Section>
 
       <Section id="software" title={x.t("mining.software.title")}>
         <ul>
-          <li>{x.rich("mining.software.cpu")}</li>
-          <li>{nowrap(x.rich("mining.software.gpu"), "--gpu-verify")}</li>
+          <li>{nowrap(x.rich("mining.software.cpu"), "--mode", "--large-pages")}</li>
           <li>{x.rich("mining.software.pool")}</li>
           <li>{x.rich("mining.software.api")}</li>
+          <li>{x.rich("mining.software.desktop")}</li>
         </ul>
-        <Block wide>{`target/release/ltr-miner --network testnet --address ${address} --threads 6        # ${x.t("mining.cli.solo_cpu")}
-target/release/ltr-miner --gpu-verify 64                    # ${x.t("mining.cli.verify")}
-target/release/ltr-miner --network testnet --address ${address} --gpu          # ${x.t("mining.cli.solo_gpu")}
+        <Block wide>{`target/release/ltr-miner --network testnet --address ${address} --threads 6        # ${x.t("mining.cli.solo")}
+target/release/ltr-miner --bench 20                         # ${x.t("mining.cli.bench")}
 target/release/ltr-miner --network testnet --pool ${TESTNET_SERVICES.pool.host}:${TESTNET_SERVICES.pool.port} --user ${x.t("mining.cli.your_address", { hrp })} --worker rig1`}</Block>
       </Section>
 

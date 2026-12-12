@@ -1,9 +1,15 @@
 //! Header pre-sync ([P2P-19]): one peer's low-work header chain, checked but not stored, then
 //! downloaded again and checked against commitments before it is stored.
+//!
+//! RandomX ([POW-3]) costs milliseconds a header, so the first pass checks the proof of work of a
+//! salted sample (one header in 32, [`Secret::samples`]) and of each message's last header, while
+//! every cheap check and every commitment still covers every header; the redownload, whose headers
+//! are the ones stored, checks the proof of work of every header. Each message's hashes are
+//! computed on every core before the walk ([`HeaderWalker::preverify`]).
 
 use std::collections::VecDeque;
 
-use ltr_chain::{ChainError, HeaderWalker};
+use ltr_chain::{ChainError, HeaderWalker, PowCheck};
 use ltr_consensus::pow::U256;
 use ltr_crypto::{Tag, tagged_hash};
 use ltr_primitives::{BlockHash, BlockHeader};
@@ -30,6 +36,17 @@ impl Secret {
             offset: offset % period,
             period,
         }
+    }
+
+    /// Whether the pre-sync phase checks the RandomX proof of work of the header `hash` ([P2P-19]): the low 5 bits
+    /// of `TaggedHash("LTR/presync", salt ‖ hash ‖ 0x01)` are 0, one header in 32 on average, which a peer cannot
+    /// predict. (The redownload checks every header.)
+    pub fn samples(&self, hash: &BlockHash) -> bool {
+        let mut msg = [0u8; 65];
+        msg[..32].copy_from_slice(&self.salt);
+        msg[32..64].copy_from_slice(hash.0.as_bytes());
+        msg[64] = 1;
+        tagged_hash(Tag::Presync, &msg).as_bytes()[0].trailing_zeros() >= 5
     }
 
     /// The commitment bit for the header `hash` at `height`, if that height carries one.
@@ -120,10 +137,18 @@ impl Presync {
     /// Take one `headers` message (already known to start after [`Self::last`]); `full`: it held
     /// the most a message may.
     pub fn feed(&mut self, headers: &[BlockHeader], full: bool, secret: &Secret, now: u64) -> Next {
+        let last = headers.len().saturating_sub(1);
         match &mut self.phase {
             Phase::Presync(walker) => {
-                for h in headers {
-                    if let Err(e) = walker.step(h, now) {
+                let sampled = |i: usize, h: &BlockHeader| i == last || secret.samples(&h.hash());
+                walker.preverify(headers, now, sampled);
+                for (i, h) in headers.iter().enumerate() {
+                    let pow = if sampled(i, h) {
+                        PowCheck::Full
+                    } else {
+                        PowCheck::Skip
+                    };
+                    if let Err(e) = walker.step_with(h, now, pow) {
                         return Next::Invalid(e);
                     }
                     self.checked += 1;
@@ -150,6 +175,7 @@ impl Presync {
                 }
             }
             Phase::Redownload { walker, held } => {
+                walker.preverify(headers, now, |_, _| true);
                 let mut store = Vec::new();
                 for (i, h) in headers.iter().enumerate() {
                     if let Err(e) = walker.step(h, now) {
@@ -192,5 +218,140 @@ impl Presync {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic
+    )]
+
+    use ltr_chain::{ChainConfig, Chainstate};
+    use ltr_consensus::pow::{U256, block_work, target_from_compact};
+    use ltr_consensus::testkit::{TestKey, build_block, use_sha256d_pow};
+    use ltr_consensus::{ConsensusError, params};
+    use ltr_primitives::{Amount, BlockHeader, Network};
+
+    use super::*;
+
+    const NOW: u64 = 4_000_000_000;
+
+    /// `n` headers on genesis, the one at index `forge` carrying a nonce whose proof of work fails, chosen so that
+    /// `secret` samples it or not as `sampled` says; the headers after it are built on it.
+    fn chain_with_forgery(
+        n: usize,
+        forge: usize,
+        secret: &Secret,
+        sampled: bool,
+    ) -> Vec<BlockHeader> {
+        use_sha256d_pow();
+        let p = params(Network::Regtest);
+        let key = TestKey::new(1);
+        let mut out: Vec<BlockHeader> = Vec::new();
+        let mut parent = p.genesis.header;
+        for i in 0..n {
+            let height = u32::try_from(i + 1).unwrap();
+            let mut h = build_block(
+                p,
+                &parent,
+                height,
+                parent.time + 1,
+                &key.lock(),
+                Amount::ZERO,
+                vec![],
+            )
+            .header;
+            if i == forge {
+                let target = target_from_compact(h.bits).unwrap();
+                loop {
+                    h.nonce += 1;
+                    let fails = !ltr_consensus::pow::hash_meets_target(h.hash().as_hash(), target);
+                    if fails && secret.samples(&h.hash()) == sampled {
+                        break;
+                    }
+                }
+            }
+            out.push(h);
+            parent = h;
+        }
+        out
+    }
+
+    fn walker(dir: &std::path::Path) -> (Chainstate, HeaderWalker) {
+        let p = params(Network::Regtest);
+        let cs = Chainstate::open(dir, p, ChainConfig::default()).unwrap();
+        let w = cs.header_walker(&p.genesis_hash).unwrap();
+        (cs, w)
+    }
+
+    fn work_of(n: u64) -> U256 {
+        let t = target_from_compact(params(Network::Regtest).pow_limit_bits).unwrap();
+        block_work(t) * U256::from(n)
+    }
+
+    #[test]
+    fn the_first_pass_samples_proof_of_work_and_the_redownload_checks_every_header() {
+        // covers: [P2P-19]
+        let secret = Secret::new([7; 32], 0, 600);
+        let headers = chain_with_forgery(40, 10, &secret, false);
+        let dir = tempfile::tempdir().unwrap();
+        let (_cs, w) = walker(dir.path());
+        let mut ps = Presync::new(w, work_of(30));
+        // The forged header is not sampled, nor last: the first pass counts its work and asks for the redownload.
+        assert!(matches!(
+            ps.feed(&headers, false, &secret, NOW),
+            Next::Redownload
+        ));
+        // The redownload checks its proof of work: nothing of the chain is stored.
+        match ps.feed(&headers, false, &secret, NOW) {
+            Next::Invalid(ChainError::Invalid(ConsensusError::InsufficientWork)) => {}
+            _ => panic!("the redownload must catch the forged header"),
+        }
+    }
+
+    #[test]
+    fn a_sampled_forgery_or_a_forged_last_header_ends_the_first_pass() {
+        // covers: [P2P-19]
+        let secret = Secret::new([9; 32], 0, 600);
+        let dir = tempfile::tempdir().unwrap();
+        for (headers, what) in [
+            (
+                chain_with_forgery(40, 10, &secret, true),
+                "a sampled header",
+            ),
+            (
+                chain_with_forgery(12, 11, &secret, false),
+                "the message's last header",
+            ),
+        ] {
+            let (_cs, w) = walker(dir.path());
+            let mut ps = Presync::new(w, work_of(1_000));
+            match ps.feed(&headers, true, &secret, NOW) {
+                Next::Invalid(ChainError::Invalid(ConsensusError::InsufficientWork)) => {}
+                _ => panic!("{what}: the first pass must check its proof of work"),
+            }
+        }
+    }
+
+    #[test]
+    fn about_one_header_in_thirty_two_is_sampled() {
+        // covers: [P2P-19]
+        let secret = Secret::new([3; 32], 0, 600);
+        let n = 32_000u32;
+        let picked = (0..n)
+            .filter(|i| secret.samples(&BlockHash(ltr_crypto::sha256(&i.to_le_bytes()))))
+            .count();
+        assert!((800..1_200).contains(&picked), "{picked} of {n}");
+        // Another node's salt picks other headers.
+        let other = Secret::new([4; 32], 0, 600);
+        let differ = (0..1_000u32)
+            .map(|i| BlockHash(ltr_crypto::sha256(&i.to_le_bytes())))
+            .filter(|h| secret.samples(h) != other.samples(h))
+            .count();
+        assert!(differ > 20, "{differ}");
     }
 }

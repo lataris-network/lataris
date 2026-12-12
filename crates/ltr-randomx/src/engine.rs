@@ -1,0 +1,296 @@
+//! The engine the programs install ([`ltr_consensus::pow::set_engine`]): RandomX-LTR in light mode for verifying,
+//! with a small cache manager and pools of virtual machines.
+//!
+//! - **Caches.** At most `max_caches` (2 by default: 512 MiB; 1 for small machines). The chain pins the keys its
+//!   active tip needs next ([`PowHasher::pin`]); a pinned key's cache is never evicted for another key. Any other key
+//!   ("foreign": a fork with other keys, an attacker's headers) gets a cache only when a slot can be freed without
+//!   evicting a pinned key, and at most once every [`FOREIGN_REBUILD`]; otherwise the answer is [`PowError::Busy`],
+//!   which the caller treats as "try later", never as a verdict.
+//! - **Builds.** One cache is built at a time (about a second, 256 MiB each), outside the lock that hashing uses, so
+//!   hashing under the keys already held goes on meanwhile.
+//! - **Virtual machines.** Pooled, one per thread that is hashing at the moment (2 MiB each), re-pointed at the cache
+//!   of the key asked for. The fast pool uses the JIT where it can; the reference pool is interpreter-only with
+//!   software AES, for the second opinion consensus asks for when the fast path says a header misses its target.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use ltr_consensus::pow::{PowError, PowHasher};
+use ltr_crypto::Hash256;
+use ltr_primitives::{BlockHash, HEADER_SIZE};
+
+use crate::{Cache, LightVm, Options};
+
+/// The name `getmininginfo` reports.
+pub const NAME: &str = "RandomX-LTR";
+/// The fewest seconds between two caches built for keys the chain did not pin.
+pub const FOREIGN_REBUILD: Duration = Duration::from_secs(10);
+/// Caches kept by default: the current and the next (or previous) epoch's.
+pub const DEFAULT_MAX_CACHES: usize = 2;
+
+struct Slot {
+    key: BlockHash,
+    cache: Arc<Cache>,
+    last_used: Instant,
+}
+
+#[derive(Default)]
+struct State {
+    slots: Vec<Slot>,
+    pinned: Vec<BlockHash>,
+    last_foreign_build: Option<Instant>,
+    fast_vms: Vec<LightVm>,
+    reference_vms: Vec<LightVm>,
+}
+
+/// RandomX-LTR for consensus checks ([POW-4]).
+pub struct RandomxEngine {
+    state: Mutex<State>,
+    /// Held while a cache is being built: one build at a time.
+    building: Mutex<()>,
+    max_caches: usize,
+    opts: Options,
+}
+
+impl std::fmt::Debug for RandomxEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RandomxEngine")
+            .field("max_caches", &self.max_caches)
+            .field("opts", &self.opts)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RandomxEngine {
+    /// An engine keeping at most `max_caches` caches (at least 1).
+    pub fn new(max_caches: usize) -> Self {
+        Self::with_options(max_caches, Options::default())
+    }
+
+    /// An engine with explicit options (tests force the interpreter this way).
+    pub fn with_options(max_caches: usize, opts: Options) -> Self {
+        Self {
+            state: Mutex::new(State::default()),
+            building: Mutex::new(()),
+            max_caches: max_caches.max(1),
+            opts,
+        }
+    }
+
+    /// Install a new engine as this program's ([`ltr_consensus::pow::set_engine`]) and log how it hashes.
+    pub fn install(max_caches: usize) -> Result<(), &'static str> {
+        let engine = Arc::new(Self::new(max_caches));
+        tracing::info!(
+            mode = %crate::mode_summary(),
+            max_caches = engine.max_caches,
+            "proof of work: {NAME}"
+        );
+        ltr_consensus::pow::set_engine(engine)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Caches held now (for tests and `getmininginfo`).
+    pub fn cache_count(&self) -> usize {
+        self.lock().slots.len()
+    }
+
+    /// The keys whose caches are held, most recently used first.
+    pub fn cached_keys(&self) -> Vec<BlockHash> {
+        let st = self.lock();
+        let mut slots: Vec<_> = st.slots.iter().map(|s| (s.last_used, s.key)).collect();
+        slots.sort_by_key(|s| std::cmp::Reverse(s.0));
+        slots.into_iter().map(|(_, k)| k).collect()
+    }
+
+    fn held(&self, key: &BlockHash) -> Option<Arc<Cache>> {
+        let mut st = self.lock();
+        let slot = st.slots.iter_mut().find(|s| s.key == *key)?;
+        slot.last_used = Instant::now();
+        Some(Arc::clone(&slot.cache))
+    }
+
+    /// The slot to free for `key`, `Ok(None)` when one is free, or why `key` must wait.
+    fn plan(&self, st: &State, key: &BlockHash) -> Result<Option<usize>, PowError> {
+        let pinned = st.pinned.contains(key);
+        if !pinned
+            && st
+                .last_foreign_build
+                .is_some_and(|t| t.elapsed() < FOREIGN_REBUILD)
+        {
+            return Err(PowError::Busy(
+                "a cache for another key was built moments ago",
+            ));
+        }
+        if st.slots.len() < self.max_caches {
+            return Ok(None);
+        }
+        // The least recently used slot whose key is not pinned; a pinned key may also take a pinned slot's place
+        // when every slot is pinned (one cache, two pinned keys).
+        let victim = st
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !st.pinned.contains(&s.key))
+            .min_by_key(|(_, s)| s.last_used)
+            .map(|(i, _)| i);
+        match victim {
+            Some(i) => Ok(Some(i)),
+            None if pinned => Ok(st
+                .slots
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, s)| s.last_used)
+                .map(|(i, _)| i)),
+            None => Err(PowError::Busy("every cache holds a key the chain needs")),
+        }
+    }
+
+    fn cache_for(&self, key: &BlockHash) -> Result<Arc<Cache>, PowError> {
+        if let Some(c) = self.held(key) {
+            return Ok(c);
+        }
+        let _build = self.building.lock().unwrap_or_else(PoisonError::into_inner);
+        // Another thread may have built it while this one waited.
+        if let Some(c) = self.held(key) {
+            return Ok(c);
+        }
+        let pinned = {
+            let st = self.lock();
+            self.plan(&st, key)?;
+            st.pinned.contains(key)
+        };
+        let started = Instant::now();
+        let cache = Arc::new(
+            Cache::new(key.0.as_bytes(), &self.opts)
+                .map_err(|_| PowError::Unavailable("no memory for a 256 MiB RandomX cache"))?,
+        );
+        tracing::debug!(
+            key = %key,
+            pinned,
+            ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "RandomX cache built"
+        );
+        let mut st = self.lock();
+        // Plan again: pins may have changed during the build.
+        let free = match self.plan(&st, key) {
+            Ok(f) => f,
+            Err(e) if pinned => {
+                tracing::debug!(error = %e, "cache built for a key no longer pinned; used once");
+                return Ok(cache);
+            }
+            Err(e) => return Err(e),
+        };
+        if let Some(i) = free {
+            let old = st.slots.swap_remove(i);
+            // Machines pointing at the evicted cache are dropped so its memory goes now.
+            st.fast_vms
+                .retain(|vm| !Arc::ptr_eq(vm.cache(), &old.cache));
+            st.reference_vms
+                .retain(|vm| !Arc::ptr_eq(vm.cache(), &old.cache));
+        }
+        if !pinned {
+            st.last_foreign_build = Some(Instant::now());
+        }
+        st.slots.push(Slot {
+            key: *key,
+            cache: Arc::clone(&cache),
+            last_used: Instant::now(),
+        });
+        Ok(cache)
+    }
+
+    fn run(
+        &self,
+        seed: &BlockHash,
+        header: &[u8; HEADER_SIZE],
+        reference: bool,
+    ) -> Result<Hash256, PowError> {
+        let cache = self.cache_for(seed)?;
+        let pooled = {
+            let mut st = self.lock();
+            if reference {
+                st.reference_vms.pop()
+            } else {
+                st.fast_vms.pop()
+            }
+        };
+        let opts = if reference {
+            Options::reference()
+        } else {
+            self.opts
+        };
+        let mut vm = match pooled {
+            Some(mut vm) => {
+                vm.set_cache(Arc::clone(&cache))
+                    .map_err(|_| PowError::Unavailable("RandomX could not switch caches"))?;
+                vm
+            }
+            None => LightVm::new(Arc::clone(&cache), &opts)
+                .map_err(|_| PowError::Unavailable("no memory for a RandomX virtual machine"))?,
+        };
+        let out = vm.hash(header);
+        {
+            let mut st = self.lock();
+            // Only machines on a cache still held go back to the pool.
+            if st.slots.iter().any(|s| Arc::ptr_eq(&s.cache, vm.cache())) {
+                if reference {
+                    st.reference_vms.push(vm);
+                } else {
+                    st.fast_vms.push(vm);
+                }
+            }
+        }
+        out.map(Hash256::from_bytes)
+            .map_err(|_| PowError::Unavailable("RandomX failed while hashing"))
+    }
+}
+
+impl PowHasher for RandomxEngine {
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
+    fn hash(&self, seed: &BlockHash, header: &[u8; HEADER_SIZE]) -> Result<Hash256, PowError> {
+        self.run(seed, header, false)
+    }
+
+    fn hash_reference(
+        &self,
+        seed: &BlockHash,
+        header: &[u8; HEADER_SIZE],
+    ) -> Result<Hash256, PowError> {
+        self.run(seed, header, true)
+    }
+
+    fn report_mismatch(&self, seed: &BlockHash, header: &[u8; HEADER_SIZE]) {
+        tracing::error!(
+            key = %seed,
+            header = %hex_lower(header),
+            mode = %crate::mode_summary(),
+            "RandomX: the JIT and the interpreter disagree on this header; the interpreter decided. Please report \
+             this with the line above (docs/KNOWN_ISSUES.md)"
+        );
+    }
+
+    fn pin(&self, keys: &[BlockHash]) {
+        let mut st = self.lock();
+        st.pinned = keys.to_vec();
+    }
+
+    fn has_key(&self, seed: &BlockHash) -> bool {
+        self.lock().slots.iter().any(|s| s.key == *seed)
+    }
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+}

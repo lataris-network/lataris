@@ -1,6 +1,7 @@
-//! The header chain ([P2P-4] without the blocks): every header from genesis, checked as a full
-//! node checks it ([BLK-1], [BLK-6]–[BLK-8], [DIFF-1]), the chain with the most work kept as the
-//! active one, in a [`RecordFile`] so a restart continues where it stopped.
+//! The header chain ([P2P-4] without the blocks): every header from genesis, with the cheap checks
+//! of a full node ([POW-1], [BLK-6]–[BLK-8], [DIFF-1]) on every header and RandomX ([POW-3]) on the
+//! headers [`crate::powcheck`] selects, the chain with the most work kept as the active one, in a
+//! [`RecordFile`] so a restart continues where it stopped.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -10,12 +11,14 @@ use ltr_consensus::Params;
 use ltr_consensus::asert::{Anchor, next_bits};
 use ltr_consensus::params::MTP_WINDOW;
 use ltr_consensus::pow::{U256, block_work, target_from_compact};
+use ltr_consensus::seed::SeedTracker;
 use ltr_consensus::validation::{
-    HeaderContext, check_header_contextual, check_pow, median_time_past,
+    HeaderContext, check_bits, check_header_contextual, median_time_past,
 };
 use ltr_primitives::{BlockHash, BlockHeader, Network, decode};
 
 use crate::error::{HeaderError, StoreError};
+use crate::powcheck::{self, Draws, Keyed};
 use crate::store::RecordFile;
 
 /// Headers whose hash → height lookup is kept in memory: about 35 days of 1-minute blocks, some
@@ -108,6 +111,8 @@ struct Walker {
     /// The last [`MTP_WINDOW`] times, oldest first.
     times: VecDeque<u64>,
     work: U256,
+    /// The RandomX keys ahead ([POW-2]).
+    seeds: SeedTracker,
 }
 
 impl Walker {
@@ -123,12 +128,18 @@ impl Walker {
         }
     }
 
-    /// Check `h` as the next header and move to it.
-    fn step(&mut self, params: &Params, h: &BlockHeader, now: u64) -> Result<(), HeaderError> {
+    /// Check `h` as the next header (everything but RandomX, which [`crate::powcheck`] decides) and move to it.
+    /// Returns its height and key ([POW-2]).
+    fn step(
+        &mut self,
+        params: &Params,
+        h: &BlockHeader,
+        now: u64,
+    ) -> Result<(u32, BlockHash), HeaderError> {
         if h.prev_hash != self.hash {
             return Err(HeaderError::NotAChain);
         }
-        check_pow(h, params).map_err(HeaderError::Invalid)?;
+        check_bits(h, params).map_err(HeaderError::Invalid)?;
         let times: Vec<u64> = self.times.iter().copied().collect();
         let height = self.height.checked_add(1).ok_or(HeaderError::NotAChain)?;
         let ctx = HeaderContext {
@@ -143,10 +154,19 @@ impl Walker {
                 HeaderError::TooNew(e)
             }
         })?;
+        let key = self.seeds.key_for(height).ok_or(HeaderError::NotAChain)?;
+        // Every chain passes through the release's checkpoint.
+        if let Some(cp) = params.light_checkpoint
+            && height == cp.height
+            && h.hash() != cp.hash
+        {
+            return Err(HeaderError::Checkpoint(cp.height));
+        }
         let target = target_from_compact(h.bits)
             .map_err(|e| HeaderError::Invalid(ConsensusError::BadBits(e)))?;
         self.hash = h.hash();
         self.height = height;
+        self.seeds.observe(height, self.hash);
         self.time = h.time;
         if height == 1 {
             self.anchor_time = h.time;
@@ -162,7 +182,7 @@ impl Walker {
         }
         self.times.push_back(h.time);
         self.work = self.work.saturating_add(block_work(target));
-        Ok(())
+        Ok((height, key))
     }
 }
 
@@ -193,6 +213,17 @@ pub struct HeaderChain {
     /// The hashes in `recent`, lowest height first.
     recent_order: VecDeque<(u32, BlockHash)>,
     recent_limit: u32,
+    /// Which headers get RandomX ([`crate::powcheck`]).
+    draws: Draws,
+}
+
+impl std::fmt::Debug for Draws {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::System => "Draws::System",
+            Self::Seeded(_) => "Draws::Seeded",
+        })
+    }
 }
 
 impl HeaderChain {
@@ -223,6 +254,7 @@ impl HeaderChain {
             recent: HashMap::new(),
             recent_order: VecDeque::new(),
             recent_limit: RECENT,
+            draws: Draws::System,
         };
         // Records are checked one by one; their links are checked here, from the top down, as
         // far as the recent window reaches.
@@ -272,6 +304,16 @@ impl HeaderChain {
                 self.recent.remove(&old);
             }
         }
+    }
+
+    /// Draw RandomX samples from a fixed sequence (tests).
+    pub fn seed_draws(&mut self, seed: u64) {
+        self.draws = Draws::Seeded(seed);
+    }
+
+    /// What the client may claim about its chain at `now` ([`powcheck::Verification`]).
+    pub fn verification(&self, now: u64) -> powcheck::Verification {
+        powcheck::verification(self.params, now)
     }
 
     /// The network's parameters.
@@ -381,6 +423,9 @@ impl HeaderChain {
         } else {
             None
         };
+        let (hl, hp) = SeedTracker::needed(self.params, height);
+        let latest = self.hash_at(hl)?.ok_or(HeaderError::NotConnecting)?;
+        let previous = self.hash_at(hp)?.ok_or(HeaderError::NotConnecting)?;
         Ok(Walker {
             hash: header.hash(),
             height,
@@ -389,6 +434,7 @@ impl HeaderChain {
             relaunch,
             times,
             work,
+            seeds: SeedTracker::resume(self.params, height, latest, previous),
         })
     }
 
@@ -476,9 +522,20 @@ impl HeaderChain {
             let parent = p.saturating_add(u32::try_from(skip).map_err(|_| HeaderError::NotAChain)?);
             (parent, self.walker_at(parent)?, Vec::new(), rest)
         };
+        let mut keyed: Vec<Keyed> = Vec::with_capacity(new.len());
         for h in new {
-            walker.step(self.params, h, now)?;
+            let (height, key) = walker.step(self.params, h, now)?;
+            keyed.push((*h, height, key));
         }
+        // RandomX on the window and the drawn samples (docs/LIGHT.md), before anything is kept.
+        let picked = powcheck::select(&keyed, self.params, &mut self.draws);
+        powcheck::verify(&keyed, &picked, self.params).map_err(|e| {
+            if e.is_permanent() {
+                HeaderError::Invalid(e)
+            } else {
+                HeaderError::PowUnavailable(e)
+            }
+        })?;
         kept.extend_from_slice(new);
         if parent == self.tip.height {
             let to = self.adopt(parent, &kept)?;
@@ -666,7 +723,7 @@ mod tests {
             c.connect(&[blk.header], &mut Branch::default(), &[], NOW),
             Err(HeaderError::Invalid(ConsensusError::WrongBits { .. }))
         ));
-        // No proof of work ([BLK-1]).
+        // No proof of work ([POW-3]).
         let target = target_from_compact(next.bits).unwrap();
         while ltr_consensus::pow::hash_meets_target(next.hash().as_hash(), target) {
             next.nonce += 1;

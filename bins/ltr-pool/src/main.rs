@@ -86,17 +86,17 @@ struct Args {
     /// Wanted seconds between one miner's shares (vardiff).
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=600))]
     share_secs: u64,
-    /// Starting share work (expected hashes per share).
-    #[arg(long, default_value_t = 1 << 24)]
+    /// Starting share work (expected RandomX hashes per share).
+    #[arg(long, default_value_t = 1 << 14)]
     start_work: u64,
     /// Easiest share work.
-    #[arg(long, default_value_t = 1 << 16)]
+    #[arg(long, default_value_t = 1 << 10)]
     min_work: u64,
     /// Most miner connections.
     #[arg(long, default_value_t = 1024)]
     max_connections: usize,
-    /// Most miner connections per IPv4 address or IPv6 /64.
-    #[arg(long, default_value_t = 32)]
+    /// Most miner connections per IPv4 address or IPv6 /64 (each share costs the pool a RandomX hash).
+    #[arg(long, default_value_t = 4)]
     max_per_ip: usize,
     /// Most miner connections per IPv4 /24 or IPv6 /48.
     #[arg(long, default_value_t = 64)]
@@ -548,6 +548,11 @@ async fn run(args: Args) -> Result<(), String> {
 fn main() -> std::process::ExitCode {
     let args = Args::parse();
     init_logging(&args);
+    // [POW-4]: shares are checked with RandomX-LTR; one cache follows the chain's key.
+    if let Err(other) = ltr_randomx::RandomxEngine::install(2) {
+        eprintln!("ltr-pool: another proof-of-work engine is installed: {other}");
+        return std::process::ExitCode::FAILURE;
+    }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

@@ -176,27 +176,26 @@ That is a ceiling for full blocks of the simplest payment; payments with more in
 Raising the limit is a hard fork and lowering it a soft fork, so main starts at the lower limit and a LIP can
 raise it when measured demand and node costs justify it (ADR 0011 amendment 1).
 
-## 5. Who could attack, and with what (ADR 0017, option A)
+## 5. Who could attack, and with what (ADR 0022)
 
-The 120-byte header ([HASH-3]) takes three SHA-256 compressions for its first hash and puts a 64-bit nonce
-at bytes 112–119. Today's SHA-256 mining chips are built for an 80-byte header with a 32-bit nonce at byte 76.
-So:
+The proof of work is RandomX-LTR ([POW-4], ADR 0022): RandomX with a Lataris salt, which runs best on
+general-purpose CPUs with about 2 GB of memory for fast mining. So:
 
-- **Not a threat today: rented SHA-256 ASIC time.** No SHA-256 ASIC sold today can mine Lataris, and the
-  SHA-256 hash power sold by the hour as ASIC time cannot be pointed at it. Merged mining with an
-  established SHA-256 chain (ADR 0014's option) is not pursued, since it would bring that fleet in.
-- **The threat at launch: GPU and botnet rental.** Lataris is mined by CPUs, GPUs and FPGAs until someone
-  builds a chip for this header. GPU time is rented by the hour, and a botnet is hash power someone else pays
-  for. An attacker who can rent or command more than the honest hash rate for an hour can rewrite an hour of
+- **Not a threat today: rented SHA-256 hash power.** Lataris has no SHA-256 proof of work, so SHA-256
+  mining chips and the hash power sold by the hour for them cannot be pointed at it.
+- **The threat at launch: rented CPUs and botnets.** RandomX-LTR runs on ordinary computers. Cloud servers
+  are rented by the hour, and a botnet is computing power someone else pays for. Computers that already mine
+  with RandomX can mine Lataris after a software change: the salt changes the hash, not the hardware it needs.
+  An attacker who can rent or command more than the honest hash rate for an hour can rewrite an hour of
   blocks, whatever the confirmation count says.
-- **The threat later: the first Lataris chip.** Whoever first builds a chip for this header may command
-  many times the hash rate of everyone on GPUs, until others have chips too.
-- **At the very start**, main's genesis difficulty (`0x1e00ffff`, 16,777,472 hashes a block) is what one
-  `ltr-miner` thread does in under two seconds (section 6). ADR 0013's free blocks and one-hour half-life
+- **Specialised hardware.** RandomX is designed so that hardware built for it ends up much like a CPU. That
+  is its design goal; this repository does not measure it.
+- **At the very start**, main's genesis difficulty (`0x1f00ffff`, 65,537 hashes a block) is what one
+  `ltr-miner` thread does in about two minutes (section 6). ADR 0013's free blocks and one-hour half-life
   exist because of that: the early chain is cheap to mine and cheap to rewrite, so nothing of value should
   rely on it.
 
-The rental markets are not measured here. The size of the rentable GPU and botnet pool, and its cost, are
+The rental markets are not measured here. The size of the rentable CPU and botnet pool, and its cost, are
 unknown to this repository; ADR 0014 lists the measurements a testnet would make.
 
 ## 6. Confirmations: guidance in work, not block counts
@@ -268,7 +267,7 @@ Blocks to wait for the probability to fall below a threshold:
 
 ### What the tables assume, and the guidance
 
-- `q` is fixed and known. It is neither: on a young network it is set by what an attacker can rent (GPUs) or
+- `q` is fixed and known. It is neither: on a young network it is set by what an attacker can rent (servers) or
   command (a botnet) against the honest hash rate, and it can change within the hour. At `q ≥ 50 %` the
   probability is 1 for every `z`: no number of blocks is enough.
 - The attacker gains nothing from the payment beyond reversing it. Rosenfeld's paper adds the attacker's
@@ -286,17 +285,17 @@ redo `z` blocks an attacker must do about `z × work` hashes, plus whatever the 
 At a steady network hash rate `H`, a block's work is about `H × 60 s`. The time for an attacker with hash rate
 `A` to redo `z` blocks is `z × work / A`.
 
-Only the first row below is a fact of the code (main's genesis and minimum difficulty, `0x1e00ffff`). The
+Only the first row below is a fact of the code (main's genesis and minimum difficulty, `0x1f00ffff`). The
 other rows are **inputs**, round numbers to show the scale, not estimates of any network. The last column uses
-one `ltr-miner` thread with SHA extensions, **9.3 MH/s, measured** on the development machine, an AMD Ryzen 5
-5600H (ADR 0005 amendment 2; `docs/BENCHMARKS.md` names the machine).
+one `ltr-miner` thread in fast mode, **584 H/s, measured** on the development machine, an AMD Ryzen 5 5600H
+(`docs/MINING.md` section 5; `docs/BENCHMARKS.md` names the machine).
 
 | Hashes per block | z = 1 | z = 10 | z = 60 | z = 360 | z = 1,440 | one CPU thread, z = 1,440 |
 |---|---:|---:|---:|---:|---:|---:|
-| main's genesis difficulty, `0x1e00ffff` (code) | 1.678e+07 | 1.678e+08 | 1.007e+09 | 6.040e+09 | 2.416e+10 | 0.722 h |
-| input: network of 1e+09 H/s | 6.000e+10 | 6.000e+11 | 3.600e+12 | 2.160e+13 | 8.640e+13 | 2.58e+03 h |
-| input: network of 1e+12 H/s | 6.000e+13 | 6.000e+14 | 3.600e+15 | 2.160e+16 | 8.640e+16 | 2.58e+06 h |
-| input: network of 1e+15 H/s | 6.000e+16 | 6.000e+17 | 3.600e+18 | 2.160e+19 | 8.640e+19 | 2.58e+09 h |
+| main's genesis difficulty, `0x1f00ffff` (code) | 6.554e+04 | 6.554e+05 | 3.932e+06 | 2.359e+07 | 9.437e+07 | 44.9 h |
+| input: network of 1e+06 H/s | 6.000e+07 | 6.000e+08 | 3.600e+09 | 2.160e+10 | 8.640e+10 | 4.11e+04 h |
+| input: network of 1e+08 H/s | 6.000e+09 | 6.000e+10 | 3.600e+11 | 2.160e+12 | 8.640e+12 | 4.11e+06 h |
+| input: network of 1e+10 H/s | 6.000e+11 | 6.000e+12 | 3.600e+13 | 2.160e+14 | 8.640e+14 | 4.11e+08 h |
 
 Time does not depend on the difficulty, only on the attacker's hash rate against the network's. An attacker
 with `k` times the network's hash rate produces `z` blocks' worth of work in `z × 60 s / k`:
@@ -319,7 +318,7 @@ hash rate for as long as I wait? That depends on the rental market and the netwo
 - **Hash rate.** How much honest hash rate the network attracts, how it is spread over miners, and how much
   could be rented or commanded against it. A public testnet measures the first two (ADR 0014); the third needs
   rental-market data this repository does not have.
-- **Hardware.** When a chip for the 120-byte header appears, and who builds it.
+- **Hardware.** Whether hardware built for RandomX-LTR ever beats CPUs by a wide margin, and who builds it.
 - **Value.** What LTR is worth, which decides how much hash rate the subsidy buys. This document gives no
   price and makes no forecast.
 
@@ -328,8 +327,8 @@ hash rate for as long as I wait? That depends on the rental market and the netwo
 - `crates/ltr-consensus/src/params.rs` (main's parameters), `docs/SPEC.md` (§2, §6.1, [SUBSIDY-1], [TX-2],
   [LOCK-2], [BLK-4], [CHAIN-1], [DIFF-1], [POL-1]).
 - ADR 0006 (weight and the witness discount), ADR 0011 (one-minute blocks, amendment 1, the propagation
-  measurement), ADR 0013 (launch period), ADR 0014 (borrowed hash power), ADR 0017 (mining hardware, option A),
-  ADR 0005 amendment 2 (the CPU thread's hash rate), `docs/BENCHMARKS.md` (the machine).
+  measurement), ADR 0013 (launch period), ADR 0014 (borrowed hash power), ADR 0022 (RandomX-LTR proof of work),
+  `docs/MINING.md` section 5 (the CPU thread's hash rate), `docs/BENCHMARKS.md` (the machine).
 - M. Rosenfeld, *Analysis of hashrate-based double spending*, 2014.
 - `scripts/economics.py` computes every table and checks this document (`--check-doc`);
   `apps/website/src/economics.ts` and its test compare, and the test runs that check.

@@ -12,6 +12,10 @@ second implementation to use:
   §3–§6. The one exception is the invalid case of [BLK-13], which needs a txid collision; a unit test plants
   the coin instead. `scripts/vectors/rules_check.py`, written from this document alone, checks every vector a
   second time (all but signature verification).
+- `testdata/randomx/vectors.json`: RandomX-LTR known answers ([POW-4]), and `pow_oracle.json`: the RandomX-LTR
+  output for every block of `rules.json`. Both come from go-randomx (`scripts/randomx_cross.sh`), an
+  implementation independent of the node's; `rules_check.py` computes the key schedule ([POW-2]) itself and
+  reads RandomX outputs only from the oracle.
 
 Rust tests also name the rules they cover in a `// covers: [ID]` comment, and
 `crates/ltr-consensus/tests/rule_coverage.rs` fails if any identifier is not covered.
@@ -28,7 +32,8 @@ The keywords MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 - **[CONV-2]** A `Hash256` is 32 bytes. It is displayed as lowercase hex of the bytes **in their natural order**
   (the display is never byte-reversed).
 - **[CONV-3]** When a hash is compared against a proof-of-work target, it is read as a **big-endian** unsigned
-  256-bit integer. (So valid block hashes visibly start with zeros in their hex display.)
+  256-bit integer. (The hash compared is the proof-of-work hash of [POW-3]; the block id of [HASH-3] is not a
+  proof of work and looks random.)
 - `‖` is byte concatenation. `SHA256` is FIPS 180-4 SHA-256. `SHA256d(x) = SHA256(SHA256(x))`.
 - 1 coin = 10^8 base units. `MAX_MONEY = 21_000_000 × 10^8` base units.
 
@@ -63,8 +68,12 @@ The keywords MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
   | `LTR/swapmemo` | a swap memo's keystream (wallet, not consensus) |
   | `LTR/swapterms` | a swap maker's signed terms (wallet, not consensus) |
 
-- **[HASH-3]** Block hash: `SHA256d(header_bytes)` over the 120-byte header encoding of §6. Proof of work
-  uses exactly this hash.
+  The string `LTR/RandomX/1` is reserved too: it is the Argon2 salt of RandomX-LTR ([POW-4]), not a tag, and no tag
+  may take it.
+
+- **[HASH-3]** Block hash (the block id): `SHA256d(header_bytes)` over the 120-byte header encoding of §6. It
+  names blocks everywhere (`prev_hash`, locators, inventories, merkle proofs, filters). It is not the proof of
+  work: that is RandomX-LTR ([POW-3]), keyed by an earlier block's id ([POW-2]).
 - **[HASH-4]** Merkle root of a non-empty list of 32-byte leaves `L`:
   - If `|L| = 1` the root is `L[0]`.
   - Otherwise pair leaves left to right; each pair becomes `TaggedHash("LTR/merkle", left ‖ right)`. An
@@ -291,11 +300,24 @@ Block = header ‖ txs: Vec<Transaction>   (count ≤ 100_000, a decoding cap th
                                           [BLK-2] requires at least 1)
 ```
 
-- **[BLK-1]** `SHA256d(header)` read as a big-endian integer ≤ `target(bits)`, and `target(bits)` ≤ `pow_limit`.
-  `bits` is a compact target: the top byte is a size `s` in bytes, bit 23 a sign bit and the low 23 bits a
-  mantissa `m`; `target(bits) = m × 256^(s − 3)`, or `floor(m / 256^(3 − s))` when `s < 3`. An encoding with
-  the sign bit set and `m ≠ 0` (negative), one whose target does not fit in 256 bits (overflowing), and one
-  whose target is zero are invalid.
+- [BLK-1] *Withdrawn* (ADR 0022): proof of work by `SHA256d(header)`. Replaced by [POW-1]–[POW-4]; the
+  identifier is never reused.
+- **[POW-1]** `bits` is a valid compact target and `target(bits)` ≤ the network's `pow_limit` (§6.1). `bits` is a
+  compact target: the top byte is a size `s` in bytes, bit 23 a sign bit and the low 23 bits a mantissa `m`;
+  `target(bits) = m × 256^(s − 3)`, or `floor(m / 256^(3 − s))` when `s < 3`. An encoding with the sign bit set
+  and `m ≠ 0` (negative), one whose target does not fit in 256 bits (overflowing), and one whose target is zero
+  are invalid.
+- **[POW-2]** The key of a block at height `h` is the id ([HASH-3]) of its own ancestor at height
+  `seed_height(h) = 0 if h ≤ E + G, else ⌊(h − G − 1) / E⌋ · E`, with the network's epoch `E` and lag `G` (§6.1).
+  So the key changes every `E` blocks, `G` blocks after the block that gives it, and a block on any branch is keyed
+  by its own chain: a reorganisation needs no rule of its own.
+- **[POW-3]** `pow_hash = RandomX-LTR(key = K(h), input = the 120 header bytes)`, read as a big-endian integer
+  ([CONV-3]), is ≤ `target(bits)`. The input includes the nonce (a u64 at byte 112).
+- **[POW-4]** RandomX-LTR is RandomX as specified in `doc/specs.md` of the reference implementation at release
+  v2.0.1 (commit `aaafe71322df6602c21a5c72937ac284724ae561`), version 2 (`RANDOMX_FLAG_V2`: 384-instruction
+  programs), with every parameter at its default except the Argon2 salt, which is the 13 ASCII bytes
+  `LTR/RandomX/1`. The key is the 32 bytes of the block id; the output is 32 bytes. Known answers are in
+  `testdata/randomx/vectors.json`.
 - **[BLK-2]** At least one transaction; the first is a coinbase ([TX-6]) and no other is.
 - **[BLK-3]** `merkle_root` = merkle root ([HASH-4]) of the txids; `witness_root` = merkle root of the wtxids
   (coinbase included).
@@ -366,9 +388,10 @@ The public test network, named testnet in every user interface, has the identifi
 | target block time | 60 s (ADR 0011) | 30 s | 600 s (mined on demand) |
 | ASERT half-life | 172,800 s | 1,800 s | — (`no_retarget`) |
 | launch: free blocks / half-life / until | 4,320 / 3,600 s / 43,200 (ADR 0013) | none | none |
-| pow_limit (compact) | `0x1e00ffff` | `0x1f00ffff` | `0x207fffff` |
-| genesis bits (ASERT anchor) | `0x1e00ffff` | `0x1d0fffff` | `0x207fffff` |
-| genesis nonce | 57,865,469 | 169,624,456 | 0 |
+| pow_limit (compact), [POW-1] | `0x1f00ffff` | `0x1f3fffff` | `0x207fffff` |
+| genesis bits (ASERT anchor) | `0x1f00ffff` | `0x1f00ffff` | `0x207fffff` |
+| genesis nonce | 0 | 0 | 0 |
+| RandomX epoch `E` / lag `G` ([POW-2]) | 4,096 / 128 | 2,048 / 64 | 64 / 8 |
 | address HRP | `lt` | `tlt` | `rlt` |
 | P2P / RPC port | 47333 / 47332 | 47433 / 47432 | 47533 / 47532 |
 | P2P magic | `A7 4D 41 49` | `A7 44 45 56` | `A7 52 45 47` |
@@ -384,21 +407,25 @@ blocks, about four years) were chosen for the time they take (ADR 0011). Its wei
 WU, 800,000 WU a minute (ADR 0011 amendment 1). Regtest pays 50 LTR a block, halving every 210,000 blocks,
 with a maturity of 100 blocks, so tests reach spendable coins after 101 blocks of 50 LTR.
 
-The devnet's genesis bits (about 2^28 hashes per block) give 30-second blocks at about 9 MH/s, one CPU thread of
-the `ltr-miner` midstate search on a current x86-64 core with SHA extensions. ASERT needs at least
-`(L / T) × log2(r)` = 60·log2(r) blocks to absorb a hash rate `r` times off, so a starting difficulty near the
-devnet's real hash rate is what lets it settle in a couple of hundred blocks rather than a thousand. Its
-`pow_limit` stays about 4,096× easier (2^12), so slower machines can still mine it.
+Proof of work is RandomX-LTR ([POW-3], ADR 0022), so the limits count RandomX hashes. Main's `pow_limit` and
+genesis bits (about 2^16 hashes per block) are a minute or so of one laptop mining in fast mode, low enough that
+the launch period (ADR 0013) finds the real hash rate from below. The devnet's genesis bits (also about 2^16)
+give 30-second blocks at about 2,000 hashes a second, a few desktops, which is what the test network expects at
+opening (docs/BENCHMARKS.md). ASERT needs at least `(L / T) × log2(r)` = 60·log2(r) blocks to absorb a hash rate
+`r` times off, so a starting difficulty near the real hash rate is what lets it settle in a couple of hundred
+blocks rather than a thousand. The devnet's `pow_limit` is 64× easier (about 2^10 hashes), so slower machines can
+still mine it.
 Genesis block (all networks): version 1, `prev_hash = 0³²`, `time = 1796428800` (2026-12-05T00:00:00Z), the
-`bits` above, and a nonce found by mining. Its only transaction is a coinbase with `lock_time = 0`, witness
+`bits` above, and nonce 0: genesis is not mined (it is exempt from proof of work, and its id is the key of the
+blocks after it, [POW-2]). Its only transaction is a coinbase with `lock_time = 0`, witness
 `[network name]` (one item: the ASCII bytes `main`, `devnet` or `regtest`, which makes every network's genesis
 hash, and so its sighash domain, distinct), and one output: value 0, data carrier with the 73-byte message
 `"Lataris genesis 2026-12-06: post-quantum sound money, ML-DSA-65 + SHA-256"`.
-Genesis hashes: main `00000067dbff2b2927404ae4ccf71fc6fecf3e6b9cc28d1ee0e3b6bb72d1529b`,
-devnet `00000004e7b65c489fbae1485c6e603f5097c457c13c16cbb71877c9bbdd478e`,
+Genesis hashes: main `988bd4c956c6782aaf1377b71a88586b52af213e81579c1aefefc09d9e093fc9`,
+devnet `dbcd246cb4b8a7b5b1858684ec328938f49e3db4377e05397bdfd246aaeb9f66`,
 regtest `24107f65bbeb4b48ff63e2fa9de66a4d393722b70468d82b9b02244611bc332e`.
-The genesis block is valid by definition and is not checked against [BLK-1]–[BLK-13]; its output adds
-nothing to the UTXO set.
+The genesis block is valid by definition and is not checked against [POW-1]–[POW-3] or [BLK-2]–[BLK-13]; its
+output adds nothing to the UTXO set.
 
 ## §7 Peer-to-peer protocol
 
@@ -474,8 +501,8 @@ checked before allocation ([SER-4]).
   always ending with genesis. The answer is a `headers` message with the active-chain headers after the first
   locator hash found in the active chain (after genesis if none is), up to and including `stop` (zero: no stop),
   at most 2,000. A full answer (2,000) is followed by another `getheaders` from its last header. Each header in a
-  `headers` message must be the parent of the next. Headers are validated ([BLK-1], [BLK-6], [BLK-7], [BLK-8])
-  and stored before their blocks, unless they form a low-work chain ([P2P-19]). The node's best header is the
+  `headers` message must be the parent of the next. Headers are validated ([POW-1]–[POW-3], [BLK-6], [BLK-7],
+  [BLK-8]; the cheap checks before RandomX) and stored before their blocks, unless they form a low-work chain ([P2P-19]). The node's best header is the
   valid header with the most work ([CHAIN-1]). If
   the first header's parent is unknown, the receiver answers with `getheaders` as above.
 - **[P2P-5]** Block download. A node fetches, in height order, the blocks it lacks on the header chains its peers
@@ -730,18 +757,26 @@ checked before allocation ([SER-4]).
      `threshold = max(minimum_chain_work, work of the tip − 6 × work of the tip's block)`.
   2. **Pre-sync.** When a `headers` message (or a compact block's header, [P2P-17]) connects to a stored header
      (the *fork point*; headers already stored are skipped) and the chain it forms has less work than
-     `threshold`, the node checks every header as [P2P-4] does but stores none. The work is counted only for
-     headers that passed those checks (proof of work and the expected `bits` included), so a forged header
-     cannot claim enough work to skip the pre-sync; a header that fails them is treated as in [P2P-10] and
-     nothing of the message is stored.
-     For that peer it keeps only the last header, the work so far, the last 11 times, and a **commitment**
+     `threshold`, the node checks every header as [P2P-4] does but stores none, with one difference: RandomX
+     ([POW-3]) is computed for a sample, the headers whose id gives 0 in the low 5 bits of
+     `TaggedHash("LTR/presync", salt ‖ id ‖ 0x01)` (one in 32, which a peer cannot predict), and for the last
+     header of each message; every other check ([POW-1], the expected `bits`, the time rules) covers every
+     header. The work is counted only for headers that passed those checks, so a forged chain is caught at its
+     first sampled header or at the end of its first message; a header that fails them is treated as in
+     [P2P-10] and nothing of the message is stored. A chain that reaches `threshold` within the message it
+     arrives in is handed to [P2P-4], which checks every header's proof of work before storing it. The keys of
+     [POW-2] come from the chain being checked: the node keeps the ids at the two latest multiples of `E` it has
+     passed, so a chain crossing an epoch boundary after the fork point is checked under its own keys.
+     For that peer it keeps only the last header, the work so far, the last 11 times, the ids at the two latest
+     multiples of `E` passed (the keys of [POW-2]), and a **commitment**
      bit for every header whose height is `offset` modulo **600**. The bit is the low bit of
      `TaggedHash("LTR/presync", salt ‖ header hash)`, where `salt` (32 bytes) and `offset` (below 600) are
      random per node. It asks the peer for more with a locator that starts at the last header checked. A peer
      whose pre-sync passes `6 × (now + 7,200 − time of the fork point)` headers, more than the time rules
      ([BLK-7], [BLK-8]) allow, is disconnected (no score).
   3. **Redownload.** Once the work reaches `threshold`, the node asks the same peer again from the fork point
-     and checks every header once more, and every committed bit against the one it kept. Headers are held
+     and checks every header once more, its RandomX proof of work included, and every committed bit against the
+     one it kept. Headers are held
      until the redownloaded chain reaches `threshold`; then they and every later one are stored as in
      [P2P-4]. At most **14,400** headers are held (24 commitments); past that, the oldest are stored. A
      header that differs from its commitment, or a chain that stops short of `threshold`, means the peer
@@ -919,6 +954,27 @@ checked before allocation ([SER-4]).
 
 ### §7.1 Proofs served over RPC
 
+- **[P2P-30]** Proof-of-work budgets. Checking a header's RandomX proof of work ([POW-3]) costs milliseconds, and a
+  forged header costs nothing to make, so the hashes peers can make a node compute are metered. A `headers`
+  message, a compact block's header and a block whose header is not stored cost one hash per new header (a
+  pre-sync's first pass, [P2P-19]: the new headers ÷ 32, plus one; its redownload, earned by the work the samples
+  showed, is charged to the global ceiling alone). The cost is taken from token buckets:
+  - one per network group ([P2P-9]: the /16 of IPv4, the /32 of IPv6, the AS with an AS map) and direction:
+    peers the node connected to (**400** hashes a second, burst **4,000**) and peers that connected to it
+    (**50** a second, burst **2,000**, one full `headers` message), so many connections from one range share one
+    budget;
+  - under two global ceilings, one for all groups of peers the node connected to (**60** a second per CPU core,
+    at least 200; burst **8,000**) and one for all groups of inbound peers (**15** a second per core, at least
+    50; burst **8,000**), so inbound peers, from however many ranges, cannot spend what the node's own sync
+    needs;
+  - a reserved lane (**50** a second, burst **500**) for at most 8 new headers whose parent is the node's active
+    tip or best header: such work draws on it first and nothing else can spend it, so the next block is checked
+    whatever else peers send.
+  A message whose cost is not available is set aside, with no score, and the peer is asked again for its headers
+  after 2 seconds (from the pre-sync's last header in a pre-sync). The proof-of-work engine keeps at most two
+  256 MiB caches (one with `--randomxcaches 1`); keys the active chain needs next are pinned, and a cache for any
+  other key is built at most once every 10 seconds and never in place of a pinned one: a header under such a key
+  waits (not scored) until one can be.
 - **[RPC-1]** Transaction inclusion proofs (`gettxoutproof` and `verifytxoutproof`): a partial merkle tree,
   shaped as the [HASH-4] tree. A proof is `header (120 bytes, §6) ‖ tx_count: u32 ‖
   Vec<Hash256> ‖ flags: Bytes`. The tree has `tx_count` leaves, the block's txids in order; level `h` has

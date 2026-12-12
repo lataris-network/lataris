@@ -99,9 +99,23 @@ fn regtest_end_to_end() {
         .unwrap()
         .to_string();
 
-    // Mine 101 blocks: the first coinbase becomes spendable.
+    // The program checks proof of work with RandomX-LTR, not a stand-in ([POW-4], ADR 0022).
+    let info = node.call("getblockchaininfo", json!([]));
+    assert_eq!(info["pow"], "RandomX-LTR", "{info}");
+    assert_eq!(
+        info["pow_key"],
+        json!(genesis().to_string()),
+        "blocks 1 to 72 are keyed by genesis"
+    );
+
+    // Mine 101 blocks: the first coinbase becomes spendable. Past height 72 the key is block 64's id.
     node.call("generatetoaddress", json!([101, addr]));
     assert_eq!(node.call("getblockcount", json!([])), 101);
+    let block64 = node.call("getblockhash", json!([64]));
+    assert_eq!(
+        node.call("getblockchaininfo", json!([]))["pow_key"],
+        block64
+    );
 
     // --- A plain spend at the minimum fee rate.
     let cb1 = utxo(&node, coinbase_txid(&node, 1), 0);

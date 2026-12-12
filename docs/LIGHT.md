@@ -9,11 +9,35 @@ ordinary P2P protocol; no new message is needed.
 
 | Data | How it is checked |
 |---|---|
-| Headers | As a full node checks them: proof of work ([BLK-1]), the `bits` ASERT requires ([DIFF-1]), time after the median of the last 11 ([BLK-7]) and at most 2 hours ahead ([BLK-8]). The chain with the most work wins, whichever peer sent it. |
+| Headers | Every header as a full node checks it, except that RandomX is computed for a selection (below): the links, valid `bits` within the limit ([POW-1]), the `bits` ASERT requires ([DIFF-1]), time after the median of the last 11 ([BLK-7]) and at most 2 hours ahead ([BLK-8]). The chain with the most work wins, whichever peer sent it. |
 | Filter headers | Taken only where peers from at least 2 network groups (an IPv4 /16, an IPv6 /32) that serve filters agree: several connections from one network count once. A disagreement is settled by evidence where possible (below); otherwise by a strict majority of network groups; otherwise the client stops at the disputed height until another filter peer joins. |
 | Filters | Each must hash into the verified filter-header chain. A peer that sends one that does not is banned. |
 | Blocks | Fetched by hash; the header must be the one held for that height, and the merkle and witness roots must commit to the transactions ([HASH-4], `check_block`), with the coinbase naming the height ([TX-7]). |
 | Transactions | Not validated: the client has no coins to check them against. It trusts the chain's work, as every light client does. |
+
+**Proof of work: the window, samples, and a checkpoint.** RandomX-LTR ([POW-3]) costs tens of milliseconds a
+header on a phone, and a year of main is 525,600 headers, so the client does not hash them all
+(`src/powcheck.rs`):
+- **The window.** Every header among the last `light_window` of each batch it receives (main 60, testnet 120,
+  regtest 6) is hashed. Once synced, every new header arrives in a batch of its own and is hashed: a fake recent
+  payment needs real work on every block above it.
+- **Samples.** Each other header is hashed with probability `min(1, λ·w)`, with `w` its claimed work and
+  `λ = ln(10⁶) / F`, where `F` is the work of one day of blocks at the batch tip's `bits`. A run of headers without
+  proof of work that claims work `X` escapes with probability at most `e^(−λX)`: one in a million for a day's work.
+  The expected number of hashes grows with the gap, with no cap: about 97 for a week of main, 415 for a month,
+  5,040 for a year. The draws come from the client's own randomness after the headers arrived, so a peer cannot
+  know which will be checked. A failed sample bans the peer and keeps nothing of its batch. A batch the engine
+  cannot check now (its cache slots spoken for, or no memory) is not a verdict: nothing is kept, and the client
+  asks the peer again two seconds later.
+- **The checkpoint.** A release may name a checkpoint (height, id, time; `Params::light_checkpoint`; none yet on
+  any network). Headers up to it are not hashed, and every chain must pass through it. A release renews it; past
+  180 days (`LIGHT_CHECKPOINT_MAX_AGE`) the client still syncs and samples, but `Status::verification` is
+  `NotVerifiedEnough` and a wallet shows no payment as final until the app is updated.
+
+What an attacker needs: real work on every header of the window (an hour of the network's blocks on main, priced
+at the fork's own `bits`), and, to hide more than a day of fake work below it, luck of one in a million per victim
+and per sync. At launch, when a block is about 2^16 RandomX hashes, the window alone is about 40 minutes of a laptop mining at
+1.7 kH/s (docs/MINING.md); the cost grows with the network's hash rate. The browser wallet does not run this client: it trusts its wallet service.
 
 **Settling a filter-header disagreement.** At the first height where peers' filter headers differ,
 the client fetches the block and, from one peer of each side, the filter that side claims. A side

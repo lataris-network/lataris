@@ -1,8 +1,8 @@
 # Building on Windows
 
 On Windows the whole workspace builds: the node (`latarisd`, `lataris-cli`), the wallet service
-(`ltr-walletd`, `ltr-wallet-cli`), the explorer, the faucet, the pool, the miner (CPU; the optional `gpu`
-feature is not built here). The desktop app builds on its own (section 4). Linux remains the primary platform: releases are built on
+(`ltr-walletd`, `ltr-wallet-cli`), the explorer, the faucet, the pool, the miner (RandomX-LTR, built
+from the vendored C++ with MSVC here and MinGW-w64 in releases; the JIT runs on Windows). The desktop app builds on its own (section 4). Linux remains the primary platform: releases are built on
 Linux, and the quality gate (`scripts/check.sh`) and the test suites are maintained for Linux and macOS.
 
 What runs on Windows in CI (`check.yml`, every push and pull request):
@@ -90,7 +90,8 @@ beside it) and carries no link time stamp; the build checks both, and checks eve
 installs. Two builds of one commit give the same bytes (`scripts/repro_release.sh`). The miner is not in
 the Windows release until the Windows files are code-signed.
 
-On another Linux system with MinGW-w64 (`gcc-mingw-w64-x86-64-win32`, `binutils-mingw-w64-x86-64`), NSIS,
+On another Linux system with MinGW-w64 (`gcc-mingw-w64-x86-64-win32`, `g++-mingw-w64-x86-64-win32` for
+RandomX, `binutils-mingw-w64-x86-64`), NSIS,
 7-Zip and the `x86_64-pc-windows-gnu` target, the same scripts build working files whose bytes differ from
 the release's, as CI's `windows-package` job does:
 

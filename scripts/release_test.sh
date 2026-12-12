@@ -649,6 +649,11 @@ grep -qF 'cargo install --locked --quiet --path "/tmp/wasm-bindgen-cli-${LATARIS
 for p in gcc-mingw-w64-x86-64-win32 binutils-mingw-w64-x86-64 mingw-w64-x86-64-dev nsis p7zip-full; do
   grep -qE "^ +$p=[^ ]+ ?\\\\?;?$" "$dockerfile" && ok "the image installs $p at a version" || bad "the Dockerfile does not install $p"
 done
+# RandomX (crates/ltr-randomx) is C++: the Linux and Windows C++ compilers, at a version.
+for p in 'g\+\+' 'g\+\+-12' 'g\+\+-mingw-w64-x86-64-win32'; do
+  grep -qE "^ +$p=[^ ]+ ?\\\\?;?$" "$dockerfile" && ok "the image installs ${p//\\/} at a version" ||
+    bad "the Dockerfile does not install ${p//\\/}"
+done
 
 # The Tauri CLI needs the appindicator library on the build system for any target (the app has a tray icon),
 # and the .deb names it: the image installs it at a version, bundle-linux.sh and verify-bundle.mjs name it.

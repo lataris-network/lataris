@@ -247,6 +247,16 @@ that another machine gets the same bytes: that takes two builders comparing thei
 (`contrib/build-image/README.md`). The macOS installers are built by `release-desktop.yml` on GitHub's runners
 and are not covered; `SHA256SUMS.macos` and its signatures vouch for them.
 
+### RandomX in the pinned toolchain (targeted, 2026-12-11)
+The vendored RandomX (`crates/ltr-randomx`, ADR 0022) brings C++ into the release. A targeted check, short of a whole
+release built twice: the pinned image of this commit's base with the C++ compilers `contrib/build-image/Dockerfile`
+now adds (Debian g++ 12.2.0-14+deb12u1, MinGW-w64 g++ 12-win32, from the same snapshot), building `ltr-randomx`'s
+static library and its `rx_bench` program for `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-gnu` twice, from
+source mounted at two different paths, with no network. All four files were byte for byte the same in both builds,
+and the Windows program imports only Windows' own DLLs (`ADVAPI32`, `KERNEL32`, `msvcrt`, `ntdll`,
+`api-ms-win-core-synch`): the C++ runtime is linked statically. The whole release has not yet been rebuilt twice
+with RandomX in it (`scripts/repro_release.sh`), and the image itself must be rebuilt for the new packages.
+
 ## Block propagation
 `scripts/propagation.py` measures block relay with real ML-DSA payments: regtest nodes linked in pairs through
 proxies that add continental latency and pace each direction to a bandwidth (ADR 0011). Options: `--nodes N`

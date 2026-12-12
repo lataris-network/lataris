@@ -129,6 +129,9 @@ pub(crate) struct Peer {
     pub last_block: Option<Instant>,
     /// Its low-work header chain being checked before it is stored ([P2P-19]).
     pub presync: Option<Box<crate::presync::Presync>>,
+    /// A `headers` message was set aside for want of proof-of-work budget ([P2P-30]): the peer is
+    /// asked again once this time has passed.
+    pub pow_deferred: Option<Instant>,
     pub getaddr_answered: bool,
     pub addr_bucket: TokenBucket,
     pub inv_bucket: TokenBucket,
@@ -215,6 +218,7 @@ impl Peer {
             wants_addrv2: false,
             last_block: None,
             presync: None,
+            pow_deferred: None,
             getaddr_answered: false,
             // [P2P-8]: 0.1 addresses per second, burst 1,000.
             addr_bucket: TokenBucket::new(100, 1_000, now),

@@ -171,18 +171,19 @@ through a reorganisation and a `kill -9`. Docker (`devnet/docker-compose.yml`), 
 `docs/DEVNET.md`.
 
 ## Mining on the devnet
-The devnet has 30-second blocks and real difficulty (ASERT, SPEC [DIFF-1]); its genesis difficulty is about one
-`ltr-miner` thread on a current x86-64 core (≈ 9 MH/s with SHA extensions).
+The devnet has 30-second blocks and real difficulty (ASERT, SPEC [DIFF-1]); its genesis difficulty, about 2^16
+RandomX-LTR hashes a block, is about one laptop mining in fast mode (1.7 kH/s on 12 threads, `docs/MINING.md`).
+Fast mode needs about 2.1 GB of free memory; `--mode light` mines in 256 MB, about 8 times slower per thread.
 
 ```sh
 scripts/heavy.sh cargo build --release --bins
 D=/tmp/ltr-devnet
 target/release/latarisd --network devnet --datadir "$D" --noseeds &   # a node of your own, apart from the testnet
-target/release/ltr-miner --bench 5 --threads 1         # hash rate, no node needed
-target/release/ltr-miner --network devnet --datadir "$D" --threads 1 --address <a tlt1... address>
+target/release/ltr-miner --bench 20                    # hash rate, no node needed
+target/release/ltr-miner --network devnet --datadir "$D" --address <a tlt1... address>
 ```
 
 `ltr-miner` reads the node's cookie from `<datadir>/devnet/.cookie`; `--node-url` and
 `--node-rpcuser`/`--node-rpcpassword` point it elsewhere. Ctrl-C stops it with a summary; `--blocks N` stops it
 after N accepted blocks. To mine on the public testnet instead, leave out `--noseeds` (or join with
-`scripts/join-testnet.sh`). Pools and GPUs: `docs/MINING.md`.
+`scripts/join-testnet.sh`). Pools, modes and large pages: `docs/MINING.md`.

@@ -475,6 +475,9 @@ fn blockchain_info(node: &Node) -> Value {
         "genesishash": node.params().genesis_hash.to_string(),
         // [OPS-1]: the tip is more than a day old, or has less work than the minimum.
         "initialblockdownload": ibd,
+        // [POW-4]: the engine checking proof of work in this process, and the key of the next block ([POW-2]).
+        "pow": ltr_consensus::pow::engine().map_or("none", |e| e.name()),
+        "pow_key": c.seed_for_child(tip).map(|k| k.to_string()),
     });
     // [CHAIN-5]: the lowest height from which every block up to the tip is stored.
     let pruned = c.is_pruning() || c.has_pruned();

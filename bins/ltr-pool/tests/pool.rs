@@ -1,7 +1,9 @@
 //! The pool against a real node and RPC server (regtest, in-process): a job reproduces a block
 //! the node accepts; a pool block is accepted; stale and duplicate shares are refused over the
 //! wire; connections that do not mine lose their slot; a block whose `submitblock` answer is lost
-//! is still credited; `ltr-miner`'s pool mode mines through it.
+//! is still credited; `ltr-miner`'s pool mode mines through it. The node and the pool check
+//! RandomX-LTR: this test binary installs the RandomX engine before any node, and computes shares'
+//! proof-of-work hashes with it, under each job's key ([POW-2]).
 
 #![allow(
     clippy::expect_used,
@@ -24,6 +26,7 @@ use ltr_node::{Node, NodeConfig};
 use ltr_pool::job::Template;
 use ltr_pool::ledger::{Ledger, balances};
 use ltr_pool::metrics::Metrics;
+use ltr_pool::protocol::PROTOCOL;
 use ltr_pool::protocol::parse_target_hex;
 use ltr_pool::server::{Pool, PoolConfig, spawn_template_poller};
 use ltr_primitives::encode::Encode;
@@ -43,6 +46,7 @@ struct Server {
 }
 
 async fn start_node() -> Server {
+    ltr_randomx::RandomxEngine::install(2).expect("the RandomX engine, before any node");
     let dir = tempfile::tempdir().expect("tmp");
     let node = Arc::new(Node::open(NodeConfig::new(dir.path(), Network::Regtest)).expect("node"));
     // The pool connects as `u`, a user with the `mining` role, as a deployment sets it up
@@ -135,7 +139,10 @@ async fn a_job_reproduces_a_block_the_node_accepts() {
     let nonce = (0..1000u64)
         .find(|&n| {
             hash_meets_target(
-                t.header(&salt, &en1, &en2, time, n).hash().as_hash(),
+                &Hash256::from_bytes(
+                    pow_under(&t.seed_hash, &t.header(&salt, &en1, &en2, time, n))
+                        .to_be_bytes::<32>(),
+                ),
                 t.target,
             )
         })
@@ -209,6 +216,11 @@ async fn start_pool_submitting_to(
     .unwrap();
     let address = Address::from_lock(&pool_key.lock(), Network::Regtest).unwrap();
     let mut config = PoolConfig::new(address, Network::Regtest);
+    // Scripted miners send shares as fast as the test runs and from one address: the share rate
+    // and the per-address limit have tests of their own.
+    config.max_submits_per_sec = 1_000_000;
+    config.max_submits_per_sec_new = 1_000_000;
+    config.max_per_ip = 32;
     cfg(&mut config);
     let dir = tempfile::tempdir().unwrap();
     let ledger = Ledger::open(&dir.path().join("ledger.jsonl"), 4).unwrap();
@@ -323,6 +335,18 @@ fn code(response: &Value) -> i64 {
         .unwrap_or_else(|| panic!("an error: {response}"))
 }
 
+/// RandomX-LTR of `header` under `seed` ([POW-3]), as a number ([CONV-3]).
+fn pow_under(seed: &BlockHash, header: &BlockHeader) -> U256 {
+    let engine = ltr_consensus::pow::engine().expect("engine");
+    hash_to_u256(&engine.hash(seed, &header.to_bytes()).expect("hash"))
+}
+
+/// RandomX-LTR of `header` under the key `job` names ([POW-2]).
+fn pow(job: &Value, header: &BlockHeader) -> U256 {
+    let seed: BlockHash = job["seed_hash"].as_str().unwrap().parse().unwrap();
+    pow_under(&seed, header)
+}
+
 /// The header for a job, rebuilt as docs/POOL.md §5 says.
 fn header(job: &Value, en1: &[u8], en2: &[u8], time: u64, nonce: u64) -> BlockHeader {
     let mut cb = hex::decode(job["coinbase1"].as_str().unwrap()).unwrap();
@@ -415,11 +439,16 @@ async fn a_pool_block_is_accepted_and_bad_shares_are_refused() {
         )
         .await;
     assert_eq!(code(&r), 25, "authorize before subscribe");
-    let r = m.call("subscribe", json!({"agent": "test/1"})).await;
+    let r = m
+        .call(
+            "subscribe",
+            json!({"agent": "test/1", "protocol": PROTOCOL}),
+        )
+        .await;
     let en1 = hex::decode(r["result"]["extranonce1"].as_str().unwrap()).unwrap();
     assert_eq!(en1.len(), 4);
     assert_eq!(r["result"]["extranonce2_size"], 4);
-    assert_eq!(r["result"]["protocol"], "lataris-pool/1");
+    assert_eq!(r["result"]["protocol"], "lataris-pool/2");
     let r = m
         .call("submit", submit(&json!({"job_id": "0"}), &[0; 4], 1, 1))
         .await;
@@ -466,7 +495,7 @@ async fn a_pool_block_is_accepted_and_bad_shares_are_refused() {
     assert_eq!(code(&r), 27, "time too far ahead");
 
     // A share that is not a block, then the same share again.
-    let hash_of = |n: u64| hash_to_u256(header(&job, &en1, &en2, time, n).hash().as_hash());
+    let hash_of = |n: u64| pow(&job, &header(&job, &en1, &en2, time, n));
     let plain = (0..1000u64).find(|&n| hash_of(n) > block_target).unwrap();
     let r = m.call("submit", submit(&job, &en2, time, plain)).await;
     assert_eq!(r["result"], json!({"accepted": true, "block": null}), "{r}");
@@ -637,7 +666,7 @@ async fn connection_limits_and_oversized_lines() {
     let s = start_node().await;
     let p = start_pool(&s, &TestKey::new(5), |c| c.max_per_ip = 1).await;
     let mut first = Miner::connect(p.addr).await;
-    let r = first.call("subscribe", json!({})).await;
+    let r = first.call("subscribe", json!({"protocol": PROTOCOL})).await;
     assert!(r["error"].is_null());
     // A second connection from the same address is closed at once.
     let mut second = Miner::connect(p.addr).await;
@@ -664,7 +693,7 @@ async fn closed_within(m: &mut Miner, secs: u64) -> bool {
 
 /// Subscribe and authorize `m` as `user`: its `extranonce1` and first job.
 async fn sign_in(m: &mut Miner, user: &str) -> (Vec<u8>, Value) {
-    let r = m.call("subscribe", json!({})).await;
+    let r = m.call("subscribe", json!({"protocol": PROTOCOL})).await;
     let en1 = hex::decode(r["result"]["extranonce1"].as_str().unwrap()).unwrap();
     assert!(m.call("authorize", json!({"user": user})).await["error"].is_null());
     (en1, m.note("notify").await)
@@ -676,7 +705,7 @@ async fn mine_one(m: &mut Miner, en1: &[u8], job: &Value) -> Value {
     let block_target = parse_target_hex(job["target"].as_str().unwrap()).unwrap();
     let (en2, time) = ([0, 0, 0, 1], job["time"].as_u64().unwrap());
     let nonce = (0..1000u64)
-        .find(|&n| hash_to_u256(header(job, en1, &en2, time, n).hash().as_hash()) > block_target)
+        .find(|&n| pow(job, &header(job, en1, &en2, time, n)) > block_target)
         .unwrap();
     m.call("submit", submit(job, &en2, time, nonce)).await
 }
@@ -696,7 +725,7 @@ async fn a_connection_without_accepted_shares_is_closed() {
     assert_eq!(p.pool.config().idle_timeout, Duration::from_secs(600));
     let user = addr(&TestKey::new(11), Network::Regtest);
     let mut m = Miner::connect(p.addr).await;
-    assert!(m.call("subscribe", json!({})).await["error"].is_null());
+    assert!(m.call("subscribe", json!({"protocol": PROTOCOL})).await["error"].is_null());
     assert!(m.call("authorize", json!({"user": user})).await["error"].is_null());
     let Miner { mut rd, mut wr, .. } = m;
     let keepalive = tokio::spawn(async move {
@@ -772,7 +801,7 @@ async fn a_miner_over_the_share_cap_is_not_disconnected() {
     let (mut accepted, mut refused) = (0usize, 0usize);
     while accepted + refused < cap + 3 * 5 {
         // A share that is not a block, so the tip (and its count) stays.
-        while hash_to_u256(header(&job, &en1, &en2, time, nonce).hash().as_hash()) <= block_target {
+        while pow(&job, &header(&job, &en1, &en2, time, nonce)) <= block_target {
             nonce += 1;
         }
         let r = m.call("submit", submit(&job, &en2, time, nonce)).await;
@@ -808,14 +837,24 @@ async fn one_subnet_holds_at_most_its_share_of_the_slots() {
     let p = start_pool(&s, &TestKey::new(14), |c| c.max_per_subnet = 2).await;
     let mut first = Miner::connect_from("127.0.0.1", p.addr).await;
     let mut second = Miner::connect_from("127.0.0.2", p.addr).await;
-    assert!(first.call("subscribe", json!({})).await["error"].is_null());
-    assert!(second.call("subscribe", json!({})).await["error"].is_null());
+    assert!(first.call("subscribe", json!({"protocol": PROTOCOL})).await["error"].is_null());
+    assert!(
+        second
+            .call("subscribe", json!({"protocol": PROTOCOL}))
+            .await["error"]
+            .is_null()
+    );
     // A third address of the same /24 is closed at once.
     let mut third = Miner::connect_from("127.0.0.3", p.addr).await;
     assert!(closed_within(&mut third, 10).await);
     // The first two are still served.
-    assert!(first.call("subscribe", json!({})).await["error"].is_null());
-    assert!(second.call("subscribe", json!({})).await["error"].is_null());
+    assert!(first.call("subscribe", json!({"protocol": PROTOCOL})).await["error"].is_null());
+    assert!(
+        second
+            .call("subscribe", json!({"protocol": PROTOCOL}))
+            .await["error"]
+            .is_null()
+    );
     let text = metrics_text(&p.metrics_url).await;
     assert!(
         text.contains("ltr_pool_connections_refused_total 1\n"),
@@ -844,10 +883,10 @@ async fn a_full_pool_makes_room_by_closing_a_connection_that_does_not_mine() {
     );
 
     let mut idle = Miner::connect(p.addr).await;
-    assert!(idle.call("subscribe", json!({})).await["error"].is_null());
+    assert!(idle.call("subscribe", json!({"protocol": PROTOCOL})).await["error"].is_null());
     // Full: the next connection is served, and the one that never mined is closed.
     let mut next = Miner::connect(p.addr).await;
-    assert!(next.call("subscribe", json!({})).await["error"].is_null());
+    assert!(next.call("subscribe", json!({"protocol": PROTOCOL})).await["error"].is_null());
     assert!(
         closed_within(&mut idle, 10).await,
         "the idle connection kept its slot"
@@ -860,8 +899,8 @@ async fn a_full_pool_makes_room_by_closing_a_connection_that_does_not_mine() {
     );
     let mut late = Miner::connect(p.addr).await;
     assert!(closed_within(&mut late, 10).await, "a miner lost its slot");
-    assert!(miner.call("subscribe", json!({})).await["error"].is_null());
-    assert!(next.call("subscribe", json!({})).await["error"].is_null());
+    assert!(miner.call("subscribe", json!({"protocol": PROTOCOL})).await["error"].is_null());
+    assert!(next.call("subscribe", json!({"protocol": PROTOCOL})).await["error"].is_null());
     let text = metrics_text(&p.metrics_url).await;
     assert!(
         text.contains("ltr_pool_connections_evicted_total 1\n"),
@@ -923,7 +962,7 @@ async fn a_block_whose_submitblock_answer_is_lost_is_still_credited() {
     })
     .await;
     let mut m = Miner::connect(p.addr).await;
-    let r = m.call("subscribe", json!({})).await;
+    let r = m.call("subscribe", json!({"protocol": PROTOCOL})).await;
     let en1 = hex::decode(r["result"]["extranonce1"].as_str().unwrap()).unwrap();
     assert!(
         m.call(
@@ -937,7 +976,7 @@ async fn a_block_whose_submitblock_answer_is_lost_is_still_credited() {
     let block_target = parse_target_hex(job["target"].as_str().unwrap()).unwrap();
     let (en2, time) = ([0, 0, 0, 3], job["time"].as_u64().unwrap());
     let win = (0..1000u64)
-        .find(|&n| hash_to_u256(header(&job, &en1, &en2, time, n).hash().as_hash()) <= block_target)
+        .find(|&n| pow(&job, &header(&job, &en1, &en2, time, n)) <= block_target)
         .unwrap();
     let r = m.call("submit", submit(&job, &en2, time, win)).await;
     let hash = header(&job, &en1, &en2, time, win).hash();
@@ -985,9 +1024,11 @@ async fn ltr_miner_mines_through_the_pool() {
         max_shares: 4,
         stats_every: Duration::from_secs(1),
         roll_after: 1 << 32,
+        mode: ltr_miner::hasher::Mode::Light,
+        large_pages: false,
     };
     let summary = tokio::task::spawn_blocking(move || {
-        ltr_miner::pool::run(&config, Vec::new(), &Arc::new(AtomicBool::new(false)))
+        ltr_miner::pool::run(&config, &Arc::new(AtomicBool::new(false)))
     })
     .await
     .unwrap()
@@ -1028,11 +1069,74 @@ async fn ltr_miner_stops_when_the_pool_refuses_its_address() {
         max_shares: 1,
         stats_every: Duration::from_secs(60),
         roll_after: 1 << 32,
+        mode: ltr_miner::hasher::Mode::Light,
+        large_pages: false,
     };
     let r = tokio::task::spawn_blocking(move || {
-        ltr_miner::pool::run(&config, Vec::new(), &Arc::new(AtomicBool::new(false)))
+        ltr_miner::pool::run(&config, &Arc::new(AtomicBool::new(false)))
     })
     .await
     .unwrap();
     assert!(r.unwrap_err().contains("refused authorization"));
+}
+
+// Protocol v2 (RandomX-LTR): a miner that does not ask for it would hash with the wrong algorithm.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_miner_that_does_not_ask_for_version_2_is_refused_at_subscribe() {
+    let s = start_node().await;
+    let p = start_pool(&s, &TestKey::new(11), |_| {}).await;
+    let mut m = Miner::connect(p.addr).await;
+    let r = m.call("subscribe", json!({"agent": "old/1"})).await;
+    assert_eq!(code(&r), 30, "no version asked for");
+    let r = m
+        .call("subscribe", json!({"protocol": "lataris-pool/1"}))
+        .await;
+    assert_eq!(code(&r), 30, "version 1");
+    let r = m.call("subscribe", json!({"protocol": PROTOCOL})).await;
+    assert!(r["error"].is_null(), "{r}");
+    assert_eq!(r["result"]["protocol"], PROTOCOL);
+}
+
+// docs/POOL.md §6: each share costs the pool a RandomX hash, so a connection may send one a second
+// until a share of it is accepted, four a second after.
+#[tokio::test(flavor = "multi_thread")]
+async fn shares_over_the_rate_are_refused_before_they_are_hashed() {
+    let s = start_node().await;
+    let p = start_pool(&s, &TestKey::new(12), |c| {
+        c.max_submits_per_sec = 4;
+        c.max_submits_per_sec_new = 1;
+        c.vardiff.start_work = 1;
+        c.vardiff.min_work = 1;
+    })
+    .await;
+    let mut m = Miner::connect(p.addr).await;
+    let (en1, job) = sign_in(&mut m, &addr(&TestKey::new(13), Network::Regtest)).await;
+    let r = mine_one(&mut m, &en1, &job).await;
+    assert_eq!(r["result"]["accepted"], true, "{r}");
+    // The second share in the same second, before the first was accepted, would have been refused;
+    // now the connection has mined: four a second.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    let (en2, time) = ([0, 0, 0, 2], job["time"].as_u64().unwrap());
+    let mut codes = Vec::new();
+    for n in 0..5u64 {
+        let r = m.call("submit", submit(&job, &en2, time, 10_000 + n)).await;
+        codes.push(r["error"]["code"].as_i64());
+    }
+    assert!(codes[..4].iter().all(|c| *c != Some(31)), "{codes:?}");
+    assert_eq!(codes[4], Some(31), "the fifth share in a second");
+    // A new connection, with no accepted share yet, gets one a second (an unknown job id counts too).
+    let mut fresh = Miner::connect(p.addr).await;
+    let (_, job2) = sign_in(&mut fresh, &addr(&TestKey::new(14), Network::Regtest)).await;
+    let t2 = job2["time"].as_u64().unwrap();
+    let r = fresh
+        .call(
+            "submit",
+            submit(&json!({"job_id": "nope"}), &[0, 0, 0, 3], t2, 1),
+        )
+        .await;
+    assert_eq!(code(&r), 21, "{r}");
+    let r = fresh
+        .call("submit", submit(&job2, &[0, 0, 0, 3], t2, 2))
+        .await;
+    assert_eq!(code(&r), 31, "{r}");
 }

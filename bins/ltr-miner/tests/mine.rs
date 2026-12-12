@@ -1,5 +1,6 @@
 //! The miner against a real node and RPC server (regtest, in-process): through the library and
-//! through the `ltr-miner` binary.
+//! through the `ltr-miner` binary. The node checks RandomX-LTR, as a real one does: this test binary installs the
+//! RandomX engine before anything else (the testkit's stand-in would accept other hashes).
 
 #![allow(
     clippy::expect_used,
@@ -14,6 +15,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use ltr_consensus::testkit::TestKey;
+use ltr_miner::hasher::Mode;
 use ltr_miner::miner::{self, MinerConfig};
 use ltr_node::{Node, NodeConfig};
 use ltr_primitives::{Address, Network};
@@ -28,6 +30,8 @@ struct Server {
 }
 
 async fn start() -> Server {
+    ltr_randomx::RandomxEngine::install(2).expect("the RandomX engine, before any node");
+    assert_eq!(ltr_consensus::pow::installed_name(), "RandomX-LTR");
     let dir = tempfile::tempdir().expect("tmp");
     let node = Arc::new(Node::open(NodeConfig::new(dir.path(), Network::Regtest)).expect("node"));
     // The miner connects as `u`, a user with the `mining` role, as a deployment sets it up
@@ -65,6 +69,9 @@ async fn mines_blocks_that_the_node_accepts() {
         stats_every: Duration::from_secs(1),
         // Roll often, so this run exercises rolling as well as easy solves.
         roll_after: 1,
+        // Light mode: 256 MiB, not a 2 GiB dataset, for a test.
+        mode: Mode::Light,
+        large_pages: false,
     };
     let summary = tokio::task::spawn_blocking(move || {
         miner::run(&client, &config, &Arc::new(AtomicBool::new(false)))
@@ -106,7 +113,7 @@ async fn the_command_line_miner_mines_and_reports() {
     let out = tokio::task::spawn_blocking(move || {
         Command::new(env!("CARGO_BIN_EXE_ltr-miner"))
             .args(["--network", "regtest", "--address", &addr, "--blocks", "5"])
-            .args(["--threads", "2", "--node-url", &url])
+            .args(["--threads", "2", "--mode", "light", "--node-url", &url])
             .args(["--node-rpcuser", "u", "--node-rpcpassword", "p"])
             .output()
             .expect("run ltr-miner")
@@ -156,9 +163,13 @@ async fn scripted_pool(
             let id = v["id"].clone();
             let mut out = Vec::new();
             match v["method"].as_str().unwrap() {
-                "subscribe" => out.push(serde_json::json!({"id": id, "result": {
-                    "protocol": "lataris-pool/1", "extranonce1": "01020304", "extranonce2_size": 4,
-                }, "error": null})),
+                "subscribe" => {
+                    // Version 2: the miner must ask for it (RandomX-LTR, docs/POOL.md §3).
+                    assert_eq!(v["params"]["protocol"], "lataris-pool/2", "{line}");
+                    out.push(serde_json::json!({"id": id, "result": {
+                        "protocol": "lataris-pool/2", "extranonce1": "01020304", "extranonce2_size": 4,
+                    }, "error": null}));
+                }
                 "authorize" if refuse_authorize => out
                     .push(serde_json::json!({"id": id, "result": null,
                     "error": {"code": 29, "message": "not a regtest address"}})),
@@ -171,8 +182,8 @@ async fn scripted_pool(
                             "job_id": "a", "height": 1, "version": 1, "prev": "11".repeat(32),
                             "coinbase1": "00", "coinbase2": "", "merkle_root": "22".repeat(32),
                             "witness_branch": [], "bits": "1d00ffff", "target": "00".repeat(32),
-                            "share_target": "ff".repeat(32), "min_time": 5, "time": 10,
-                            "max_time_ahead": 600, "clean": true,
+                            "share_target": "ff".repeat(32), "seed_hash": "66".repeat(32),
+                            "min_time": 5, "time": 10, "max_time_ahead": 600, "clean": true,
                         }}),
                     );
                 }
@@ -209,7 +220,16 @@ async fn the_command_line_miner_mines_for_a_pool() {
                 "--user",
                 &user,
             ])
-            .args(["--worker", "w1", "--shares", "5", "--threads", "1"])
+            .args([
+                "--worker",
+                "w1",
+                "--shares",
+                "5",
+                "--threads",
+                "1",
+                "--mode",
+                "light",
+            ])
             .output()
             .expect("run ltr-miner")
     })
@@ -272,39 +292,4 @@ async fn the_command_line_miner_mines_for_a_pool() {
         .expect("run ltr-miner");
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("invalid --user"));
-}
-
-/// Solo mining on a GPU: needs a Vulkan device, so it runs only when asked for
-/// (`cargo test -p ltr-miner --features gpu -- --ignored`).
-#[cfg(feature = "gpu")]
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs a Vulkan GPU"]
-async fn a_gpu_mines_blocks_that_the_node_accepts() {
-    let Some(device) = ltr_miner::gpu::devices().into_iter().find(|d| d.hardware) else {
-        panic!("no hardware Vulkan device");
-    };
-    let s = start().await;
-    let key = TestKey::new(9);
-    let gpu = ltr_miner::gpu::Gpu::open(device.index, 1 << 20).unwrap();
-    let client = Arc::new(Client::with_user(&s.url, "u", "p", Duration::from_secs(90)));
-    let config = MinerConfig {
-        threads: 0,
-        payee: key.lock(),
-        tag: b"/gpu/".to_vec(),
-        max_blocks: 5,
-        stats_every: Duration::from_secs(1),
-        roll_after: miner::ROLL_AFTER,
-    };
-    let summary = tokio::task::spawn_blocking(move || {
-        miner::run_with(
-            &client,
-            &config,
-            vec![Box::new(gpu)],
-            &Arc::new(AtomicBool::new(false)),
-        )
-    })
-    .await
-    .unwrap();
-    assert_eq!(summary.accepted, 5, "{summary:?} on {}", device.name);
-    assert_eq!(s.node.state().chain.height(), 5);
 }

@@ -1575,9 +1575,11 @@ impl Worker {
         let Some(address) = self.mine_address.clone() else {
             return;
         };
-        let miner_args = miner::args(&settings, ports, self.mine_threads(), &address);
+        let (total, free) = miner::memory();
+        let mode = miner::mode(total, free);
+        let miner_args = miner::args(&settings, ports, self.mine_threads(), &address, mode);
         self.log(&format!(
-            "running {} (mining to this wallet)",
+            "running {} (mining to this wallet, RandomX {mode} mode)",
             program.display()
         ));
         match Proc::spawn(

@@ -811,6 +811,7 @@ impl Node {
 
     /// Validate and store a block; update the mempool for whatever changed.
     pub fn submit_block(&self, block: &Block) -> Result<BlockOutcome, ChainError> {
+        self.preverify_pow(std::slice::from_ref(&block.header));
         let mut st = self.state();
         let result = st.chain.process_block(block, now());
         let events = Self::after_chain_change(&mut st);
@@ -822,8 +823,19 @@ impl Node {
 
     /// Validate and store block headers ahead of their blocks ([P2P-4]).
     pub fn submit_headers(&self, headers: &[BlockHeader]) -> Result<HeadersOutcome, ChainError> {
+        self.preverify_pow(headers);
         let result = self.state().chain.process_headers(headers, now());
         self.check_fatal(result)
+    }
+
+    /// Check the RandomX proof of work of new headers on every core without holding the state lock ([POW-3]): the
+    /// chainstate then finds them verified and does not hash them under the lock.
+    fn preverify_pow(&self, headers: &[BlockHeader]) {
+        let (items, params) = {
+            let st = self.state();
+            (st.chain.batch_keys(headers), st.chain.params())
+        };
+        ltr_chain::verify_pow_batch(&items, params);
     }
 
     /// Accept a transaction into the mempool.
@@ -1090,7 +1102,7 @@ impl Node {
             let mut extra = template.height.to_le_bytes().to_vec();
             extra.extend_from_slice(&i.to_le_bytes());
             let mut block = mining::assemble(&template, payee, &extra);
-            if !mining::solve(&mut block.header, max_tries) {
+            if !mining::solve(&mut block.header, &template.seed_hash, max_tries) {
                 return Err(NodeError::NotSolved(max_tries));
             }
             self.submit_block(&block)?;

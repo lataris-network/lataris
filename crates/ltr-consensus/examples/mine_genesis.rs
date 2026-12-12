@@ -1,27 +1,23 @@
-//! Mine the genesis nonces of SPEC §6.1 ([GEN-1]).
+//! Build the genesis blocks of SPEC §6.1 ([GEN-1]) and print their ids.
 //!
 //! ```text
 //! scripts/heavy.sh cargo run --release -p ltr-consensus --example mine_genesis \
-//!     [-- <threads> [--message <text>] [--time <unix seconds>]]
+//!     [-- [<threads>] [--message <text>] [--time <unix seconds>]]
 //! ```
 //!
-//! For each network this builds the genesis block with nonce 0 and searches nonces upwards; the
-//! smallest nonce that meets the genesis bits is printed with the block's hash. Without
-//! `--message` and `--time` it mines the blocks of `params.rs` as they are; with them, the blocks
-//! a new message (the launch-day headline, docs/GENESIS.md) or time would give. Nothing is
-//! written: `scripts/genesis_ceremony.sh` turns the output into the `params.rs` and SPEC diff and
-//! checks it independently.
+//! Genesis is exempt from proof of work and is not mined (ADR 0022): each network's block has nonce 0 and its
+//! genesis bits, and this prints its id (`nonce 0` keeps the output the ceremony reads). Without `--message` and
+//! `--time` it prints the blocks of `params.rs` as they are; with them, the blocks a new message (the launch-day
+//! headline, docs/GENESIS.md) or time would give. Nothing is written: `scripts/genesis_ceremony.sh` turns the output
+//! into the `params.rs` and SPEC diff and checks it independently. `<threads>` is accepted and ignored (it once set
+//! the miner's threads).
 //!
 //! Before mining, it checks that its own block builder gives `params.rs`'s genesis blocks for
 //! the message, time and nonces there, so a result for a new message is built the same way.
 
 #![allow(clippy::print_stdout, clippy::print_stderr, clippy::expect_used)]
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use ltr_consensus::params::{GENESIS_MESSAGE, GENESIS_TIME, params};
-use ltr_consensus::pow::{hash_meets_target, target_from_compact};
 use ltr_primitives::{
     Amount, Block, BlockHash, BlockHeader, Network, OutPoint, OutputLock, SEQUENCE_FINAL,
     Transaction, TxIn, TxOut, Witness,
@@ -123,42 +119,10 @@ fn main() {
             "{network}: this example no longer builds the genesis block as params.rs does"
         );
     }
-    println!(
-        "message {} bytes, time {}, {} threads",
-        args.message.len(),
-        args.time,
-        args.threads
-    );
+    println!("message {} bytes, time {}", args.message.len(), args.time);
     for network in Network::ALL {
         let bits = params(network).genesis.header.bits;
-        let target = target_from_compact(bits).expect("bits");
-        let best = Arc::new(AtomicU64::new(u64::MAX));
-        let workers: Vec<_> = (0..args.threads)
-            .map(|t| {
-                let best = Arc::clone(&best);
-                let mut header = genesis(network, &args.message, args.time, bits, 0).header;
-                let threads = args.threads;
-                std::thread::spawn(move || {
-                    let mut nonce = t;
-                    while nonce < best.load(Ordering::Relaxed) {
-                        header.nonce = nonce;
-                        if hash_meets_target(header.hash().as_hash(), target) {
-                            best.fetch_min(nonce, Ordering::Relaxed);
-                            break;
-                        }
-                        nonce += threads;
-                    }
-                })
-            })
-            .collect();
-        for w in workers {
-            w.join().expect("worker");
-        }
-        let nonce = best.load(Ordering::Relaxed);
-        let block = genesis(network, &args.message, args.time, bits, nonce);
-        println!(
-            "{network}: bits {bits:#010x} nonce {nonce} hash {}",
-            block.hash()
-        );
+        let block = genesis(network, &args.message, args.time, bits, 0);
+        println!("{network}: bits {bits:#010x} nonce 0 hash {}", block.hash());
     }
 }

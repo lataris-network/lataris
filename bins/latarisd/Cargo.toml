@@ -23,6 +23,7 @@ ltr-chain.workspace = true
 ltr-mempool.workspace = true
 ltr-node.workspace = true
 ltr-p2p.workspace = true
+ltr-randomx.workspace = true
 ltr-rpc.workspace = true
 axum.workspace = true
 clap.workspace = true

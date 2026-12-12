@@ -1,0 +1,77 @@
+{
+  "about": "RandomX-LTR known answers (SPEC [POW-4]): RandomX v2 (RANDOMX_FLAG_V2) at upstream's default parameters with the Argon2 salt \"LTR/RandomX/1\". key/input are UTF-8 text, key_hex/input_hex bytes in hex; hash is the 32-byte output in hex. Computed by go-randomx v5.0.1 (scripts/randomx_cross.sh, with and without purego) and by the vendored C++ JIT and interpreter (crates/ltr-randomx/tests/vectors.rs), which all agree.",
+  "vectors": [
+    {
+      "name": "upstream test 1a input, Lataris salt",
+      "key": "test key 000",
+      "input": "This is a test",
+      "hash": "a30d98133a49794a9913dd5cd39257eae39cece58c0ccbd40788cff84591e80f"
+    },
+    {
+      "name": "upstream test 1b input, Lataris salt",
+      "key": "test key 000",
+      "input": "Lorem ipsum dolor sit amet",
+      "hash": "20ea4af2861ac41d97df59c7c10726aa549be016643497606d7f96aff2a5bd9b"
+    },
+    {
+      "name": "upstream test 1c input, Lataris salt",
+      "key": "test key 000",
+      "input": "sed do eiusmod tempor incididunt ut labore et dolore magna aliqua",
+      "hash": "1b83aa5a6e71dc96d62dd12d5bc21ae5c870a0764de6b32c8512af39e7f23750"
+    },
+    {
+      "name": "upstream test 1d input, Lataris salt",
+      "key": "test key 001",
+      "input": "sed do eiusmod tempor incididunt ut labore et dolore magna aliqua",
+      "hash": "c0a9e1addbc706509fbc6d4fafe032f13933fb3ff3455f1b97dc95d404564d46"
+    },
+    {
+      "name": "upstream test 1e input, Lataris salt",
+      "key": "test key 001",
+      "input_hex": "0b0b98bea7e805e0010a2126d287a2a0cc833d312cb786385a7c2f9de69d25537f584a9bc9977b00000000666fd8753bf61a8631f12984e3fd44f4014eca629276817b56f32e9b68bd82f416",
+      "hash": "7d93c6cf280e3af0cbfda4b233b758b36b2d9c40c4f92cfb456b329414da1def"
+    },
+    {
+      "name": "zero 32-byte key, zero 120-byte header",
+      "key_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "input_hex": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "hash": "619c9c11df01db9d962a5602e0b34380b2a44bc74915bda7c5ef34d7f8a237fc"
+    },
+    {
+      "name": "0xff 32-byte key, 0xff 120-byte header",
+      "key_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "input_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "hash": "9c51e0040975fa682a16abe0647bcd794c7dcda0b57b205d346ecaefb3811e72"
+    },
+    {
+      "name": "counting key and header",
+      "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "input_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f7071727374757677",
+      "hash": "58d3b789c923845b8eb61c898987e0a20f90328f96800e89359d2ab165f24d41"
+    },
+    {
+      "name": "counting key, header with the nonce changed",
+      "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "input_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f0100000000000000",
+      "hash": "21dd931accd4e393a0f43a9bc17901b172a4f79fe2e0ee74eadf8e390e55da86"
+    },
+    {
+      "name": "empty key, empty input",
+      "key_hex": "",
+      "input_hex": "",
+      "hash": "e33aa3d768bf519409f23a6d18fc4b2837e5338e2ff9e859711dc5e15c1de010"
+    },
+    {
+      "name": "60-byte key, one-byte input",
+      "key_hex": "6465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+      "input_hex": "2a",
+      "hash": "9327b669b7c198719696938bc996319f4adb640cc4bb3f710141a0e0182d4792"
+    },
+    {
+      "name": "counting key, 1,000-byte input",
+      "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "input_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6",
+      "hash": "b59355b9dadcc7ab4085d9080a13ef1663300e34e4eb6443f4158d6044d747df"
+    }
+  ]
+}

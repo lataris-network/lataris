@@ -1,0 +1,65 @@
+[package]
+name = "ltr-randomx"
+description = "RandomX-LTR proof of work: the vendored RandomX reference implementation behind a small safe API, and the engine the programs install"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+# The vendored C++ is built by build.rs; nothing outside these folders is compiled.
+include = ["src/**", "vendor/RandomX/src/**", "vendor/RandomX/LICENSE", "build.rs", "VENDOR.md"]
+
+[dependencies]
+ltr-consensus.workspace = true
+ltr-crypto.workspace = true
+ltr-primitives.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[build-dependencies]
+cc = "1.2"
+
+[dev-dependencies]
+hex.workspace = true
+serde_json.workspace = true
+
+# The workspace's lints, copied, with one change: `unsafe_code` is "deny" here instead of the
+# workspace's "forbid". This crate calls the vendored RandomX C++ through a C shim, and a "forbid"
+# cannot be lifted, while Cargo refuses `[lints] workspace = true` together with an override. So the
+# crate denies unsafe code and lib.rs allows it on one module by name (`#[allow(unsafe_code)] mod sys`);
+# every unsafe block says why it is sound. It is the second and last crate allowed this (the first is
+# crates/ltr-windows). Keep the rest equal to [workspace.lints] in ../../Cargo.toml:
+# apps/website/src/claims.test.ts fails when the two differ.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unused_qualifications = "warn"
+unreachable_pub = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+similar_names = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+cast_possible_wrap = "warn"
+indexing_slicing = "warn"
+float_arithmetic = "warn"
+mem_forget = "warn"
+large_stack_arrays = "warn"
+undocumented_unsafe_blocks = "warn"

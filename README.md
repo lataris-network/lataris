@@ -92,11 +92,12 @@ Watch-only wallets, an offline signer, multisig custody and PSLT (partially sign
 
 ## Mining
 
-Lataris hashes a 120-byte header, so it is mined with CPUs and GPUs. `ltr-miner` mines solo against your node
-or in a pool speaking the Lataris pool protocol ([docs/MINING.md](docs/MINING.md), [docs/POOL.md](docs/POOL.md)):
+Lataris uses RandomX-LTR proof of work, which runs best on general-purpose CPUs; fast mining needs about 2 GB
+of memory (`--mode light` mines in 256 MB, more slowly). `ltr-miner` mines solo against your node or in a pool
+speaking the Lataris pool protocol ([docs/MINING.md](docs/MINING.md), [docs/POOL.md](docs/POOL.md)):
 
 ```sh
-target/release/ltr-miner --bench 5 --threads 1                                    # hash rate, no node needed
+target/release/ltr-miner --bench 20                                               # hash rate, no node needed
 target/release/ltr-miner --network devnet --threads 4 --address <a tlt1… address>  # solo, against your node
 ```
 

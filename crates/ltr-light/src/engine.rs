@@ -44,6 +44,9 @@ const BAN_SECS: u64 = 24 * 60 * 60;
 const MAX_TIMEOUTS: u32 = 3;
 /// A peer silent this long is disconnected (a node pings every minute, [P2P-3]).
 const IDLE_MS: u64 = 5 * 60 * 1_000;
+/// The wait before asking again for headers the proof-of-work engine could not check (its cache slots were spoken
+/// for, or memory ran short).
+const POW_RETRY_MS: u64 = 2_000;
 /// Entries of one `addr` message looked at; the rest are ignored.
 const MAX_ADDRS_PER_MSG: usize = 100;
 /// Entries one connection's `addr` messages may offer in all.
@@ -237,6 +240,9 @@ pub struct Status {
     pub banned: usize,
     /// Why the client stopped making progress (its store failed), if it did.
     pub error: Option<String>,
+    /// Whether the header chain may be treated as verified (docs/LIGHT.md): with a stale release
+    /// checkpoint it is "not verified enough", and a wallet shows no payment as final.
+    pub verification: crate::powcheck::Verification,
 }
 
 /// A broadcast transaction's progress.
@@ -269,6 +275,8 @@ struct Peer {
     /// `headers` batches in a row that did not connect to the active chain.
     not_connecting: u32,
     blocks_in_flight: usize,
+    /// When to ask again for headers the proof-of-work engine could not check.
+    pow_retry: Option<u64>,
     /// `addr` entries this connection has offered.
     addrs_offered: usize,
 }
@@ -625,6 +633,7 @@ impl Engine {
                 last_recv: self.now.ms,
                 timeouts: 0,
                 not_connecting: 0,
+                pow_retry: None,
                 blocks_in_flight: 0,
                 addrs_offered: 0,
             },
@@ -823,11 +832,22 @@ impl Engine {
                     self.ask_headers(id, None);
                 }
             }
-            Err(e @ (HeaderError::NotAChain | HeaderError::Invalid(_))) => {
+            // A failed RandomX sample or window header, or a chain past the release's checkpoint:
+            // the peer served a chain that is not the one it claims (docs/LIGHT.md).
+            Err(
+                e @ (HeaderError::NotAChain | HeaderError::Invalid(_) | HeaderError::Checkpoint(_)),
+            ) => {
                 self.ban(id, &format!("{e}"));
             }
             Err(HeaderError::TooNew(e)) => {
                 tracing::debug!(peer = id, error = %e, "headers from the future ignored");
+            }
+            Err(HeaderError::PowUnavailable(e)) => {
+                tracing::warn!(peer = id, error = %e, "proof of work not checked now; asking again later");
+                let at = self.now.ms.saturating_add(POW_RETRY_MS);
+                if let Some(p) = self.peers.get_mut(&id) {
+                    p.pow_retry = Some(at);
+                }
             }
             Err(e @ HeaderError::TooLong(_)) => self.drop_peer(id, &e.to_string(), false),
             Err(HeaderError::Store(e)) => self.fail(&e),
@@ -1976,6 +1996,18 @@ impl Engine {
         }
         let unix = self.now.unix;
         self.banned.retain(|_, until| *until > unix);
+        let due: Vec<PeerId> = self
+            .peers
+            .iter_mut()
+            .filter(|(_, p)| p.headers_since.is_none() && p.pow_retry.is_some_and(|at| at <= now))
+            .map(|(id, p)| {
+                p.pow_retry = None;
+                *id
+            })
+            .collect();
+        for id in due {
+            self.ask_headers(id, None);
+        }
     }
 
     fn drive(&mut self) {
@@ -2018,6 +2050,7 @@ impl Engine {
             reorgs: self.reorgs,
             banned: self.banned.values().filter(|u| **u > unix).count(),
             error: self.failed.clone(),
+            verification: self.chain.verification(unix),
         }
     }
 

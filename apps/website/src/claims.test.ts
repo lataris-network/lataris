@@ -75,11 +75,11 @@ describe("test vectors", () => {
 });
 
 describe("the code", () => {
-  it("claims unsafe code only for the one Windows-only crate: the workspace forbids it in every other member", () => {
+  it("claims unsafe code only for the two small crates: the workspace forbids it in every other member", () => {
     const text = pageText("/developers");
     expect(text).not.toMatch(/unsafe code in any crate/);
     expect(text).toContain(
-      "Every Rust crate of the node, the wallet, the tools and the Rust SDK forbids unsafe code, except one small Windows-only crate that calls the operating system.",
+      "Every Rust crate of the node, the wallet, the tools and the Rust SDK forbids unsafe code, except two small crates: one Windows-only crate that calls the operating system, and one that calls the RandomX reference implementation, which is written in C++.",
     );
     const root = repoText("Cargo.toml");
     expect(root).toMatch(/\[workspace\.lints\.rust\][^[]*unsafe_code = "forbid"/);
@@ -87,28 +87,32 @@ describe("the code", () => {
     const members = workspaceMembers(root);
     expect(members.length).toBeGreaterThan(10);
     const windows = "crates/ltr-windows";
+    const randomx = "crates/ltr-randomx";
     expect(members).toContain(windows);
+    expect(members).toContain(randomx);
     // Every other member inherits the workspace's lints, and with them unsafe_code = "forbid".
-    for (const m of members.filter((m) => m !== windows)) {
+    for (const m of members.filter((m) => m !== windows && m !== randomx)) {
       expect(repoText(`${m}/Cargo.toml`), m).toMatch(/\[lints\]\s*\nworkspace = true/);
     }
-    // The exception: built on Windows only, small, and with the workspace's lints except that it denies
-    // unsafe code (its modules allow it by name) and adds the lints about unsafe code.
-    const lib = repoText(`${windows}/src/lib.rs`);
-    expect(lib).toMatch(/^#!\[cfg\(windows\)\]$/m);
-    const lines = readdirSync(new URL(`${windows}/src/`, REPO)).reduce(
-      (n, f) => n + repoText(`${windows}/src/${f}`).split("\n").length,
-      0,
-    );
-    expect(lines).toBeLessThan(1500);
-    const own = repoText(`${windows}/Cargo.toml`);
-    expect(own).not.toMatch(/\[lints\]\s*\nworkspace = true/);
-    expect(tableLines(own, "[lints.rust]")).toContain('unsafe_code = "deny"');
-    const aboutUnsafe = /^(unsafe_code|unsafe_op_in_unsafe_fn|undocumented_unsafe_blocks) = /;
-    for (const t of ["rust", "clippy"]) {
-      expect(tableLines(own, `[lints.${t}]`).filter((l) => !aboutUnsafe.test(l)), `${windows} [lints.${t}]`).toEqual(
-        tableLines(root, `[workspace.lints.${t}]`).filter((l) => !aboutUnsafe.test(l)),
-      );
+    // The Windows one is built on Windows only.
+    expect(repoText(`${windows}/src/lib.rs`)).toMatch(/^#!\[cfg\(windows\)\]$/m);
+    // The exceptions: small, and with the workspace's lints except that they deny unsafe code (their modules allow
+    // it by name) and add the lints about unsafe code. The RandomX crate's unsafe code is in its module `sys` only.
+    expect(repoText(`${randomx}/src/lib.rs`)).toMatch(/^#\[allow\(unsafe_code\)\]\nmod sys;$/m);
+    for (const crate of [windows, randomx]) {
+      const lines = readdirSync(new URL(`${crate}/src/`, REPO))
+        .filter((f) => f.endsWith(".rs"))
+        .reduce((n, f) => n + repoText(`${crate}/src/${f}`).split("\n").length, 0);
+      expect(lines, crate).toBeLessThan(1500);
+      const own = repoText(`${crate}/Cargo.toml`);
+      expect(own).not.toMatch(/\[lints\]\s*\nworkspace = true/);
+      expect(tableLines(own, "[lints.rust]")).toContain('unsafe_code = "deny"');
+      const aboutUnsafe = /^(unsafe_code|unsafe_op_in_unsafe_fn|undocumented_unsafe_blocks) = /;
+      for (const t of ["rust", "clippy"]) {
+        expect(tableLines(own, `[lints.${t}]`).filter((l) => !aboutUnsafe.test(l)), `${crate} [lints.${t}]`).toEqual(
+          tableLines(root, `[workspace.lints.${t}]`).filter((l) => !aboutUnsafe.test(l)),
+        );
+      }
     }
   });
 });

@@ -99,17 +99,19 @@ describe("every claim has its supporting words in its document", () => {
 });
 
 describe("the pages say what the documents say", () => {
-  it("mining: GPU mining and the pool protocol exist; payouts are the operator's, by hand", () => {
-    expect(pageText("/mining")).toContain("Build with the cargo feature gpu (wgpu, off by default)");
-    expect(pageText("/mining")).toContain("The pool protocol, version 1, and the reference pool ltr-pool");
+  it("mining: RandomX on the processor, the memory it needs, the pool protocol; payouts are the operator's, by hand", () => {
+    expect(pageText("/mining")).toContain("Fast mining needs about 2 GB of memory");
+    expect(docWords("docs/MINING.md")).toContain("Fast mining needs about 2 GB of memory");
+    expect(pageText("/mining")).not.toMatch(/\bGPUs?\b/);
+    expect(pageText("/mining")).toContain("The pool protocol, version 2, and the reference pool ltr-pool");
     expect(pageText("/mining")).toContain("The operator pays miners from the pool’s wallet");
     expect(pageText("/mining")).not.toMatch(/automatic(ally)? (pool )?payouts? (exist|are)/i);
     sameWords("docs/POOL.md", "/mining", "not what is still owed");
     sameWords("docs/POOL.md", "/mining", "subtracts it");
   });
 
-  it("mining: no FPGA bitstream or chip is claimed, since none exists", () => {
-    expect(docWords("docs/MINING.md")).toContain("none exists in this project");
+  it("mining: no FPGA, GPU miner or chip is claimed", () => {
+    expect(docWords("docs/MINING.md")).toContain("There is no GPU miner");
     expect(pageText("/mining")).not.toMatch(/\bFPGAs? (mine|can mine)\b/i);
   });
 

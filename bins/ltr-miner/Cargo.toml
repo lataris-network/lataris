@@ -1,6 +1,6 @@
 [package]
 name = "ltr-miner"
-description = "Lataris miner: solo (getblocktemplate) or pool (docs/POOL.md), CPU and optional GPU (wgpu)"
+description = "Lataris miner: RandomX-LTR on the CPU, solo (getblocktemplate) or pool (docs/POOL.md)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,23 +13,18 @@ publish = false
 name = "ltr-miner"
 path = "src/main.rs"
 
-[features]
-# GPU mining through wgpu (Vulkan). Off by default.
-gpu = ["dep:wgpu"]
-
 [dependencies]
 ltr-crypto.workspace = true
 ltr-primitives.workspace = true
 ltr-consensus.workspace = true
+ltr-randomx.workspace = true
 ltr-rpc.workspace = true
 clap.workspace = true
 hex.workspace = true
 serde_json.workspace = true
-sha2 = "0.11"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["rt", "signal"] }
-wgpu = { version = "31", optional = true, default-features = false, features = ["std", "vulkan", "wgsl"] }
 
 [dev-dependencies]
 ltr-consensus = { workspace = true, features = ["testkit"] }

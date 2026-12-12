@@ -43,7 +43,7 @@ export const en = {
   "route.mining.h1": "Mining",
   "route.mining.title": "Mining",
   "route.mining.label": "Mining",
-  "route.mining.description": "Mining Lataris on CPUs and GPUs, solo or through a pool, and why today’s SHA-256 ASICs cannot mine its 120-byte header.",
+  "route.mining.description": "Mining Lataris with RandomX on ordinary processors, solo or through a pool, and the memory fast mining needs.",
   "route.testnet.h1": "Testnet",
   "route.testnet.title": "Testnet",
   "route.testnet.label": "Testnet",
@@ -161,7 +161,7 @@ export const en = {
   "home.rules.ledger": "Ledger",
   "home.rules.ledger.value": "Unspent transaction outputs (UTXO)",
   "home.rules.pow": "Proof of work",
-  "home.rules.pow.value": "Double SHA-256 of a 120-byte block header",
+  "home.rules.pow.value": "RandomX, a proof of work designed for ordinary processors",
   "home.rules.chain": "Which chain wins",
   "home.rules.chain.value": "The valid chain with the most work. A tie goes to the chain seen first.",
   "home.rules.supply": "Supply",
@@ -191,7 +191,7 @@ export const en = {
   "home.built.explorer.text": "Blocks, payments, addresses, the mempool and the supply. {link}.",
   "home.built.explorer.link": "Open the explorer",
   "home.built.miner": "Miner",
-  "home.built.miner.text": "Mines on CPUs and GPUs, solo or through a pool. See [Mining](/mining).",
+  "home.built.miner.text": "Mines on ordinary processors, solo or through a pool. See [Mining](/mining).",
   "home.built.pos": "Point of sale",
   "home.built.pos.text": "A till for a shop counter: it asks for a payment and shows when it is paid. Built on the [TypeScript SDK](/developers#sdks).",
 
@@ -218,7 +218,7 @@ export const en = {
   "draw.header.time": "the block’s time, 64-bit",
   "draw.header.bits": "the target, in compact form",
   "draw.header.nonce": "the 64-bit nonce a miner varies",
-  "draw.header.source": "A miner varies the filled cells until the header’s double SHA-256 is at or below the target.",
+  "draw.header.source": "A miner varies the filled cells until the header’s RandomX hash is at or below the target.",
   // The supply curve. {first}, {second}, {fourth}: percentages of the supply; {rest}: the number of remaining eras
   "draw.supply.label": "The supply issued by the end of each era, to scale",
   "draw.supply.sentence": "{first} % is issued in the first era (about {years} years), {second} % by the end of the second and {fourth} % by the end of the fourth. The last {rest} eras add the rest.",
@@ -321,10 +321,10 @@ export const en = {
   "how.versions.p2": "Time locks are fields of the transaction: an absolute lock time, and a relative lock for each input. With no script language there are no hash-time-locked contracts, so payment channels would need a later soft fork.",
 
   "how.blocks.title": "Blocks and proof of work",
-  "how.blocks.p1": "A block header is 120 bytes: version, the previous block’s hash, two merkle roots (transaction ids and witness ids), a 64-bit time, the target and a 64-bit nonce. Its double SHA-256 must be at or below the target. The valid chain with the most work is the active one.",
+  "how.blocks.p1": "A block header is 120 bytes: version, the previous block’s hash, two merkle roots (transaction ids and witness ids), a 64-bit time, the target and a 64-bit nonce. Its RandomX hash, keyed by an earlier block that changes about every three days, must be at or below the target. A block is named by the double SHA-256 of its header. The valid chain with the most work is the active one.",
   "how.blocks.p2": "Merkle trees use tagged hashes and never duplicate an odd leaf. That rules out two known ambiguities, the duplicated leaf and the 64-byte transaction.",
   "how.blocks.p3": "On main, a block may weigh at most {weight} weight units: about {payments} single-input payments.",
-  "how.blocks.p4": "Because the header is 120 bytes, [today’s SHA-256 ASICs cannot mine it](/mining).",
+  "how.blocks.p4": "RandomX runs random programs over a 2 GiB dataset, the kind of work ordinary processors do best. See [Mining](/mining).",
 
   "how.minute.title": "One-minute blocks",
   "how.minute.p1": "Main targets a block every {spacing} seconds. A new coinbase output can be spent after {maturity} blocks, about {hours} hours. Compact block relay keeps stale blocks rare: on an emulated network of six nodes on three continents, full blocks went stale at a rate of 0.19% with warm mempools, and 0.48% in a deliberately cold worst case.",
@@ -494,7 +494,7 @@ export const en = {
   "crypto.assurance.pow.asset": "Proof of work",
   "crypto.assurance.pow.threat": "A quantum speed-up of mining",
   "crypto.assurance.pow.protection": "Difficulty adjustment absorbs any change in hash rate",
-  "crypto.assurance.pow.assumption": "SHA-256",
+  "crypto.assurance.pow.assumption": "RandomX",
   "crypto.assurance.pow.risk": "Hash rate rented or built by an attacker, which a young chain may not outweigh",
 
   "crypto.assurance.break.asset": "Every coin, if ML-DSA breaks",
@@ -518,7 +518,9 @@ export const en = {
   "crypto.primitives.slhdsa.sizes": "public key 32 B, signature {signature} B",
   "crypto.primitives.mlkem.use": "Peer key exchange, with X25519",
   "crypto.primitives.mlkem.sizes": "key {key} B, ciphertext {ciphertext} B",
-  "crypto.primitives.sha.use": "Proof of work, ids, merkle trees, output programs",
+  "crypto.primitives.randomx.use": "Proof of work",
+  "crypto.primitives.randomx.sizes": "256 MiB cache, 2 GiB dataset",
+  "crypto.primitives.sha.use": "Block and transaction ids, merkle trees, output programs",
   "crypto.primitives.hmac.use": "Wallet seeds and hardened key derivation",
   "crypto.primitives.hmac.sizes": "24 words",
   "crypto.primitives.argon.use": "The encrypted wallet file",
@@ -791,36 +793,34 @@ export const en = {
   "node.privacy.deploy": "To run the testnet’s public services yourself, see [Testnet](/testnet#deploy).",
 
   // ==== mining
-  "mining.lede": "Lataris is mined on CPUs and GPUs, solo or through a pool. Its 120-byte header keeps mining open to ordinary hardware.",
+  "mining.lede": "Lataris is mined with RandomX, a proof of work designed for ordinary processors, solo or through a pool.",
 
-  "mining.asics.title": "Today’s SHA-256 ASICs cannot mine Lataris",
-  "mining.asics.p1": "The proof of work is double SHA-256 over a 120-byte header, with a 64-bit time and nonce and a witness root. SHA-256 mining chips sold today are built for an 80-byte header with a 32-bit nonce at a fixed place, and Stratum v1 jobs describe exactly that header. So no SHA-256 ASIC sold today can mine Lataris, and a Stratum v1 proxy would not work. CPUs and GPUs mine it.",
-  "mining.asics.p2": "The header stays at 120 bytes on purpose: it keeps mining open to ordinary hardware at launch, and keeps the large fleet of rentable SHA-256 hash power from being pointed at a young chain. For the same reason Lataris has no merged mining.",
+  "mining.randomx.title": "RandomX",
+  "mining.randomx.p1": "The proof of work is RandomX: random programs of integer and floating-point instructions over a 2 GiB dataset, the kind of work general-purpose processors do best. Lataris uses version 2 with a salt of its own, so its dataset is its own. The dataset is built from the id of an earlier block and changes about every three days on main, announced about two hours ahead.",
+  "mining.randomx.p2": "**Fast mining needs about 2 GB of memory** for the dataset. A computer with less mines in light mode, with a 256 MB cache, several times more slowly. Nodes check blocks in light mode.",
 
   "mining.software.title": "The software",
-  "mining.software.cpu": "**`ltr-miner` on CPUs.** It long-polls the node for new work, gives each thread its own extranonce, and hashes the header from a precomputed midstate.",
-  "mining.software.gpu": "**On GPUs, through Vulkan.** Build with the cargo feature `gpu` (wgpu, off by default). Every nonce a GPU reports is hashed again on the CPU before it becomes a share or a block, so a driver bug can waste time but not send a wrong result. `--gpu-verify` compares a GPU with the CPU on a new machine or driver.",
-  "mining.software.pool": "**The pool protocol, version 1, and the reference pool** `ltr-pool`. Its jobs carry the 120-byte header, with PPLNS shares and per-connection difficulty, for CPU and GPU miners alike (`ltr-miner --pool`).",
+  "mining.software.cpu": "**`ltr-miner` on the processor.** It long-polls the node for new work, gives each thread its own extra nonce and its own RandomX virtual machine, and rebuilds the dataset when the key changes. `--mode` chooses fast or light (automatic by default); `--large-pages` uses large memory pages where the system allows them.",
+  "mining.software.pool": "**The pool protocol, version 2, and the reference pool** `ltr-pool`. Its jobs carry the 120-byte header and the RandomX key, with PPLNS shares and per-connection difficulty (`ltr-miner --pool`).",
   "mining.software.api": "**The node’s mining API:** `getblocktemplate` with long-poll, and `submitblock`.",
+  "mining.software.desktop": "**The desktop app** mines testnet coins in fast mode on a computer with 8 GB of memory or more and 3 GB free, and in light mode otherwise.",
   // In the example commands: the placeholders a reader replaces with an address ({hrp}1... is how a testnet
   // address begins), and the shell comments after the commands.
   "mining.cli.address": "<a {hrp}1... address>",
   "mining.cli.your_address": "<your {hrp}1... address>",
-  "mining.cli.solo_cpu": "solo, CPU",
-  "mining.cli.verify": "build with --features gpu; check every GPU first",
-  "mining.cli.solo_gpu": "solo, every GPU",
+  "mining.cli.solo": "solo",
+  "mining.cli.bench": "this machine’s hash rate, no node needed",
 
   "mining.rates.title": "Measured hash rates",
   // {machine} is the machine's description, {date} the day of the measurement.
-  "mining.rates.p1": "Measured on one machine, {machine}, on {date}, with one run per row. Read them as indications for that machine, not as figures for any other. The rows do not add up: on a laptop the CPU and the GPUs share one power and heat budget.",
+  "mining.rates.p1": "Measured on one machine, {machine}, on {date}, with one run per row. Read them as indications for that machine, not as figures for any other.",
   "mining.rates.caption": "ltr-miner hash rates on one laptop ({date})",
-  // The table's column heads, and the Driver cell of a device that needs no driver.
-  "mining.rates.col.device": "Device",
-  "mining.rates.col.driver": "Driver",
+  // The table's column heads: the threads and mode of a run, and the memory the mode needs.
+  "mining.rates.col.mode": "Threads and mode",
+  "mining.rates.col.memory": "Memory",
   "mining.rates.col.rate": "Hash rate",
   "mining.rates.col.command": "Command",
-  "mining.rates.no_driver": "none",
-  "mining.rates.p2": "The GPU kernel has no device-specific tuning. How long a block takes depends on the network’s total hash rate, which the difficulty follows.",
+  "mining.rates.p2": "How long a block takes depends on the network’s total hash rate, which the difficulty follows.",
   "mining.rates.more": "The mining guide",
 
   "mining.pool.title": "Pools",
@@ -903,7 +903,7 @@ export const en = {
   "developers.lede": "Lataris is open source, under the MIT licence. The specification comes first: every rule is numbered, and the code cites the rules it enforces.",
 
   "developers.code.title": "The code",
-  "developers.code.p1": "The repository holds the node, the wallet, the miner, the pool, the explorer, the faucet, the web apps, the desktop app and the SDKs, with their tests and documentation. Lataris is written in Rust, with the web apps in React and TypeScript. Every Rust crate of the node, the wallet, the tools and the Rust SDK forbids unsafe code, except one small Windows-only crate that calls the operating system.",
+  "developers.code.p1": "The repository holds the node, the wallet, the miner, the pool, the explorer, the faucet, the web apps, the desktop app and the SDKs, with their tests and documentation. Lataris is written in Rust, with the web apps in React and TypeScript. Every Rust crate of the node, the wallet, the tools and the Rust SDK forbids unsafe code, except two small crates: one Windows-only crate that calls the operating system, and one that calls the RandomX reference implementation, which is written in C++.",
   // The parts of the repository
   "developers.code.consensus": "**Consensus:** encodings, validation, the chain state and storage.",
   "developers.code.crypto": "**Cryptography:** ML-DSA and ML-KEM wrappers, tagged hashes, merkle trees.",
@@ -1045,7 +1045,7 @@ export const en = {
   "faq.quantum.a": "Every spend is signed with ML-DSA-65 (FIPS 204), designed to resist known quantum attacks on signatures. Until a coin is spent, only a hash of its public key is on the chain, and peer connections are encrypted with a post-quantum key exchange. See [Why Lataris](/why).",
 
   "faq.mine.q": "How do I mine?",
-  "faq.mine.a": "With `ltr-miner`, on a CPU or a GPU, solo against your own node or through a pool. Today’s SHA-256 ASICs cannot mine Lataris: its block header is 120 bytes. See [Mining](/mining).",
+  "faq.mine.a": "With `ltr-miner`, on your computer’s processor, solo against your own node or through a pool. The proof of work is RandomX. Fast mining needs about 2 GB of memory; with less, the miner runs in a slower light mode. See [Mining](/mining).",
 
   // “No peers yet” is what the desktop app shows: use the app's own words in your language. {port} is a port number
   "faq.no-peers.q": "The app shows no peers. What now?",

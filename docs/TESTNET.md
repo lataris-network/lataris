@@ -15,7 +15,7 @@ trying the software, not for keeping anything.
 | subsidy, maturity | 5 LTR per block, spendable after 100 blocks |
 | addresses | start `tlt1` ([ADDR-1]) |
 | ports | P2P 47433, node RPC 47432, wallet service 47434, explorer 47435, faucet 47437 |
-| genesis | `00000004e7b65c489fbae1485c6e603f5097c457c13c16cbb71877c9bbdd478e` |
+| genesis | `dbcd246cb4b8a7b5b1858684ec328938f49e3db4377e05397bdfd246aaeb9f66` |
 
 ## What exists and what does not
 - **Seed nodes.** They are named: latarisd looks up the testnet's three DNS seeds, `seed1.lataris.com`,

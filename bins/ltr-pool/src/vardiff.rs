@@ -38,9 +38,11 @@ impl Default for VarDiffConfig {
         Self {
             share_secs: 10,
             retarget_secs: 30,
-            min_work: 1 << 16,
+            // RandomX-LTR (ADR 0022): a desktop does about 1,000 to 5,000 hashes a second, so a share
+            // every 10 s is about 2^14 hashes; the floor fits a slow machine in light mode.
+            min_work: 1 << 10,
             max_work: u64::MAX,
-            start_work: 1 << 24,
+            start_work: 1 << 14,
             fast_shares: 16,
         }
     }

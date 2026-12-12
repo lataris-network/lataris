@@ -25,6 +25,7 @@ ltr-wallet-api = { path = "crates/ltr-wallet-api" }
 ltr-wallet = { path = "crates/ltr-wallet" }
 ltr-node = { path = "crates/ltr-node" }
 ltr-windows = { path = "crates/ltr-windows" }
+ltr-randomx = { path = "crates/ltr-randomx" }
 ltr-swap = { path = "crates/ltr-swap" }
 
 # External

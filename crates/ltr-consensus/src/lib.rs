@@ -1,4 +1,7 @@
 //! Consensus rules for Lataris (SPEC §3–§6): parameters, proof of work, difficulty, validation.
+//!
+//! Pure Rust with no unsafe code and no dependency on the RandomX engine: the proof-of-work hash comes from the
+//! [`pow::PowHasher`] a program installs ([`pow::set_engine`]).
 #![forbid(unsafe_code)]
 
 pub mod asert;
@@ -6,6 +9,7 @@ pub mod coin;
 pub mod error;
 pub mod params;
 pub mod pow;
+pub mod seed;
 pub mod sigcache;
 pub mod validation;
 

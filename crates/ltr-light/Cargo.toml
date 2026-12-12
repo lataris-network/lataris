@@ -25,6 +25,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 ltr-consensus = { workspace = true, features = ["testkit"] }
+ltr-randomx.workspace = true
 ltr-functional-tests = { path = "../../tests/functional" }
 # The wallet service itself, run in-process over the light client in the tests.
 ltr-walletd = { path = "../../bins/ltr-walletd" }

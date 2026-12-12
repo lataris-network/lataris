@@ -5,6 +5,14 @@ it in three stages (context-free; the header against its parent; connecting it t
 follows chain selection ([CHAIN-1]), and compares the outcome, the rule of a rejection and the
 resulting tip with the file. It checks the address vectors ([ADDR-1]) with its own Bech32m decoder.
 
+Proof of work ([POW-1]–[POW-4]): the compact target and the limit are checked here, and so is the key
+schedule ([POW-2]): the key of each block is computed from this check's own index. The RandomX-LTR outputs
+themselves come from testdata/consensus/pow_oracle.json, which only go-randomx writes
+(scripts/randomx_cross.sh --write-oracle), never the Rust code: a RandomX in Python is impractical (Argon2d
+over 256 MiB, then about 60 million emulated operations per hash). A file that says
+"pow": "sha256d-stand-in" (the differential walks of scripts/diff.sh) was mined with the tests' stand-in
+engine, SHA256d of the header: this check then computes that itself and needs no oracle.
+
 Signatures are verified with mldsa_ref.py, a plain-Python ML-DSA-65 verifier written from FIPS 204
 (review finding R-09), and slhdsa_ref.py, a plain-Python SLH-DSA-SHA2-128s verifier written from
 FIPS 205 (ADR 0016), over a sighash computed here from SPEC §4. Policy-tree spends (output version
@@ -47,6 +55,17 @@ SLH_VERIFIED = [0]                    # SLH-DSA signatures checked, for the repo
 POLICY_TREE_ACTIVATION = 0            # regtest's policy_tree_activation (§6.1): [PT-TREE]
 TREE_VERIFIED = [0]                   # policy-tree (ML-DSA) signatures checked, for the report
 MAX_FUTURE = 7200
+RANDOMX_EPOCH, RANDOMX_LAG = 64, 8    # regtest's E and G (§6.1): [POW-2]
+ORACLE = {}                           # (key hex, header hex) -> RandomX-LTR output, from go-randomx
+POW_STAND_IN = [False]                # the file's proof of work is the tests' SHA256d stand-in
+
+
+class MissingOracle(Exception):
+    pass
+
+
+def seed_height(h):                                                         # [POW-2]
+    return 0 if h <= RANDOMX_EPOCH + RANDOMX_LAG else (h - RANDOMX_LAG - 1) // RANDOMX_EPOCH * RANDOMX_EPOCH
 
 
 class DecodeError(Exception):
@@ -118,6 +137,7 @@ def decode_block(b):
     blk = {"version": h.uint(4), "prev": h.take(32), "merkle": h.take(32), "wroot": h.take(32),
            "time": h.uint(8), "bits": h.uint(4), "nonce": h.uint(8)}
     blk["hash"] = ref.sha256(ref.sha256(header))                            # [HASH-3]
+    blk["header"] = header
     blk["txs"] = [decode_tx(r) for _ in range(r.length(100_000))]
     if r.i != len(b):
         raise DecodeError("trailing bytes")                                 # [SER-5]
@@ -159,12 +179,11 @@ def check_tx(tx):
 
 
 def check_block(blk):
-    """Stage 1, context-free ([BLK-1]–[BLK-5] and the transaction rules)."""
+    """Stage 1, context-free ([POW-1], [BLK-2]–[BLK-5] and the transaction rules)."""
     f = set()
     target, limit = cref.target_from_compact(blk["bits"]), cref.target_from_compact(POW_LIMIT_BITS)
-    # [CONV-3]: the hash is read as a big-endian number.
-    if target is None or target > limit or int.from_bytes(blk["hash"], "big") > target:
-        f.add("BLK-1")
+    if target is None or target > limit:                                     # [POW-1]
+        f.add("POW-1")
     txs = blk["txs"]
     # [HASH-5]: a block without transactions has no merkle root and is invalid.
     if not txs or not is_coinbase_shaped(txs[0]) or any(is_coinbase_shaped(t) for t in txs[1:]):
@@ -395,10 +414,30 @@ class Chain:
             h = self.index[h].parent
         return out
 
+    def key_for_child(self, prev):
+        """[POW-2]: the id of `prev`'s ancestor at the child's seed height."""
+        e, h = self.index[prev], prev
+        s = seed_height(e.height + 1)
+        while e.height > s:
+            h = e.parent
+            e = self.index[h]
+        return h
+
     def submit(self, blk, now):
         """('tip' | 'stored' | 'invalid', rules broken, signatures verified)."""
         parent = self.index[blk["prev"]]
         f = check_block(blk)
+        if "POW-1" not in f and POW_STAND_IN[0]:                             # the stand-in: SHA256d
+            if int.from_bytes(ref.sha256(ref.sha256(blk["header"])), "big") > cref.target_from_compact(blk["bits"]):
+                f.add("POW-3")
+        elif "POW-1" not in f:                                               # [POW-3]
+            key = self.key_for_child(blk["prev"]).hex()
+            out = ORACLE.get((key, blk["header"].hex()))
+            if out is None:
+                raise MissingOracle(f"no RandomX output for key {key} and header {blk['header'].hex()}")
+            # [CONV-3]: the proof-of-work hash is read as a big-endian number.
+            if int.from_bytes(out, "big") > cref.target_from_compact(blk["bits"]):
+                f.add("POW-3")
         if f:
             return "invalid", f, 0
         if blk["bits"] != POW_LIMIT_BITS:                                    # [BLK-6], [DIFF-1]
@@ -497,6 +536,13 @@ def main():
     doc = json.loads(path.read_text())
     genesis = cref.genesis_hash("regtest", POW_LIMIT_BITS, cref.NETS["regtest"][2])
     problems, agreed, signatures = [], 0, 0
+    POW_STAND_IN[0] = doc.get("pow") == "sha256d-stand-in"
+    oracle = {"entries": []} if POW_STAND_IN[0] else json.loads((path.parent / "pow_oracle.json").read_text())
+    for e in oracle["entries"]:
+        if len(e["hash"]) != 64:
+            problems.append(f"pow_oracle.json: no hash for header {e['header'][:16]}… (run randomx_cross.sh)")
+            continue
+        ORACLE[(e["seed"], e["header"])] = bytes.fromhex(e["hash"])
     if doc["genesis"] != genesis:
         problems.append(f"genesis {doc['genesis']} != {genesis}")
     for sc in doc["scenarios"]:
@@ -511,7 +557,11 @@ def main():
                 else:
                     problems.append(f"{at}: does not decode here ({e})")
                 continue
-            outcome, rules, verified = chain.submit(blk, step["now"])
+            try:
+                outcome, rules, verified = chain.submit(blk, step["now"])
+            except MissingOracle as e:
+                problems.append(f"{at}: {e}")
+                break
             signatures += verified
             expect = step["expect"]
             if outcome == expect and (expect != "invalid" or step["error"] in rules):

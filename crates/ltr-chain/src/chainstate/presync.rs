@@ -5,9 +5,10 @@ use std::collections::VecDeque;
 
 use ltr_consensus::asert::{Anchor, next_bits};
 use ltr_consensus::params::MTP_WINDOW;
-use ltr_consensus::pow::{U256, block_work, target_from_compact};
+use ltr_consensus::pow::{PowError, U256, block_work, target_from_compact};
+use ltr_consensus::seed::SeedTracker;
 use ltr_consensus::validation::{
-    HeaderContext, check_header_contextual, check_pow, median_time_past,
+    HeaderContext, check_bits, check_header_contextual, check_pow, median_time_past,
 };
 use ltr_consensus::{ConsensusError, Params};
 use ltr_primitives::{BlockHash, BlockHeader, Network};
@@ -16,8 +17,10 @@ use super::Chainstate;
 use crate::error::ChainError;
 
 /// Walks a header chain from a stored header, applying every check [`Chainstate::process_headers`]
-/// applies to a header ([BLK-1], [BLK-6], [BLK-7], [BLK-8], the expected `bits`), but storing
-/// nothing. Its memory does not grow with the chain.
+/// applies to a header ([POW-1]–[POW-3], [BLK-6], [BLK-7], [BLK-8], the expected `bits`), but storing
+/// nothing. Its memory does not grow with the chain: for the RandomX keys ([POW-2]) it keeps the ids
+/// at the two latest multiples of the epoch it has passed, so a chain crossing an epoch boundary
+/// after the stored header is checked under its own keys.
 #[derive(Clone, Debug)]
 pub struct HeaderWalker {
     params: &'static Params,
@@ -31,6 +34,17 @@ pub struct HeaderWalker {
     /// The last [`MTP_WINDOW`] times, oldest first.
     times: VecDeque<u64>,
     work: U256,
+    /// The RandomX keys ahead ([POW-2]).
+    seeds: SeedTracker,
+}
+
+/// How much proof of work [`HeaderWalker::step_with`] checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowCheck {
+    /// RandomX for this header ([POW-3]).
+    Full,
+    /// Only the cheap checks, [POW-1] included: the caller samples ([P2P-19]).
+    Skip,
 }
 
 impl HeaderWalker {
@@ -67,13 +81,55 @@ impl HeaderWalker {
         }
     }
 
+    /// The RandomX key of the next header ([POW-2]).
+    pub fn next_key(&self) -> Option<BlockHash> {
+        self.seeds.key_for(self.height.checked_add(1)?)
+    }
+
+    /// Check, on every core, the proof of work of those of `headers` (which continue this walk) that `want` picks
+    /// by position, so that stepping through them afterwards finds them verified
+    /// ([`ltr_consensus::pow::already_verified`]) and costs the P2P thread no hash. Stops at the first header that
+    /// fails a cheap check; nothing about the walk itself changes.
+    pub fn preverify(
+        &self,
+        headers: &[BlockHeader],
+        now: u64,
+        want: impl Fn(usize, &BlockHeader) -> bool,
+    ) {
+        let mut w = self.clone();
+        let mut items = Vec::new();
+        for (i, h) in headers.iter().enumerate() {
+            let Some(key) = w.next_key() else {
+                break;
+            };
+            if w.step_with(h, now, PowCheck::Skip).is_err() {
+                break;
+            }
+            if want(i, h) {
+                items.push((*h, key));
+            }
+        }
+        super::seeds::verify_pow_batch(&items, self.params);
+    }
+
     /// Check `h` as the next header and move to it. Errors are those
     /// [`Chainstate::process_headers`] returns for the same header.
     pub fn step(&mut self, h: &BlockHeader, now: u64) -> Result<(), ChainError> {
+        self.step_with(h, now, PowCheck::Full)
+    }
+
+    /// [`Self::step`], with RandomX checked or left to the caller (`pow`). The cheap checks come first, so a header
+    /// that fails one costs no hash.
+    pub fn step_with(
+        &mut self,
+        h: &BlockHeader,
+        now: u64,
+        pow: PowCheck,
+    ) -> Result<(), ChainError> {
         if h.prev_hash != self.hash {
             return Err(ChainError::NotAChain(h.hash()));
         }
-        check_pow(h, self.params).map_err(ChainError::Invalid)?;
+        check_bits(h, self.params).map_err(ChainError::Invalid)?;
         let times: Vec<u64> = self.times.iter().copied().collect();
         let ctx = HeaderContext {
             height: self.height + 1,
@@ -81,10 +137,19 @@ impl HeaderWalker {
             parent_mtp: median_time_past(&times),
         };
         check_header_contextual(h, &ctx, now).map_err(ChainError::Invalid)?;
+        if pow == PowCheck::Full {
+            let key =
+                self.next_key()
+                    .ok_or(ChainError::Invalid(ConsensusError::PowUnavailable(
+                        PowError::Unavailable("the walk lost track of its keys"),
+                    )))?;
+            check_pow(h, &key, self.params).map_err(ChainError::Invalid)?;
+        }
         let target = target_from_compact(h.bits)
             .map_err(|e| ChainError::Invalid(ConsensusError::BadBits(e)))?;
         self.hash = h.hash();
         self.height += 1;
+        self.seeds.observe(self.height, self.hash);
         self.time = h.time;
         if self.height == 1 {
             self.anchor_time = h.time;
@@ -117,6 +182,9 @@ impl Chainstate {
             }
             cursor = self.index.get(&c.header.prev_hash);
         }
+        let (hl, hp) = SeedTracker::needed(self.params, e.height);
+        let latest = self.ancestor(&e.hash, hl)?.hash;
+        let previous = self.ancestor(&e.hash, hp)?.hash;
         Some(HeaderWalker {
             params: self.params,
             hash: e.hash,
@@ -127,6 +195,7 @@ impl Chainstate {
                 .then(|| self.asert_anchor(e)),
             times,
             work: e.chainwork,
+            seeds: SeedTracker::resume(self.params, e.height, latest, previous),
         })
     }
 

@@ -81,6 +81,38 @@ jobs:
           shellcheck -x devnet/*.sh devnet/docker/miner.sh
           docker compose -f devnet/docker-compose.yml config -q
 
+  # RandomX-LTR (ADR 0022) on two architectures, the second real arm64 hardware (macos-15 is Apple
+  # silicon): the Lataris vectors under the JIT and the interpreter, upstream's own test program with
+  # its v2 vectors, and the independent go-randomx check (pinned by commit and module SHA-256).
+  randomx:
+    name: RandomX vectors - ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustc -vV
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
+          cache: false
+      - name: the vendored source is v2.0.1 plus the salt line
+        run: scripts/vendor_randomx.sh
+      - name: Lataris vectors (JIT and interpreter), the engine, the miner's search
+        run: |
+          cargo test --locked --release -p ltr-randomx -- --test-threads 2
+          cargo test --locked --release -p ltr-miner search -- --test-threads 1
+      - name: upstream's test program on the vendored sources (its v2 vectors)
+        run: scripts/randomx_upstream_vectors.sh
+      - name: go-randomx agrees (hardware and purego) with the vectors and the consensus oracle
+        run: scripts/randomx_cross.sh
+
   web:
     name: web apps - typecheck, unit tests, builds, Playwright
     runs-on: ubuntu-24.04
@@ -370,6 +402,9 @@ jobs:
         run: cargo build --workspace --all-targets --locked
       - name: tests
         run: cargo test --workspace --locked
+      # RandomX on Windows (ADR 0022): the JIT's speed on this runner, in light mode (no 2 GiB dataset here).
+      - name: RandomX timings on Windows (JIT, light mode)
+        run: cargo run --locked --release -p ltr-randomx --example rx_bench -- --no-dataset
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -399,7 +434,7 @@ jobs:
       - name: MinGW-w64 (win32 threads), NSIS, 7-Zip, appindicator (for the Tauri CLI)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-win32 binutils-mingw-w64-x86-64 nsis p7zip-full \
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32 binutils-mingw-w64-x86-64 nsis p7zip-full \
             libayatana-appindicator3-dev pkg-config
       - name: Rust toolchain from rust-toolchain.toml, and the windows-gnu target
         run: rustup toolchain install && rustup target add x86_64-pc-windows-gnu && rustc -vV

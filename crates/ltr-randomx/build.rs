@@ -1,0 +1,279 @@
+//! Builds the vendored `RandomX` (`VENDOR.md`) and the C shim into one static library, with the flags set
+//! explicitly per target and per file, as upstream's `CMakeLists.txt` sets them for its default (portable) build:
+//!
+//! - every C and C++ file: `-O3 -DNDEBUG`, `-ffp-contract=off` (no fused multiply-add: the interpreter's doubles must
+//!   round exactly as the specification says on every CPU, `aarch64` included, where compilers fuse by default),
+//!   C++11, and `-ffile-prefix-map` so the library holds no build path;
+//! - `x86_64`: `-maes` on every file (hardware AES is still chosen at run time), `-mssse3` on `argon2_ssse3.c` only,
+//!   `-mavx2` on `argon2_avx2.c` only, and the x86 JIT compiler;
+//! - `aarch64`: `-march=armv8-a+crypto`, `HAVE_HWCAP` on Linux and Android, and the ARM64 JIT compiler;
+//! - any other architecture: the interpreter only;
+//! - MSVC (Windows CI builds natively; releases use `MinGW`): upstream's MASM file
+//!   (`jit_compiler_x86_static.asm` with the tarball's `asm/configuration.asm`), `/arch:AVX2` on
+//!   `argon2_avx2.c`, and `/fp:precise` (MSVC does not fuse multiply-adds under it).
+//!
+//! The C++ runtime is linked statically on Linux and Windows (`MinGW`), so the programs need no `libstdc++` beside
+//! them, and as `c++_static` on Android; macOS uses the system's `libc++`. `scripts/randomx_upstream_vectors.sh`
+//! builds upstream's own tests with the same flags (it reads them from `build_flags.txt`, which this script writes).
+
+use std::env;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const COMMON: &[&str] = &[
+    "aes_hash.cpp",
+    "argon2_ref.c",
+    "bytecode_machine.cpp",
+    "cpu.cpp",
+    "dataset.cpp",
+    "soft_aes.cpp",
+    "virtual_memory.c",
+    "vm_interpreted.cpp",
+    "allocator.cpp",
+    "assembly_generator_x86.cpp",
+    "instruction.cpp",
+    "randomx.cpp",
+    "superscalar.cpp",
+    "vm_compiled.cpp",
+    "vm_interpreted_light.cpp",
+    "argon2_core.c",
+    "blake2_generator.cpp",
+    "instructions_portable.cpp",
+    "reciprocal.c",
+    "virtual_machine.cpp",
+    "vm_compiled_light.cpp",
+    "blake2/blake2b.c",
+];
+
+/// One compilation unit and the flags only it gets.
+struct Unit {
+    file: PathBuf,
+    extra: Vec<&'static str>,
+}
+
+/// What the target asks for.
+struct Target {
+    arch: String,
+    os: String,
+    env_abi: String,
+    msvc: bool,
+}
+
+/// The units, the flags every unit gets for the architecture, and the defines.
+struct Plan {
+    units: Vec<Unit>,
+    arch_flags: Vec<&'static str>,
+    defines: Vec<&'static str>,
+}
+
+fn unit(src: &Path, file: &str, extra: &[&'static str]) -> Unit {
+    Unit {
+        file: src.join(file),
+        extra: extra.to_vec(),
+    }
+}
+
+/// The files and flags for `t`.
+fn plan(t: &Target, src: &Path) -> Plan {
+    let mut units: Vec<Unit> = COMMON.iter().map(|f| unit(src, f, &[])).collect();
+    let mut arch_flags: Vec<&'static str> = Vec::new();
+    let mut defines: Vec<&'static str> = Vec::new();
+    match t.arch.as_str() {
+        "x86_64" if t.msvc => {
+            units.push(unit(src, "argon2_ssse3.c", &[]));
+            units.push(unit(src, "argon2_avx2.c", &["/arch:AVX2"]));
+            units.push(unit(src, "jit_compiler_x86.cpp", &[]));
+            units.push(unit(src, "jit_compiler_x86_static.asm", &[]));
+        }
+        "x86_64" => {
+            arch_flags.push("-maes");
+            units.push(unit(src, "argon2_ssse3.c", &["-mssse3"]));
+            units.push(unit(src, "argon2_avx2.c", &["-mavx2"]));
+            units.push(unit(src, "jit_compiler_x86.cpp", &[]));
+            units.push(unit(src, "jit_compiler_x86_static.S", &[]));
+        }
+        "aarch64" => {
+            arch_flags.push("-march=armv8-a+crypto");
+            if t.os == "linux" || t.os == "android" {
+                defines.push("HAVE_HWCAP");
+            }
+            units.push(unit(src, "argon2_ssse3.c", &[]));
+            units.push(unit(src, "argon2_avx2.c", &[]));
+            units.push(unit(src, "jit_compiler_a64.cpp", &[]));
+            units.push(unit(src, "jit_compiler_a64_static.S", &[]));
+        }
+        _ => {
+            units.push(unit(src, "argon2_ssse3.c", &[]));
+            units.push(unit(src, "argon2_avx2.c", &[]));
+        }
+    }
+    Plan {
+        units,
+        arch_flags,
+        defines,
+    }
+}
+
+/// The flags of every C and C++ file.
+fn common_flags(msvc: bool) -> &'static [&'static str] {
+    if msvc {
+        &["/fp:precise"]
+    } else {
+        &["-ffp-contract=off"]
+    }
+}
+
+fn main() {
+    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap_or_default());
+    let env_abi = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let t = Target {
+        arch: env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default(),
+        os: env::var("CARGO_CFG_TARGET_OS").unwrap_or_default(),
+        msvc: env_abi == "msvc",
+        env_abi,
+    };
+    let src = manifest.join("vendor/RandomX/src");
+    println!("cargo:rerun-if-changed=vendor/RandomX/src");
+    println!("cargo:rerun-if-changed=src/shim.cpp");
+    println!("cargo:rerun-if-changed=build.rs");
+
+    let mut plan = plan(&t, &src);
+    plan.units.push(Unit {
+        file: manifest.join("src/shim.cpp"),
+        extra: Vec::new(),
+    });
+    let prefix_maps: Vec<String> = if t.msvc {
+        Vec::new()
+    } else {
+        vec![
+            format!("-ffile-prefix-map={}=.", manifest.display()),
+            format!("-ffile-prefix-map={}=out", out.display()),
+        ]
+    };
+    let objects = compile_units(&plan, &t, &src, &prefix_maps);
+    let mut lib = base(true, &src, t.msvc);
+    lib.objects(&objects);
+    lib.cpp_link_stdlib(None::<&str>);
+    lib.compile("ltr_randomx");
+
+    link_cpp_runtime(&t.os, &t.env_abi);
+    if t.os == "windows" {
+        // virtual_memory.c asks for SeLockMemoryPrivilege (large pages) through advapi32.
+        println!("cargo:rustc-link-lib=advapi32");
+    }
+    let _ = std::fs::write(out.join("build_flags.txt"), flags_text(&plan, &t, &src));
+}
+
+/// Compile each unit with its own flags; the objects go into one archive afterwards.
+fn compile_units(plan: &Plan, t: &Target, src: &Path, prefix_maps: &[String]) -> Vec<PathBuf> {
+    let mut objects = Vec::new();
+    for u in &plan.units {
+        let ext = u
+            .file
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
+        let mut b = base(ext == "cpp", src, t.msvc);
+        if ext == "asm" {
+            // MASM: the include path only (it finds asm/*.inc and asm/configuration.asm there).
+            b.file(&u.file);
+            objects.extend(b.compile_intermediates());
+            continue;
+        }
+        for f in plan.arch_flags.iter().chain(common_flags(t.msvc)) {
+            b.flag(f);
+        }
+        for f in prefix_maps {
+            b.flag(f);
+        }
+        for d in &plan.defines {
+            b.define(d, None);
+        }
+        for f in &u.extra {
+            b.flag(f);
+        }
+        b.file(&u.file);
+        objects.extend(b.compile_intermediates());
+    }
+    objects
+}
+
+/// `build_flags.txt`: the flags for `scripts/randomx_upstream_vectors.sh`, which builds upstream's tests the same
+/// way.
+fn flags_text(plan: &Plan, t: &Target, src: &Path) -> String {
+    let mut text = String::new();
+    let _ = writeln!(text, "arch {}", t.arch);
+    let _ = write!(text, "all -O3 -DNDEBUG {}", common_flags(t.msvc).join(" "));
+    for f in &plan.arch_flags {
+        let _ = write!(text, " {f}");
+    }
+    for d in &plan.defines {
+        let _ = write!(text, " -D{d}");
+    }
+    text.push('\n');
+    for u in &plan.units {
+        let Ok(rel) = u.file.strip_prefix(src) else {
+            continue; // the shim is ours, not upstream's
+        };
+        let _ = write!(text, "src {}", rel.display());
+        for f in &u.extra {
+            let _ = write!(text, " {f}");
+        }
+        text.push('\n');
+    }
+    text
+}
+
+/// The settings every unit shares.
+fn base(cpp: bool, src: &Path, msvc: bool) -> cc::Build {
+    let mut b = cc::Build::new();
+    b.cpp(cpp)
+        .include(src)
+        .opt_level(3)
+        .debug(false)
+        .define("NDEBUG", None)
+        .warnings(false)
+        .extra_warnings(false);
+    // MSVC has no C++11 mode; its default (C++14) builds upstream as its own project files do.
+    if cpp && !msvc {
+        b.std("c++11");
+    }
+    b
+}
+
+/// Link the C++ standard library: statically where the toolchain ships a static one.
+fn link_cpp_runtime(os: &str, env_abi: &str) {
+    match (os, env_abi) {
+        ("macos" | "ios", _) => println!("cargo:rustc-link-lib=c++"),
+        ("android", _) => {
+            println!("cargo:rustc-link-lib=static=c++_static");
+            println!("cargo:rustc-link-lib=static=c++abi");
+        }
+        // MSVC links its C++ runtime by itself.
+        ("windows", "msvc") => {}
+        ("linux" | "windows", "gnu") => {
+            if let Some(dir) = static_lib_dir("libstdc++.a") {
+                println!("cargo:rustc-link-search=native={}", dir.display());
+            }
+            println!("cargo:rustc-link-lib=static=stdc++");
+        }
+        _ => println!("cargo:rustc-link-lib=stdc++"),
+    }
+}
+
+/// Where the C++ compiler keeps `name`, from `<c++> -print-file-name=<name>`.
+fn static_lib_dir(name: &str) -> Option<PathBuf> {
+    let compiler = cc::Build::new().cpp(true).get_compiler();
+    let output = Command::new(compiler.path())
+        .arg(format!("-print-file-name={name}"))
+        .output()
+        .ok()?;
+    let path = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim());
+    if path.is_absolute() && path.exists() {
+        path.parent().map(Path::to_path_buf)
+    } else {
+        None
+    }
+}

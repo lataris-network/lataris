@@ -46,9 +46,15 @@ pub enum HeaderError {
     /// The headers do not follow one another.
     #[error("headers that are not a chain")]
     NotAChain,
-    /// A header breaks a consensus rule ([BLK-1], [BLK-6]–[BLK-8], [DIFF-1]).
+    /// A header breaks a consensus rule ([POW-1]–[POW-3], [BLK-6]–[BLK-8], [DIFF-1]).
     #[error("invalid header: {0}")]
     Invalid(ConsensusError),
+    /// A chain that does not pass through this release's light checkpoint (docs/LIGHT.md).
+    #[error("a chain that does not pass through the release's checkpoint at height {0}")]
+    Checkpoint(u32),
+    /// The proof of work could not be checked now (no memory for RandomX): try again later.
+    #[error("proof of work not checked now: {0}")]
+    PowUnavailable(ConsensusError),
     /// A header is too far in the future for now ([BLK-8]); it may be fine later.
     #[error("header too far in the future: {0}")]
     TooNew(ConsensusError),

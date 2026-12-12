@@ -1,4 +1,8 @@
-//! Lataris pool protocol v1 messages (docs/POOL.md §2–§3): newline-delimited JSON over TCP.
+//! Lataris pool protocol v2 messages (docs/POOL.md §2–§3): newline-delimited JSON over TCP.
+//!
+//! Version 2 (RandomX-LTR, ADR 0022) adds the RandomX keys to `notify` (`seed_hash`, `next_seed_hash`). A miner
+//! asks for it in `subscribe` (`"protocol": "lataris-pool/2"`); one that asks for another version, or none, is
+//! refused, so a version 1 miner cannot submit work hashed with the wrong algorithm.
 //!
 //! A miner sends requests `{"id", "method", "params"}`; the pool answers each with
 //! `{"id", "result", "error"}` and sends notifications `{"id": null, "method", "params"}`.
@@ -7,7 +11,7 @@ use ltr_consensus::pow::U256;
 use serde_json::{Value, json};
 
 /// The protocol name and version, returned by `subscribe`.
-pub const PROTOCOL: &str = "lataris-pool/1";
+pub const PROTOCOL: &str = "lataris-pool/2";
 /// Longest line a miner may send, in bytes, newline included (docs/POOL.md §2).
 pub const MAX_CLIENT_LINE: usize = 4096;
 /// Longest line the pool sends. Miners should accept lines of this length.
@@ -46,6 +50,10 @@ pub enum ErrorCode {
     BadExtranonce2,
     /// The payout address is not valid for the pool's network.
     BadAddress,
+    /// The miner speaks another protocol version.
+    WrongProtocol,
+    /// More shares a second than the connection may send.
+    TooFast,
 }
 
 impl ErrorCode {
@@ -66,6 +74,8 @@ impl ErrorCode {
             Self::BadTime => 27,
             Self::BadExtranonce2 => 28,
             Self::BadAddress => 29,
+            Self::WrongProtocol => 30,
+            Self::TooFast => 31,
         }
     }
 }

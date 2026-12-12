@@ -1,5 +1,10 @@
 //! Helpers for building valid (and deliberately invalid) transactions and blocks in tests.
 //! Enabled by the `testkit` feature; never used by production code.
+//!
+//! Proof of work: the block builders mine with [`Sha256dPow`] (a header's id is its proof-of-work hash) and
+//! install it as the test process's engine ([`use_sha256d_pow`]), so test chains are as quick to make as before
+//! RandomX. Tests of the key schedule use [`SeedSensitivePow`]; tests of the real engine install `ltr-randomx`'s
+//! first, in a test binary of their own.
 
 #![allow(
     clippy::expect_used,
@@ -13,9 +18,95 @@ use ltr_primitives::{
     Transaction, TxIn, TxOut, Witness,
 };
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use ltr_crypto::Hash256;
+use ltr_primitives::HEADER_SIZE;
+
 use crate::asert::{Anchor, next_bits};
 use crate::params::Params;
-use crate::pow::{hash_meets_target, target_from_compact};
+use crate::pow::{PowError, PowHasher, hash_meets_target, target_from_compact};
+
+/// The proof of work tests use instead of RandomX: `SHA256d(header)`, the key ignored. Test chains are then mined
+/// as quickly as before (a header's id is its proof-of-work hash), and every helper here that searches nonces with
+/// `header.hash()` finds headers this engine accepts. Never installed by a program: `ltr-randomx` is, and
+/// `getmininginfo` names the engine so a test can tell.
+#[derive(Debug, Default)]
+pub struct Sha256dPow;
+
+impl PowHasher for Sha256dPow {
+    fn name(&self) -> &'static str {
+        "SHA256d (tests only)"
+    }
+
+    fn hash(&self, seed: &BlockHash, header: &[u8; HEADER_SIZE]) -> Result<Hash256, PowError> {
+        if busy_keys().contains(seed) {
+            return Err(PowError::Busy("testkit: this key is held busy"));
+        }
+        Ok(ltr_crypto::sha256d(header))
+    }
+}
+
+fn busy_keys() -> std::sync::MutexGuard<'static, Vec<BlockHash>> {
+    static BUSY: std::sync::Mutex<Vec<BlockHash>> = std::sync::Mutex::new(Vec::new());
+    BUSY.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Make [`Sha256dPow`] answer [`PowError::Busy`] for `key` (`busy`) or hash under it again, as the real engine does
+/// when its cache slots are spoken for. Process-wide: use a key only the calling test's chain has.
+pub fn hold_key_busy(key: BlockHash, busy: bool) {
+    let mut keys = busy_keys();
+    keys.retain(|k| *k != key);
+    if busy {
+        keys.push(key);
+    }
+}
+
+/// Install [`Sha256dPow`] as this test process's engine, unless one is installed already (then that one stays: a
+/// test binary that installed the real engine keeps it). Returns the installed engine's name.
+pub fn use_sha256d_pow() -> &'static str {
+    let _ = crate::pow::set_engine(Arc::new(Sha256dPow));
+    crate::pow::installed_name()
+}
+
+/// A stand-in whose hash depends on the key: `SHA256(seed ‖ header)`. For tests of the key schedule ([POW-2]): a
+/// header mined under one key is, about half the time on regtest, not valid under another. Counts its calls.
+#[derive(Debug, Default)]
+pub struct SeedSensitivePow {
+    /// Hashes computed so far.
+    pub calls: AtomicU64,
+}
+
+impl SeedSensitivePow {
+    /// The hash, without counting.
+    pub fn compute(seed: &BlockHash, header: &[u8; HEADER_SIZE]) -> Hash256 {
+        let mut data = Vec::with_capacity(32 + HEADER_SIZE);
+        data.extend_from_slice(seed.0.as_bytes());
+        data.extend_from_slice(header);
+        ltr_crypto::sha256(&data)
+    }
+
+    /// Search nonces from the header's own until it meets its target under `seed`.
+    pub fn mine(header: &mut BlockHeader, seed: &BlockHash) {
+        let target = target_from_compact(header.bits).expect("bits");
+        while !hash_meets_target(&Self::compute(seed, &header.to_bytes()), target) {
+            header.nonce += 1;
+        }
+    }
+}
+
+impl PowHasher for SeedSensitivePow {
+    fn name(&self) -> &'static str {
+        "seed-sensitive (tests only)"
+    }
+
+    fn hash(&self, seed: &BlockHash, header: &[u8; HEADER_SIZE]) -> Result<Hash256, PowError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        Ok(Self::compute(seed, header))
+    }
+}
 
 /// A deterministic test key.
 pub struct TestKey {
@@ -143,7 +234,7 @@ pub fn tree_signature(
     tx: &Transaction,
     index: usize,
     key: &TestKey,
-    leaf_hash: &ltr_crypto::Hash256,
+    leaf_hash: &Hash256,
     spent: &[TxOut],
     genesis: BlockHash,
     context: &[u8],
@@ -161,7 +252,7 @@ pub fn tree_signature(
 /// when one is given.
 pub fn tree_witness(
     leaf: &ltr_primitives::ptree::PolicyLeaf,
-    path: &[ltr_crypto::Hash256],
+    path: &[Hash256],
     preimage: Option<&[u8]>,
     slots: Vec<Vec<u8>>,
 ) -> Witness {
@@ -235,8 +326,8 @@ pub fn build_block(
         header: BlockHeader {
             version: 1,
             prev_hash: parent.hash(),
-            merkle_root: ltr_crypto::Hash256::ZERO,
-            witness_root: ltr_crypto::Hash256::ZERO,
+            merkle_root: Hash256::ZERO,
+            witness_root: Hash256::ZERO,
             time,
             bits: next_bits(
                 params,
@@ -259,8 +350,11 @@ pub fn finalize(block: &mut Block) {
     block.header.witness_root = block.compute_witness_root().expect("non-empty");
 }
 
-/// Search nonces until the header meets its own target.
+/// Search nonces until the header meets its own target by `SHA256d`, the stand-in proof of work of
+/// [`Sha256dPow`], which this installs as the process's engine unless one is installed already. A test that
+/// needs the real engine installs it before calling any helper here.
 pub fn mine(block: &mut Block) {
+    use_sha256d_pow();
     let target = target_from_compact(block.header.bits).expect("bits");
     while !hash_meets_target(block.header.hash().as_hash(), target) {
         block.header.nonce += 1;

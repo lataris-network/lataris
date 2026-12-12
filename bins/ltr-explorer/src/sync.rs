@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ltr_consensus::asert::{Anchor, next_bits};
 use ltr_consensus::params::MTP_WINDOW;
 use ltr_consensus::validation::{
-    HeaderContext, check_block, check_header_contextual, median_time_past,
+    HeaderContext, check_block, check_header_contextual, check_pow, median_time_past,
 };
 use ltr_primitives::{Block, BlockHash, BlockHeader};
 
@@ -42,9 +42,10 @@ fn mtp_at(ex: &Explorer, height: u32) -> Result<u64> {
 /// for (block 0 must be this network's genesis block, transactions included), its header meets
 /// its own target, that target is the one the chain requires ([DIFF-1], [BLK-6], from the
 /// explorer's own copy of the earlier headers), its time is after its parent's median time past
-/// ([BLK-7]) and at most two hours ahead of `now` ([BLK-8]), and its transactions are the ones
-/// the header commits to, within the weight and structure rules ([BLK-1]–[BLK-5]). Signatures
-/// and spends are not checked: the explorer trusts its node for those, and says so.
+/// ([BLK-7]) and at most two hours ahead of `now` ([BLK-8]), its RandomX proof of work under the
+/// key its own index gives it ([POW-1]–[POW-3]), and its transactions are the ones the header
+/// commits to, within the weight and structure rules ([BLK-2]–[BLK-5]). Signatures and spends are
+/// not checked: the explorer trusts its node for those, and says so.
 pub fn verify_block(
     ex: &Explorer,
     block: &Block,
@@ -74,6 +75,21 @@ pub fn verify_block(
     let Some((parent_height, parent_hash)) = parent else {
         return refuse("no parent in the index".into());
     };
+    // [POW-2]: the key is the indexed block at the seed height, an ancestor of the parent.
+    let s = ex.params.seed_height(height);
+    let seed = if s == 0 {
+        ex.params.genesis_hash
+    } else {
+        header_at(ex, s)?.hash()
+    };
+    match check_pow(&block.header, &seed, ex.params) {
+        Ok(()) => {}
+        // Not checked now (no memory for a cache): try the block again later, never refuse it for that.
+        Err(e @ ltr_consensus::ConsensusError::PowUnavailable(_)) => {
+            return Err(ExplorerError::Node(format!("block {height}: {e}")));
+        }
+        Err(e) => return refuse(e.to_string()),
+    }
     let parent_row = ex
         .index
         .block(&parent_hash)?

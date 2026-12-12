@@ -876,6 +876,31 @@ fn an_invalid_header_bans_its_sender() {
 }
 
 #[test]
+fn headers_the_engine_could_not_check_are_asked_for_again() {
+    // Blocks 73 to 80 are keyed by block 64's id ([POW-2]), on a chain only this test makes (tag 98).
+    let c = Arc::new(grow(None, 0, 80, &Spec::default(), 98));
+    let key = c.hash(64);
+    ltr_consensus::testkit::hold_key_busy(key, true);
+    let mut sim = Sim::new(|_| {});
+    sim.add(1, SimPeer::honest(&c));
+    sim.tick(1);
+    assert_eq!(
+        tip_height(&sim.status()),
+        Some(0),
+        "nothing is kept from a batch whose window could not be checked"
+    );
+    ltr_consensus::testkit::hold_key_busy(key, false);
+    sim.settle();
+    assert_eq!(
+        tip_height(&sim.status()),
+        Some(80),
+        "the headers are asked for again"
+    );
+    assert!(!sim.banned(1));
+    assert!(sim.disconnected.is_empty(), "{:?}", sim.disconnected);
+}
+
+#[test]
 fn headers_that_never_connect_drop_the_peer_without_a_ban() {
     let c = chain(10, &Spec::default());
     let other = grow(None, 0, 20, &Spec::default(), 7);

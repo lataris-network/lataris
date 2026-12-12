@@ -6,7 +6,7 @@
 #   docker build -t lataris-build-image contrib/build-image        (the context is this folder only)
 #   scripts/release.sh --in-image                                    (builds this image, then the release in it)
 #
-# Why: the release build links the C start-up objects of GCC and glibc and compiles ring's C with the
+# Why: the release build links the C start-up objects of GCC and glibc, compiles ring's C and RandomX's C++ with the
 # system's cc, so the same commit built on Debian 12 and on Ubuntu 24.04 gave different bytes for every
 # binary. The desktop app links WebKitGTK and GTK, and its AppImage carries them, so they come from here
 # too. Debian 12 (glibc 2.36) is also the oldest glibc the artifacts are built against, so they start on
@@ -74,6 +74,9 @@ RUN set -eu; \
       gcc=4:12.2.0-3 \
       gcc-12=12.2.0-14+deb12u1 \
       cpp-12=12.2.0-14+deb12u1 \
+      g++=4:12.2.0-3 \
+      g++-12=12.2.0-14+deb12u1 \
+      libstdc++-12-dev=12.2.0-14+deb12u1 \
       libgcc-12-dev=12.2.0-14+deb12u1 \
       libgcc-s1=12.2.0-14+deb12u1 \
       binutils=2.40-2 \
@@ -218,7 +221,9 @@ ENV PATH=/opt/node/bin:/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/
 
 # The Windows release, cross-built here (scripts/release.sh; apps/desktop/scripts/bundle-windows.sh): the
 # x86_64-pc-windows-gnu target of the same toolchain (rustup checks it against the channel manifest), MinGW-w64
-# (the C compiler and linker, the win32-threads variant only, so nothing can link libwinpthread-1.dll),
+# (the C and C++ compilers and the linker, the win32-threads variant only, so nothing can link
+# libwinpthread-1.dll; the C++ compiler builds the vendored RandomX, crates/ltr-randomx, whose C++ runtime is
+# linked statically, so no libstdc++-6.dll ships),
 # Debian's NSIS (makensis with its 32-bit stubs, plugins and headers in /usr/share/nsis, where the Tauri
 # CLI looks for them on Linux) and 7-Zip, which lists the installer's files for the release's own check.
 # Then tauri's NSIS plugin, nsis_tauri_utils, at the version and SHA-256 the Tauri CLI's bundler checks
@@ -235,6 +240,7 @@ RUN set -eu; \
     apt-get install -y --no-install-recommends \
       gcc-mingw-w64-x86-64-win32=12.2.0-14+deb12u1+25.2+b1 \
       gcc-mingw-w64-x86-64-win32-runtime=12.2.0-14+deb12u1+25.2+b1 \
+      g++-mingw-w64-x86-64-win32=12.2.0-14+deb12u1+25.2+b1 \
       gcc-mingw-w64-base=12.2.0-14+deb12u1+25.2+b1 \
       binutils-mingw-w64-x86-64=2.40-2+10.4 \
       mingw-w64-x86-64-dev=10.0.0-3 \

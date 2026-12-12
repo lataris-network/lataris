@@ -1,145 +1,261 @@
-//! Header hashing for the nonce search: `SHA256d` of the 120-byte header with the first
-//! 64-byte block's compression done once per work unit (the midstate).
+//! RandomX-LTR for mining ([POW-3], ADR 0022): the dataset (fast mode) or cache (light mode) of the current key, and
+//! one virtual machine per worker.
 //!
-//! The header is `version ‖ prev ‖ merkle ‖ witness_root ‖ time ‖ bits ‖ nonce` (SPEC §6), so
-//! bytes 0..64 hold no field the search changes. Each nonce then costs three compressions:
-//! the second header block, the constant padding block, and the second SHA-256.
+//! - **Fast mode** builds the 2,080 MiB dataset on every thread (some seconds) and hashes in about a millisecond.
+//! - **Light mode** keeps only the 256 MiB cache and hashes in about 15 ms: for machines without the memory.
+//! - **Auto** picks fast when the machine has 3 GiB available (Linux: `MemAvailable`), or elsewhere when the
+//!   dataset can be allocated; light otherwise.
+//!
+//! One key at a time: when the key changes (every epoch, [POW-2]), workers drop their machines and the first to
+//! ask builds the new key's dataset once the old one is free, so memory never holds two datasets.
 
-use sha2::block_api::compress256;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use ltr_primitives::BlockHash;
+use ltr_randomx::{Cache, Dataset, FastVm, LightVm, Options};
 
 /// Header length.
 pub const HEADER_LEN: usize = 120;
-const TIME_AT: usize = 100 - 64;
-const NONCE_AT: usize = 112 - 64;
+/// Memory fast mode wants available before Auto picks it.
+pub const FAST_MODE_MIN_AVAILABLE: u64 = 3 << 30;
 
-const IV: [u32; 8] = [
-    0x6a09_e667,
-    0xbb67_ae85,
-    0x3c6e_f372,
-    0xa54f_f53a,
-    0x510e_527f,
-    0x9b05_688c,
-    0x1f83_d9ab,
-    0x5be0_cd19,
-];
-
-/// The third block of the first hash: only padding and the length (120 bytes = 960 bits).
-const PADDING_BLOCK: [u8; 64] = {
-    let mut b = [0u8; 64];
-    let [.., hi, lo] = (HEADER_LEN as u64 * 8).to_be_bytes();
-    b[62] = hi;
-    b[63] = lo;
-    b
-};
-
-/// Hashes one header template under many nonces and times.
-#[derive(Clone)]
-pub struct HeaderHasher {
-    midstate: [u32; 8],
-    /// Header bytes 64..120, then `0x80`, then zeros.
-    tail: [u8; 64],
+/// How the miner hashes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// The dataset (about 2.1 GB of memory, fast).
+    Fast,
+    /// The cache only (256 MB, about 8 to 15 times slower).
+    Light,
+    /// Fast when the memory is there, light otherwise.
+    Auto,
 }
 
-impl HeaderHasher {
-    /// Prepare for `header` (its time and nonce can be changed afterwards).
-    pub fn new(header: &[u8; HEADER_LEN]) -> Self {
-        let mut midstate = IV;
-        let mut first = [0u8; 64];
-        first.copy_from_slice(&header[..64]);
-        compress256(&mut midstate, &[first]);
-        let mut tail = [0u8; 64];
-        tail[..HEADER_LEN - 64].copy_from_slice(&header[64..]);
-        tail[HEADER_LEN - 64] = 0x80;
-        Self { midstate, tail }
-    }
-
-    /// The SHA-256 state after header bytes 0..64 (the midstate).
-    pub fn midstate(&self) -> [u32; 8] {
-        self.midstate
-    }
-
-    /// The second message block (header bytes 64..120, `0x80`, zeros) as 16 big-endian words.
-    pub fn tail_words(&self) -> [u32; 16] {
-        let mut w = [0u32; 16];
-        for (word, chunk) in w.iter_mut().zip(self.tail.as_chunks::<4>().0) {
-            *word = u32::from_be_bytes(*chunk);
+impl std::str::FromStr for Mode {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "fast" => Ok(Self::Fast),
+            "light" => Ok(Self::Light),
+            "auto" => Ok(Self::Auto),
+            _ => Err(format!("unknown mode '{s}' (expected fast, light or auto)")),
         }
-        w
-    }
-
-    /// Change the header time.
-    pub fn set_time(&mut self, time: u64) {
-        self.tail[TIME_AT..TIME_AT + 8].copy_from_slice(&time.to_le_bytes());
-    }
-
-    /// `SHA256d(header)` with `nonce`, as the 32 digest bytes (compare them big-endian with
-    /// the target, as [BLK-1] does).
-    pub fn hash(&mut self, nonce: u64) -> [u8; 32] {
-        self.tail[NONCE_AT..NONCE_AT + 8].copy_from_slice(&nonce.to_le_bytes());
-        let mut s = self.midstate;
-        compress256(&mut s, &[self.tail, PADDING_BLOCK]);
-        let mut second = [0u8; 64];
-        for (chunk, word) in second.as_chunks_mut::<4>().0.iter_mut().zip(s) {
-            *chunk = word.to_be_bytes();
-        }
-        second[32] = 0x80;
-        second[62..].copy_from_slice(&256u16.to_be_bytes());
-        let mut d = IV;
-        compress256(&mut d, &[second]);
-        let mut out = [0u8; 32];
-        for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(d) {
-            *chunk = word.to_be_bytes();
-        }
-        out
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ltr_primitives::encode::Encode;
-    use ltr_primitives::{BlockHash, BlockHeader};
+/// Memory available to new allocations, where the system says (Linux `MemAvailable`).
+pub fn available_memory() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    kib.checked_mul(1024)
+}
 
-    #[test]
-    fn matches_the_canonical_block_hash() {
-        let mut header = BlockHeader {
-            version: 1,
-            prev_hash: BlockHash(ltr_crypto::Hash256::from_bytes([3; 32])),
-            merkle_root: ltr_crypto::Hash256::from_bytes([4; 32]),
-            witness_root: ltr_crypto::Hash256::from_bytes([5; 32]),
-            time: 1_796_428_800,
-            bits: 0x1e00_ffff,
-            nonce: 0,
+/// What a key's preparation holds.
+enum Kind {
+    Fast(Arc<Dataset>),
+    Light(Arc<Cache>),
+}
+
+/// One key, prepared for hashing.
+pub struct Prepared {
+    /// The key ([POW-2]).
+    pub seed: BlockHash,
+    kind: Kind,
+}
+
+impl std::fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prepared")
+            .field("seed", &self.seed)
+            .field("fast", &self.is_fast())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Prepared {
+    /// Build `seed`'s cache and, in fast mode, its dataset on `threads` threads.
+    pub fn build(
+        seed: BlockHash,
+        mode: Mode,
+        threads: usize,
+        large_pages: bool,
+    ) -> Result<Self, String> {
+        let opts = Options {
+            large_pages,
+            ..Options::default()
         };
-        let bytes: [u8; HEADER_LEN] = header.encode().try_into().unwrap_or([0; HEADER_LEN]);
-        let mut h = HeaderHasher::new(&bytes);
-        for (time, nonce) in [
-            (1_796_428_800, 0u64),
-            (1_796_428_801, 1),
-            (7, u64::MAX),
-            (u64::MAX, 0xDEAD_BEEF),
-        ] {
-            header.time = time;
-            header.nonce = nonce;
-            h.set_time(time);
-            assert_eq!(
-                &h.hash(nonce),
-                header.hash().as_bytes(),
-                "time {time} nonce {nonce}"
-            );
+        let started = Instant::now();
+        let cache = Cache::new(seed.0.as_bytes(), &opts).map_err(|e| e.to_string())?;
+        let fast = match mode {
+            Mode::Fast => true,
+            Mode::Light => false,
+            Mode::Auto => available_memory().is_none_or(|m| m >= FAST_MODE_MIN_AVAILABLE),
+        };
+        let kind = if fast {
+            match Dataset::build(&cache, threads, &opts) {
+                Ok(d) => Kind::Fast(Arc::new(d)),
+                Err(e) if mode == Mode::Auto => {
+                    tracing::info!(error = %e, "no memory for the dataset: mining in light mode");
+                    Kind::Light(Arc::new(cache))
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        } else {
+            Kind::Light(Arc::new(cache))
+        };
+        let p = Self { seed, kind };
+        tracing::info!(
+            key = %seed,
+            mode = if p.is_fast() { "fast" } else { "light" },
+            seconds = started.elapsed().as_secs(),
+            "RandomX ready"
+        );
+        Ok(p)
+    }
+
+    /// Whether it holds the dataset.
+    pub fn is_fast(&self) -> bool {
+        matches!(self.kind, Kind::Fast(_))
+    }
+
+    /// A virtual machine for one worker.
+    pub fn vm(&self, large_pages: bool) -> Result<Vm, String> {
+        let opts = Options {
+            large_pages,
+            ..Options::default()
+        };
+        match &self.kind {
+            Kind::Fast(d) => FastVm::new(Arc::clone(d), &opts)
+                .map(Vm::Fast)
+                .map_err(|e| e.to_string()),
+            Kind::Light(c) => LightVm::new(Arc::clone(c), &opts)
+                .map(Vm::Light)
+                .map_err(|e| e.to_string()),
         }
-        // And for every network's genesis block.
-        for net in [
-            ltr_primitives::Network::Main,
-            ltr_primitives::Network::Devnet,
-            ltr_primitives::Network::Regtest,
-        ] {
-            let g = &ltr_consensus::params(net).genesis.header;
-            let bytes: [u8; HEADER_LEN] = g.encode().try_into().unwrap_or([0; HEADER_LEN]);
-            assert_eq!(
-                &HeaderHasher::new(&bytes).hash(g.nonce),
-                g.hash().as_bytes()
-            );
+    }
+}
+
+/// A worker's virtual machine.
+pub enum Vm {
+    /// Fast mode.
+    Fast(FastVm),
+    /// Light mode.
+    Light(LightVm),
+}
+
+impl Vm {
+    /// One hash.
+    pub fn hash(&mut self, input: &[u8]) -> Result<[u8; 32], String> {
+        match self {
+            Self::Fast(v) => v.hash(input),
+            Self::Light(v) => v.hash(input),
         }
+        .map_err(|e| e.to_string())
+    }
+
+    /// Start a pipeline.
+    pub fn hash_first(&mut self, input: &[u8]) -> Result<(), String> {
+        match self {
+            Self::Fast(v) => v.hash_first(input),
+            Self::Light(v) => v.hash_first(input),
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    /// The previous input's hash, starting on `next`.
+    pub fn hash_next(&mut self, next: &[u8]) -> Result<[u8; 32], String> {
+        match self {
+            Self::Fast(v) => v.hash_next(next),
+            Self::Light(v) => v.hash_next(next),
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    /// The previous input's hash, ending the pipeline.
+    pub fn hash_last(&mut self) -> Result<[u8; 32], String> {
+        match self {
+            Self::Fast(v) => v.hash_last(),
+            Self::Light(v) => v.hash_last(),
+        }
+        .map_err(|e| e.to_string())
+    }
+}
+
+/// The current key's preparation, shared by the workers.
+pub struct Preparer {
+    mode: Mode,
+    threads: usize,
+    large_pages: bool,
+    current: Mutex<Option<Arc<Prepared>>>,
+    building: Mutex<()>,
+}
+
+impl std::fmt::Debug for Preparer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Preparer")
+            .field("mode", &self.mode)
+            .field("threads", &self.threads)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Preparer {
+    /// Nothing prepared yet; datasets are built on `threads` threads.
+    pub fn new(mode: Mode, threads: usize, large_pages: bool) -> Self {
+        Self {
+            mode,
+            threads: threads.max(1),
+            large_pages,
+            current: Mutex::new(None),
+            building: Mutex::new(()),
+        }
+    }
+
+    /// Whether workers should ask for large pages for their machines.
+    pub fn large_pages(&self) -> bool {
+        self.large_pages
+    }
+
+    fn held(&self, seed: &BlockHash) -> Option<Arc<Prepared>> {
+        self.current
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|p| p.seed == *seed)
+            .cloned()
+    }
+
+    /// The preparation for `seed`, building it if needed. A caller must not hold another key's preparation while
+    /// it waits here: the old dataset is freed (once every worker has dropped it, at most a few seconds) before the
+    /// new one is built.
+    pub fn get(&self, seed: &BlockHash) -> Result<Arc<Prepared>, String> {
+        if let Some(p) = self.held(seed) {
+            return Ok(p);
+        }
+        let _build = self.building.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(p) = self.held(seed) {
+            return Ok(p);
+        }
+        let old = self
+            .current
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(old) = old {
+            let since = Instant::now();
+            while Arc::strong_count(&old) > 1 && since.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            drop(old);
+        }
+        let p = Arc::new(Prepared::build(
+            *seed,
+            self.mode,
+            self.threads,
+            self.large_pages,
+        )?);
+        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&p));
+        Ok(p)
     }
 }

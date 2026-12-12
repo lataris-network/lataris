@@ -7,8 +7,8 @@ For each `**[RULE-N]**` in the SPEC it finds:
     from the SPEC, not from the Rust code;
   - negative vectors: steps of testdata/consensus/rules.json rejected for that rule.
 
-It fails when a rule has no Rust test, or when a consensus rule (the families in CONSENSUS) has no
-Python check and is not in KNOWN_GAPS. A gap that has been closed must leave KNOWN_GAPS too, so the
+It fails when a rule has no Rust test, when a consensus rule (the families in CONSENSUS) has no
+Python check and is not in KNOWN_GAPS, or when anything still names a withdrawn rule. A gap that has been closed must leave KNOWN_GAPS too, so the
 list stays true. `--write` regenerates docs/TRACEABILITY.md; without it the file must be current.
 
     python3 -I scripts/trace.py [--write]
@@ -21,7 +21,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONSENSUS = {"SER", "CONV", "HASH", "TX", "LOCK", "SIG", "ADDR", "BLK", "DIFF", "SUBSIDY", "GEN", "CHAIN",
-             "PT"}
+             "PT", "POW"}
 # Rules in a consensus family that are local policy, not consensus: no Python check is expected.
 LOCAL_POLICY = {
     "CHAIN-5": "pruning: which block files a node keeps is its own choice",
@@ -36,6 +36,13 @@ KNOWN_GAPS = {
 # ([PT-LEAF]).
 ID = r"[A-Z0-9]+-(?:\d+|[A-Z]+)"
 RULE = re.compile(rf"\*\*\[({ID})\]\*\*")
+# A withdrawn rule ([BLK-1], ADR 0022) is written `[RULE-N] *Withdrawn*`: defined no more, and nothing may
+# claim to check it.
+WITHDRAWN = re.compile(rf"\[({ID})\] \*Withdrawn\*")
+
+
+def withdrawn_rules() -> set:
+    return set(WITHDRAWN.findall((ROOT / "docs/SPEC.md").read_text()))
 
 
 def spec_rules() -> list:
@@ -99,6 +106,13 @@ def matrix() -> tuple:
     for gap in KNOWN_GAPS:
         if gap not in rules:
             problems.append(f"{gap}: in KNOWN_GAPS but not a SPEC rule")
+    for w in sorted(withdrawn_rules()):
+        if w in rust:
+            problems.append(f"{w}: withdrawn, but a Rust test still names it")
+        if w in py:
+            problems.append(f"{w}: withdrawn, but the Python reference still names it")
+        if neg.get(w):
+            problems.append(f"{w}: withdrawn, but rules.json still rejects steps for it")
     text = "\n".join([
         "# Rule traceability",
         "",

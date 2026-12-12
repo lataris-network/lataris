@@ -34,6 +34,9 @@ pub const PW: &str = "test password";
 /// `latarisd` processes started under that directory (found by their command lines, killed by PID)
 /// are stopped and the test fails, so a hang never holds the shared build lock.
 pub fn deadline(secs: u64, body: impl FnOnce(&Path) + Send + 'static) {
+    // The nodes are real `latarisd`s, whose blocks carry RandomX-LTR proof of work: the light client
+    // in this process checks it with the same engine (not the testkit's stand-in).
+    ltr_randomx::RandomxEngine::install(2).expect("the RandomX engine first");
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_owned();
     let (tx, rx) = mpsc::channel();

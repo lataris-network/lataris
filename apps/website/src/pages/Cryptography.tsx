@@ -41,6 +41,7 @@ function primitives(x: I18n): Primitive[] {
       use: x.t("crypto.primitives.mlkem.use"),
       sizes: x.t("crypto.primitives.mlkem.sizes", { key: x.n(1184), ciphertext: x.n(1088) }),
     },
+    { name: "RandomX", use: x.t("crypto.primitives.randomx.use"), sizes: x.t("crypto.primitives.randomx.sizes") },
     { name: x.t("crypto.primitives.tagged"), use: x.t("crypto.primitives.sha.use"), sizes: "32 B" },
     { name: "HMAC-SHA512, BIP39", use: x.t("crypto.primitives.hmac.use"), sizes: x.t("crypto.primitives.hmac.sizes") },
     { name: "Argon2id, XChaCha20-Poly1305", use: x.t("crypto.primitives.argon.use"), sizes: x.t("crypto.primitives.argon.sizes") },

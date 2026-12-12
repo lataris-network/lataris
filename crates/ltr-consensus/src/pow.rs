@@ -1,7 +1,138 @@
-//! Proof-of-work targets, compact encoding and chain work ([BLK-1], [CHAIN-1]).
+//! Proof of work ([POW-1]–[POW-4]): compact targets, chain work ([CHAIN-1]), and the engine that computes
+//! RandomX-LTR.
+//!
+//! The hash itself is not computed here: this crate stays pure Rust (the browser wallet compiles it to wasm). A
+//! program installs one [`PowHasher`] at start with [`set_engine`] (the node, pool, miner and wallet service install
+//! the RandomX engine of `ltr-randomx`); [`crate::validation::check_pow`] uses it. Without one, every proof-of-work
+//! check fails as [`crate::ConsensusError::PowUnavailable`], which is temporary: nothing is accepted, nothing is
+//! marked invalid. Tests install a stand-in through `testkit` (feature `testkit`), never a program.
+
+use std::sync::{Arc, OnceLock};
 
 use ltr_crypto::Hash256;
+use ltr_primitives::{BlockHash, HEADER_SIZE};
 pub use ruint::aliases::{U256, U512};
+
+/// Why the engine could not hash now. Never a verdict on the header: the check is tried again later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PowError {
+    /// No engine is installed in this program.
+    #[error("no proof-of-work engine is installed")]
+    NoEngine,
+    /// The engine will not take this key now (its cache slots are spoken for); ask again later.
+    #[error("the proof-of-work engine is busy: {0}")]
+    Busy(&'static str),
+    /// The engine failed for want of memory or because RandomX failed.
+    #[error("the proof-of-work engine is unavailable: {0}")]
+    Unavailable(&'static str),
+}
+
+/// Computes RandomX-LTR ([POW-4]): `hash(K(h), header bytes)`.
+pub trait PowHasher: Send + Sync {
+    /// The algorithm's name, as `getmininginfo` reports it ("RandomX-LTR").
+    fn name(&self) -> &'static str;
+
+    /// The proof-of-work hash of the 120 header bytes under the key `seed` ([POW-2]), by the fastest path (the JIT
+    /// where there is one).
+    fn hash(&self, seed: &BlockHash, header: &[u8; HEADER_SIZE]) -> Result<Hash256, PowError>;
+
+    /// The same hash by the reference path (the interpreter). [`crate::validation::check_pow`] asks it when
+    /// [`Self::hash`] says a header misses its target, and it decides, so a JIT fault on some CPU cannot make this
+    /// node reject a valid header.
+    fn hash_reference(
+        &self,
+        seed: &BlockHash,
+        header: &[u8; HEADER_SIZE],
+    ) -> Result<Hash256, PowError> {
+        self.hash(seed, header)
+    }
+
+    /// The two paths disagreed on `header` (a JIT fault): the engine reports it.
+    fn report_mismatch(&self, _seed: &BlockHash, _header: &[u8; HEADER_SIZE]) {}
+
+    /// The keys the active chain needs next (its current and next epoch): the engine keeps their caches and lets no
+    /// other key take their place.
+    fn pin(&self, _keys: &[BlockHash]) {}
+
+    /// Whether a hash under `seed` can be computed without making a cache (for the P2P budgets: work under a key the
+    /// engine does not hold is the expensive kind).
+    fn has_key(&self, _seed: &BlockHash) -> bool {
+        true
+    }
+}
+
+static ENGINE: OnceLock<Arc<dyn PowHasher>> = OnceLock::new();
+
+/// Install this program's engine. Installing an engine of the same name again is a no-op; a different one is
+/// refused (one program, one proof of work).
+pub fn set_engine(engine: Arc<dyn PowHasher>) -> Result<(), &'static str> {
+    let name = engine.name();
+    let installed = ENGINE.get_or_init(|| engine);
+    if installed.name() == name {
+        Ok(())
+    } else {
+        Err(installed.name())
+    }
+}
+
+/// The installed engine, if any.
+///
+/// With the `testkit` feature (test builds only: no program's release build has it), a process that installed no
+/// engine gets the testkit's SHA256d stand-in on first use, so in-process test nodes need no setup. Programs install
+/// `ltr-randomx`'s engine before anything asks for one, so the stand-in never replaces it; `getblockchaininfo`
+/// names the engine, and a functional test checks it is RandomX-LTR.
+pub fn engine() -> Option<&'static Arc<dyn PowHasher>> {
+    #[cfg(feature = "testkit")]
+    if ENGINE.get().is_none() {
+        crate::testkit::use_sha256d_pow();
+    }
+    ENGINE.get()
+}
+
+/// The installed engine's name ("none" without one), without the testkit's fallback.
+pub fn installed_name() -> &'static str {
+    ENGINE.get().map_or("none", |e| e.name())
+}
+
+/// Most entries [`VerifiedPow`] keeps (about 1.5 MiB).
+const VERIFIED_CAP: usize = 16_384;
+
+/// Headers whose proof of work passed with the installed engine, as (block id, key) pairs: the id commits to every
+/// header field, `bits` included, so a header checked once (for example in parallel before the chainstate lock is
+/// taken) is not hashed again. Bounded; the oldest entries go first.
+#[derive(Default)]
+struct VerifiedPow {
+    set: std::collections::HashSet<(BlockHash, BlockHash)>,
+    order: std::collections::VecDeque<(BlockHash, BlockHash)>,
+}
+
+static VERIFIED: std::sync::Mutex<Option<VerifiedPow>> = std::sync::Mutex::new(None);
+
+/// Whether `id`'s proof of work already passed under `seed` (with the installed engine).
+pub fn already_verified(id: &BlockHash, seed: &BlockHash) -> bool {
+    let guard = VERIFIED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard
+        .as_ref()
+        .is_some_and(|v| v.set.contains(&(*id, *seed)))
+}
+
+/// Remember that `id`'s proof of work passed under `seed`.
+pub(crate) fn note_verified(id: BlockHash, seed: BlockHash) {
+    let mut guard = VERIFIED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let v = guard.get_or_insert_with(VerifiedPow::default);
+    if v.set.insert((id, seed)) {
+        v.order.push_back((id, seed));
+        if v.order.len() > VERIFIED_CAP
+            && let Some(old) = v.order.pop_front()
+        {
+            v.set.remove(&old);
+        }
+    }
+}
 
 /// A small value as a [`U256`].
 pub const fn u256(v: u64) -> U256 {
@@ -22,7 +153,7 @@ pub enum CompactError {
     Zero,
 }
 
-/// Decode the compact target encoding ([BLK-1]). Rejects negative, overflowing and zero targets.
+/// Decode the compact target encoding ([POW-1]). Rejects negative, overflowing and zero targets.
 pub fn target_from_compact(bits: u32) -> Result<U256, CompactError> {
     let size = (bits >> 24) as usize;
     let mut word = u64::from(bits & 0x007F_FFFF);
@@ -79,7 +210,7 @@ pub fn block_work(target: U256) -> U256 {
         return u256(1);
     }
     if target.is_zero() {
-        return U256::MAX; // never reached for valid targets ([BLK-1] rejects zero)
+        return U256::MAX; // never reached for valid targets ([POW-1] rejects zero)
     }
     // 2^256 / (t+1) == (2^256 - t - 1) / (t+1) + 1 == (!t / (t+1)) + 1
     (!target / (target + u256(1))) + u256(1)

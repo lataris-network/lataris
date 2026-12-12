@@ -1,4 +1,5 @@
-//! Pool mining: a client of the Lataris pool protocol v1 (docs/POOL.md).
+//! Pool mining: a client of the Lataris pool protocol v2 (docs/POOL.md): RandomX-LTR, the job's key in
+//! `notify` (`seed_hash`).
 //!
 //! - The **connection** (the calling thread) subscribes, authorizes, writes shares and
 //!   reconnects with a backoff when the pool goes away.
@@ -24,9 +25,11 @@ use ltr_primitives::encode::Encode;
 use ltr_primitives::{BlockHash, BlockHeader};
 use serde_json::{Value, json};
 
-use crate::hasher::HEADER_LEN;
-use crate::search::{Cpu, MAX_HITS, Search, set_time};
+use crate::hasher::{HEADER_LEN, Mode, Preparer};
+use crate::search::{MAX_HITS, RxSearch, set_time};
 
+/// The protocol version this client speaks, asked for in `subscribe`.
+pub const PROTOCOL: &str = "lataris-pool/2";
 /// Longest line read from a pool.
 pub const MAX_LINE: usize = 65_536;
 /// Request ids from here on are `submit`s.
@@ -49,6 +52,10 @@ pub struct PoolConfig {
     pub stats_every: Duration,
     /// Nonces before a worker rolls its extranonce2.
     pub roll_after: u64,
+    /// Fast, light or auto.
+    pub mode: Mode,
+    /// Ask for large pages.
+    pub large_pages: bool,
 }
 
 /// What a pool run achieved.
@@ -104,6 +111,8 @@ pub struct PoolJob {
     pub target: [u8; 32],
     /// Share target, big-endian.
     pub share_target: [u8; 32],
+    /// The RandomX key the job is hashed under ([POW-2]).
+    pub seed_hash: BlockHash,
     /// Earliest header time.
     pub min_time: u64,
     /// The pool's time when it sent the job.
@@ -177,6 +186,7 @@ impl PoolJob {
             bits,
             target: target_field(p, "target")?,
             share_target: target_field(p, "share_target")?,
+            seed_hash: BlockHash(hash_field(p, "seed_hash")?),
             min_time: u64_field(p, "min_time")?,
             time: u64_field(p, "time")?,
             received: Instant::now(),
@@ -272,15 +282,36 @@ fn worker(
     shared: &Shared,
     config: &PoolConfig,
     out: &Sender<Share>,
-    search: &mut dyn Search,
+    preparer: &Preparer,
 ) {
     let mut roll = 0u64;
+    let mut slot: Option<RxSearch> = None;
     while !shared.stop.load(Ordering::Relaxed) {
         let Some(job) = shared
             .current()
             .filter(|j| !j.stale.load(Ordering::Relaxed))
         else {
             std::thread::sleep(Duration::from_millis(20));
+            continue;
+        };
+        if slot
+            .as_ref()
+            .is_none_or(|s| s.prepared().seed != job.seed_hash)
+        {
+            slot = None;
+            match preparer
+                .get(&job.seed_hash)
+                .and_then(|p| RxSearch::new(p, preparer.large_pages()))
+            {
+                Ok(s) => slot = Some(s),
+                Err(e) => {
+                    tracing::error!(error = %e, "RandomX not ready; retrying");
+                    std::thread::sleep(Duration::from_secs(1));
+                    continue;
+                }
+            }
+        }
+        let Some(search) = slot.as_mut() else {
             continue;
         };
         'roll: loop {
@@ -293,7 +324,12 @@ fn worker(
             };
             let mut nonce = 0u64;
             while nonce < config.roll_after {
-                if job.stale.load(Ordering::Relaxed) || shared.stop.load(Ordering::Relaxed) {
+                if job.stale.load(Ordering::Relaxed)
+                    || shared.stop.load(Ordering::Relaxed)
+                    || shared
+                        .current()
+                        .is_some_and(|c| c.seed_hash != search.prepared().seed)
+                {
                     break 'roll;
                 }
                 let time = job.time_now();
@@ -302,7 +338,7 @@ fn worker(
                 let found = match search.search(&bytes, nonce, count, &job.share_target, MAX_HITS) {
                     Ok(o) => o,
                     Err(e) => {
-                        tracing::error!(backend = search.name(), error = %e, "search failed; worker stops");
+                        tracing::error!(error = %e, "RandomX search failed; worker stops");
                         return;
                     }
                 };
@@ -535,7 +571,7 @@ fn handshake(config: &PoolConfig, shared: &Arc<Shared>) -> Result<(TcpStream, Re
     writeln!(
         wr,
         "{}",
-        json!({"id": 1, "method": "subscribe", "params": {"agent": agent}})
+        json!({"id": 1, "method": "subscribe", "params": {"agent": agent, "protocol": PROTOCOL}})
     )
     .map_err(io)?;
     let sub = await_response(&mut rd, &mut buf, 1, &mut session, shared)
@@ -665,13 +701,8 @@ fn connection(
 }
 
 /// Mine for the pool in `config` until `stop` is set, `config.max_shares` shares were
-/// accepted, or the pool refuses the address. `extra` backends (GPUs) run beside
-/// `config.threads` CPU workers.
-pub fn run(
-    config: &PoolConfig,
-    extra: Vec<Box<dyn Search>>,
-    stop: &Arc<AtomicBool>,
-) -> Result<PoolSummary, String> {
+/// accepted, or the pool refuses the address.
+pub fn run(config: &PoolConfig, stop: &Arc<AtomicBool>) -> Result<PoolSummary, String> {
     let shared = Arc::new(Shared {
         job: RwLock::new(None),
         stop: AtomicBool::new(false),
@@ -682,21 +713,15 @@ pub fn run(
     });
     let (tx, rx) = mpsc::channel::<Share>();
     let mut handles = Vec::new();
-    let cpu_threads = if extra.is_empty() {
-        config.threads.max(1)
-    } else {
-        config.threads
-    };
-    let backends: Vec<Box<dyn Search>> = (0..cpu_threads)
-        .map(|_| Box::new(Cpu) as Box<dyn Search>)
-        .chain(extra)
-        .collect();
-    for (i, mut search) in backends.into_iter().enumerate() {
+    let cpu_threads = config.threads.max(1);
+    let preparer = Arc::new(Preparer::new(config.mode, cpu_threads, config.large_pages));
+    for i in 0..cpu_threads {
         let shared = Arc::clone(&shared);
         let config = config.clone();
         let tx = tx.clone();
+        let preparer = Arc::clone(&preparer);
         handles.push(std::thread::spawn(move || {
-            worker(i, &shared, &config, &tx, search.as_mut());
+            worker(i, &shared, &config, &tx, &preparer);
         }));
     }
     drop(tx);
@@ -751,7 +776,7 @@ mod tests {
                 "job_id": "1", "version": 1, "prev": "11".repeat(32), "merkle_root": "22".repeat(32),
                 "witness_branch": ["33".repeat(32)], "coinbase1": "aa", "coinbase2": "",
                 "bits": "207fffff", "target": "7f".repeat(32), "share_target": "ff".repeat(32),
-                "min_time": 10, "time": 20, "clean": true,
+                "seed_hash": "55".repeat(32), "min_time": 10, "time": 20, "clean": true,
             }),
             &[1, 2, 3, 4],
             4,
@@ -793,7 +818,7 @@ mod tests {
                 writeln!(
                     wr,
                     "{}",
-                    json!({"id": 1, "error": null, "result": {"protocol": "lataris-pool/1",
+                    json!({"id": 1, "error": null, "result": {"protocol": "lataris-pool/2",
                         "network": "regtest", "extranonce1": "01020304", "extranonce2_size": 4}})
                 )
                 .unwrap();
@@ -825,8 +850,10 @@ mod tests {
             max_shares: 1,
             stats_every: Duration::from_secs(60),
             roll_after: 1 << 32,
+            mode: Mode::Light,
+            large_pages: false,
         };
-        let r = run(&config, Vec::new(), &Arc::new(AtomicBool::new(false)));
+        let r = run(&config, &Arc::new(AtomicBool::new(false)));
         let e = r.unwrap_err();
         assert!(e.contains("not a regtest address (code 29)"), "{e}");
         assert_eq!(
