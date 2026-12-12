@@ -60,7 +60,7 @@ apps): `light/devnet/` (headers, filter headers), `wallet/devnet/` (the wallet f
 
 ## Build
 
-Prerequisites: JDK 21, Android SDK (platform 36+, build-tools 35+), NDK 27.1.12297006, the Rust targets
+Prerequisites: JDK 21, Android SDK (platform 37.0, which `compileSdk` names; build-tools 35+), NDK 27.1.12297006, the Rust targets
 `aarch64-linux-android` and `x86_64-linux-android`, pnpm. `apps/mobile/scripts/env.sh` sets the paths used on
 the build machine. The app is its **own Cargo workspace** (like the desktop app): the main workspace never
 compiles Tauri.
@@ -113,12 +113,25 @@ every check passed and 14 screenshots were taken. Since then the app's wallet se
 (`Service::attach_swaps`, docs/SWAPS.md) and steps it on a thread of its own; the app names no Bitcoin source yet, so
 its Swap tab stays hidden until a release gives it two Esplora servers of independent operators.
 
-## CI and release wiring (not done in this pass)
+## CI and release wiring
 
-Small, and left for the release stream: a job that runs `pnpm --filter @ltr/wallet-web build`, `scripts/build-apk.sh`
-(with the keystore from a secret written to `gen/android/keystore.properties`) and `check-apk.sh` on both APKs, and
-adds `lataris-<version>-arm64.apk` and `-x86_64.apk` to the release's `SHA256SUMS`. The emulator smoke test needs KVM
-and stays a local, one-at-a-time job.
+The `android` job of `.github/workflows/check.yml` (every push and pull request, ubuntu-24.04, [TESTING.md](TESTING.md))
+builds the app the way this page describes, on pinned tools: Temurin 21.0.13 (`actions/setup-java`), the Android
+command-line tools build 11076708 (its SHA-256 is checked; `sdkmanager` checks each package against the SHA-1 in
+Google's index), `platforms;android-37.0` (the app's `compileSdk`), `build-tools;36.0.0` (the Android Gradle plugin's
+default), NDK 27.1.12297006, and the two Rust targets. The Gradle wrapper checks its download against
+`distributionSha256Sum`. The job builds the web wallet, runs rustfmt, clippy `-D warnings` (host, `aarch64-linux-android`,
+`x86_64-linux-android`) and the tests of `src-tauri`, builds both APKs with `build-apk.sh`, runs `check-apk.sh` on each
+and keeps them, with `SHA256SUMS`, as the `android-apks` artifact (14 days). The CI APKs are signed with the debug key.
+
+To change a pinned version, change the `ANDROID_*` values at the top of `check.yml` (and, for the SDK tools, the SHA-256
+beside the build number) together with this page.
+
+**Not in CI**: the emulator smoke test. It needs the main workspace's debug binaries, a second app build and a KVM emulator
+with a 16 KB-page system image, which does not fit the job's budget; it stays a local, one-at-a-time job.
+
+**Not done yet** (the release stream's): signing with the release key from a secret (written to
+`gen/android/keystore.properties`), and adding `lataris-<version>-arm64.apk` and `-x86_64.apk` to a release's `SHA256SUMS`.
 
 ## Open points
 

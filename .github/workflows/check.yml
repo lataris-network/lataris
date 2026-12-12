@@ -27,6 +27,16 @@ env:
   PNPM_VERSION: 12.21.0
   CARGO_DENY_VERSION: 0.22.3
   CARGO_AUDIT_VERSION: 0.23.0
+  # The Android app's toolchain (docs/ANDROID.md, "Build"): the JDK Gradle runs on (Temurin 21.0.13), the SDK's
+  # command-line tools (the download's SHA-256 is checked; sdkmanager checks every package against the SHA-1
+  # in Google's repository index), the platform the app compiles against (compileSdk 37), the build-tools the
+  # Android Gradle plugin 9.5.2 uses, and the NDK (r27b).
+  ANDROID_JAVA_VERSION: 21.0.13
+  ANDROID_CMDLINE_TOOLS_BUILD: "11076708"
+  ANDROID_CMDLINE_TOOLS_SHA256: 2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258
+  ANDROID_PLATFORM: android-37.0
+  ANDROID_BUILD_TOOLS: 36.0.0
+  ANDROID_NDK_VERSION: 27.1.12297006
 
 jobs:
   rust:
@@ -243,6 +253,116 @@ jobs:
           cargo fmt -- --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
+
+  # The Android app (apps/mobile, its own Cargo workspace). The emulator smoke (apps/mobile/scripts/smoke.mjs)
+  # stays a local job: it needs the main workspace's debug binaries, a second app build and a KVM emulator on
+  # the 16 KB-page image, more than this job's budget (docs/TESTING.md, "Not in CI").
+  android:
+    name: Android app - rustfmt, clippy -D warnings, tests, APKs (arm64 and x86_64), APK checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tauri's Linux build dependencies (the host build and tests of the app's crate)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            librsvg2-dev libayatana-appindicator3-dev libxdo-dev
+      - name: Rust toolchain from rust-toolchain.toml, and the two Android targets
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-linux-android x86_64-linux-android
+          rustc -vV
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/mobile/src-tauri/target
+          key: android-cargo-${{ hashFiles('rust-toolchain.toml', 'apps/mobile/src-tauri/Cargo.lock') }}
+          restore-keys: android-cargo-
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ env.ANDROID_JAVA_VERSION }}
+      - name: Android SDK location (ANDROID_HOME, NDK_HOME) for the later steps
+        run: |
+          echo "ANDROID_HOME=$HOME/android-sdk" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$HOME/android-sdk/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/android-sdk
+          key: android-sdk-${{ env.ANDROID_CMDLINE_TOOLS_BUILD }}-${{ env.ANDROID_PLATFORM }}-${{ env.ANDROID_BUILD_TOOLS }}-${{ env.ANDROID_NDK_VERSION }}
+      - name: Android SDK - command-line tools (SHA-256 checked), platform, build-tools, NDK
+        run: |
+          if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/cmdline-tools.zip" \
+              "https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_CMDLINE_TOOLS_BUILD}_latest.zip"
+            echo "$ANDROID_CMDLINE_TOOLS_SHA256  $RUNNER_TEMP/cmdline-tools.zip" | sha256sum -c -
+            unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$RUNNER_TEMP/cmdline-tools"
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            mv "$RUNNER_TEMP/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          fi
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" --licenses < <(yes) > /dev/null
+          "$sdkmanager" --install "platforms;$ANDROID_PLATFORM" "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION"
+          "$sdkmanager" --list_installed
+          test -d "$NDK_HOME" && java -version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: android-gradle-${{ hashFiles('apps/mobile/src-tauri/gen/android/**/*.kts', 'apps/mobile/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties', 'apps/mobile/src-tauri/gen/android/gradle.properties') }}
+          restore-keys: android-gradle-
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: pnpm, the version package.json names
+        run: npm install -g "pnpm@$PNPM_VERSION" && pnpm --version
+      # The app embeds the web wallet's dist (tauri.conf.json frontendDist), and Tauri's macros read it at compile
+      # time, so clippy and the tests need it as much as the APK build does (which builds it again).
+      - name: the web wallet's dist (apps/wallet-web/dist, which the app embeds)
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm -r --filter "./packages/*" --if-present run build
+          pnpm --filter @ltr/wallet-web run build
+          test -f apps/wallet-web/dist/index.html
+      - name: mobile crate (apps/mobile/src-tauri, its own Cargo workspace) - rustfmt, clippy -D warnings (host and both Android targets)
+        run: |
+          . apps/mobile/scripts/env.sh
+          cd apps/mobile/src-tauri
+          cargo fmt -- --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --target aarch64-linux-android -- -D warnings
+          cargo clippy --locked --all-targets --target x86_64-linux-android -- -D warnings
+      - name: mobile crate - tests
+        run: |
+          cd apps/mobile/src-tauri
+          cargo test --locked
+      - name: APKs - arm64 and x86_64, debug-signed (apps/mobile/scripts/build-apk.sh)
+        run: scripts/heavy.sh apps/mobile/scripts/build-apk.sh
+      - name: APK checks (apps/mobile/scripts/check-apk.sh) - signature, 16 KB alignment, permissions, allowBackup, no smoke override
+        run: |
+          for abi in arm64 x86_64; do
+            echo "::group::lataris-$abi.apk"
+            apps/mobile/scripts/check-apk.sh "apps/mobile/out/lataris-$abi.apk"
+            echo "::endgroup::"
+          done
+          (cd apps/mobile/out && sha256sum -- *.apk | tee SHA256SUMS)
+      - name: keep the APKs (debug-signed, for testing, not a release)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-apks
+          path: |
+            apps/mobile/out/lataris-arm64.apk
+            apps/mobile/out/lataris-x86_64.apk
+            apps/mobile/out/SHA256SUMS
+          retention-days: 14
+          if-no-files-found: error
 
   supply-chain:
     name: supply chain - cargo-deny, cargo-audit, pnpm audit

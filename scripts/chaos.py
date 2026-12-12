@@ -82,7 +82,7 @@ NETWORKS = {
     "regtest": {"magic": bytes([0xA7, 0x52, 0x45, 0x47]), "spacing": 600, "half_life": None,
                 "pow_limit_bits": 0x207FFFFF, "genesis_bits": 0x207FFFFF},
     "devnet": {"magic": bytes([0xA7, 0x44, 0x45, 0x56]), "spacing": 30, "half_life": 1800,
-               "pow_limit_bits": 0x1F00FFFF, "genesis_bits": 0x1D0FFFFF},
+               "pow_limit_bits": 0x1F3FFFFF, "genesis_bits": 0x1F00FFFF},  # [POW-1], ADR 0022
 }
 
 

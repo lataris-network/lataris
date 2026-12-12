@@ -52,6 +52,7 @@ pinned by commit SHA, and the workflows read the repository only (`permissions: 
 | `web` | ubuntu-24.04 | `pnpm install --frozen-lockfile`, the TypeScript SDK built, typecheck and unit tests of every app and package, the builds, then the Playwright suites of the wallet, the explorer, the point of sale and the website against debug builds of `latarisd`, `ltr-walletd` and `ltr-explorer` |
 | `sdk` | ubuntu-24.04 | the TypeScript SDK's tests, the Python SDK's tests in a virtual environment, the Rust SDK's tests |
 | `desktop` | ubuntu-24.04 | the desktop app (`apps/desktop/src-tauri`): its screen built, rustfmt, clippy `-D warnings`, tests |
+| `android` | ubuntu-24.04 | the Android app (`apps/mobile/src-tauri`, its own Cargo workspace) on the pinned toolchain (Temurin 21.0.13, Android command-line tools with the download's SHA-256 checked, platform `android-37.0`, build-tools 36.0.0, NDK 27.1.12297006, the Rust targets `aarch64-linux-android` and `x86_64-linux-android`): the web wallet's dist built (the app embeds it), rustfmt, clippy `-D warnings` on the host and on both Android targets, the crate's tests, both APKs built and debug-signed (`apps/mobile/scripts/build-apk.sh`), each checked by `apps/mobile/scripts/check-apk.sh` (signature, 16 KB zip and ELF alignment, permissions, `allowBackup`, not debuggable, no smoke override or local-network permission in a release build); the APKs and their `SHA256SUMS` kept as the `android-apks` artifact |
 | `supply-chain` | ubuntu-24.04 | cargo-deny for the workspace and the desktop app, cargo-audit for every `Cargo.lock`, `pnpm audit --prod --audit-level high` |
 | `macos` | macos-15 | build of every target of the workspace and its tests; the desktop app's build and clippy `-D warnings` |
 | `macos-smoke` | macos-15 | the desktop app built as an `.app` (its `Info.plist` declaring `lataris:` links, the CPU miner in it), opened on regtest; its node and wallet service checked, one payment with the bundled `ltr-wallet-cli`, then quit (`apps/desktop/scripts/smoke.mjs`) |
@@ -72,6 +73,12 @@ Run by `scripts/check.sh` on a contributor's machine but not on every push: the 
 several minutes, too slow and too timing-dependent for a shared runner) and the fuzz targets replay (it needs
 the pinned nightly and cargo-fuzz; `fuzz-nightly.yml` fuzzes every target each night instead). Coverage,
 mutation testing and the formal checks are not part of `check.sh` and run by hand.
+
+The Android emulator smoke (`apps/mobile/scripts/smoke.mjs`, docs/ANDROID.md) is not in CI either: it needs the main
+workspace's debug binaries, a second, smoke-feature build of the app and a KVM emulator on the 16 KB-page
+Android 17 image (a system-image download of about a gigabyte), which together do not fit the `android` job's
+budget and have not been shown reliable on a hosted runner. It stays a local, one-at-a-time job
+(`scripts/heavy.sh node apps/mobile/scripts/smoke.mjs`); run it before an Android release.
 
 `scripts/assurance_test.py` fails when a step of `check.sh` is neither named in `check.yml` nor in the paragraph
 above, so this list cannot fall behind.

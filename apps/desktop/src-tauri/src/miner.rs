@@ -103,7 +103,13 @@ pub fn memory() -> (Option<u64>, Option<u64>) {
 }
 
 /// `ltr-miner`'s arguments: solo mining to `address` against the app's own node, in `mode` ([`mode`]).
-pub fn args(s: &Settings, ports: Ports, threads: usize, address: &str, mode: &str) -> Vec<OsString> {
+pub fn args(
+    s: &Settings,
+    ports: Ports,
+    threads: usize,
+    address: &str,
+    mode: &str,
+) -> Vec<OsString> {
     vec![
         "--mode".into(),
         mode.into(),
@@ -308,8 +314,16 @@ mod tests {
         const GB: u64 = 1 << 30;
         assert_eq!(mode(Some(16 * GB), Some(6 * GB)), "fast");
         assert_eq!(mode(Some(8 * GB), Some(3 * GB)), "fast");
-        assert_eq!(mode(Some(8 * GB), Some(3 * GB - 1)), "light", "too little free");
-        assert_eq!(mode(Some(8 * GB - 1), Some(6 * GB)), "light", "too small a computer");
+        assert_eq!(
+            mode(Some(8 * GB), Some(3 * GB - 1)),
+            "light",
+            "too little free"
+        );
+        assert_eq!(
+            mode(Some(8 * GB - 1), Some(6 * GB)),
+            "light",
+            "too small a computer"
+        );
         assert_eq!(mode(Some(4 * GB), Some(3 * GB)), "light");
         assert_eq!(mode(None, Some(6 * GB)), "auto", "the system does not say");
         assert_eq!(mode(None, None), "auto");

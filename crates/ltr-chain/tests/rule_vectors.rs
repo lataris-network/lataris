@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ltr_chain::{BlockOutcome, ChainConfig, Chainstate};
+use ltr_consensus::pow::PowHasher;
 use ltr_consensus::{ConsensusError, params};
 use ltr_primitives::{Address, Block, Network};
 use serde_json::Value;
@@ -105,7 +106,11 @@ fn every_block_vector_gives_its_result() {
 #[test]
 fn the_oracle_of_the_python_check_agrees_with_this_engine() {
     // covers: [POW-4]
-    engine();
+    // An engine of its own, not the process-wide one: the other tests of this binary pin their chains' keys in
+    // that one while they run, and the oracle's three keys would otherwise meet its limit on keys nobody pinned
+    // (one new cache every 10 s), depending on how the tests interleave on the machine. Here each key is pinned,
+    // as a chain pins its own, before its headers are hashed.
+    let e = ltr_randomx::RandomxEngine::new(1);
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../testdata/consensus/pow_oracle.json"
@@ -114,9 +119,11 @@ fn the_oracle_of_the_python_check_agrees_with_this_engine() {
         serde_json::from_str(&std::fs::read_to_string(path).expect("oracle")).expect("json");
     let entries = doc["entries"].as_array().expect("entries");
     assert!(entries.len() > 200, "every block of rules.json");
-    let e = ltr_consensus::pow::engine().expect("engine");
     for entry in entries {
         let seed: ltr_primitives::BlockHash = entry["seed"].as_str().unwrap().parse().unwrap();
+        if !e.has_key(&seed) {
+            e.pin(&[seed]);
+        }
         let header: [u8; 120] = hex::decode(entry["header"].as_str().unwrap())
             .unwrap()
             .try_into()

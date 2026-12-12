@@ -27,6 +27,9 @@ fi
 # Without a keystore.properties the release APK would be unsigned: sign with the debug key.
 [ -f "$here/../src-tauri/gen/android/keystore.properties" ] || export LATARIS_DEBUG_SIGN=1
 
+# Gradle's daemon would stay resident (about 2 GB) after the job: stop it when the script ends, however it ends.
+trap '(cd "$root/apps/mobile/src-tauri/gen/android" && ./gradlew --stop >/dev/null 2>&1) || true' EXIT
+
 cd "$root"
 pnpm --filter @ltr/wallet-web build
 cd "$root/apps/mobile"
