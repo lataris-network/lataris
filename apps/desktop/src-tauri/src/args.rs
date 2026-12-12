@@ -394,18 +394,22 @@ mod tests {
             Ports::of(Network::Regtest),
             Path::new("/w/dist"),
         ));
-        assert_eq!(a[4..6], ["--walletdir", "/data/my ltr/regtest/watch-only"]);
+        // The directory is joined with the platform's separator ("\\" on Windows).
+        let dir = Path::new("/data/my ltr").join("regtest").join("watch-only");
+        assert_eq!(a[4..6], ["--walletdir", &*dir.to_string_lossy()]);
     }
 
     #[test]
     fn the_offline_signer_runs_only_commands_without_a_network() {
         let mut settings = s(Network::Devnet, 0);
         settings.mode = Mode::Cold;
+        // The directory is joined with the platform's separator ("\\" on Windows).
+        let dir = Path::new("/data/my ltr").join("devnet").join("wallet");
         let head = [
             "--network",
             "devnet",
             "--walletdir",
-            "/data/my ltr/devnet/wallet",
+            &*dir.to_string_lossy(),
         ];
         for (op, tail) in [
             (ColdOp::Decode, &["decode", "-"][..]),

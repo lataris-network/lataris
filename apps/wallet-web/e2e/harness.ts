@@ -1,7 +1,7 @@
 // Real processes: latarisd (regtest) and ltr-walletd, talked to over JSON-RPC.
 
 import AxeBuilder from "@axe-core/playwright";
-import { type Browser, type BrowserContext, type BrowserContextOptions, expect, type Page } from "@playwright/test";
+import { type Browser, type BrowserContext, type BrowserContextOptions, expect, type Page, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import path from "node:path";
@@ -171,4 +171,32 @@ export function stat(page: Page, label: string) {
     .locator(".ledger-row, .stat")
     .filter({ has: page.locator("dt", { hasText: new RegExp(`^${label}$`) }) })
     .locator("dd");
+}
+
+/**
+ * For a test that replaces the camera: skips it, and closes `cam` (a page already opened on the wallet), on an engine
+ * that cannot fake one. The fake needs navigator.mediaDevices and a canvas.captureStream that gives a video track; an
+ * engine build without them has no camera to fake. Playwright's WebKit on Linux has both, yet the page's call never
+ * reaches the test's getUserMedia, so no track ever exists there; camera reading is covered on Chromium and Firefox.
+ * Call it before the first step that needs the fake camera.
+ */
+export async function skipWithoutFakeCamera(cam: Page): Promise<void> {
+  const canFake = await cam.evaluate(() => {
+    if (!navigator.mediaDevices || typeof HTMLCanvasElement.prototype.captureStream !== "function") return false;
+    const c = document.createElement("canvas");
+    c.width = 2;
+    c.height = 2;
+    c.getContext("2d")?.fillRect(0, 0, 2, 2);
+    try {
+      const stream = c.captureStream(1);
+      const ok = stream.getVideoTracks().length > 0;
+      for (const t of stream.getTracks()) t.stop();
+      return ok;
+    } catch {
+      return false;
+    }
+  });
+  const skip = !canFake || process.env.LTR_E2E_ENGINE === "webkit";
+  if (skip) await cam.close();
+  test.skip(skip, "this engine cannot fake a camera here (no video track from canvas.captureStream, or WebKit on Linux, where getUserMedia cannot be replaced)");
 }

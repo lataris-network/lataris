@@ -5,7 +5,7 @@
 
 import { expect, type Page, test } from "@playwright/test";
 import { formatCoins, GROUP_SEPARATOR } from "../../ui-kit/src/format";
-import { accessible, fitsWidth, loadState, loginLink, mine, newContext, rpc, waitFor } from "./harness";
+import { accessible, fitsWidth, loadState, loginLink, mine, newContext, rpc, skipWithoutFakeCamera, waitFor } from "./harness";
 import { lookalikeOf } from "./lookalike";
 
 const s = loadState();
@@ -482,6 +482,7 @@ test("a QR code on Send: the camera reads an address or a payment link into the 
   const show = (text: string) => cam.evaluate((t) => (window as unknown as { __camera: { texts: string[] } }).__camera.texts.push(t), text);
   await cam.goto(await loginLink(s.dave));
   await expect(cam.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+  await skipWithoutFakeCamera(cam);
   await cam.goto("/send");
   const scan = cam.getByRole("button", { name: "Scan a QR code" });
   await scan.click();

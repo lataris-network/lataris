@@ -1389,9 +1389,15 @@ mod tests {
 
     #[test]
     fn the_screens_choice_becomes_settings_and_keeps_a_password_only_for_its_node() {
-        let home = Path::new("/home/u");
+        // An absolute path on every platform: the settings refuse a relative data directory, and
+        // "/home/u" has no drive letter on Windows.
+        let home = Path::new(if cfg!(windows) {
+            r"C:\home\u"
+        } else {
+            "/home/u"
+        });
         let s = settings_from_choice(choice(Mode::Local, None), None, home, true);
-        assert_eq!(s.datadir, Path::new("/home/u/ltr"));
+        assert_eq!(s.datadir, home.join("ltr"));
         assert_eq!(s.peers, ["127.0.0.1:47433"]);
         assert!(s.validate().is_ok());
 
@@ -1440,7 +1446,7 @@ mod tests {
         let s = settings_from_choice(choice(Mode::Remote, Some(c)), None, home, true);
         assert_eq!(
             s.remote.unwrap().cookie_file.as_deref(),
-            Some(Path::new("/home/u/node.cookie"))
+            Some(home.join("node.cookie").as_path())
         );
     }
 

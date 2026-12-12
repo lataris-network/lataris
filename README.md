@@ -8,7 +8,6 @@
 <p align="center">
   <a href="https://github.com/lataris-network/lataris/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/lataris-network/lataris/check.yml?branch=main&amp;label=CI&amp;style=flat-square&amp;labelColor=41454A" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/lataris-network/lataris?style=flat-square&amp;labelColor=41454A&amp;color=111315" alt="MIT license"></a>
-  <a href="https://github.com/lataris-network/lataris/releases/latest"><img src="https://img.shields.io/github/v/release/lataris-network/lataris?style=flat-square&amp;labelColor=41454A&amp;color=111315" alt="Latest release"></a>
   <a href="docs/TRANSLATING.md"><img src="https://img.shields.io/badge/languages-13-111315?style=flat-square&amp;labelColor=41454A" alt="13 languages"></a>
 </p>
 

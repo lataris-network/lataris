@@ -304,7 +304,12 @@ mod tests {
             at("--node-url"),
             Some(format!("http://127.0.0.1:{}/", ports.rpc))
         );
-        assert_eq!(at("--node-cookie").as_deref(), Some("/data/devnet/.cookie"));
+        // Joined with the platform's separator ("\\" on Windows).
+        let cookie = std::path::Path::new("/data").join("devnet").join(".cookie");
+        assert_eq!(
+            at("--node-cookie").as_deref(),
+            Some(&*cookie.to_string_lossy())
+        );
         assert!(!a.iter().any(|x| x.contains("gpu")), "{a:?}");
         assert_eq!(at("--mode").as_deref(), Some("light"));
     }

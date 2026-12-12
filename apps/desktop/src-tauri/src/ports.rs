@@ -45,9 +45,20 @@ pub fn needed_for(mode: Mode, ports: Ports) -> Vec<Need> {
     }
 }
 
-/// Whether nothing listens on `127.0.0.1:port` (binding it succeeds).
+/// Whether nothing listens on `port`, on 127.0.0.1 or on every address (binding both succeeds).
+///
+/// Binding 127.0.0.1 alone is not enough: on Windows a listener on 0.0.0.0 does not make a later
+/// bind of 127.0.0.1:port fail (unlike Linux and macOS), so a program holding the wildcard (a
+/// node listening for peers, say) would pass as "free" and the app's own child would then fail to
+/// start, or talk to the other program. Binding 0.0.0.0 fails on every platform when anything,
+/// loopback or wildcard, holds the port.
 pub fn is_free(port: u16) -> bool {
-    TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).is_ok()
+    // Each probe is closed before the next one: the second would otherwise meet the first.
+    let free_on = |ip: Ipv4Addr| {
+        let probe = TcpListener::bind(SocketAddr::from((ip, port)));
+        probe.is_ok()
+    };
+    free_on(Ipv4Addr::LOCALHOST) && free_on(Ipv4Addr::UNSPECIFIED)
 }
 
 /// The first needed port another program holds, as a message for the operator.
