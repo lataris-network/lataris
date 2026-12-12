@@ -65,6 +65,7 @@ Other workflows:
 | Workflow | When | What |
 |---|---|---|
 | `repro.yml` | weekly, on `v*` tags, by hand | the reproducible-build checks below; reports kept as artifacts |
+| `rehearsal.yml` | weekly, on `v*` tags, by hand | three jobs, kept off every push for their length: `staging` (`contrib/deploy/staging/staging.sh up`, the smoke test `scripts/staging_smoke.sh` with every step, `down`, then `seed-memory.sh`: 200 peers and 30,000 blocks against a seed under a 4 GB limit); `devnet` (`devnet/up.sh --build`, `devnet/devnet.py check`, `devnet/down.sh`, with the miner in fast mode on four threads: the genesis difficulty expects about 2,000 hashes a second, and light mode would take most of the check's three hours to reach maturity); `browsers` (the website's and the wallet's Playwright suites on Firefox, then WebKit). The logs of a failed run are kept as artifacts (`staging-logs`, `devnet-logs`, `playwright-browsers`) |
 | `fuzz-nightly.yml` | each night, by hand | `scripts/fuzz_nightly.sh`, the corpus carried between nights in the Actions cache, crashes and logs kept as artifacts |
 | `release-desktop.yml` | on `v*` tags, by hand on a `v*` tag | the desktop app's macOS installers (`.dmg` and zipped `.app`, Apple silicon and Intel) with `SHA256SUMS.macos`, unsigned unless the Apple secrets are configured (`docs/RELEASE.md`, "macOS"); the Linux and Windows files come from `scripts/release.sh --in-image` |
 
@@ -82,6 +83,21 @@ budget and have not been shown reliable on a hosted runner. It stays a local, on
 
 `scripts/assurance_test.py` fails when a step of `check.sh` is neither named in `check.yml` nor in the paragraph
 above, so this list cannot fall behind.
+
+### Other browsers
+`check.yml` runs the Playwright suites on Chromium. `rehearsal.yml`'s `browsers` job runs the website's and the
+desktop-mode wallet's on Firefox and on WebKit, one engine per run (each starts a chain of its own), by setting
+`LTR_E2E_ENGINE=firefox` or `webkit` for `playwright.config.ts`; unset, nothing changes. What does not run on
+an engine is left out in the configs, with its reason: the PWA install checks (`pwa.spec.ts` in both apps) run
+on Chromium only, as they test Chromium's installability through its own profile and DevTools protocol, and
+Playwright's Firefox has no mobile emulation (`isMobile`), so the phone projects run on Chromium and WebKit
+(an iPhone 15) only. The browser wallet's suite (`apps/wallet-web/e2e-browser`, the wasm core) is not in
+`check.yml` and not here either: it runs by hand, on Chromium.
+
+```sh
+pnpm --filter @ltr/wallet-web exec playwright install --with-deps firefox webkit   # once
+LTR_E2E_ENGINE=firefox pnpm --filter @ltr/website run e2e                          # or webkit; the wallet the same
+```
 
 ## Unit and integration tests
 Unit tests sit beside the code they test (`#[cfg(test)] mod tests`, or a `*_tests.rs` file next to a large

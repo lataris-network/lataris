@@ -18,7 +18,7 @@ each process by its pid file and never by name.
 | node 1 | | RPC 47432, P2P 47433, metrics 47436 |
 | node 2 | node 1 (`--addnode`) | RPC 47442, P2P 47443, metrics 47446 |
 | node 3 | nodes 1 and 2 | RPC 47452, P2P 47453, metrics 47456 |
-| `ltr-miner` (2 threads, `DEVNET_MINER_THREADS`) | node 3 | |
+| `ltr-miner` (2 threads, `DEVNET_MINER_THREADS`; `DEVNET_MINER_MODE` is its `--mode`, `fast`, `light` or `auto`) | node 3 | |
 | `ltr-explorer` | node 2 | http://127.0.0.1:47435/ |
 | `ltr-walletd` alice, web wallet | node 1 | 47434 |
 | `ltr-walletd` bob, web wallet | node 3 | 47454 |

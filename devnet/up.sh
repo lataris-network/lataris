@@ -6,7 +6,8 @@
 #   devnet/down.sh                stop it all (data kept); devnet/down.sh --wipe also deletes it
 #
 # Environment: DEVNET_DIR (default devnet/data), DEVNET_BIN (default target/release),
-# DEVNET_MINER_THREADS (default 2). Ports: docs/DEVNET.md, "Local devnet".
+# DEVNET_MINER_THREADS (default 2), DEVNET_MINER_MODE (fast, light or auto, the miner's --mode; default auto).
+# Ports: docs/DEVNET.md, "Local devnet".
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -111,9 +112,9 @@ wallet_up bob 3 "$BOB_PORT"
 
 mining_address="$(python3 -I devnet/devnet.py mining-address --dir "$DEVNET_DIR" --port "$ALICE_PORT")"
 start miner "$BIN/ltr-miner" --network devnet --address "$mining_address" \
-  --threads "${DEVNET_MINER_THREADS:-2}" --node-url "http://127.0.0.1:$(rpc_port 3)/" \
+  --threads "${DEVNET_MINER_THREADS:-2}" --mode "${DEVNET_MINER_MODE:-auto}" --node-url "http://127.0.0.1:$(rpc_port 3)/" \
   --node-cookie "$DEVNET_DIR/node3/devnet/.cookie" --stats-secs 60 --log "${DEVNET_LOG:-info}"
-echo "miner:     ${DEVNET_MINER_THREADS:-2} threads on node 3, paying alice ($mining_address)"
+echo "miner:     ${DEVNET_MINER_THREADS:-2} threads (${DEVNET_MINER_MODE:-auto} mode) on node 3, paying alice ($mining_address)"
 
 start explorer "$BIN/ltr-explorer" --network devnet --datadir "$DEVNET_DIR/explorer" \
   --port "$EXPLORER_PORT" --node-url "http://127.0.0.1:$(rpc_port 2)/" \

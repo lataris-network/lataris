@@ -431,6 +431,12 @@ restarted. It opens no browser: the status page's drawing and each app's install
 test, with the names mapped to 127.0.0.1 and the CA from `staging.sh ca` trusted (`staging.sh --help`). Caddy
 listens on 127.0.0.1:443 and :80 (`STAGING_HTTPS_PORT`, `STAGING_HTTP_PORT`).
 
+The rehearsal also runs on GitHub's runners, weekly, on `v*` tags and by hand
+(`.github/workflows/rehearsal.yml`, job `staging`): `staging.sh up`, the smoke test with every step, `down`, then
+the seed memory test (`seed-memory.sh` against the image `up` built, after `cargo build -p ltr-functional-tests
+--example seed_load`). A failed run keeps the container logs and the three scripts' output as the `staging-logs`
+artifact.
+
 ## Incident notes and the heartbeat
 **Incident notes.** The status page (`/status` on the website) can show notes the operator writes: what is
 wrong, what is being done, when it is over. They live in one file, `incidents.json`, next to `status.json`

@@ -1,0 +1,219 @@
+# The end-of-wave checks that need a machine with memory and time to spare, on GitHub's runners instead of a
+# contributor's: the staging rehearsal and the seed memory test (contrib/deploy/README.md, "Staging"), and the
+# devnet's end-to-end success check (docs/DEVNET.md), and the website's and the desktop-mode wallet's Playwright
+# suites on Firefox and WebKit (check.yml runs them on Chromium). Weekly, on release tags, and by hand
+# (docs/TESTING.md, "Continuous integration"). check.yml runs on every push and does not repeat them.
+# Actions are pinned by commit SHA; the comment beside each names the release it was taken from.
+name: rehearsal
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # scripts/heavy.sh: a runner runs one job at a time, so the lock alone is enough and no memory watchdog runs.
+  HEAVY_NO_MEMGUARD: "1"
+  # The versions the repository names, as in check.yml.
+  NODE_VERSION: 26.13.0
+  PNPM_VERSION: 12.21.0
+
+jobs:
+  # contrib/deploy/staging/staging.sh up builds the pinned runtime image (docker build on the runner: the
+  # Rust release build and every web app run in the pinned build images), starts every role on regtest, and
+  # waits for health; scripts/staging_smoke.sh runs all its steps; down removes the containers, volumes and
+  # networks. The seed memory test then runs the image that up built, as a seed with 200 peers and 30,000
+  # blocks under a 4 GB limit. The rehearsal publishes Caddy on 127.0.0.1 ports 80 and 443, free on a runner.
+  staging:
+    name: staging rehearsal, smoke test, seed memory under 4 GB
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      LOGS: ${{ github.workspace }}/rehearsal-logs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The image build and the seed test's load generator need room: the runner's preinstalled SDKs are not used.
+      - name: free disk space (the SDKs this job does not use)
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustc -vV
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rehearsal-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: rehearsal-cargo-
+      - name: staging.sh up (render, build the images, start every role, wait for health)
+        id: up
+        run: |
+          mkdir -p "$LOGS"
+          contrib/deploy/staging/staging.sh up 2>&1 | tee "$LOGS/up.log"
+      - name: smoke test (scripts/staging_smoke.sh, every step)
+        run: scripts/staging_smoke.sh 2>&1 | tee "$LOGS/smoke.log"
+      # Before down removes the containers: their logs, and what is running, for a run that failed.
+      - name: the rehearsal's container logs, for a failed run
+        if: failure() && steps.up.outcome != 'skipped'
+        run: |
+          mkdir -p "$LOGS"
+          docker ps -a > "$LOGS/docker-ps.txt" 2>&1 || true
+          contrib/deploy/staging/staging.sh compose --profile tools logs --no-color --timestamps > "$LOGS/compose.log" 2>&1 || true
+      - name: staging.sh down (nothing of the project is left)
+        if: always()
+        run: contrib/deploy/staging/staging.sh down 2>&1 | tee "$LOGS/down.log"
+      # The load generator is a debug build of the functional tests' example; the seed is the runtime image
+      # staging.sh up built (lataris-testnet:local), on the host's network, with the kit's own seed settings.
+      - name: seed memory test (seed-memory.sh, 200 peers, 30,000 blocks, 4 GB cgroup limit)
+        if: always() && steps.up.outcome == 'success'
+        run: |
+          scripts/heavy.sh cargo build --locked -p ltr-functional-tests --example seed_load
+          contrib/deploy/staging/seed-memory.sh --peers 200 --blocks 30000 --limit 4g 2>&1 | tee "$LOGS/seed-memory.log"
+      - name: keep the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staging-logs
+          path: rehearsal-logs/
+          retention-days: 14
+          if-no-files-found: warn
+
+  # devnet/up.sh --build release-builds the programs and web apps and starts three nodes, the miner, the
+  # explorer and two wallet services; devnet/devnet.py check waits for coinbase maturity (100 blocks), pays
+  # from the web wallet in Chromium, and checks confirmation, a reorganisation and a kill -9 of a node.
+  # The miner runs in fast mode on four threads: the genesis difficulty (docs/SPEC.md, section 6.1) expects
+  # about 2,000 hashes a second and a runner has four vCPUs, so ASERT needs the first hour or two of blocks to
+  # settle. Light mode mines at about half the speed (docs/BENCHMARKS.md) and would risk the check's own
+  # three-hour wait for maturity. Fast mode adds one 2 GiB dataset, in the miner only: the nodes verify in light
+  # mode, 256 MiB each, so the whole devnet is some 5 GB, well inside the runner's 16.
+  devnet:
+    name: devnet end-to-end success check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVNET_MINER_MODE: fast
+      DEVNET_MINER_THREADS: "4"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustc -vV
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: devnet-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: devnet-cargo-
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: pnpm, the version package.json names
+        run: npm install -g "pnpm@$PNPM_VERSION" && pnpm --version
+      - name: devnet/up.sh --build (release builds, the two web apps, nodes, wallets, miner, explorer)
+        run: devnet/up.sh --build
+      - name: Playwright's Chromium and its system libraries (the check pays from the web wallet)
+        run: pnpm --filter @ltr/wallet-web exec playwright install --with-deps chromium
+      - name: devnet.py check (maturity, payment in the browser, confirmation, reorganisation, kill -9)
+        run: |
+          mkdir -p devnet-logs
+          python3 -I devnet/devnet.py check --report devnet-logs/check.log
+      - name: devnet/down.sh
+        if: always()
+        run: devnet/down.sh
+      # The processes' logs only: devnet/data also holds the wallets' passwords and words (worthless coins).
+      - name: keep the logs of a failed run
+        if: failure()
+        run: mkdir -p devnet-logs && cp -r devnet/data/logs devnet-logs/process-logs
+      - name: upload the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: devnet-logs
+          path: |
+            devnet-logs/
+            apps/wallet-web/test-results/
+          retention-days: 14
+          if-no-files-found: warn
+
+  # The website's and the wallet's Playwright suites (the ones check.yml's `web` job runs on Chromium) on
+  # Firefox, then on WebKit, one engine per run, each with a chain of its own (LTR_E2E_ENGINE, in the apps'
+  # playwright.config.ts). Left out per engine, each with its reason in the configs: the PWA install checks
+  # (pwa.spec.ts, Chromium's own installability), and on Firefox the phone projects (no mobile emulation).
+  # A job here, not in check.yml: it builds the same apps and debug binaries again and runs every suite twice
+  # more, a good hour on top of every push. The browser wallet's suite (e2e-browser, the wasm core, Chromium
+  # only) is not part of check.yml today and is not run here either.
+  browsers:
+    name: Playwright on Firefox and WebKit - website, wallet
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustc -vV
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: browsers-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: browsers-cargo-
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: pnpm, the version package.json names
+        run: npm install -g "pnpm@$PNPM_VERSION" && pnpm --version
+      - name: web apps - install (frozen lockfile), the TypeScript SDK, the builds
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm -r --filter "./packages/*" --if-present run build
+          pnpm -r --filter "./apps/*" --if-present run build
+      - name: the services the wallet suite starts (debug builds of latarisd, ltr-walletd, ltr-explorer)
+        run: scripts/heavy.sh cargo build --locked -p latarisd -p ltr-walletd -p ltr-explorer
+      - name: Playwright's Firefox and WebKit and their system libraries
+        run: pnpm --filter @ltr/wallet-web exec playwright install --with-deps firefox webkit
+      # Each step runs whatever the one before it did, so a failure on one engine does not hide the others.
+      - name: website on Firefox
+        run: LTR_E2E_ENGINE=firefox pnpm --filter @ltr/website run e2e
+      - name: website on WebKit
+        if: ${{ !cancelled() }}
+        run: LTR_E2E_ENGINE=webkit pnpm --filter @ltr/website run e2e
+      - name: wallet on Firefox
+        if: ${{ !cancelled() }}
+        run: LTR_E2E_ENGINE=firefox pnpm --filter @ltr/wallet-web run e2e
+      - name: wallet on WebKit
+        if: ${{ !cancelled() }}
+        run: LTR_E2E_ENGINE=webkit pnpm --filter @ltr/wallet-web run e2e
+      - name: keep the Playwright traces of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-browsers
+          path: apps/*/test-results/
+          retention-days: 14
+          if-no-files-found: ignore
