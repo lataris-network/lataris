@@ -6,13 +6,13 @@
 //! path), so a well-formed witness reaches the lock, hash-lock and signature checks; the first
 //! byte of the input, if odd, breaks that root instead.
 //!
-//! Properties: the check never panics; on regtest a refusal is a witness failure named by a
-//! [PT-*] rule, and a success means every input's leaf decodes and holds exactly `m`
-//! signatures; on main and devnet, and under the base rules, version 0x05 is anyone-can-spend
-//! ([LOCK-5]): always `Ok`, whatever the witness.
+//! Properties: the check never panics; on every network (each activates the policy tree at
+//! genesis, SPEC §6.1) a refusal is a witness failure named by a [PT-*] rule, and a success means
+//! every input's leaf decodes and holds exactly `m` signatures; under the base rules version 0x05
+//! is anyone-can-spend ([LOCK-5]): always `Ok`, whatever the witness.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use ltr_consensus::validation::{verify_tx_witnesses, verify_tx_witnesses_with};
+use ltr_consensus::validation::verify_tx_witnesses_with;
 use ltr_consensus::{WitnessRules, params};
 use ltr_primitives::encode::decode;
 use ltr_primitives::ptree::{PolicyLeaf, fold_path, leaf_hash};
@@ -46,29 +46,25 @@ fuzz_target!(|data: &[u8]| {
             }
         })
         .collect();
-    let regtest = params(Network::Regtest);
-    match verify_tx_witnesses_with(&tx, &spent, regtest.genesis_hash, regtest.witness_rules(0)) {
-        Ok(()) => {
-            for input in &tx.inputs {
-                let items = input.witness.items();
-                let leaf = PolicyLeaf::from_bytes(&items[0]).expect("an accepted leaf decodes");
-                let from = if leaf.hash_lock().is_some() { 3 } else { 2 };
-                let signed = items.iter().skip(from).filter(|s| !s.is_empty()).count();
-                assert_eq!(signed, usize::from(leaf.threshold()));
+    for net in Network::ALL {
+        let p = params(net);
+        match verify_tx_witnesses_with(&tx, &spent, p.genesis_hash, p.witness_rules(0)) {
+            Ok(()) => {
+                for input in &tx.inputs {
+                    let items = input.witness.items();
+                    let leaf = PolicyLeaf::from_bytes(&items[0]).expect("an accepted leaf decodes");
+                    let from = if leaf.hash_lock().is_some() { 3 } else { 2 };
+                    let signed = items.iter().skip(from).filter(|s| !s.is_empty()).count();
+                    assert_eq!(signed, usize::from(leaf.threshold()), "{net}");
+                }
+            }
+            Err(e) => {
+                assert!(e.is_witness_failure(), "{net}: {e}");
+                assert!(e.rule().starts_with("PT-"), "{net}: {e}");
             }
         }
-        Err(e) => {
-            assert!(e.is_witness_failure(), "{e}");
-            assert!(e.rule().starts_with("PT-"), "{e}");
-        }
     }
-    for net in [Network::Main, Network::Devnet] {
-        assert_eq!(
-            verify_tx_witnesses(&tx, &spent, params(net).genesis_hash),
-            Ok(()),
-            "{net}"
-        );
-    }
+    let regtest = params(Network::Regtest);
     assert_eq!(
         verify_tx_witnesses_with(&tx, &spent, regtest.genesis_hash, WitnessRules::BASE),
         Ok(())

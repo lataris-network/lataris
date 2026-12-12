@@ -14,7 +14,7 @@ The interfaces and formats this covers:
   read, unknown records kept, [WAL-4]), watch-key bundles (`lataris-watch-keys`, version 1, [WAL-6]),
   animated-QR frames (`LTRP/…`, [WAL-10]), message proofs (version byte 0x01, [WAL-11]), webhook signatures
   (`v1=`), the UTXO snapshot file ([CHAIN-6]), the genesis ceremony's result file
-  (`lataris-genesis-result`, version 1, `docs/GENESIS.md`), the P2P protocol version in `version`
+  (`lataris-genesis-result`, version 2: main's block only, `docs/GENESIS.md`), the P2P protocol version in `version`
   ([P2P-2]) and the user agent `/lataris:<version>/`.
 
 ## Part 1: RPC and API stability

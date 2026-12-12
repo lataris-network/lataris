@@ -414,7 +414,7 @@ export const tr: Readonly<Record<string, string>> = {
   "monetary.premine.li1": "Genesis bloğunun tek işleminin değeri 0 olan bir çıktısı vardır. Bu bir veri taşıyıcıdır; harcanamaz ve UTXO kümesine hiçbir şey eklemez.",
   "monetary.premine.li2": "Kurucu ödülü yok, token satışı yok, hiçbir türde tahsis yok. Her coin madencilikle üretilir ve coinbase kuralı yalnızca blok sübvansiyonuna ve ücretlere izin verir.",
   "monetary.premine.li3": "Yönetici anahtarı, uyarı anahtarı veya acil durdurma anahtarı yok; uzaktan değiştirilebilen kontrol noktaları da yok.",
-  "monetary.premine.p1": "Ana ağın genesis bloğu, coinbase’inde o günün bir manşetiyle birlikte herkese açık bir törende kazılır; böylece kimse zinciri önceden gizlice kazmış olamaz.",
+  "monetary.premine.p1": "Ana ağın genesis bloğu kodda sabitlenmiştir, kazılmaz ve başlangıç zamanı olan {date} bilgisini taşır. Düğümler ana ağ bloklarını yalnızca bu zamandan iki saat öncesinden itibaren kabul eder.",
   "monetary.premine.more": "Başlangıç ilkeleri",
 
   "monetary.other.title": "Diğer ağlar",
@@ -970,7 +970,7 @@ export const tr: Readonly<Record<string, string>> = {
   "faq.get.q": "Nasıl edinebilirim?",
   "faq.get.a": "Windows, macOS veya Linux için [masaüstü uygulamasını](/download) indirin: bilgisayarınızda bir node ve cüzdan çalıştırır ve faucet’in test coinleri verdiği herkese açık test ağına katılır. Proje LTR satmaz: her coin madencilikle üretilir.",
   "faq.live.q": "Ana ağ çalışır durumda mı?",
-  "faq.live.a": "Hayır. Herkese açık [test ağı](/testnet) bugün çalışıyor. Ana ağ, herkese açık bir genesis töreniyle başlatılacak.",
+  "faq.live.a": "Henüz değil. Herkese açık [test ağı](/testnet) bugün çalışıyor. Ana ağ, kodda zaten sabitlenmiş bir genesis bloğuyla {date} tarihinde başlar.",
   "faq.quantum.q": "Kuantum sonrası olması nasıl sağlanıyor?",
   "faq.quantum.a": "Her harcama, bilinen imza kuantum saldırılarına direnmek üzere tasarlanmış ML-DSA-65 (FIPS 204) ile imzalanır. Bir coin harcanana kadar zincirde yalnızca açık anahtarının hash’i bulunur ve eş bağlantıları kuantum sonrası anahtar değişimiyle şifrelenir. [Lataris neden?](/why) sayfasına bakın.",
   "faq.mine.q": "Nasıl madencilik yapabilirim?",

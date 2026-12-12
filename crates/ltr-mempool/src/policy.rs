@@ -287,7 +287,7 @@ mod slh_tests {
         let active = params(Network::Regtest).witness_rules(1);
         assert!(active.slh_dsa);
         for n in [Network::Main, Network::Devnet] {
-            assert_eq!(params(n).witness_rules(1), WitnessRules::BASE, "{n}");
+            assert!(!params(n).witness_rules(1).slh_dsa, "{n}");
         }
         for lock in [slh.lock(), slh.hybrid_lock(&ml)] {
             let tx = spend(&[OutPoint::NULL], vec![out(lock.clone(), 10_000)]);
@@ -507,7 +507,7 @@ mod ptree_tests {
     }
 
     #[test]
-    fn tree_outputs_are_standard_only_where_active() {
+    fn tree_outputs_are_standard_on_every_network() {
         // covers: [POL-2] [PT-TREE]
         let active = params(Network::Regtest).witness_rules(1);
         assert!(active.policy_tree);
@@ -517,17 +517,24 @@ mod ptree_tests {
         assert_eq!(check_standard_tx_with(&pay, active), Ok(()));
         let coins = [coin(out(lock, 20_000))];
         assert_eq!(check_standard_inputs_with(&pay, &coins, active), Ok(()));
-        // Main and devnet, and the base rules: version 5 is reserved and non-standard.
+        // Main and the public testnet (devnet) activate the policy tree at genesis too (SPEC §6.1):
+        // version 5 with a 32-byte root is standard from block 1, as an output and as an input.
         for n in [Network::Main, Network::Devnet] {
-            let rules = params(n).witness_rules(u32::MAX);
-            assert_eq!(rule(check_standard_tx_with(&pay, rules)), "POL-2", "{n}");
+            let rules = params(n).witness_rules(1);
+            assert!(rules.policy_tree, "{n}");
+            assert_eq!(check_standard_tx_with(&pay, rules), Ok(()), "{n}");
             assert_eq!(
-                rule(check_standard_inputs_with(&pay, &coins, rules)),
-                "POL-2",
+                check_standard_inputs_with(&pay, &coins, rules),
+                Ok(()),
                 "{n}"
             );
         }
+        // The base rules (no activation): version 5 is reserved and non-standard ([LOCK-5]).
         assert_eq!(rule(check_standard_tx(&pay)), "POL-2");
+        assert_eq!(
+            rule(check_standard_inputs_with(&pay, &coins, WitnessRules::BASE)),
+            "POL-2"
+        );
         // A program that is not 32 bytes is not a tree ([LOCK-5]): non-standard where active too.
         for len in [0usize, 31, 33] {
             let odd = OutputLock {

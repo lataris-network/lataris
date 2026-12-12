@@ -2,14 +2,12 @@
 
 What is known to be wrong, missing or undecided, collected from the documents and ADRs that record each
 item. The source named on each line is where it is tracked and where it will be closed;
-this page only gathers them. Lataris is pre-launch: there is no main network and no coin has
-value.
+this page only gathers them. Nothing here should be read as a claim that the rest is safe.
 
-Severity is this page's own sorting: **high** (could cost coins or split the chain if
-real value were at stake), **medium** (weakens a defence or a guarantee), **low** (missing convenience,
-measurement or documentation).
+Severity is this page's own sorting: **high** (could cost coins or split the chain), **medium** (weakens a
+defence or a guarantee), **low** (missing convenience, measurement or documentation).
 
-## Before any real value
+## Cryptography, proof of work and releases
 | Issue | Severity | Source |
 |---|---|---|
 | Power and electromagnetic side channels of ML-DSA signing and ML-KEM decapsulation are not assessed; the timing test is statistical, on one machine | medium | T-5, `docs/SIDE_CHANNELS.md` |
@@ -17,7 +15,6 @@ measurement or documentation).
 | The `slh-dsa` crate (0.2.0, released 2026-12-03) is new; the `ml-dsa` crate is pre-1.0 | high (where active) | ADR 0016, `docs/CRYPTOGRAPHY.md` |
 | No release has been made, and none can be verified: `contrib/release-signers` lists no key, and verification needs two | medium | `docs/RELEASE.md`, `docs/THREAT_MODEL.md` |
 | The maintainers' keys for encrypted security reports are not published; reports go privately through GitHub private vulnerability reporting (https://github.com/lataris-network/lataris/security/advisories/new) | low | `SECURITY.md` |
-| The genesis blocks carry a placeholder message; the launch-day headline ceremony has not been held | low (by design until launch) | `docs/GENESIS.md`, `docs/LAUNCH.md` |
 | No trademark search for the name is recorded in this repository | low | ADR 0010 |
 | RandomX version 2 (released 2026-03-25) changes version 1, and the reports the upstream project publishes (2019) cover version 1 | high | ADR 0022, `docs/CRYPTOGRAPHY.md` |
 | The RandomX JIT runs native code it generates (W^X: never writable and executable at once). A JIT fault on some CPU cannot make a node reject a valid header (the interpreter decides a miss) but could in principle make it accept a header whose real hash misses; the JIT and the interpreter are compared on every vector, on x86_64 and arm64 | medium | ADR 0022, `crates/ltr-randomx` |
@@ -54,9 +51,9 @@ measurement or documentation).
 | One-minute blocks are proposed, not accepted: the exit criterion (a stale rate below 2 % on a real three-continent testnet) is measured only in emulation (0.19 % warm, 0.48 % cold, at full 1,549,006-WU blocks) | medium | ADR 0011 |
 | The light client checks RandomX on every header of a fork before it replaces the client's chain, and on every header of the last day and of each batch's window when extending it; older headers of such a batch get work-weighted samples (docs/LIGHT.md): a run without work forking off a block more than a day old escapes with probability at most 10^(−6·(1 − q/(1−q))) for an attacker with a fraction q of the hash rate (3·10⁻⁵ at 20 %); it is probabilistic, unlike a full node. The hashing runs on the light engine's thread (no `VerifyPow` output yet), and no light checkpoint is set on any network yet | medium | docs/LIGHT.md, ADR 0022 |
 | Borrowed hash power: whoever rents more than the network's honest hash rate for an hour can rewrite an hour of blocks. Merged mining is not pursued (ADR 0017, option A); the decision about other measures waits for testnet data. Seconds of work at the network's own rate do not show a weaker network, and the absolute floor of hashes for crediting large deposits is not set, so large deposits have no sound threshold yet | high (for large payments on a young network) | ADR 0014, ADR 0017, `docs/EXCHANGES.md` |
-| SLH-DSA (0x03) and hybrid (0x04) outputs are active on regtest only. On main and devnet they are reserved versions, anyone-can-spend by consensus; whether to activate them at genesis or later is an open decision. The wallet's savings account, PSLT records and the RPC and explorer names exist (regtest only). Savings addresses (ADR 0020, accepted, option A: `lt1r…` P2SLH, `lt1y…` hybrid, same prefixes) are built in the Rust decoder, the wallet service and both SDKs, accepted only where savings are active (regtest); payment links, invoices, the node RPC, explorer, faucet, miner and pool still refuse them on every network (ADR 0020, "Not decided" 6), and the restore gap of 5 unused savings keys is unchanged ("Not decided" 5). Not built: a verification benchmark on a CPU without SHA extensions | medium | ADR 0016, [LOCK-5], `docs/WALLET.md` ("Savings") |
+| SLH-DSA (0x03) and hybrid (0x04) outputs are active on regtest only. On main and devnet they are reserved versions, anyone-can-spend by consensus; whether to activate them later is an open decision. The wallet's savings account, PSLT records and the RPC and explorer names exist (regtest only). Savings addresses (ADR 0020, accepted, option A: `lt1r…` P2SLH, `lt1y…` hybrid, same prefixes) are built in the Rust decoder, the wallet service and both SDKs, accepted only where savings are active (regtest); payment links, invoices, the node RPC, explorer, faucet, miner and pool still refuse them on every network (ADR 0020, "Not decided" 6), and the restore gap of 5 unused savings keys is unchanged ("Not decided" 5). Not built: a verification benchmark on a CPU without SHA extensions | medium | ADR 0016, [LOCK-5], `docs/WALLET.md` ("Savings") |
 | The hash-preimage rescue rule is a dormant draft. If ML-DSA fails before it is activated, coins whose public key is known can be taken | high (conditional) | ADR 0015, `docs/lips/draft-rescue.md` |
-| Policy-tree outputs (0x05: swaps, inheritance, vault delay; leaf version 1 adds a SHA-256 hash lock) are active on regtest only. The public testnet gets an activation height in a later release, after an end-to-end swap per pair has passed; until then, and on main, 0x05 stays reserved (anyone-can-spend, non-standard). Main is decided later. Not built yet: the rescue rule for tree keys and the ADR 0016-style verification benchmark; the dust limit (6,000 units) is provisional | medium | ADR 0019, [PT-TREE], `docs/lips/draft-policy-tree.md` |
+| Policy-tree outputs (0x05: swaps, inheritance, vault delay; active from genesis on every network): the rescue rule (ADR 0015) does not cover tree keys yet, so after an ML-DSA break tree coins would be frozen rather than rescued; the ADR 0016-style verification benchmark has not been run; the dust limit (6,000 units) is provisional | medium | ADR 0019, [PT-TREE], `docs/lips/lip-0002-policy-tree.md` |
 | The invalid case of [BLK-13] has no JSON vector (it needs a txid collision); a unit test plants the coin instead | low | SPEC preamble, `docs/SECURITY_MAP.md` §8 |
 | [SER-6] (canonical re-encoding) is checked by Rust round-trip tests only, not by the Python reference | low | `docs/TESTING.md` ("Traceability"), `scripts/trace.py` |
 
@@ -109,7 +106,6 @@ measurement or documentation).
 | The desktop app's Linux build uses `zbus_names`, `zvariant` and `zvariant_derive` (the D-Bus library of `tauri-plugin-single-instance`), which RustSec lists as unmaintained (RUSTSEC-2026-0370, -0371, -0372); no release of the plugin avoids them yet | low | `docs/THREAT_MODEL.md` ("Supply chain") |
 | `pnpm audit` reports four advisories of moderate severity in `glob` and `minimatch`, used only by the web wallet's build tooling (`vite-plugin-pwa`) and never shipped; `scripts/check.sh` fails only on high or critical advisories in production dependencies | low | `docs/THREAT_MODEL.md` ("Supply chain") |
 | The public test network is called testnet in the web apps, the desktop app and the command lines' `--network`, but its identifier, devnet, still appears in data folders, RPC answers, logs and some command-line messages; the web apps and the desktop app rewrite those messages | low (by design) | `docs/SPEC.md` (§6.1), `docs/DESKTOP.md` ("Network names") |
-| The main network has not launched: its launch steps are listed in `docs/LAUNCH.md` | — | `docs/LAUNCH.md` |
 
 ## Reporting a new issue
 Security issues: `SECURITY.md` (privately, never as a public issue). Anything else: an issue at

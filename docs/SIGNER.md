@@ -36,10 +36,10 @@ A PSLT names its network by the **genesis hash**, and every signature commits to
 refuse a PSLT for a genesis hash it does not hold ([WAL-4]). It SHOULD show the network's name on every
 screen of a review except for main. Prefixes: `lt` main, `tlt` devnet, `rlt` regtest ([ADDR-1]).
 
-The genesis hashes are in SPEC §6.1. **The main network's genesis has not been made**: the hashes there
-today are a placeholder, replaced by the launch-day ceremony (`docs/GENESIS.md`). A device built before the
-ceremony needs an update with the new hashes; a device that accepted the placeholder hash would sign for a
-network that will never exist, which is harmless but useless.
+The genesis hashes are in SPEC §6.1. Main's is the launch block's,
+`83826e4be87df7c921cbb1a81dbcb989f5c25a694f6474a6a21669232f77de06` (`docs/GENESIS.md`), final since
+2026-12-12. A device built with an earlier main hash would sign for a network that does not exist, which is
+harmless but useless: it needs an update.
 
 ## 3. What a signer reads
 **PSLT ([WAL-4]):**

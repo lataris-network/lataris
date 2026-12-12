@@ -414,7 +414,7 @@ export const it: Readonly<Record<string, string>> = {
   "monetary.premine.li1": "L’unica transazione del blocco genesi ha un output, del valore di 0. È un portatore di dati, che non può essere speso e non aggiunge nulla all’insieme UTXO.",
   "monetary.premine.li2": "Nessuna ricompensa per i fondatori, nessuna vendita di token, nessuna allocazione di alcun tipo. Ogni moneta è minata, e la regola della coinbase consente solo il sussidio più le commissioni.",
   "monetary.premine.li3": "Nessuna chiave di amministrazione, chiave di allerta o interruttore di spegnimento, e nessun checkpoint modificabile da remoto.",
-  "monetary.premine.p1": "Il blocco genesi della rete principale viene minato in una cerimonia pubblica, con un titolo di giornale di quel giorno nella sua coinbase, così nessuno può aver minato la catena in segreto prima.",
+  "monetary.premine.p1": "Il blocco genesi della rete principale è fissato nel codice, non viene minato e riporta il suo orario di inizio, {date}. I nodi accettano i blocchi della rete principale solo a partire da due ore prima di quell’orario.",
   "monetary.premine.more": "I principi di lancio",
 
   "monetary.other.title": "Altre reti",
@@ -970,7 +970,7 @@ export const it: Readonly<Record<string, string>> = {
   "faq.get.q": "Come posso ottenerlo?",
   "faq.get.a": "Scarica l’[app desktop](/download) per Windows, macOS o Linux: esegue un nodo e un portafoglio sul tuo computer e si collega alla testnet pubblica, dove il faucet distribuisce monete di prova. Il progetto non vende LTR: ogni moneta viene minata.",
   "faq.live.q": "La rete principale è attiva?",
-  "faq.live.a": "No. Oggi è attiva la [testnet](/testnet) pubblica. La rete principale verrà lanciata con una cerimonia pubblica di genesis.",
+  "faq.live.a": "Non ancora. Oggi è attiva la [testnet](/testnet) pubblica. La rete principale inizia il {date}, con un blocco genesi già fissato nel codice.",
   "faq.quantum.q": "In che senso è post-quantum?",
   "faq.quantum.a": "Ogni spesa viene firmata con ML-DSA-65 (FIPS 204), progettato per resistere agli attacchi quantistici noti alle firme. Finché una moneta non viene spesa, sulla chain è presente solo un hash della sua chiave pubblica e le connessioni peer sono cifrate con uno scambio di chiavi post-quantum. Vedi [Perché Lataris](/why).",
   "faq.mine.q": "Come faccio mining?",

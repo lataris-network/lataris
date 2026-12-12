@@ -1185,8 +1185,10 @@ fn a_restored_swap_never_reveals_x_for_a_dust_lock() {
 }
 
 #[test]
-fn no_quote_where_policy_trees_are_not_active() {
-    // The public testnet before its activation height: a tree lock would be anyone-can-spend.
+fn the_testnet_quotes_from_genesis() {
+    // Policy trees are active from genesis on every network (SPEC §6.1), so a maker on the public
+    // testnet quotes at once; where they were not active a tree lock would be anyone-can-spend and
+    // `trees_active` would refuse.
     let nets = SwapNetworks {
         lataris: Network::Devnet,
         bitcoin: BtcNetwork::Signet,
@@ -1209,9 +1211,5 @@ fn no_quote_where_policy_trees_are_not_active() {
     })
     .unwrap();
     let r = maker.maker_quote(Direction::SellLtrForBtc, LTR, SATS, 60);
-    assert!(
-        matches!(r, Err(SwapError::Refused(_))),
-        "{:?}",
-        r.map(|_| ())
-    );
+    assert!(r.is_ok(), "{:?}", r.map(|_| ()));
 }

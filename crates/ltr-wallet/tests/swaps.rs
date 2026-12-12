@@ -308,16 +308,20 @@ fn funding_tx_is_recorded_as_pending() {
 }
 
 #[test]
-fn funding_refused_where_policy_trees_are_inactive() {
-    // covers: design §2.4 (wallets refuse to create a 0x05 output unless the rule is active for
-    // the next block)
-    let dir = tempfile::tempdir().unwrap();
-    // Building needs no unlock (and the test's weak key derivation would be refused off regtest).
-    let mut w = create(&dir.path().join("w"), Network::Devnet, false);
-    let e = w
-        .create_tree_funding_pslt(&[1; 32], Amount::from_units(100_000_000), &[1; 78], 2)
-        .unwrap_err();
-    assert!(e.to_string().contains("not active"), "{e}");
+fn policy_trees_are_active_for_funding_on_main_and_the_testnet() {
+    // covers: design §2.4 (wallets create a 0x05 output only where the rule is active for the
+    // next block: every network, from genesis, SPEC §6.1)
+    for net in [Network::Main, Network::Devnet] {
+        let dir = tempfile::tempdir().unwrap();
+        // Building needs no unlock (and the test's weak key derivation would be refused off regtest).
+        let mut w = create(&dir.path().join("w"), net, false);
+        assert!(w.policy_tree_active(), "{net}");
+        // A wallet that has not synced still cannot fund one, but not for want of the rule.
+        let e = w
+            .create_tree_funding_pslt(&[1; 32], Amount::from_units(100_000_000), &[1; 78], 2)
+            .unwrap_err();
+        assert!(!e.to_string().contains("not active"), "{net}: {e}");
+    }
 }
 
 #[test]

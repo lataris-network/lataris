@@ -78,7 +78,7 @@ change them in Settings and restore the defaults (docs/DESKTOP.md, "Swaps"). Reg
   waiting on a maker gives up at the lock (`SwapRuntime::revoke_keys`), so the engine holding the seed never
   outlives it by more than a moment.
 - The swap screens (New swap, Your swaps, one swap) read `getswap`; the Swap tab shows where
-  `getswapinfo.available` (the testnet once policy trees are active there, and regtest).
+  `getswapinfo.available` (the testnet and regtest; on main, once a legal opinion is recorded in the build).
 - **Ethereum pairs** (ETH and USDC, desktop): `--swap-eth-rpc` (two or more JSON-RPC operators) and
   `--swap-eth-deployment` (the pinned `SwapLock`: chain id, address, code hash, USDC, first block). The runtime builds
   the engine of Ethereum pairs once the operators answer (chain id and code hash checked) and tries again every

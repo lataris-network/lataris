@@ -609,8 +609,9 @@ fn one_source_showing_activity_everywhere_does_not_stall_a_restore() {
 }
 
 #[test]
-fn no_quote_where_policy_trees_are_not_active() {
-    // The public testnet (with Sepolia) before its activation height.
+fn the_testnet_quotes_from_genesis() {
+    // Policy trees are active from genesis on every network (SPEC §6.1), so a maker on the public
+    // testnet (with Sepolia) quotes at once; where they were not active `trees_active` would refuse.
     let nets = SwapNetworks {
         lataris: Network::Devnet,
         bitcoin: BtcNetwork::Signet,
@@ -639,11 +640,7 @@ fn no_quote_where_policy_trees_are_not_active() {
         direction: EvmDirection::SellLtr,
     };
     let r = maker.maker_quote(pair, LTR, WEI, 60);
-    assert!(
-        matches!(&r, Err(crate::SwapError::Refused(m)) if m.contains("not active")),
-        "{:?}",
-        r.map(|_| ())
-    );
+    assert!(r.is_ok(), "{:?}", r.map(|_| ()));
 }
 
 #[test]

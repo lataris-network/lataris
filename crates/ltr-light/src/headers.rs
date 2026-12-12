@@ -642,7 +642,7 @@ mod tests {
     use ltr_primitives::Amount;
 
     const NET: Network = Network::Regtest;
-    const NOW: u64 = ltr_consensus::params::GENESIS_TIME + 10_000_000;
+    const NOW: u64 = ltr_consensus::params::TEST_GENESIS_TIME + 10_000_000;
 
     fn params() -> &'static Params {
         ltr_consensus::params(NET)

@@ -7,7 +7,9 @@ second implementation to use:
 - `primitives.json` and `consensus.json`: the rules that are pure functions of bytes or numbers (hashing,
   encodings, compact targets, ASERT, subsidy, MTP), produced by the Python references in `scripts/vectors/`.
 - `rules.json`: blocks for every rule of §3–§6, each with its expected result (accepted as the tip, stored on a
-  side branch, rejected for a named rule, or not decodable) and the tip after it, plus address vectors. A
+  side branch, rejected for a named rule, or not decodable) and the tip after it, plus address vectors and
+  policy-tree spends on every network (`tree_spends`: a transaction, the outputs it spends, a network and a
+  height, checked with that network's rules and genesis hash). A
   test (`crates/ltr-chain/tests/rule_vectors.rs`) requires a valid and an invalid vector for every rule of
   §3–§6. The one exception is the invalid case of [BLK-13], which needs a txid collision; a unit test plants
   the coin instead. `scripts/vectors/rules_check.py`, written from this document alone, checks every vector a
@@ -167,10 +169,9 @@ Transaction (wire) =
   0x04 in every block below the network's `slh_dsa_activation` height (§6.1): on main and devnet that is
   every block (no activation height is set: genesis or a later soft fork is not decided, ADR 0016),
   on regtest none; and 0x05 in every block below the network's `policy_tree_activation` height (§6.1), and
-  at every height when its program is not 32 bytes: on main and devnet that is every block today (main is
-  decided later, ADR 0019; devnet gets a height in a later release), on regtest only the programs
-  that are not 32 bytes. No proposal may give 0x03, 0x04 or 0x05 another meaning than [LOCK-6], [LOCK-7] and
-  [PT-TREE].
+  at every height when its program is not 32 bytes: every network activates 0x05 at genesis (ADR 0019), so
+  on main, devnet and regtest only the programs that are not 32 bytes. No proposal may give 0x03, 0x04 or
+  0x05 another meaning than [LOCK-6], [LOCK-7] and [PT-TREE].
 - **[LOCK-6]** P2SLH spend, in a block at or above `slh_dsa_activation`: the spent output has version 0x03, and
   the witness has exactly two items: `pk` of exactly 32 bytes (an SLH-DSA-SHA2-128s public key,
   `PK.seed ‖ PK.root`, FIPS 205) and `sig` of exactly 7,856 bytes. `TaggedHash("LTR/p2slh", pk)` MUST equal the
@@ -189,7 +190,7 @@ Transaction (wire) =
   active.
   Implementations check the ML-DSA signature first; when both fail, the failure is reported as [SIG-2].
 - **[PT-TREE]** Policy-tree spend (ADR 0019), in a block at or above the network's `policy_tree_activation`
-  (§6.1): the spent output has version 0x05 and a 32-byte program, the root of a tree of *leaves*
+  (§6.1; 0, genesis, on every network): the spent output has version 0x05 and a 32-byte program, the root of a tree of *leaves*
   ([PT-LEAF]). The witness is `[leaf, path, s_1, …, s_n]` for a leaf of version 0, and
   `[leaf, path, preimage, s_1, …, s_n]` for a leaf of version 1. With
   `leaf_hash = TaggedHash("LTR/ptleaf", leaf)` and an inner node of children `a`, `b` written
@@ -247,10 +248,11 @@ Transaction (wire) =
   `lt1y…`) have addresses, under the same HRPs, only on a network whose `slh_dsa_activation` is set and reached
   by the next block ([LOCK-6], [LOCK-7]; ADR 0020, option A). A decoder that has no chain state takes that
   state from its caller and rejects versions 0x03 and 0x04 unless the caller says they are active; a static
-  per-network table is allowed only for an activation at genesis (regtest today). Version 0x05 (policy tree,
-  `lt19…`) has an address in the same way, only on a network whose `policy_tree_activation` is set and
-  reached by the next block, and only when the caller says so; a decoder that has not been told rejects it
-  as an unsupported version, as before. Decoders MUST reject: every
+  per-network table is allowed only for an activation at genesis (for 0x03 and 0x04, regtest). Version 0x05
+  (policy tree, `lt19…` on main, `tlt19…` on devnet, `rlt19…` on regtest) has an address in the same way,
+  only on a network whose `policy_tree_activation` is set and reached by the next block (every network, from
+  genesis), and only when the caller says so; a decoder that has not been told rejects it as an unsupported
+  version, as before. Decoders MUST reject: every
   other version (0x00 and 0x06 to 0x10, which generic Bech32m address decoders accept by default), versions
   0x03, 0x04 and 0x05 where they are not active, the wrong checksum constant (plain Bech32), mixed case, the wrong
   HRP for the network, a program length other than 32, and non-zero padding. Vectors:
@@ -383,7 +385,7 @@ Block = header ‖ txs: Vec<Transaction>   (count ≤ 100_000, a decoding cap th
 
 The public test network, named testnet in every user interface, has the identifier devnet.
 
-| | main-sim | devnet | regtest |
+| | main | devnet | regtest |
 |---|---|---|---|
 | target block time | 60 s (ADR 0011) | 30 s | 600 s (mined on demand) |
 | ASERT half-life | 172,800 s | 1,800 s | — (`no_retarget`) |
@@ -400,7 +402,7 @@ The public test network, named testnet in every user interface, has the identifi
 | coinbase maturity | 1,000 (about 16.7 h) | 100 | 100 |
 | max block weight | 800,000 | 800,000 | 16,000,000 |
 | `slh_dsa_activation` ([LOCK-6], [LOCK-7]) | none (not decided, ADR 0016) | none | 0 (from genesis) |
-| `policy_tree_activation` ([PT-TREE]) | none (decided later, ADR 0019) | none (a later release sets a height at least 20,160 blocks ahead) | 0 (from genesis) |
+| `policy_tree_activation` ([PT-TREE]) | 0 (from genesis, ADR 0019) | 0 (from genesis) | 0 (from genesis) |
 
 Shared: MTP window 11. Main's maturity (1,000 blocks, about 16.7 hours) and halving interval (2,100,000
 blocks, about four years) were chosen for the time they take (ADR 0011). Its weight per hour is 48,000,000
@@ -415,15 +417,21 @@ opening (docs/BENCHMARKS.md). ASERT needs at least `(L / T) × log2(r)` = 60·lo
 `r` times off, so a starting difficulty near the real hash rate is what lets it settle in a couple of hundred
 blocks rather than a thousand. The devnet's `pow_limit` is 64× easier (about 2^10 hashes), so slower machines can
 still mine it.
-Genesis block (all networks): version 1, `prev_hash = 0³²`, `time = 1796428800` (2026-12-05T00:00:00Z), the
-`bits` above, and nonce 0: genesis is not mined (it is exempt from proof of work, and its id is the key of the
-blocks after it, [POW-2]). Its only transaction is a coinbase with `lock_time = 0`, witness
-`[network name]` (one item: the ASCII bytes `main`, `devnet` or `regtest`, which makes every network's genesis
-hash, and so its sighash domain, distinct), and one output: value 0, data carrier with the 73-byte message
-`"Lataris genesis 2026-12-06: post-quantum sound money, ML-DSA-65 + SHA-256"`.
-Genesis hashes: main `988bd4c956c6782aaf1377b71a88586b52af213e81579c1aefefc09d9e093fc9`,
-devnet `dbcd246cb4b8a7b5b1858684ec328938f49e3db4377e05397bdfd246aaeb9f66`,
-regtest `24107f65bbeb4b48ff63e2fa9de66a4d393722b70468d82b9b02244611bc332e`.
+Genesis block (every network): version 1, `prev_hash = 0³²`, the network's genesis time below, the `bits` above,
+and nonce 0: genesis is not mined (it is exempt from proof of work, and its id is the key of the blocks after it,
+[POW-2]). Its only transaction is a coinbase with `lock_time = 0`, witness `[network name]` (one item: the ASCII
+bytes `main`, `devnet` or `regtest`, which makes every network's genesis hash, and so its sighash domain,
+distinct), and one output: value 0, data carrier with the network's genesis message.
+- **Main, the launch block:** `time = 1797292800` (2026-12-15T00:00:00Z, the launch), the 70-byte message
+  `"Lataris genesis 2026-12-15: post-quantum sound money, every coin mined"`; hash
+  `83826e4be87df7c921cbb1a81dbcb989f5c25a694f6474a6a21669232f77de06`. Block 1 must be later than genesis
+  ([BLK-7]) and at most 7,200 s ahead of a node's clock ([BLK-8]), so no node accepts a main block while its
+  clock is more than 7,199 s before the genesis time.
+- **The test networks (devnet and regtest):** `time = 1796428800` (2026-12-05T00:00:00Z), the 73-byte message
+  `"Lataris genesis 2026-12-06: post-quantum sound money, ML-DSA-65 + SHA-256"`;
+  hashes devnet `dbcd246cb4b8a7b5b1858684ec328938f49e3db4377e05397bdfd246aaeb9f66`,
+  regtest `24107f65bbeb4b48ff63e2fa9de66a4d393722b70468d82b9b02244611bc332e`.
+
 The genesis block is valid by definition and is not checked against [POW-1]–[POW-3] or [BLK-2]–[BLK-13]; its
 output adds nothing to the UTXO set.
 
@@ -855,8 +863,8 @@ checked before allocation ([SER-4]).
      ([P2P-9]) is the network and the high four bits of the first hash byte: sixteen groups per network.
      `peers.dat` saves the names of the overlay addresses it holds.
 - **[P2P-23]** Bootstrapping: how a node with nothing in its address manager finds its first peers. Each
-  network has a list of **DNS seeds** (host names, each run by an independent operator, whose A and AAAA
-  answers are reachable nodes) and of **fixed seeds** (addresses in the code). Neither applies with `--connect`.
+  network has a list of **DNS seeds** (host names whose A and AAAA answers are reachable nodes) and of
+  **fixed seeds** (addresses in the code). Neither applies with `--connect`.
   1. At start, when the address manager holds fewer than **100** addresses, the node looks up every DNS seed
      once and adds each answer (on the network's default port unless the seed names one) as its own source.
   2. With `--proxy` set no name is looked up: the lookup would leave the machine outside the proxy and tell
@@ -867,10 +875,10 @@ checked before allocation ([SER-4]).
   4. Seed addresses go into the address manager's new table like any other, bucketed by their own group, so
      a seed that lies fills only its share of buckets ([P2P-9]); the node then learns the rest by `getaddr`.
   `--dnsseed <host[:port]>` (repeatable) replaces the network's DNS seeds; `--noseeds` turns both lists off.
-  The devnet (the public testnet) has three DNS seeds, `seed1.lataris.com`, `seed2.lataris.com` and
-  `seed3.lataris.com`, and no fixed seeds. The main and regtest lists are empty until independent seed
-  operators exist (`docs/LAUNCH.md` requires three before mainnet); until then a new node there needs
-  `--addnode` or `--dnsseed`.
+  Main and the devnet (the public testnet) have the same three DNS seeds, `seed1.lataris.com`,
+  `seed2.lataris.com` and `seed3.lataris.com`: each seed server runs a node of both networks, and a node
+  dials an answer on its own network's default port. Neither has fixed seeds yet; a release adds them from
+  the seed servers' addresses (`contrib/deploy/fixed-seeds.sh --network main|testnet`). Regtest has none.
 - **[P2P-24]** Rebroadcast of a node's own transactions. A transaction submitted through the node's RPC
   (`sendrawtransaction`, which wallets use) joins the node's **unbroadcast set**. At random intervals of **5 to
   15 minutes** the node announces every transaction in the set again to each transaction-relaying peer. A
@@ -1007,9 +1015,9 @@ Identifiers are `[POL-n]`; they are tested like consensus rules.
   data carrier; at most one data carrier; every input spends a P2PQH or P2PQMS output. Where [LOCK-6] and
   [LOCK-7] are active for the next block (regtest only, §6.1), P2SLH and hybrid outputs with a 32-byte program
   are standard too, as outputs and as inputs; everywhere else versions 0x03 and 0x04 stay non-standard
-  ([LOCK-5]). Where [PT-TREE] is active for the next block (regtest only today, §6.1), policy-tree outputs
-  (version 0x05) with a 32-byte program are standard too, as outputs and as inputs; elsewhere, and with any
-  other program length, version 0x05 stays non-standard.
+  ([LOCK-5]). Where [PT-TREE] is active for the next block (every network, from genesis, §6.1), policy-tree
+  outputs (version 0x05) with a 32-byte program are standard too, as outputs and as inputs; with any other
+  program length, and wherever [PT-TREE] is not active, version 0x05 stays non-standard.
   No separate limit on SLH-DSA verifications is set: the weight limits bound them. Per weight unit
   a P2SLH input costs less verification time than a P2PQH input on a CPU with SHA-256 instructions, and about
   1.4× as much with software SHA-256 (one machine, an AMD Ryzen 5 5600H, ADR 0016): there an 800,000-WU block

@@ -43,8 +43,8 @@ pub fn lock_json(lock: &OutputLock, network: Network) -> Value {
         {
             "p2hyb"
         }
-        // [PT-TREE]: version 0x05 is a policy tree only on a network that activates it (regtest
-        // from genesis, the public testnet later); elsewhere it stays reserved ([LOCK-5]).
+        // [PT-TREE]: version 0x05 is a policy tree on a network that activates it (every network,
+        // from genesis); elsewhere it stays reserved ([LOCK-5]).
         LockKind::Reserved
             if lock.version == ltr_primitives::lock::VERSION_POLICY_TREE
                 && ltr_consensus::params(network)
@@ -145,7 +145,10 @@ mod tests {
         };
         let kind = |l: &OutputLock, n| lock_json(l, n)["type"].clone();
         let active = |n| ltr_consensus::params(n).policy_tree_activation.is_some();
-        assert!(active(Network::Regtest));
+        // Every network activates it at genesis (SPEC §6.1).
+        for n in [Network::Main, Network::Devnet, Network::Regtest] {
+            assert!(active(n), "{n:?}");
+        }
         for n in [Network::Main, Network::Devnet, Network::Regtest] {
             let want = if active(n) { "p2pt" } else { "reserved" };
             assert_eq!(kind(&lock(5), n), want, "{n:?}");

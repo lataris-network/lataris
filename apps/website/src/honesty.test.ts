@@ -140,8 +140,8 @@ describe("honest words", () => {
     expect(bad).toEqual([]);
   });
 
-  it("states the main network's launch once, plainly, in the FAQ only", () => {
-    const sentence = "The main network launches with a public genesis ceremony";
+  it("states the main network's start once, plainly, in the FAQ only", () => {
+    const sentence = "The main network starts at";
     const rendered = allPageTexts();
     expect(rendered.filter((p) => p.text.includes(sentence)).map((p) => p.path).sort()).toEqual(["/faq"]);
   });

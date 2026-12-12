@@ -7,17 +7,20 @@
 //!
 //! Genesis is exempt from proof of work and is not mined (ADR 0022): each network's block has nonce 0 and its
 //! genesis bits, and this prints its id (`nonce 0` keeps the output the ceremony reads). Without `--message` and
-//! `--time` it prints the blocks of `params.rs` as they are; with them, the blocks a new message (the launch-day
-//! headline, docs/GENESIS.md) or time would give. Nothing is written: `scripts/genesis_ceremony.sh` turns the output
-//! into the `params.rs` and SPEC diff and checks it independently. `<threads>` is accepted and ignored (it once set
-//! the miner's threads).
+//! `--time` it prints the blocks of `params.rs` as they are; with them, the main block a new message (the launch
+//! headline, docs/GENESIS.md) or time would give. They set main's genesis only: devnet and regtest keep the test
+//! networks' genesis, and their lines are printed unchanged. Nothing is written: `scripts/genesis_ceremony.sh`
+//! turns the output into the `params.rs` and SPEC diff and checks it independently. `<threads>` is accepted and
+//! ignored (it once set the miner's threads).
 //!
 //! Before mining, it checks that its own block builder gives `params.rs`'s genesis blocks for
-//! the message, time and nonces there, so a result for a new message is built the same way.
+//! the messages, times and nonces there, so a result for a new message is built the same way.
 
 #![allow(clippy::print_stdout, clippy::print_stderr, clippy::expect_used)]
 
-use ltr_consensus::params::{GENESIS_MESSAGE, GENESIS_TIME, params};
+use ltr_consensus::params::{
+    MAIN_GENESIS_MESSAGE, MAIN_GENESIS_TIME, genesis_message, genesis_time, params,
+};
 use ltr_primitives::{
     Amount, Block, BlockHash, BlockHeader, Network, OutPoint, OutputLock, SEQUENCE_FINAL,
     Transaction, TxIn, TxOut, Witness,
@@ -68,8 +71,8 @@ fn usage(why: &str) -> ! {
 fn parse_args() -> Args {
     let mut args = Args {
         threads: 2,
-        message: GENESIS_MESSAGE.to_vec(),
-        time: GENESIS_TIME,
+        message: MAIN_GENESIS_MESSAGE.to_vec(),
+        time: MAIN_GENESIS_TIME,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -108,8 +111,8 @@ fn main() {
         let p = params(network);
         let ours = genesis(
             network,
-            GENESIS_MESSAGE,
-            GENESIS_TIME,
+            genesis_message(network),
+            genesis_time(network),
             p.genesis.header.bits,
             p.genesis.header.nonce,
         );
@@ -122,7 +125,13 @@ fn main() {
     println!("message {} bytes, time {}", args.message.len(), args.time);
     for network in Network::ALL {
         let bits = params(network).genesis.header.bits;
-        let block = genesis(network, &args.message, args.time, bits, 0);
+        // The message and time given are main's; the test networks keep their own.
+        let (message, time) = if network == Network::Main {
+            (args.message.as_slice(), args.time)
+        } else {
+            (genesis_message(network), genesis_time(network))
+        };
+        let block = genesis(network, message, time, bits, 0);
         println!("{network}: bits {bits:#010x} nonce 0 hash {}", block.hash());
     }
 }

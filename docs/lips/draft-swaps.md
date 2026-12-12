@@ -1,7 +1,7 @@
 # LIP draft: atomic swaps between Lataris and Bitcoin
 - **Number:** none yet (LIP numbers start at mainnet, `docs/LIP.md`)
 - **Title:** Atomic swaps between Lataris and Bitcoin: hash time-locked contracts on both chains, signed terms, keys and memos that restore from the recovery words
-- **Type:** wallet (no consensus change: it uses the policy-tree output of `draft-policy-tree.md`)
+- **Type:** wallet (no consensus change: it uses the policy-tree output of LIP-2, `lip-0002-policy-tree.md`)
 - **Status:** `Draft`. Implemented in `crates/ltr-swap` and `bins/ltr-maker`; the Ethereum revision (ETH, USDC, USDT) in `contracts/evm`, `crates/ltr-swap/src/eth` and the same kit.
 - **Created:** 2026-12-11
 
@@ -225,5 +225,6 @@ every failure case, and end to end against `bitcoind` 32.1 regtest and `latarisd
 `contracts/evm` (the Ethereum revision), `bins/ltr-maker` (maker kit), `docs/SWAPS.md`, `docs/MAKER.md`.
 
 ## Deployment
-Wallet software only. It runs where the policy tree is active: regtest now, the public testnet at its
-activation height. Main waits for the legal opinion.
+Wallet software only. It runs where the policy tree is active: every network, from genesis. On main the
+swap engine also needs a legal-opinion reference recorded in the build (`LTR_SWAP_LEGAL_OPINION_REF`,
+`docs/SWAPS.md`).

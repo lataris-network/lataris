@@ -187,7 +187,7 @@ export function MonetaryPolicyPage() {
           <li>{x.t("monetary.premine.li2")}</li>
           <li>{x.t("monetary.premine.li3")}</li>
         </ul>
-        <p>{x.t("monetary.premine.p1")}</p>
+        <p>{x.t("monetary.premine.p1", { date: x.date(net("main").genesisTime) })}</p>
         <More doc="launch">{x.t("monetary.premine.more")}</More>
       </Section>
 

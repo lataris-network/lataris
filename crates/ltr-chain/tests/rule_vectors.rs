@@ -15,8 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ltr_chain::{BlockOutcome, ChainConfig, Chainstate};
 use ltr_consensus::pow::PowHasher;
+use ltr_consensus::validation::verify_tx_witnesses_with;
 use ltr_consensus::{ConsensusError, params};
-use ltr_primitives::{Address, Block, Network};
+use ltr_primitives::{Address, Block, Network, Transaction, TxOut};
 use serde_json::Value;
 
 /// Rules with no invalid vector, and why.
@@ -163,6 +164,58 @@ fn every_address_vector_gives_its_result() {
     }
 }
 
+fn network_named(name: &str) -> Network {
+    Network::ALL
+        .into_iter()
+        .find(|n| n.name() == name)
+        .unwrap_or_else(|| panic!("no network {name}"))
+}
+
+#[test]
+fn every_tree_spend_vector_gives_its_result() {
+    // covers: [PT-TREE] [GEN-1]
+    // SPEC §6.1: version 0x05 is a policy tree from genesis on every network. Each entry is checked
+    // with its network's witness rules at its height and its network's genesis hash.
+    let mut valid_at_genesis = BTreeSet::new();
+    let mut invalid_at_genesis = BTreeSet::new();
+    for v in vectors()["tree_spends"].as_array().unwrap() {
+        let at = format!("{} at height {}", v["comment"], v["height"]);
+        let p = params(network_named(v["network"].as_str().unwrap()));
+        let height = u32::try_from(v["height"].as_u64().unwrap()).unwrap();
+        let tx: Transaction =
+            ltr_primitives::decode(&hex::decode(v["tx"].as_str().unwrap()).unwrap()).unwrap();
+        let spent: Vec<TxOut> = v["spent"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| ltr_primitives::decode(&hex::decode(o.as_str().unwrap()).unwrap()).unwrap())
+            .collect();
+        let r = verify_tx_witnesses_with(&tx, &spent, p.genesis_hash, p.witness_rules(height));
+        let expect = v["expect"].as_str().unwrap();
+        match expect {
+            "valid" => assert!(r.is_ok(), "{at}: {r:?}"),
+            "invalid" => assert_eq!(
+                r.as_ref().err().map(ConsensusError::rule),
+                v["error"].as_str(),
+                "{at}"
+            ),
+            other => panic!("{at}: expect {other}"),
+        }
+        if height == 0 {
+            let set = if expect == "valid" {
+                &mut valid_at_genesis
+            } else {
+                &mut invalid_at_genesis
+            };
+            set.insert(p.network.name());
+        }
+    }
+    // Every network has a valid spend and an enforced failure at height 0.
+    let all: BTreeSet<&str> = Network::ALL.into_iter().map(Network::name).collect();
+    assert_eq!(valid_at_genesis, all);
+    assert_eq!(invalid_at_genesis, all);
+}
+
 /// The rule ids defined (`**[RULE-N]**`) in SPEC between "## §3" and "## §7".
 fn rules_of_sections_3_to_6() -> BTreeSet<String> {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/SPEC.md");
@@ -204,6 +257,9 @@ fn every_rule_of_sections_3_to_6_has_valid_and_invalid_vectors() {
     }
     for a in v["addresses"].as_array().unwrap() {
         count(&a["covers"], a["valid"].as_bool().unwrap());
+    }
+    for t in v["tree_spends"].as_array().unwrap() {
+        count(&t["covers"], t["expect"] == "valid");
     }
     let unknown: Vec<_> = seen.keys().filter(|r| !rules.contains(*r)).collect();
     assert!(

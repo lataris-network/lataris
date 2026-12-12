@@ -11,12 +11,14 @@ export interface Net {
   rpcPort: number;
   /** Blocks are mined by command, not at a target spacing. */
   minedOnDemand: boolean;
+  /** The genesis block's time, Unix seconds (SPEC §6.1, params.rs): main's is the launch. */
+  genesisTime: number;
 }
 
 export const NETS: readonly Net[] = [
-  { name: "main", params: MAIN, hrp: "lt", p2pPort: 47333, rpcPort: 47332, minedOnDemand: false },
-  { name: "devnet", params: DEVNET, hrp: "tlt", p2pPort: 47433, rpcPort: 47432, minedOnDemand: false },
-  { name: "regtest", params: REGTEST, hrp: "rlt", p2pPort: 47533, rpcPort: 47532, minedOnDemand: true },
+  { name: "main", params: MAIN, hrp: "lt", p2pPort: 47333, rpcPort: 47332, minedOnDemand: false, genesisTime: 1_797_292_800 },
+  { name: "devnet", params: DEVNET, hrp: "tlt", p2pPort: 47433, rpcPort: 47432, minedOnDemand: false, genesisTime: 1_796_428_800 },
+  { name: "regtest", params: REGTEST, hrp: "rlt", p2pPort: 47533, rpcPort: 47532, minedOnDemand: true, genesisTime: 1_796_428_800 },
 ];
 
 export function net(name: Net["name"]): Net {

@@ -1,0 +1,10 @@
+{
+  "format": "lataris-genesis-result",
+  "version": 2,
+  "network": "main",
+  "message": "Lataris genesis 2026-12-15: post-quantum sound money, every coin mined",
+  "time": 1797292800,
+  "bits": "0x1f00ffff",
+  "nonce": 0,
+  "hash": "83826e4be87df7c921cbb1a81dbcb989f5c25a694f6474a6a21669232f77de06"
+}

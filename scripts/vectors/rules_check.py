@@ -52,7 +52,9 @@ PK_LEN, SIG_LEN = 1952, 3309                                                 # [
 SLH_PK_LEN, SLH_SIG_LEN = 32, 7856                                           # [SIG-5]
 SLH_DSA_ACTIVATION = 0                # regtest's slh_dsa_activation (§6.1): [LOCK-6], [LOCK-7]
 SLH_VERIFIED = [0]                    # SLH-DSA signatures checked, for the report
-POLICY_TREE_ACTIVATION = 0            # regtest's policy_tree_activation (§6.1): [PT-TREE]
+# Each network's policy_tree_activation (§6.1): [PT-TREE] applies from genesis on main, devnet and regtest.
+POLICY_TREE_ACTIVATION_OF = {"main": 0, "devnet": 0, "regtest": 0}
+POLICY_TREE_ACTIVATION = POLICY_TREE_ACTIVATION_OF["regtest"]    # the blocks of the scenarios are regtest's
 TREE_VERIFIED = [0]                   # policy-tree (ML-DSA) signatures checked, for the report
 MAX_FUTURE = 7200
 RANDOMX_EPOCH, RANDOMX_LAG = 64, 8    # regtest's E and G (§6.1): [POW-2]
@@ -284,12 +286,13 @@ def check_tree_spend(program, witness, digest, tx, index):
     return set(), verified
 
 
-def check_spend(coin, witness, digest, height, tx=None, index=None):
+def check_spend(coin, witness, digest, height, tx=None, index=None, tree_activation=POLICY_TREE_ACTIVATION):
     """[LOCK-2], [LOCK-3], [LOCK-5]–[LOCK-7], [PT-TREE]–[PT-SIG], [SIG-2], [SIG-5]: (rules broken,
     signatures verified). `tx` and `index`, the spending transaction and the input's position in it,
-    are needed only for a policy-tree spend ([PT-TIME])."""
+    are needed only for a policy-tree spend ([PT-TIME]); `tree_activation` is the network's
+    policy_tree_activation (regtest's unless given)."""
     v, prog = coin["version"], coin["program"]
-    if v == 5 and len(prog) == 32 and height >= POLICY_TREE_ACTIVATION:     # [PT-TREE]
+    if v == 5 and len(prog) == 32 and height >= tree_activation:            # [PT-TREE]
         if tx is None or index is None:
             raise ValueError("[PT-TIME] needs the spending transaction and the input index")
         return check_tree_spend(prog, witness, digest, tx, index)
@@ -397,8 +400,8 @@ def connect(index, entry, utxo, genesis):
 
 class Chain:
     def __init__(self, genesis_hash):
-        g = {"time": cref.GENESIS_TIME, "bits": POW_LIMIT_BITS, "hash": genesis_hash}
-        e = Entry(g, 0, None, self.work(POW_LIMIT_BITS), cref.GENESIS_TIME)
+        g = {"time": cref.genesis_time("regtest"), "bits": POW_LIMIT_BITS, "hash": genesis_hash}
+        e = Entry(g, 0, None, self.work(POW_LIMIT_BITS), cref.genesis_time("regtest"))
         e.utxo = {}                                                          # [GEN-1]
         self.index, self.tip = {genesis_hash: e}, genesis_hash
         self.genesis = genesis_hash
@@ -487,6 +490,47 @@ def block_bytes(step):
     for part in step["block_rle"]:
         out += bytes(part) if isinstance(part, int) else bytes.fromhex(part)
     return bytes(out)
+
+
+# ---- [PT-TREE] on every network (§6.1) ---------------------------------------------------------
+def decode_txout(b):
+    r = Reader(b)
+    o = {"value": r.uint(8), "version": r.uint(1), "program": r.var_bytes(80)}
+    if r.i != len(b):
+        raise DecodeError("trailing bytes")                                 # [SER-5]
+    return o
+
+
+def check_tree_spends(doc, problems):
+    """`tree_spends`: a transaction spending policy-tree outputs, checked with the network's own
+    activation at the entry's height and the network's own genesis hash (the sighash commits to it,
+    [SIG-1]). Returns how many entries agree."""
+    agreed = 0
+    for v in doc.get("tree_spends", []):
+        at = f"tree spend {v['comment']!r} at height {v['height']}"
+        net = v["network"]
+        _, gbits, nonce, _, _ = cref.NETS[net]
+        genesis = bytes.fromhex(cref.genesis_hash(net, gbits, nonce))
+        raw = bytes.fromhex(v["tx"])
+        r = Reader(raw)
+        tx = decode_tx(r)
+        spent = [decode_txout(bytes.fromhex(o)) for o in v["spent"]]
+        if r.i != len(raw) or len(spent) != len(tx.inputs):
+            problems.append(f"{at}: the transaction or its spent outputs do not decode")
+            continue
+        broken = set()
+        for n, (i, coin) in enumerate(zip(tx.inputs, spent)):
+            f, _ = check_spend(coin, i["witness"], sighash(tx, spent, genesis, n), v["height"], tx, n,
+                               POLICY_TREE_ACTIVATION_OF[net])
+            if f:
+                broken = f                                                  # the first input that fails
+                break
+        want = set() if v["expect"] == "valid" else {v["error"]}
+        if broken == want:
+            agreed += 1
+        else:
+            problems.append(f"{at}: file says {v['expect']} {v.get('error', '')}, this check says {sorted(broken)}")
+    return agreed
 
 
 # ---- [ADDR-1] -------------------------------------------------------------------------------
@@ -584,7 +628,10 @@ def main():
         if got != want:
             problems.append(f"address {a['address']} ({a['comment']}): {got} != {want}")
         addresses += 1
-    print(f"rules.json: {agreed} block steps agree; {addresses} addresses checked")
+    if not POW_STAND_IN[0] and not doc.get("tree_spends"):
+        problems.append("no tree_spends: [PT-TREE] from genesis on main, devnet and regtest is unchecked")
+    trees = check_tree_spends(doc, problems)
+    print(f"rules.json: {agreed} block steps agree; {addresses} addresses checked; {trees} tree spends agree")
     print(f"{signatures} signatures checked with the Python verifiers, {SLH_VERIFIED[0]} of them SLH-DSA")
     print(f"{TREE_VERIFIED[0]} of them policy-tree signatures ([PT-SIG], ML-DSA-65)")
     if mldsa.check_acvp(ROOT / "testdata/acvp/ml-dsa-65.json"):

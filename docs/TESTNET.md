@@ -26,7 +26,7 @@ trying the software, not for keeping anything.
   listening node") and from the desktop app's opt-in "accept incoming connections". Fixed seeds, addresses
   compiled into the node, are filled from the servers' addresses before the first public release
   (`contrib/deploy/fixed-seeds.sh`).
-  Main's lists stay empty: `docs/LAUNCH.md` asks for three independent seed operators before mainnet.
+  Main looks up the same three names and dials them on its own port, 47333 ([P2P-23]).
 - **Public faucet, explorer and web wallet.** The deploy kit (`contrib/deploy`, contrib/deploy/README.md) runs
   the explorer at explorer.lataris.com, the faucet at faucet.lataris.com, the web wallet at
   wallet.lataris.com, a mining pool at pool.lataris.com, the website and a status page. The documentation is in the public

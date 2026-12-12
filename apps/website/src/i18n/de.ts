@@ -414,7 +414,7 @@ export const de: Readonly<Record<string, string>> = {
   "monetary.premine.li1": "Die einzige Transaktion des Genesis-Blocks hat einen Output im Wert von 0. Er ist ein Datenträger, der nicht ausgegeben werden kann und dem UTXO-Set nichts hinzufügt.",
   "monetary.premine.li2": "Keine Gründerbelohnung, kein Token-Verkauf, keine Zuteilung irgendeiner Art. Jeder Coin wird gemined, und die Coinbase-Regel erlaubt nur die Subvention plus Gebühren.",
   "monetary.premine.li3": "Kein Admin-Schlüssel, kein Alarmschlüssel und kein Notausschalter, und keine aus der Ferne änderbaren Checkpoints.",
-  "monetary.premine.p1": "Der Genesis-Block des Hauptnetzes wird bei einer öffentlichen Zeremonie gemined, mit einer Schlagzeile des Tages in seiner Coinbase, damit niemand die Chain vorher im Geheimen gemined haben kann.",
+  "monetary.premine.p1": "Der Genesis-Block des Hauptnetzes ist im Code festgelegt, wird nicht gemined und trägt seinen Startzeitpunkt, {date}. Nodes akzeptieren Hauptnetz-Blöcke erst ab zwei Stunden vor diesem Zeitpunkt.",
   "monetary.premine.more": "Die Prinzipien für den Start",
 
   "monetary.other.title": "Andere Netzwerke",
@@ -970,7 +970,7 @@ export const de: Readonly<Record<string, string>> = {
   "faq.get.q": "Wie bekomme ich es?",
   "faq.get.a": "Laden Sie die [Desktop-App](/download) für Windows, macOS oder Linux herunter: Sie betreibt einen Node und ein Wallet auf Ihrem Computer und verbindet sich mit dem öffentlichen Testnetz, wo der Faucet Testmünzen ausgibt. Das Projekt verkauft kein LTR: Jeder Coin wird durch Mining erzeugt.",
   "faq.live.q": "Ist das Hauptnetz live?",
-  "faq.live.a": "Nein. Das öffentliche [Testnetz](/testnet) läuft heute. Das Hauptnetz startet mit einer öffentlichen Genesis-Zeremonie.",
+  "faq.live.a": "Noch nicht. Das öffentliche [Testnetz](/testnet) läuft heute. Das Hauptnetz startet am {date} mit einem Genesis-Block, der bereits im Code festgelegt ist.",
   "faq.quantum.q": "Wie ist es Post-Quantum?",
   "faq.quantum.a": "Jede Ausgabe wird mit ML-DSA-65 (FIPS 204) signiert, das darauf ausgelegt ist, bekannten Quantenangriffen auf Signaturen zu widerstehen. Bis ein Coin ausgegeben wird, befindet sich nur ein Hash seines öffentlichen Schlüssels in der Chain, und Peer-Verbindungen werden mit einem Post-Quantum-Schlüsselaustausch verschlüsselt. Siehe [Warum Lataris](/why).",
   "faq.mine.q": "Wie betreibe ich Mining?",

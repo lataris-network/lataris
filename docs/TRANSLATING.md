@@ -258,6 +258,17 @@ block", glossary words for node and test coins, the German catalogue's "minen");
 RandomX with an apostrophe were rephrased; `BRAND_NAMES` now holds RandomX, so the completeness check keeps it as
 written in every language.
 
+### Main network start (2026-12-12)
+
+Main's launch genesis replaced the "public genesis ceremony" texts: `faq.live.a` and `monetary.premine.p1` now
+give main's start time through a `{date}` placeholder (the kit's UTC date formatter, `x.date`). Both were drafted
+in all twelve languages by the Codex CLI on `gpt-6-luna` from the English and each catalogue's old text (its terms
+and its testnet link words), checked mechanically (placeholder, link target), then back-translated by a separate,
+fresh-context `gpt-6-luna` run. The first English wording of the start rule ("accepts a main block more than two
+hours before that time") was read as a block's timestamp in German; the English was made unambiguous and all twelve
+redrafted. The check flagged one item, the Italian "il {date}"; it stays, since the suggested "alle" needs an hour
+and the value starts with the day ("15 dic 2026, 00:00 UTC").
+
 ### Explorer and faucet (2026-12-11)
 
 `apps/explorer-web` (568 English keys) and `apps/faucet-web` (120 keys) are translated into the twelve languages (catalogues in each app's `src/i18n`, completeness test `catalogue.test.ts`). The check was run with the Codex CLI on `gpt-6-luna` (`codex exec -m gpt-6-luna --skip-git-repo-check --ephemeral -s read-only`), one fresh call per language and app, independent of the translator. Each call got the safety-critical lines with a request for a literal back-translation and a `FIX key: ...` line for any change of meaning: the faucet's address entry and refusals (74 lines: every `addr.*`, `form.*`, `claim.*`, `refusal.*`, the paid / signed / queued sentences, the network names) and the explorer's lines about payments and confirmations (51 lines: transaction status and spent / unspent, balance and unconfirmed notes, the work behind a confirmation, the supply check's verdict, search misses, errors, the stopped-explorer notice, CSV caps). One pass each.

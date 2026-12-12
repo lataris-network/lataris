@@ -414,7 +414,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "monetary.premine.li1": "创世区块唯一的交易只有一个输出，价值为 0。它是数据载体，不能被花费，也不会向 UTXO 集添加任何内容。",
   "monetary.premine.li2": "没有创始人奖励，没有代币出售，没有任何形式的分配。每一枚币都是挖出来的，coinbase 规则只允许补贴加手续费。",
   "monetary.premine.li3": "没有管理员密钥、警报密钥或终止开关，也没有可远程更改的检查点。",
-  "monetary.premine.p1": "主网的创世区块在公开仪式上挖出，其 coinbase 中带有当天的新闻标题，因此没有人可能事先秘密挖过这条链。",
+  "monetary.premine.p1": "主网的创世区块已固定在代码中，不会被挖出，并载有其启动时间 {date}。节点仅从该时间前两小时起接受主网区块。",
   "monetary.premine.more": "启动原则",
 
   "monetary.other.title": "其他网络",
@@ -960,7 +960,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "faq.get.q": "如何获取？",
   "faq.get.a": "下载适用于Windows、macOS或Linux的[桌面应用](/download)：它会在你的电脑上运行节点和钱包，并接入公共测试网，水龙头会在测试网上发放测试币。该项目不出售 LTR：每个币都通过挖矿产生。",
   "faq.live.q": "主网络上线了吗？",
-  "faq.live.a": "没有。公共[测试网](/testnet)目前正在运行。主网络将通过公开创世仪式启动。",
+  "faq.live.a": "还没有。公共[测试网](/testnet)目前正在运行。主网络于 {date} 启动，其创世区块已预先固定在代码中。",
   "faq.quantum.q": "它是如何做到后量子的？",
   "faq.quantum.a": "每次支出都使用ML-DSA-65（FIPS 204）签名，该算法旨在抵御已知的针对签名的量子攻击。在币被支出之前，链上只有其公钥的哈希；对等节点连接使用后量子密钥交换进行加密。请参阅[为什么选择 Lataris](/why)。",
   "faq.mine.q": "如何挖矿？",

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# The genesis ceremony (docs/GENESIS.md): build the genesis blocks for a launch-day headline, check the
-# result independently, and print the exact diff for params.rs, SPEC §6.1 and the Python reference.
-# Genesis is exempt from proof of work and is not mined (ADR 0022): every block has nonce 0.
+# The genesis ceremony (docs/GENESIS.md): build main's genesis block (the launch block) for a headline and a
+# launch time, check the result independently, and print the exact diff for params.rs, SPEC §6.1 and the
+# Python reference. Devnet and regtest keep the test networks' genesis. Genesis is exempt from proof of work
+# and is not mined (ADR 0022): every block has nonce 0.
 # It never edits a tracked file: a maintainer reviews the diff and applies it in a commit.
 #
 #   scripts/genesis_ceremony.sh --headline TEXT [--time UNIX] [--threads N] [--out FILE] [--patch FILE]
 #   scripts/genesis_ceremony.sh --verify FILE      re-check a result file (from --out) independently
-#   scripts/genesis_ceremony.sh --verify-current   re-check the genesis blocks SPEC §6.1 states today
+#   scripts/genesis_ceremony.sh --verify-current   re-check the three genesis blocks SPEC §6.1 states today
 #   scripts/genesis_ceremony.sh --self-test        check that the diff it writes can be read back
 #
 # The blocks come from crates/ltr-consensus/examples/mine_genesis.rs through scripts/heavy.sh (the
@@ -112,22 +113,31 @@ def spec_table_row(text, label):
     return dict(zip(NETS, cells))
 
 
+# SPEC §6.1 states main's genesis (the launch block) and the test networks' (devnet and regtest) in two items.
+MAIN_RE = re.compile(r"\*\*Main, the launch block:\*\*\s+`time = (\d+)`\s+\([^)]*\),\s+the (\d+)-byte message\s+"
+                     r'`"([^"`]*)"`;\s+hash\s+`([0-9a-f]{64})`')
+TEST_RE = re.compile(r"\*\*The test networks \(devnet and regtest\):\*\*\s+`time = (\d+)`\s+\([^)]*\),\s+the (\d+)-byte "
+                     r'message\s+`"([^"`]*)"`;\s+hashes devnet\s+`([0-9a-f]{64})`,\s+regtest\s+`([0-9a-f]{64})`')
+
+
 def spec_facts(text=None):
-    """The genesis facts SPEC §6.1 states: of the file, or of `text` (a SPEC this script wrote)."""
+    """The genesis facts SPEC §6.1 states: of the file, or of `text` (a SPEC this script wrote).
+    `blocks` holds each network's genesis as {time, message, hash}."""
     if text is None:
         text = open(SPEC, encoding="utf-8").read()
     bits = {n: int(v, 16) for n, v in spec_table_row(text, "genesis bits").items()}
     limit = {n: int(v, 16) for n, v in spec_table_row(text, "pow_limit (compact)").items()}
     nonces = {n: int(v.replace(",", "")) for n, v in spec_table_row(text, "genesis nonce").items()}
-    t = re.search(r"`time = (\d+)`", text)
-    msg = re.search(r'the (\d+)-byte message\s+`"([^"`]*)"`', text)
-    hashes = re.search(r"Genesis hashes: main `([0-9a-f]{64})`,\s+devnet `([0-9a-f]{64})`,\s+regtest `([0-9a-f]{64})`", text)
-    if not (t and msg and hashes):
-        die("SPEC §6.1 no longer states the genesis time, message and hashes in the expected words")
-    if int(msg.group(1)) != len(msg.group(2).encode()):
-        die("SPEC §6.1 states a message length that is not the message's")
-    return {"bits": bits, "pow_limit": limit, "nonces": nonces, "time": int(t.group(1)),
-            "message": msg.group(2), "hashes": dict(zip(NETS, hashes.groups()))}
+    main, test = MAIN_RE.search(text), TEST_RE.search(text)
+    if not (main and test):
+        die("SPEC §6.1 no longer states the genesis times, messages and hashes in the expected words")
+    for m in (main, test):
+        if int(m.group(2)) != len(m.group(3).encode()):
+            die("SPEC §6.1 states a message length that is not the message's")
+    blocks = {"main": {"time": int(main.group(1)), "message": main.group(3), "hash": main.group(4)}}
+    for n, h in zip(("devnet", "regtest"), test.groups()[3:]):
+        blocks[n] = {"time": int(test.group(1)), "message": test.group(3), "hash": h}
+    return {"bits": bits, "pow_limit": limit, "nonces": nonces, "blocks": blocks}
 
 
 def message_problem(msg):
@@ -146,17 +156,16 @@ def message_problem(msg):
     return None
 
 
-def check(result, facts, quiet=False):
-    """Re-check every block of `result` from its message, time, bits and nonce."""
-    problem = message_problem(result.get("message"))
-    if problem:
-        die(problem)
-    message = result["message"].encode("ascii")
+def check(blocks, facts, quiet=False):
+    """Re-check each genesis block of `blocks` (network -> {message, time, bits, nonce, hash}) from its
+    message, time, bits and nonce."""
     ok = True
-    for n in NETS:
-        r = result["networks"][n]
+    for n, r in blocks.items():
+        problem = message_problem(r.get("message"))
+        if problem:
+            die(f"{n}: {problem}")
         bits, nonce = int(r["bits"], 16), int(r["nonce"])
-        h = block_hash(genesis_header(n, message, int(result["time"]), bits, nonce))
+        h = block_hash(genesis_header(n, r["message"].encode("ascii"), int(r["time"]), bits, nonce))
         lines = []
         if bits != facts["bits"][n]:
             lines.append(f"bits {bits:#010x} are not SPEC's genesis bits {facts['bits'][n]:#010x}")
@@ -195,59 +204,41 @@ def iso(t):
 
 
 def new_files(result, facts):
-    msg, t = result["message"], int(result["time"])
-    nn = {n: int(result["networks"][n]["nonce"]) for n in NETS}
-    nh = {n: result["networks"][n]["hash"] for n in NETS}
+    """The patched params.rs, SPEC and Python reference for main's genesis `result` (message, time, hash)."""
+    old = facts["blocks"]["main"]
+    msg, t, h = result["message"], int(result["time"]), result["hash"]
     out = {}
 
     p = open(PARAMS, encoding="utf-8").read()
-    old_msg_lit = rust_bytes_literal(facts["message"])
-    p = replace_once(p, f"pub const GENESIS_TIME: u64 = {underscores(facts['time'])};",
-                     f"pub const GENESIS_TIME: u64 = {underscores(t)};", "params.rs GENESIS_TIME")
-    p = replace_once(p, f"/// Genesis timestamp: {iso(facts['time'])}.", f"/// Genesis timestamp: {iso(t)}.",
-                     "params.rs GENESIS_TIME comment")
-    p = replace_once(p, f"    {old_msg_lit};", f"    {rust_bytes_literal(msg)};", "params.rs GENESIS_MESSAGE")
-    p = replace_once(p, f"assert_eq!(GENESIS_MESSAGE.len(), {len(facts['message'].encode())});",
-                     f"assert_eq!(GENESIS_MESSAGE.len(), {len(msg.encode())});", "params.rs message length test")
-    for n, variant in zip(NETS, ("Main", "Devnet", "Regtest")):
-        start = p.index(f"Network::{variant} => NetDef {{")
-        old = f"genesis_nonce: {underscores(facts['nonces'][n])},"
-        at = p.index(old, start)
-        p = p[:at] + f"genesis_nonce: {underscores(nn[n])}," + p[at + len(old):]
-        p = replace_once(p, f'"{facts["hashes"][n]}"', f'"{nh[n]}"', f"params.rs {n} hash")
+    p = replace_once(p, f"pub const MAIN_GENESIS_TIME: u64 = {underscores(old['time'])};",
+                     f"pub const MAIN_GENESIS_TIME: u64 = {underscores(t)};", "params.rs MAIN_GENESIS_TIME")
+    p = replace_once(p, f"/// Main's genesis timestamp: {iso(old['time'])}", f"/// Main's genesis timestamp: {iso(t)}",
+                     "params.rs MAIN_GENESIS_TIME comment")
+    p = replace_once(p, f"pub const MAIN_GENESIS_MESSAGE: &[u8] =\n    {rust_bytes_literal(old['message'])};",
+                     f"pub const MAIN_GENESIS_MESSAGE: &[u8] =\n    {rust_bytes_literal(msg)};", "params.rs MAIN_GENESIS_MESSAGE")
+    p = replace_once(p, f"assert_eq!(MAIN_GENESIS_MESSAGE.len(), {len(old['message'].encode())});",
+                     f"assert_eq!(MAIN_GENESIS_MESSAGE.len(), {len(msg.encode())});", "params.rs message length test")
+    p = replace_once(p, f"assert_eq!(MAIN_GENESIS_TIME, {underscores(old['time'])});",
+                     f"assert_eq!(MAIN_GENESIS_TIME, {underscores(t)});", "params.rs time test")
+    p = replace_once(p, f'"{old["hash"]}"', f'"{h}"', "params.rs main hash")
     out[PARAMS] = p
 
     s = open(SPEC, encoding="utf-8").read()
-    old_row = "| genesis nonce | " + " | ".join(f"{facts['nonces'][n]:,}" for n in NETS) + " |"
-    s = replace_once(s, old_row, "| genesis nonce | " + " | ".join(f"{nn[n]:,}" for n in NETS) + " |", "SPEC nonce row")
-    s = replace_once(s, f"`time = {facts['time']}` ({iso(facts['time'])})", f"`time = {t}` ({iso(t)})", "SPEC time")
-    s = replace_once(s, f"{len(facts['message'].encode())}-byte message", f"{len(msg.encode())}-byte message",
-                     "SPEC message length")
-    s = replace_once(s, f'`"{facts["message"]}"`', f'`"{msg}"`', "SPEC message")
-    for n in NETS:
-        s = replace_once(s, f"`{facts['hashes'][n]}`", f"`{nh[n]}`", f"SPEC {n} hash")
+    m = MAIN_RE.search(s)
+    item = m.group(0)
+    new_item = item.replace(f"`time = {old['time']}`", f"`time = {t}`")
+    new_item = new_item.replace(f"({iso(old['time'])}", f"({iso(t)}")
+    new_item = new_item.replace(f"{len(old['message'].encode())}-byte message", f"{len(msg.encode())}-byte message")
+    new_item = new_item.replace(f'`"{old["message"]}"`', f'`"{msg}"`')
+    new_item = new_item.replace(f"`{old['hash']}`", f"`{h}`")
+    s = replace_once(s, item, new_item, "SPEC main genesis")
     out[SPEC] = s
 
     r = open(REF, encoding="utf-8").read()
-    r = replace_once(r, f"GENESIS_TIME = {underscores(facts['time'])}", f"GENESIS_TIME = {underscores(t)}", "consensus_ref.py time")
-    r = replace_once(r, f"MESSAGE = {rust_bytes_literal(facts['message'])}", f"MESSAGE = {rust_bytes_literal(msg)}",
+    r = replace_once(r, f"MAIN_GENESIS_TIME = {underscores(old['time'])}", f"MAIN_GENESIS_TIME = {underscores(t)}",
+                     "consensus_ref.py time")
+    r = replace_once(r, f"MAIN_MESSAGE = {rust_bytes_literal(old['message'])}", f"MAIN_MESSAGE = {rust_bytes_literal(msg)}",
                      "consensus_ref.py message")
-    # Only the `NETS = {` table: other tables of the file are keyed by network name too.
-    start = r.find("\nNETS = {")
-    end = r.find("\n}", start)
-    if start < 0 or end < 0:
-        die("consensus_ref.py: no `NETS = {` table")
-    table = r[start:end]
-    for n in NETS:
-        line = re.search(rf'^    "{n}": \(([^)]*)\),$', table, re.M)
-        if not line:
-            die(f"consensus_ref.py: no NETS entry for {n}")
-        fields = [f.strip() for f in line.group(1).split(",")]
-        if len(fields) != 5 or int(fields[2].replace("_", "")) != facts["nonces"][n]:
-            die(f"consensus_ref.py: {n}'s NETS entry is not (pow_limit, bits, nonce, spacing, half_life) with SPEC's nonce")
-        fields[2] = underscores(nn[n])
-        table = table.replace(line.group(0), f'    "{n}": ({", ".join(fields)}),')
-    r = r[:start] + table + r[end:]
     out[REF] = r
     return out
 
@@ -263,7 +254,8 @@ def patch_text(files):
 
 def also_mentions(facts):
     """Every other file under the repository that names the old genesis values."""
-    needles = [facts["message"]] + list(facts["hashes"].values()) + [str(facts["time"]), underscores(facts["time"])]
+    old = facts["blocks"]["main"]
+    needles = [old["message"], old["hash"], str(old["time"]), underscores(old["time"])]
     skip_dirs = {".git", "target", "node_modules", "dist", "__pycache__", "corpus", "artifacts"}
     found = []
     for base, dirs, names in os.walk(ROOT):
@@ -285,30 +277,27 @@ def also_mentions(facts):
 
 
 def describe(needle, facts):
-    for n in NETS:
-        if needle == facts["hashes"][n]:
-            return f"{n} genesis hash"
-    return "genesis message" if needle == facts["message"] else "genesis time"
+    old = facts["blocks"]["main"]
+    if needle == old["hash"]:
+        return "main genesis hash"
+    return "main genesis message" if needle == old["message"] else "main genesis time"
 
 
 def round_trip(files, result):
     """What the patched SPEC and Python reference would state differently from `result`: empty when
     every later --verify and --verify-current can read the patched files back."""
     import ast
-    got = spec_facts(files[SPEC])
+    got = spec_facts(files[SPEC])["blocks"]["main"]
     bad = []
     if got["message"] != result["message"]:
         bad.append(f"SPEC message reads back as {got['message']!r}")
     if got["time"] != int(result["time"]):
         bad.append(f"SPEC time reads back as {got['time']}")
-    for n in NETS:
-        if got["nonces"][n] != int(result["networks"][n]["nonce"]):
-            bad.append(f"SPEC {n} nonce reads back as {got['nonces'][n]}")
-        if got["hashes"][n] != result["networks"][n]["hash"]:
-            bad.append(f"SPEC {n} hash reads back as {got['hashes'][n]}")
-    m = re.search(r"^MESSAGE = (b\".*\")$", files[REF], re.M)
+    if got["hash"] != result["hash"]:
+        bad.append(f"SPEC main hash reads back as {got['hash']}")
+    m = re.search(r"^MAIN_MESSAGE = (b\".*\")$", files[REF], re.M)
     if not m or ast.literal_eval(m.group(1)) != result["message"].encode():
-        bad.append("consensus_ref.py MESSAGE does not read back")
+        bad.append("consensus_ref.py MAIN_MESSAGE does not read back")
     return bad
 
 
@@ -324,9 +313,8 @@ def self_test(facts):
         if problem:
             failures.append(f"{msg!r} refused: {problem}")
             continue
-        res = {"message": msg, "time": facts["time"] + 60,
-               "networks": {n: {"bits": f"{facts['bits'][n]:#010x}", "nonce": facts["nonces"][n] + 1,
-                                "hash": format(i + 1, "064x")} for i, n in enumerate(NETS)}}
+        res = {"network": "main", "message": msg, "time": facts["blocks"]["main"]["time"] + 60,
+               "bits": f"{facts['bits']['main']:#010x}", "nonce": 0, "hash": format(1, "064x")}
         bad = round_trip(new_files(res, facts), res)
         failures.extend(f"{msg!r}: {b}" for b in bad)
     failures.extend(f"{msg!r} accepted" for msg in refused if message_problem(msg) is None)
@@ -341,10 +329,11 @@ def main():
     cmd = sys.argv[1]
     facts = spec_facts()
     if cmd == "verify-current":
-        current = {"message": facts["message"], "time": facts["time"],
-                   "networks": {n: {"bits": f"{facts['bits'][n]:#010x}", "nonce": facts["nonces"][n],
-                                    "hash": facts["hashes"][n]} for n in NETS}}
-        print(f"SPEC §6.1 today: time {facts['time']} ({iso(facts['time'])}), message {facts['message']!r}")
+        current = {n: dict(facts["blocks"][n], bits=f"{facts['bits'][n]:#010x}", nonce=facts["nonces"][n])
+                   for n in NETS}
+        for n in NETS:
+            b = facts["blocks"][n]
+            print(f"SPEC §6.1 today, {n}: time {b['time']} ({iso(b['time'])}), message {b['message']!r}")
         sys.exit(0 if check(current, facts) else 1)
     if cmd == "check-input":
         headline, t, given = sys.argv[2], int(sys.argv[3]), sys.argv[4] == "1"
@@ -353,33 +342,35 @@ def main():
         problem = message_problem(headline)
         if problem:
             die(problem)
-        if headline == facts["message"]:
-            die("that is the current message; use --verify-current to check it")
+        if headline == facts["blocks"]["main"]["message"]:
+            die("that is main's current message; use --verify-current to check it")
         now = int(_time.time())
-        if t > now:
-            die(f"--time {t} ({iso(t)}) is in the future: block 1 must be later than genesis ([BLK-7])")
         if not given:
-            print(f"note: no --time given; the genesis time stays {t} ({iso(t)}). The ceremony normally sets launch day.")
+            print(f"note: no --time given; main's genesis time stays {t} ({iso(t)}). The ceremony normally sets launch day.")
+        elif t > now:
+            # Block 1 must be later than genesis ([BLK-7]) and at most 7,200 s ahead of a node's clock ([BLK-8]).
+            print(f"note: --time {iso(t)} is in the future: no node accepts main's block 1 before {iso(t - 7199)}")
         elif now - t > 7 * 86400:
             print(f"warning: --time {iso(t)} is more than a week before now; a dated genesis should carry launch day")
         return
     if cmd == "result":
         headline, t = sys.argv[2], int(sys.argv[3])
-        res = {"format": "lataris-genesis-result", "version": 1, "message": headline, "time": t, "networks": {}}
+        res = None
         for line in sys.stdin.read().splitlines():
-            m = re.fullmatch(r"(main|devnet|regtest): bits (0x[0-9a-f]{8}) nonce (\d+) hash ([0-9a-f]{64})", line.strip())
+            m = re.fullmatch(r"main: bits (0x[0-9a-f]{8}) nonce (\d+) hash ([0-9a-f]{64})", line.strip())
             if m:
-                res["networks"][m.group(1)] = {"bits": m.group(2), "nonce": int(m.group(3)), "hash": m.group(4)}
-        if set(res["networks"]) != set(NETS):
-            die("the miner did not report all three networks")
+                res = {"format": "lataris-genesis-result", "version": 2, "network": "main", "message": headline,
+                       "time": t, "bits": m.group(1), "nonce": int(m.group(2)), "hash": m.group(3)}
+        if res is None:
+            die("the miner did not report main")
         print(json.dumps(res, indent=2))
         return
     if cmd == "verify":
         res = json.load(open(sys.argv[2], encoding="utf-8"))
-        if res.get("format") != "lataris-genesis-result" or res.get("version") != 1:
-            die("not a lataris-genesis-result file, version 1")
-        print(f"checking: time {res['time']} ({iso(int(res['time']))}), message {res['message']!r}")
-        sys.exit(0 if check(res, facts) else 1)
+        if res.get("format") != "lataris-genesis-result" or res.get("version") != 2 or res.get("network") != "main":
+            die("not a lataris-genesis-result file, version 2, for main")
+        print(f"checking main: time {res['time']} ({iso(int(res['time']))}), message {res['message']!r}")
+        sys.exit(0 if check({"main": res}, facts) else 1)
     if cmd == "self-test":
         self_test(facts)
         return
@@ -414,14 +405,14 @@ case "$mode" in
   verify) py verify "$verify_file" ;;
   mine)
     if [ -z "$time" ]; then
-      time=$(sed -n 's/^pub const GENESIS_TIME: u64 = \([0-9_]*\);$/\1/p' crates/ltr-consensus/src/params.rs | tr -d _)
+      time=$(sed -n 's/^pub const MAIN_GENESIS_TIME: u64 = \([0-9_]*\);$/\1/p' crates/ltr-consensus/src/params.rs | tr -d _)
     fi
     case "$time" in ''|*[!0-9]*) echo "genesis_ceremony: --time must be whole seconds since 1970" >&2; exit 2 ;; esac
     case "$threads" in ''|*[!0-9]*|0) echo "genesis_ceremony: --threads must be a whole number above 0" >&2; exit 2 ;; esac
     py check-input "$headline" "$time" "$time_given"
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
-    echo "Mining main, devnet and regtest for: $headline"
+    echo "Building main's genesis for: $headline"
     HEAVY_LABEL=genesis-ceremony scripts/heavy.sh cargo run --release --locked -q -p ltr-consensus \
       --example mine_genesis -- "$threads" --message "$headline" --time "$time" | tee "$work/miner.txt"
     py result "$headline" "$time" < "$work/miner.txt" > "$work/result.json"

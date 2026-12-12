@@ -113,8 +113,9 @@ Releases are on [GitHub Releases](https://github.com/lataris-network/lataris/rel
 | **Browser** | [wallet.lataris.com](https://wallet.lataris.com), with nothing to install |
 
 Lataris runs a public Testnet today, with its own [explorer](https://explorer.lataris.com) and
-[faucet](https://faucet.lataris.com); its coins have no value. How the main network starts is in
-[docs/LAUNCH.md](docs/LAUNCH.md) and [docs/GENESIS.md](docs/GENESIS.md).
+[faucet](https://faucet.lataris.com); its coins have no value. The main network starts on 2026-12-15 at
+00:00 UTC from a genesis block fixed in the code; [docs/LAUNCH.md](docs/LAUNCH.md) and
+[docs/GENESIS.md](docs/GENESIS.md) show how to check it.
 
 Every release is built reproducibly in a pinned image. Its `SHA256SUMS` lists every file and is signed with the
 maintainers' SSH keys in [`contrib/release-signers`](contrib/release-signers). How to verify a download, or

@@ -929,6 +929,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn main_is_the_default_network() {
+        // With no --network (and no LTR_NETWORK) the node runs main, and looks up main's DNS seeds.
+        let a = Args::try_parse_from(["latarisd"]).expect("defaults");
+        assert_eq!(a.network, Network::Main);
+        assert_eq!(ltr_p2p::seeds::dns_seeds(a.network).len(), 3);
+    }
+
+    #[test]
     fn mempool_settings_have_defaults_and_bounds() {
         // covers: [POL-11]
         let a = Args::try_parse_from(["latarisd"]).expect("defaults");

@@ -322,7 +322,7 @@ describe.each(LANGUAGES)("%s: what the pages never say", (locale) => {
 /** Sentences the English tests pin (honesty.test.ts, claims.test.ts, facts.test.ts), by a fragment of each:
  * their translations must stand on exactly the pages where the English stands. */
 const PINNED = [
-  "The main network launches with a public genesis ceremony",
+  "The main network starts at",
   "Measured on one machine",
   "not as figures for any other",
   "designed to resist known quantum attacks on signatures",

@@ -111,8 +111,23 @@ def mtp(times):
     return window[len(window) // 2]
 
 
-GENESIS_TIME = 1_796_428_800
-MESSAGE = b"Lataris genesis 2026-12-06: post-quantum sound money, ML-DSA-65 + SHA-256"
+# SPEC §6.1, [GEN-1]: main's genesis is the launch block, with its own time and message; the test networks
+# (devnet and regtest) share theirs.
+MAIN_GENESIS_TIME = 1_797_292_800  # 2026-12-15T00:00:00Z, the launch
+MAIN_MESSAGE = b"Lataris genesis 2026-12-15: post-quantum sound money, every coin mined"
+TEST_GENESIS_TIME = 1_796_428_800  # 2026-12-05T00:00:00Z
+TEST_MESSAGE = b"Lataris genesis 2026-12-06: post-quantum sound money, ML-DSA-65 + SHA-256"
+GENESIS = {  # name: (time, message)
+    "main": (MAIN_GENESIS_TIME, MAIN_MESSAGE),
+    "devnet": (TEST_GENESIS_TIME, TEST_MESSAGE),
+    "regtest": (TEST_GENESIS_TIME, TEST_MESSAGE),
+}
+
+
+def genesis_time(name):
+    return GENESIS[name][0]
+
+
 NETS = {  # name: (pow_limit_bits, genesis_bits, nonce, spacing, half_life) -- SPEC §6.1 (ADR 0022)
     "main": (0x1F00FFFF, 0x1F00FFFF, 0, 60, 172_800),
     "devnet": (0x1F3FFFFF, 0x1F00FFFF, 0, 30, 1_800),
@@ -130,12 +145,13 @@ def seed_height(network, h):
 
 
 def genesis_hash(name, bits, nonce):
+    time, message = GENESIS[name]
     cb = {"version": 1,
           "inputs": [{"txid": "00" * 32, "vout": 0xFFFFFFFF, "sequence": 0xFFFFFFFF, "witness": [name.encode().hex()]}],
-          "outputs": [{"value": 0, "version": 0, "program": MESSAGE.hex()}], "lock_time": 0}
+          "outputs": [{"value": 0, "version": 0, "program": message.hex()}], "lock_time": 0}
     txid = ref.tagged("LTR/txid", ref.enc_base(cb))
     wtxid = ref.tagged("LTR/wtxid", ref.enc_wire(cb))
-    header = (ref.u32(1) + bytes(32) + txid + wtxid + ref.u64(GENESIS_TIME) + ref.u32(bits) + ref.u64(nonce))
+    header = (ref.u32(1) + bytes(32) + txid + wtxid + ref.u64(time) + ref.u32(bits) + ref.u64(nonce))
     # The block id ([HASH-3]). Genesis is exempt from proof of work ([GEN-1]): its nonce is 0, not mined.
     return ref.sha256(ref.sha256(header)).hex()
 
@@ -153,11 +169,12 @@ def main():
         if name == "regtest":
             continue
         anchor, limit = target_from_compact(gbits), target_from_compact(limit_bits)
+        g_time = genesis_time(name)
         # Block 1 is mined some time after genesis; the schedule starts there.
-        anchor_time = GENESIS_TIME + 31_536_000 + 12_345
+        anchor_time = g_time + 31_536_000 + 12_345
         # A parent at height 0 means the block is block 1: genesis bits.
-        asert_cases.append({"network": name, "parent_height": 0, "parent_time": GENESIS_TIME,
-                            "anchor_height": 1, "anchor_time": GENESIS_TIME, "anchor_bits": gbits,
+        asert_cases.append({"network": name, "parent_height": 0, "parent_time": g_time,
+                            "anchor_height": 1, "anchor_time": g_time, "anchor_bits": gbits,
                             "target": format(anchor, "064x"),
                             "bits": compact_from_target(anchor)})
         # A made-up block at the end of the launch period, for the later anchor.

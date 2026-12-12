@@ -501,8 +501,9 @@ interval: the free period zeroes the subsidy of its blocks and moves nothing.
 **Outputs and signatures** (`/outputs`). Outputs created, spent and unspent with their values, by lock
 version: P2PQH, P2PQMS, P2SLH (0x03) and hybrid (0x04) where the network has activated ADR 0016 at the
 tip (regtest today; main and devnet have no activation height, and whether to set one is an open decision
-of ADR 0016), data
-carrier, each reserved version (0x05–0xFF, and 0x03 and 0x04 where ADR 0016 is not active), and
+of ADR 0016), policy trees (0x05) where the network has activated ADR 0019 (every network, from genesis), data
+carrier, each reserved version (0x06–0xFF, 0x05 where ADR 0019 is not active, and 0x03 and 0x04 where ADR 0016
+is not active), and
 malformed (which no valid block holds). Signatures are counted per input from the lock it spends and the
 spending block's rules: one for P2PQH, the non-empty signature slots for P2PQMS, where ADR 0016 is
 active one (SLH-DSA) for P2SLH and two (ML-DSA-65 and SLH-DSA) for hybrid, none for reserved versions;

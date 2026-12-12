@@ -149,15 +149,15 @@ export const STATUS = {
     quote: "The first 4,320 blocks (about 3 days) pay no subsidy, and for the first 43,200 blocks (about 30 days) the difficulty half-life is one hour, not two days ([SUBSIDY-1], [DIFF-1], ADR 0013).",
   },
   mainLaunch: {
-    // The FAQ: the main network launches with a public genesis ceremony.
-    status: "progress",
+    // The FAQ and the monetary policy page: main starts at its genesis time, from a block fixed in the code.
+    status: "done",
     doc: "docs/LAUNCH.md",
-    quote: "Choose it on launch day.",
+    quote: "Main's genesis block carries the launch time, 2026-12-15T00:00:00Z, and the launch message.",
   },
   genesisCeremony: {
-    status: "progress",
+    status: "done",
     doc: "docs/GENESIS.md",
-    quote: "The public ceremony sets the rest: the launch date and with it the block's time, the publication the headline comes from",
+    quote: "The ceremony sets main's launch time and the exact wording of its message; they give main's genesis hash.",
   },
   signerChange: {
     status: "done",

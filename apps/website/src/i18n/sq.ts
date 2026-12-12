@@ -414,7 +414,7 @@ export const sq: Readonly<Record<string, string>> = {
   "monetary.premine.li1": "Transaksioni i vetëm i bllokut të gjenezës ka një dalje, me vlerë 0. Është një bartës të dhënash, që nuk mund të shpenzohet dhe nuk i shton asgjë bashkësisë UTXO.",
   "monetary.premine.li2": "Pa shpërblim themeluesish, pa shitje tokenësh, pa asnjë ndarje të asnjë lloji. Çdo monedhë minohet, dhe rregulli i coinbase lejon vetëm shpërblimin plus tarifat.",
   "monetary.premine.li3": "Pa çelës administratori, pa çelës alarmi ose çelës fikjeje, dhe pa pika kontrolli që ndryshohen nga larg.",
-  "monetary.premine.p1": "Blloku i gjenezës i rrjetit kryesor minohet në një ceremoni publike, me një titull të asaj dite në coinbase-in e tij, kështu që askush nuk mund ta ketë minuar zinxhirin fshehurazi më parë.",
+  "monetary.premine.p1": "Blloku i gjenezës i rrjetit kryesor është fiksuar në kod, nuk minohet dhe përmban kohën e nisjes së tij, {date}. Nyjet pranojnë blloqe të rrjetit kryesor vetëm duke filluar dy orë para asaj kohe.",
   "monetary.premine.more": "Parimet e nisjes",
 
   "monetary.other.title": "Rrjete të tjera",
@@ -970,7 +970,7 @@ export const sq: Readonly<Record<string, string>> = {
   "faq.get.q": "Si mund ta marr?",
   "faq.get.a": "Shkarkoni [aplikacionin për desktop](/download) për Windows, macOS ose Linux: ai ekzekuton një nyje dhe një portofol në kompjuterin tuaj dhe lidhet me testnet-in publik, ku faucet-i jep monedha provë. Projekti nuk shet LTR: çdo monedhë minohet.",
   "faq.live.q": "A është aktiv rrjeti kryesor?",
-  "faq.live.a": "Jo. [Testnet-i](/testnet) publik është aktiv sot. Rrjeti kryesor nis me një ceremoni publike të gjenezës.",
+  "faq.live.a": "Ende jo. [Testnet-i](/testnet) publik është aktiv sot. Rrjeti kryesor nis në {date}, me një bllok gjeneze të fiksuar tashmë në kod.",
   "faq.quantum.q": "Si është post-kuantik?",
   "faq.quantum.a": "Çdo shpenzim nënshkruhet me ML-DSA-65 (FIPS 204), i projektuar për t'u rezistuar sulmeve kuantike të njohura ndaj nënshkrimeve. Derisa një monedhë të shpenzohet, në zinxhir ndodhet vetëm një hash i çelësit të saj publik, dhe lidhjet peer enkriptohen me një shkëmbim çelësash post-kuantik. Shihni [Pse Lataris](/why).",
   "faq.mine.q": "Si mund të bëj mining?",

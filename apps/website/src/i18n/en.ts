@@ -425,7 +425,7 @@ export const en = {
   "monetary.premine.li1": "The genesis block’s only transaction has one output, worth 0. It is a data carrier, which cannot be spent and adds nothing to the UTXO set.",
   "monetary.premine.li2": "No founder reward, no token sale, no allocation of any kind. Every coin is mined, and the coinbase rule allows only the subsidy plus fees.",
   "monetary.premine.li3": "No admin key, alert key or kill switch, and no remotely changeable checkpoints.",
-  "monetary.premine.p1": "The main network’s genesis block is mined at a public ceremony, with a headline of that day in its coinbase, so nobody can have mined the chain in secret beforehand.",
+  "monetary.premine.p1": "The main network’s genesis block is fixed in the code, not mined, and carries its start time, {date}. Nodes accept main blocks only from two hours before that time onwards.",
   "monetary.premine.more": "The launch principles",
 
   "monetary.other.title": "Other networks",
@@ -1035,7 +1035,7 @@ export const en = {
   "faq.get.a": "Download the [desktop app](/download) for Windows, macOS or Linux: it runs a node and a wallet on your computer and joins the public testnet, where the faucet gives test coins. The project sells no LTR: every coin is mined.",
 
   "faq.live.q": "Is the main network live?",
-  "faq.live.a": "No. The public [testnet](/testnet) runs today. The main network launches with a public genesis ceremony.",
+  "faq.live.a": "Not yet. The public [testnet](/testnet) runs today. The main network starts at {date}, from a genesis block already fixed in the code.",
 
   "faq.quantum.q": "How is it post-quantum?",
   "faq.quantum.a": "Every spend is signed with ML-DSA-65 (FIPS 204), designed to resist known quantum attacks on signatures. Until a coin is spent, only a hash of its public key is on the chain, and peer connections are encrypted with a post-quantum key exchange. See [Why Lataris](/why).",

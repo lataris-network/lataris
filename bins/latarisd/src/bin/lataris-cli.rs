@@ -183,6 +183,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn main_is_the_default_network() {
+        let a = Args::try_parse_from(["lataris-cli", "getblockcount"]).unwrap();
+        assert_eq!(a.network, Network::Main);
+        assert_eq!(a.network.default_rpc_port(), 47_332);
+    }
+
+    #[test]
     fn testnet_is_accepted_wherever_devnet_is() {
         for name in ["testnet", "devnet"] {
             let a =

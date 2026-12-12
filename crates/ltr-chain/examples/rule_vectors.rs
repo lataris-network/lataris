@@ -1332,6 +1332,91 @@ fn policy_tree_vectors(s: &mut Scenario) {
 }
 
 /// A coinbase variant: the block on the tip with its coinbase edited.
+/// [PT-TREE] on every network (SPEC §6.1): version 0x05 is a policy tree from genesis on main, the
+/// public testnet (devnet) and regtest. For each network, a swap claim (a version 1 leaf, the secret,
+/// key 2) signed under that network's genesis hash, checked with that network's witness rules at
+/// heights 0, 1 and 1,000,000: valid; signed for another network's genesis: [PT-SIG] (the tree
+/// message commits to the sighash, which commits to the genesis hash, [SIG-1]); with a wrong
+/// preimage: [PT-HASH]. Under the base rules ([LOCK-5]) both would be valid, so the invalid ones
+/// show the rules in force at height 0. No block is involved: each entry is a transaction, the
+/// outputs it spends, a network and a height.
+fn network_tree_spends() -> Value {
+    use ltr_consensus::validation::verify_tx_witnesses_with;
+    let mut out = Vec::new();
+    for n in Network::ALL {
+        let p = params(n);
+        let tree = PtTree::swap(FAR);
+        let funding = ltr_primitives::Txid(sha256(format!("tree coin on {n}").as_bytes()));
+        let coins = [(
+            OutPoint::new(funding, 0),
+            TxOut {
+                value: units(10_000),
+                lock: tree.lock(),
+            },
+        )];
+        let spent = pt_spent(&coins);
+        let (claim, path) = tree.leaf(0);
+        let claim_tx = |g: BlockHash, preimage: &[u8]| {
+            let mut t = pt_tx(&coins, 0, SEQUENCE_FINAL);
+            pt_fill(&mut t, 0, &coins, g, claim, path, Some(preimage), &[(0, 2)]);
+            t
+        };
+        let other = if n == Network::Main {
+            Network::Devnet
+        } else {
+            Network::Main
+        };
+        let cases: [(Transaction, Option<&str>, &[&str], String, &[u32]); 3] = [
+            (
+                claim_tx(p.genesis_hash, &PT_SECRET),
+                None,
+                &["PT-TREE", "PT-LEAF", "PT-HASH", "PT-TIME", "PT-SIG"],
+                format!("a swap claim on {n}, signed for its genesis: valid from genesis"),
+                &[0, 1, 1_000_000],
+            ),
+            (
+                claim_tx(params(other).genesis_hash, &PT_SECRET),
+                Some("PT-SIG"),
+                &["PT-SIG", "SIG-1"],
+                format!("the same claim on {n}, signed for {other}'s genesis"),
+                &[0],
+            ),
+            (
+                claim_tx(p.genesis_hash, &[0x43; 32]),
+                Some("PT-HASH"),
+                &["PT-HASH"],
+                format!("a claim on {n} with a wrong 32-byte preimage"),
+                &[0],
+            ),
+        ];
+        for (tx, error, covers, comment, heights) in cases {
+            for &height in heights {
+                let r =
+                    verify_tx_witnesses_with(&tx, &spent, p.genesis_hash, p.witness_rules(height));
+                assert_eq!(
+                    r.as_ref().err().map(ConsensusError::rule),
+                    error,
+                    "{comment} at height {height}: {r:?}"
+                );
+                let mut v = json!({
+                    "comment": comment,
+                    "covers": covers,
+                    "network": n.name(),
+                    "height": height,
+                    "tx": hex::encode(tx.encode()),
+                    "spent": spent.iter().map(|o| hex::encode(o.encode())).collect::<Vec<_>>(),
+                    "expect": if error.is_some() { "invalid" } else { "valid" },
+                });
+                if let Some(rule) = error {
+                    v["error"] = json!(rule);
+                }
+                out.push(v);
+            }
+        }
+    }
+    json!(out)
+}
+
 fn with_coinbase(s: &Scenario, edit: impl FnOnce(&mut Transaction)) -> Block {
     remine(s.build(vec![], 0), |b| edit(&mut b.txs[0]))
 }
@@ -1465,7 +1550,7 @@ fn main_scenario() -> Value {
             vec![tx],
             Invalid("SIG-2"),
             &["SIG-2", "SIG-1"],
-            "signed for main-sim: the sighash commits to the genesis hash",
+            "signed for main: the sighash commits to the genesis hash",
         );
     }
     let good = s.pay(&[c0.clone()], vec![key(2).out(c0.out.value.units() - FEE)]);
@@ -2655,7 +2740,7 @@ fn address_vectors() -> Value {
     add(
         good.clone(),
         Network::Main,
-        "a regtest address given to main-sim",
+        "a regtest address given to main",
     );
     add(
         bech32("rlt", &data, BECH32),
@@ -2722,12 +2807,16 @@ fn main() {
             "clock `now`, and the result: `tip` (accepted, now the tip), `stored` (accepted on a side branch),",
             "`invalid` (rejected for rule `error`; the tip does not change) or `decode` (not a canonical",
             "encoding). `tip` is the active tip after the step. `covers` lists the rules the step exercises;",
-            "a step counts as a valid vector for them if the block is accepted, invalid otherwise."
+            "a step counts as a valid vector for them if the block is accepted, invalid otherwise.",
+            "`tree_spends`: policy-tree spends on every network ([PT-TREE], SPEC §6.1), no block involved:",
+            "`tx` spends `spent` (TxOut encodings, one per input) and is checked with the witness rules of",
+            "`network` at `height` and its genesis hash; `expect` is `valid`, or `invalid` for rule `error`."
         ],
         "network": "regtest",
         "genesis": p.genesis_hash.to_string(),
         "scenarios": [main_scenario(), future_time_scenario()],
         "addresses": address_vectors(),
+        "tree_spends": network_tree_spends(),
     });
     println!("{}", serde_json::to_string_pretty(&doc).unwrap());
     // The oracle's requests: every block's key and header; go-randomx fills in the hashes.

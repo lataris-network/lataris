@@ -5,36 +5,36 @@ use std::sync::Arc;
 
 use ltr_primitives::Network;
 
-/// The testnet's seed nodes: the devnet network run in public (`docs/TESTNET.md`). Each name's A
-/// and AAAA records are the address of one seed node the project runs (`contrib/deploy/README.md`);
-/// they answer once those servers are deployed, and a name that does not resolve adds nothing.
-const DEVNET_DNS_SEEDS: [&str; 3] = [
+/// The seed nodes of main and of the testnet (the devnet network run in public, `docs/TESTNET.md`).
+/// Each name's A and AAAA records are the address of one seed server the project runs
+/// (`contrib/deploy/README.md`), which runs a node of each network: a main node answers on 47333, a
+/// testnet node on 47433, and a node dials an answer on its own network's P2P port. They answer once
+/// those servers are deployed; a name that does not resolve adds nothing.
+const DNS_SEEDS: [&str; 3] = [
     "seed1.lataris.com",
     "seed2.lataris.com",
     "seed3.lataris.com",
 ];
 
 /// The DNS seeds of `network`: host names whose A and AAAA answers are addresses of reachable
-/// nodes. Main stays empty until independent operators exist: `docs/LAUNCH.md` requires at least
-/// three before mainnet. Devnet (the testnet) lists the project's three seed nodes. Regtest is
-/// local and has none. Otherwise `--dnsseed`, `--addnode` or `--connect`; `--noseeds` turns the
-/// list off.
+/// nodes. Main and the testnet (devnet) look up the project's three seed names. Regtest is local
+/// and has none. Otherwise `--dnsseed`, `--addnode` or `--connect`; `--noseeds` turns the list off.
 pub fn dns_seeds(network: Network) -> Vec<String> {
     match network {
-        Network::Devnet => DEVNET_DNS_SEEDS.iter().map(|s| (*s).to_owned()).collect(),
-        Network::Main | Network::Regtest => Vec::new(),
+        Network::Main | Network::Devnet => DNS_SEEDS.iter().map(|s| (*s).to_owned()).collect(),
+        Network::Regtest => Vec::new(),
     }
 }
 
 /// The fixed seeds of `network`: node addresses compiled in, tried when a minute has passed
-/// without an outbound connection (DNS failed, blocked or skipped). Empty on every network: main
-/// until seed operators exist, as for [`dns_seeds`]; devnet until its seed nodes have stable
-/// addresses (its DNS seeds can move without a new release, compiled-in addresses cannot).
+/// without an outbound connection (DNS failed, blocked or skipped). Empty on every network until
+/// the seed servers have stable addresses: DNS seeds can move without a new release, compiled-in
+/// addresses cannot.
 ///
-/// Before the first public release the devnet list is filled from the three seed servers'
-/// addresses: `contrib/deploy/fixed-seeds.sh` prints the lines to paste here from the DNS names
-/// once they point at the servers, and the test below holds each entry to what a seed is: a public
-/// address on the network's P2P port.
+/// The operator fills them from the seed servers' addresses once the DNS names point at them:
+/// `contrib/deploy/fixed-seeds.sh --network main` (or `--network testnet`) prints the match arm to
+/// paste here, and the test below holds each entry to what a seed is: a public address on the
+/// network's P2P port.
 pub fn fixed_seeds(network: Network) -> Vec<SocketAddr> {
     match network {
         Network::Main | Network::Devnet | Network::Regtest => Vec::new(),
@@ -87,24 +87,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_testnet_has_dns_seeds() {
+    fn main_and_the_testnet_look_up_the_three_dns_seeds() {
         // covers: [P2P-23]
-        assert_eq!(
-            dns_seeds(Network::Devnet),
-            [
-                "seed1.lataris.com",
-                "seed2.lataris.com",
-                "seed3.lataris.com"
-            ]
-        );
-        assert_eq!(dns_seeds(Network::Main), Vec::<String>::new());
+        // The same three names on main and the testnet: each seed server runs a node of both
+        // networks, and a node dials an answer on its own network's P2P port (47333 on main, 47433
+        // on the testnet). Regtest is local and has none; no network has fixed seeds yet.
+        let three = [
+            "seed1.lataris.com",
+            "seed2.lataris.com",
+            "seed3.lataris.com",
+        ];
+        assert_eq!(dns_seeds(Network::Main), three);
+        assert_eq!(dns_seeds(Network::Devnet), three);
         assert_eq!(dns_seeds(Network::Regtest), Vec::<String>::new());
         for n in [Network::Main, Network::Devnet, Network::Regtest] {
             assert_eq!(fixed_seeds(n), Vec::<SocketAddr>::new());
         }
         // Bare names: the network's default P2P port applies ([P2P-23] 1), and no seed is an IP
         // literal or names a port that could differ from the network's.
-        for s in dns_seeds(Network::Devnet) {
+        for s in dns_seeds(Network::Main) {
             assert!(
                 !s.contains(':') && s.parse::<std::net::IpAddr>().is_err(),
                 "{s}"

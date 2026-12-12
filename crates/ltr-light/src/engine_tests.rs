@@ -380,7 +380,7 @@ impl Sim {
             engine: Engine::new(cfg).unwrap(),
             peers: BTreeMap::new(),
             now: Clock {
-                unix: ltr_consensus::params::GENESIS_TIME + 600 * 5_000,
+                unix: ltr_consensus::params::TEST_GENESIS_TIME + 600 * 5_000,
                 ms: 1_000,
             },
             disconnected: Vec::new(),

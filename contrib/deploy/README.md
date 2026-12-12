@@ -98,7 +98,7 @@ Create every record **before** deploying anything: each node keeps the seeds con
 | `wallet.lataris.com` (`WALLET_HOST`) | A, AAAA | the explorer machine too: Caddy serves the web wallet's page and, on the same origin, the wallet service (`/api/wallet/v1/…`) and the region hint (`/api/region`) |
 | `faucet.lataris.com` | A, AAAA | the faucet machine |
 | `pool.lataris.com` | A, AAAA | the pool machine |
-| `seed1.lataris.com`, `seed2…`, `seed3…` | A, AAAA | each seed. These three names are the devnet's DNS seeds compiled into latarisd (`crates/ltr-p2p/src/seeds.rs`): every testnet node looks them up when it knows few peers, so each must point at a seed that is up, or at nothing |
+| `seed1.lataris.com`, `seed2…`, `seed3…` | A, AAAA | each seed. These three names are the DNS seeds compiled into latarisd for main and the testnet (`crates/ltr-p2p/src/seeds.rs`): every node of either network looks them up when it knows few peers and dials its own network's port (main 47333, testnet 47433), so each must point at a seed that is up, or at nothing. `contrib/deploy/fixed-seeds.sh --network main` (or `testnet`) prints the fixed seeds for a release from them |
 | `lataris.com` | CAA | `0 issue "letsencrypt.org"`, `0 issue "sectigo.com"` (Caddy falls back to ZeroSSL, whose certificates Sectigo issues), `0 issuewild ";"`, `0 iodef "mailto:<ACME_EMAIL>"` |
 
 A seed listens for P2P on IPv4 only (`p2pbind = "0.0.0.0"` in its rendered `lataris.toml`); give its name an

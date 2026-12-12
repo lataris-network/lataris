@@ -1,7 +1,7 @@
 // The claims and figures of facts.ts, checked against the documents they come from, and against the pages
 // that show them (on the text a reader sees).
 import { readdirSync } from "node:fs";
-import { formatNumber } from "@ltr/ui-kit";
+import { formatDate, formatNumber } from "@ltr/ui-kit";
 import { describe, expect, it } from "vitest";
 import {
   BENCH_MACHINE,
@@ -178,10 +178,12 @@ describe("the pages say what the documents say", () => {
     expect(docWords("docs/lips/draft-rescue.md")).toContain("Nothing here is a rule of Lataris.");
   });
 
-  it("the main network: not launched, a public genesis ceremony", () => {
-    expect(STATUS.mainLaunch.status).toBe("progress");
-    expect(pageText("/faq")).toContain("The main network launches with a public genesis ceremony.");
-    expect(pageText("/monetary-policy")).toContain("The main network’s genesis block is mined at a public ceremony");
+  it("the main network: starts at its genesis time, from a block fixed in the code", () => {
+    expect(STATUS.mainLaunch.status).toBe("done");
+    expect(pageText("/faq")).toContain(
+      htmlText(`The main network starts at ${formatDate(net("main").genesisTime)}, from a genesis block already fixed in the code.`),
+    );
+    expect(pageText("/monetary-policy")).toContain("The main network’s genesis block is fixed in the code, not mined");
   });
 
   it("node operations: pruning, asmap and the transaction proofs", () => {

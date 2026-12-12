@@ -414,7 +414,7 @@ export const fr: Readonly<Record<string, string>> = {
   "monetary.premine.li1": "L’unique transaction du bloc de genèse a une seule sortie, de valeur 0. C’est un porteur de données, qui ne peut pas être dépensé et n’ajoute rien à l’ensemble UTXO.",
   "monetary.premine.li2": "Aucune récompense de fondateur, aucune vente de jetons, aucune allocation d’aucune sorte. Chaque pièce est minée, et la règle de la coinbase n’autorise que la subvention plus les frais.",
   "monetary.premine.li3": "Aucune clé d’administration, clé d’alerte ou interrupteur d’arrêt, et aucun point de contrôle modifiable à distance.",
-  "monetary.premine.p1": "Le bloc de genèse du réseau principal est miné lors d’une cérémonie publique, avec un titre de presse du jour dans sa coinbase, afin que personne n’ait pu miner la chaîne en secret au préalable.",
+  "monetary.premine.p1": "Le bloc de genèse du réseau principal est fixé dans le code, n’est pas miné et porte son heure de début, {date}. Les nœuds n’acceptent les blocs du réseau principal qu’à partir de deux heures avant cette heure.",
   "monetary.premine.more": "Les principes de lancement",
 
   "monetary.other.title": "Les autres réseaux",
@@ -970,7 +970,7 @@ export const fr: Readonly<Record<string, string>> = {
   "faq.get.q": "Comment en obtenir ?",
   "faq.get.a": "Téléchargez l’[application de bureau](/download) pour Windows, macOS ou Linux : elle exécute un nœud et un portefeuille sur votre ordinateur et rejoint le testnet public, où le faucet distribue des pièces de test. Le projet ne vend aucun LTR : chaque pièce est minée.",
   "faq.live.q": "Le réseau principal est-il en ligne ?",
-  "faq.live.a": "Non. Le [testnet](/testnet) public fonctionne aujourd’hui. Le réseau principal sera lancé avec une cérémonie de genèse publique.",
+  "faq.live.a": "Pas encore. Le [testnet](/testnet) public fonctionne aujourd’hui. Le réseau principal démarre à {date}, avec un bloc de genèse déjà fixé dans le code.",
   "faq.quantum.q": "En quoi est-ce post-quantique ?",
   "faq.quantum.a": "Chaque dépense est signée avec ML-DSA-65 (FIPS 204), conçu pour résister aux attaques quantiques connues contre les signatures. Tant qu’une pièce n’est pas dépensée, seul un hachage de sa clé publique figure sur la chaîne, et les connexions entre pairs sont chiffrées avec un échange de clés post-quantique. Voir [Pourquoi Lataris](/why).",
   "faq.mine.q": "Comment miner ?",

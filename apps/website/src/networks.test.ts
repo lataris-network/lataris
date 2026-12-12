@@ -28,6 +28,20 @@ function rustArm(fnName: string, variant: string): string {
 
 const VARIANT: Record<Net["name"], string> = { main: "Main", devnet: "Devnet", regtest: "Regtest" };
 
+describe("genesis times", () => {
+  it("are params.rs's: main's launch time, and the test networks' shared time", () => {
+    const params = repoText("crates/ltr-consensus/src/params.rs");
+    const constant = (name: string) => {
+      const m = new RegExp(`pub const ${name}: u64 = ([0-9_]+);`).exec(params);
+      if (!m?.[1]) throw new Error(`params.rs has no ${name}`);
+      return Number(m[1].replace(/_/g, ""));
+    };
+    expect(net("main").genesisTime).toBe(constant("MAIN_GENESIS_TIME"));
+    expect(net("devnet").genesisTime).toBe(constant("TEST_GENESIS_TIME"));
+    expect(net("regtest").genesisTime).toBe(constant("TEST_GENESIS_TIME"));
+  });
+});
+
 describe("the networks are the ones of SPEC §6.1 and network.rs", () => {
   it("lists main, devnet and regtest in the SPEC's column order", () => {
     expect(NETS.map((n) => n.name)).toEqual(["main", "devnet", "regtest"]);

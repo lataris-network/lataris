@@ -1029,7 +1029,7 @@ fn behind_a_trusted_proxy_the_rate_limit_counts_each_forwarded_visitor() {
 /// after block 49), block 51 (back on the grid: 1,140 s), block 60 (100 s *before* block 59,
 /// which [BLK-7] allows) and block 61 (back on the grid: 1,300 s).
 fn insight_time(height: u32) -> u64 {
-    let g = ltr_consensus::params::GENESIS_TIME;
+    let g = ltr_consensus::params::TEST_GENESIS_TIME;
     let grid = |h: u32| g + 600 * u64::from(h);
     match height {
         50 => grid(49) + 60,
@@ -1266,7 +1266,7 @@ fn insight_pages_add_up_on_a_chain_built_by_hand() {
     // Mining: over the last 101 blocks (all there are after block 1, which the rate is measured
     // from; 120 asked) the chain did 202 hashes in 60,600 s; one day bucket (144 regtest blocks)
     // holds blocks 1 to 102.
-    let g = ltr_consensus::params::GENESIS_TIME;
+    let g = ltr_consensus::params::TEST_GENESIS_TIME;
     let mining = ex.mining_json(None).unwrap();
     assert_eq!(
         (&mining["requested"], &mining["window"]),
@@ -1469,7 +1469,7 @@ fn mining_figures_start_at_block_1_and_read_one_snapshot() {
     // block 1, so that wait counts nowhere.
     let s = Server::start();
     let a = TestKey::new(1);
-    let g = ltr_consensus::params::GENESIS_TIME;
+    let g = ltr_consensus::params::TEST_GENESIS_TIME;
     let time = |h: u32| g + 20_000 + 10 * u64::from(h - 1);
     for h in 1..=150u32 {
         build_on(&s, time(h), &a, 0, vec![], |_| {});
@@ -1769,7 +1769,7 @@ fn live_stats_come_from_the_node_and_say_why_a_figure_is_missing() {
     let s = Server::start();
     let a = TestKey::new(1);
     let p = s.node.params();
-    let g = ltr_consensus::params::GENESIS_TIME;
+    let g = ltr_consensus::params::TEST_GENESIS_TIME;
     let time = |h: u32| g + 20_000 + 10 * u64::from(h - 1);
 
     // Nothing indexed: every figure is null, with its reason; nothing is made up.

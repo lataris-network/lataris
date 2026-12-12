@@ -9,11 +9,33 @@ use ltr_primitives::{
 
 use crate::pow::{U256, target_from_compact};
 
-/// Genesis timestamp: 2026-12-05T00:00:00Z.
-pub const GENESIS_TIME: u64 = 1_796_428_800;
-/// The genesis coinbase's data-carrier message.
-pub const GENESIS_MESSAGE: &[u8] =
+/// Main's genesis timestamp: 2026-12-15T00:00:00Z, the launch. Block 1 must be later ([BLK-7]) and at
+/// most two hours ahead of a node's clock ([BLK-8]), so main's chain cannot start before then.
+pub const MAIN_GENESIS_TIME: u64 = 1_797_292_800;
+/// Main's genesis coinbase's data-carrier message: the launch headline (docs/GENESIS.md).
+pub const MAIN_GENESIS_MESSAGE: &[u8] =
+    b"Lataris genesis 2026-12-15: post-quantum sound money, every coin mined";
+/// The test networks' (devnet and regtest) genesis timestamp: 2026-12-05T00:00:00Z.
+pub const TEST_GENESIS_TIME: u64 = 1_796_428_800;
+/// The test networks' (devnet and regtest) genesis coinbase's data-carrier message.
+pub const TEST_GENESIS_MESSAGE: &[u8] =
     b"Lataris genesis 2026-12-06: post-quantum sound money, ML-DSA-65 + SHA-256";
+
+/// The time of `network`'s genesis block ([GEN-1], SPEC §6.1).
+pub const fn genesis_time(network: Network) -> u64 {
+    match network {
+        Network::Main => MAIN_GENESIS_TIME,
+        Network::Devnet | Network::Regtest => TEST_GENESIS_TIME,
+    }
+}
+
+/// The message of `network`'s genesis coinbase ([GEN-1], SPEC §6.1).
+pub const fn genesis_message(network: Network) -> &'static [u8] {
+    match network {
+        Network::Main => MAIN_GENESIS_MESSAGE,
+        Network::Devnet | Network::Regtest => TEST_GENESIS_MESSAGE,
+    }
+}
 /// The largest maximum block weight of any network ([BLK-4], ADR 0006): a transaction can never
 /// weigh more than this, whatever the network.
 pub const MAX_BLOCK_WEIGHT: u64 = 16_000_000;
@@ -72,9 +94,8 @@ pub struct Params {
     /// main and devnet are `None` and regtest activates them at genesis.
     pub slh_dsa_activation: Option<u32>,
     /// The first height at which version 0x05 outputs with a 32-byte program are policy trees
-    /// ([PT-TREE], ADR 0019); `None`: never, they stay reserved ([LOCK-5]). Regtest activates them
-    /// at genesis; devnet gets a height in a later release, after end-to-end swaps pass; main is
-    /// decided later.
+    /// ([PT-TREE], ADR 0019); `None`: never, they stay reserved ([LOCK-5]). Every network activates
+    /// them at genesis: swaps, inheritance and vault delays work from the first block.
     pub policy_tree_activation: Option<u32>,
     /// Light clients check the RandomX proof of work of every header among the last this many
     /// of each batch they receive (docs/LIGHT.md, not consensus).
@@ -212,11 +233,12 @@ const fn def(network: Network) -> NetDef {
             launch_until: 43_200,
             // ADR 0016: activation at genesis or by a later soft fork is not decided; not active.
             slh_dsa_activation: None,
-            // ADR 0019: decided later, after swaps have run on the testnet ([LOCK-5]).
-            policy_tree_activation: None,
+            // ADR 0019: the policy tree (swaps' hash and time locks) from genesis.
+            policy_tree_activation: Some(0),
             // An hour of blocks (docs/LIGHT.md).
             light_window: 60,
-            // No chain yet: raised in a release to a recent block's work once main has one.
+            // 0 at launch: a new chain has no work to require. A release after launch raises it to a
+            // recent block's work ([P2P-19], [P2P-5]).
             minimum_chain_work: [0; 4],
         },
         Network::Devnet => NetDef {
@@ -242,9 +264,8 @@ const fn def(network: Network) -> NetDef {
             launch_half_life: 1_800,
             launch_until: 0,
             slh_dsa_activation: None,
-            // ADR 0019: a later release sets a height at least 20,160 blocks (7 days) ahead, once
-            // an end-to-end swap per pair has passed on regtest. Until then 0x05 is reserved.
-            policy_tree_activation: None,
+            // ADR 0019: the policy tree from genesis, as on main (the testnet starts a new chain).
+            policy_tree_activation: Some(0),
             // An hour of 30-second blocks.
             light_window: 120,
             // The public testnet starts from genesis at launch: raised in a release once its
@@ -282,7 +303,8 @@ const fn def(network: Network) -> NetDef {
 }
 
 /// The genesis coinbase. Its witness item is the network name, so every network's genesis
-/// block (and so every network's sighash domain, [SIG-1]) is different.
+/// block (and so every network's sighash domain, [SIG-1]) is different; its only output carries
+/// the network's genesis message.
 pub fn genesis_coinbase(network: Network) -> Transaction {
     Transaction {
         version: 1,
@@ -293,7 +315,7 @@ pub fn genesis_coinbase(network: Network) -> Transaction {
         }],
         outputs: vec![TxOut {
             value: Amount::ZERO,
-            lock: OutputLock::data(GENESIS_MESSAGE)
+            lock: OutputLock::data(genesis_message(network))
                 .unwrap_or_else(|| unreachable!("the genesis message fits a data carrier")),
         }],
         lock_time: 0,
@@ -311,7 +333,7 @@ pub fn build_genesis(network: Network, bits: u32, nonce: u64) -> Block {
             prev_hash: BlockHash::ZERO,
             merkle_root: root,
             witness_root,
-            time: GENESIS_TIME,
+            time: genesis_time(network),
             bits,
             nonce,
         },
@@ -459,11 +481,49 @@ mod tests {
     }
 
     #[test]
+    fn main_launches_with_no_checkpoint_snapshot_or_work_floor() {
+        // covers: [CHAIN-6] [P2P-19]
+        // Lataris has no consensus checkpoints. At launch main also has no light checkpoint, no
+        // trusted UTXO snapshot and a minimum chain work of 0; releases after launch add them from
+        // main's own chain.
+        let main = params(Network::Main);
+        assert_eq!(main.light_checkpoint, None);
+        assert_eq!(main.assume_utxo, Vec::<AssumeUtxo>::new());
+        assert_eq!(main.minimum_chain_work, U256::ZERO);
+    }
+
+    #[test]
     fn genesis_message_fits() {
-        assert_eq!(GENESIS_MESSAGE.len(), 73);
+        assert_eq!(MAIN_GENESIS_MESSAGE.len(), 70);
+        assert_eq!(TEST_GENESIS_MESSAGE.len(), 73);
         for n in Network::ALL {
             assert!(genesis_coinbase(n).is_coinbase());
         }
+    }
+
+    #[test]
+    fn main_genesis_is_the_launch_block() {
+        // covers: [GEN-1]
+        // SPEC §6.1: main's genesis carries the launch time, 2026-12-15T00:00:00Z, and the launch
+        // message in its coinbase's only output (the pinned hash below fixes the message's bytes);
+        // devnet and regtest keep the test networks' genesis.
+        let main = params(Network::Main);
+        assert_eq!(MAIN_GENESIS_TIME, 1_797_292_800);
+        assert_eq!(main.genesis.header.time, MAIN_GENESIS_TIME);
+        assert_eq!(genesis_message(Network::Main), MAIN_GENESIS_MESSAGE);
+        let carrier = &main.genesis.txs[0].outputs[0];
+        assert_eq!(carrier.value, Amount::ZERO);
+        assert_eq!(
+            carrier.lock,
+            OutputLock::data(MAIN_GENESIS_MESSAGE).unwrap()
+        );
+        for n in [Network::Devnet, Network::Regtest] {
+            let p = params(n);
+            assert_eq!(p.genesis.header.time, TEST_GENESIS_TIME, "{n}");
+            assert_eq!(genesis_time(n), TEST_GENESIS_TIME, "{n}");
+            assert_eq!(genesis_message(n), TEST_GENESIS_MESSAGE, "{n}");
+        }
+        assert_eq!(TEST_GENESIS_TIME, 1_796_428_800);
     }
 
     #[test]
@@ -473,7 +533,7 @@ mod tests {
         let expect = [
             (
                 Network::Main,
-                "988bd4c956c6782aaf1377b71a88586b52af213e81579c1aefefc09d9e093fc9",
+                "83826e4be87df7c921cbb1a81dbcb989f5c25a694f6474a6a21669232f77de06",
             ),
             (
                 Network::Devnet,
@@ -629,10 +689,7 @@ mod tests {
             let p = params(n);
             assert!(!p.slh_dsa_active(0) && !p.slh_dsa_active(u32::MAX), "{n}");
             assert!(!p.witness_rules(1_000).slh_dsa);
-            assert_eq!(
-                WitnessRules::for_genesis(p.genesis_hash),
-                WitnessRules::BASE
-            );
+            assert!(!WitnessRules::for_genesis(p.genesis_hash).slh_dsa, "{n}");
         }
         let r = params(Network::Regtest);
         assert!(r.slh_dsa_active(0) && r.slh_dsa_active(u32::MAX));
@@ -650,31 +707,35 @@ mod tests {
     }
 
     #[test]
-    fn policy_tree_is_active_on_regtest_only() {
-        // covers: [PT-TREE] [LOCK-5] (ADR 0019: devnet gets a height in a later release, main
-        // later)
-        assert_eq!(params(Network::Main).policy_tree_activation, None);
-        assert_eq!(params(Network::Devnet).policy_tree_activation, None);
-        assert_eq!(params(Network::Regtest).policy_tree_activation, Some(0));
-        for n in [Network::Main, Network::Devnet] {
+    fn policy_tree_is_active_from_genesis_on_every_network() {
+        // covers: [PT-TREE] [LOCK-5] (ADR 0019: version 0x05 is a policy tree from genesis on main,
+        // the public testnet (devnet) and regtest)
+        for n in Network::ALL {
             let p = params(n);
+            assert_eq!(p.policy_tree_activation, Some(0), "{n}");
             assert!(
-                !p.policy_tree_active(0) && !p.policy_tree_active(u32::MAX),
+                p.policy_tree_active(0) && p.policy_tree_active(u32::MAX),
                 "{n}"
             );
-            assert!(!p.witness_rules(u32::MAX).policy_tree, "{n}");
+            assert!(p.witness_rules(0).policy_tree, "{n}");
+            assert!(WitnessRules::for_genesis(p.genesis_hash).policy_tree, "{n}");
         }
-        let r = params(Network::Regtest);
-        assert!(r.policy_tree_active(0) && r.policy_tree_active(u32::MAX));
-        assert_eq!(
-            r.witness_rules(1),
-            WitnessRules {
-                slh_dsa: true,
-                policy_tree: true
-            }
-        );
-        // The devnet activation of a later release: a height, not genesis. The rules flip at
-        // exactly that height, and `for_genesis` (the rules at height 0) does not see it.
+        for (n, slh_dsa) in [
+            (Network::Main, false),
+            (Network::Devnet, false),
+            (Network::Regtest, true),
+        ] {
+            assert_eq!(
+                params(n).witness_rules(1),
+                WitnessRules {
+                    slh_dsa,
+                    policy_tree: true
+                },
+                "{n}"
+            );
+        }
+        // A height-based activation, as a later soft fork would use: the rules flip at exactly that
+        // height, and `for_genesis` (the rules at height 0) does not see it.
         let mut later = params(Network::Devnet).clone();
         later.policy_tree_activation = Some(20_160);
         assert!(!later.witness_rules(20_159).policy_tree);

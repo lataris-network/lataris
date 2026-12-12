@@ -414,7 +414,7 @@ export const es: Readonly<Record<string, string>> = {
   "monetary.premine.li1": "La única transacción del bloque génesis tiene una salida, de valor 0. Es un portador de datos, que no se puede gastar y no agrega nada al conjunto UTXO.",
   "monetary.premine.li2": "Sin recompensa para los fundadores, sin venta de tokens, sin asignación de ningún tipo. Cada moneda se mina, y la regla de la coinbase permite solo el subsidio más las comisiones.",
   "monetary.premine.li3": "Sin clave de administrador, clave de alerta ni interruptor de apagado, y sin puntos de control modificables de forma remota.",
-  "monetary.premine.p1": "El bloque génesis de la red principal se mina en una ceremonia pública, con un titular de ese día en su coinbase, para que nadie pueda haber minado la cadena en secreto de antemano.",
+  "monetary.premine.p1": "El bloque génesis de la red principal está fijado en el código, no se mina, y lleva su hora de inicio, {date}. Los nodos solo aceptan bloques de la red principal a partir de dos horas antes de esa hora.",
   "monetary.premine.more": "Los principios de lanzamiento",
 
   "monetary.other.title": "Otras redes",
@@ -970,7 +970,7 @@ export const es: Readonly<Record<string, string>> = {
   "faq.get.q": "¿Cómo lo obtengo?",
   "faq.get.a": "Descarga la [aplicación de escritorio](/download) para Windows, macOS o Linux: ejecuta un nodo y una billetera en tu computadora y se conecta a la testnet pública, donde el faucet entrega monedas de prueba. El proyecto no vende LTR: todas las monedas se minan.",
   "faq.live.q": "¿La red principal está activa?",
-  "faq.live.a": "No. La [testnet](/testnet) pública está funcionando hoy. La red principal se lanzará con una ceremonia pública de génesis.",
+  "faq.live.a": "Aún no. La [testnet](/testnet) pública está funcionando hoy. La red principal comienza en {date}, con un bloque génesis ya fijado en el código.",
   "faq.quantum.q": "¿Por qué es poscuántico?",
   "faq.quantum.a": "Cada gasto se firma con ML-DSA-65 (FIPS 204), diseñado para resistir los ataques conocidos de computación cuántica contra las firmas. Hasta que se gasta una moneda, solo hay un hash de su clave pública en la cadena, y las conexiones entre pares se cifran con un intercambio de claves poscuántico. Consulta [Por qué Lataris](/why).",
   "faq.mine.q": "¿Cómo mino?",

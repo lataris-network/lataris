@@ -4,8 +4,7 @@
 `docs/lips/draft-swaps.md`). Anyone can run one.
 
 ## What it needs
-- `latarisd` on the same network (the policy-tree output must be active: regtest, or the public testnet after
-  its activation height).
+- `latarisd` on the same network (the policy-tree output is active from genesis on every network).
 - `bitcoind` with `txindex=1` and `blockfilterindex=1`, and a wallet holding the BTC the maker trades plus a
   fee reserve (`risk.btc_fee_reserve`).
 - For Ethereum pairs: an Ethereum node (or several operators) on the deployment's chain, the pinned

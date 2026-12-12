@@ -354,9 +354,9 @@ impl EvmEngine {
             .collect())
     }
 
-    /// Refuse while policy trees are not active for the next Lataris block (the public testnet
-    /// before its activation height): a tree lock would be anyone-can-spend there. Nothing is
-    /// quoted, accepted or locked on Lataris until they are.
+    /// Refuse while policy trees are not active for the next Lataris block (every network activates
+    /// them at genesis, SPEC §6.1): a tree lock would be anyone-can-spend there. Nothing is quoted,
+    /// accepted or locked on Lataris until they are.
     pub(crate) fn trees_active(&self) -> Result<()> {
         let tip = self.ltr.tip()?;
         let next = u32::try_from(tip.height.saturating_add(1)).unwrap_or(u32::MAX);

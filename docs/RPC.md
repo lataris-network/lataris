@@ -123,8 +123,8 @@ base units (`"value_units": 5000000000`). Fee rates are in units per virtual byt
 
 An output's lock is shown as `{"version", "type", "program", "address"?}`. `type` is `data`, `p2pqh`, `p2pqms`,
 `p2slh` or `p2hyb` (versions 3 and 4, named only on a network that activates them: regtest today), `p2pt` (a
-policy tree, version 5, [PT-TREE]: named only on a network that has activated it, regtest from genesis; the
-public test network when its activation height is set), `reserved` (anyone can spend it, [LOCK-5]) or
+policy tree, version 5, [PT-TREE]: named only on a network that has activated it, which every network does at
+genesis), `reserved` (anyone can spend it, [LOCK-5]) or
 `malformed`. The explorer names the same classes.
 
 | Method | Params | Result |

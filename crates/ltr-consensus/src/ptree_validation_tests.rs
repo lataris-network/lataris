@@ -683,10 +683,11 @@ fn one_lock_time_for_every_tree_input() {
 }
 
 #[test]
-fn version_5_stays_reserved_where_inactive() {
+fn version_5_is_reserved_only_under_the_base_rules() {
     // covers: [LOCK-5] [PT-TREE]
-    // An empty witness, and a claim with the wrong preimage: invalid on regtest, valid (anyone
-    // can spend) on main and devnet, and under the base rules on regtest.
+    // An empty witness, and a claim with the wrong preimage: invalid on every network, where the
+    // policy tree is active from genesis (SPEC §6.1), and valid (anyone can spend) only under the base
+    // rules, which no network uses from genesis on.
     let s = Swap::new(T);
     let spent = vec![s.out()];
     let empty = spend_one(&spent[0], 0, SEQUENCE_FINAL);
@@ -708,16 +709,17 @@ fn version_5_stays_reserved_where_inactive() {
         );
         for n in [Network::Main, Network::Devnet] {
             let p = params(n);
-            assert_eq!(
-                verify_tx_witnesses(tx, &spent, p.genesis_hash),
-                Ok(()),
+            assert!(
+                verify_tx_witnesses(tx, &spent, p.genesis_hash).is_err(),
                 "{n}"
             );
-            assert_eq!(
-                verify_tx_witnesses_with(tx, &spent, p.genesis_hash, p.witness_rules(u32::MAX)),
-                Ok(()),
-                "{n}"
-            );
+            for height in [0, 1, u32::MAX] {
+                assert!(
+                    verify_tx_witnesses_with(tx, &spent, p.genesis_hash, p.witness_rules(height))
+                        .is_err(),
+                    "{n} at {height}"
+                );
+            }
         }
     }
     // A version 0x05 output whose program is not 32 bytes stays [LOCK-5] where active too.

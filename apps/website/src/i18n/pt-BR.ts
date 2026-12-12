@@ -414,7 +414,7 @@ export const ptBR: Readonly<Record<string, string>> = {
   "monetary.premine.li1": "A única transação do bloco gênese tem uma saída, de valor 0. É um portador de dados, que não pode ser gasto e não acrescenta nada ao conjunto UTXO.",
   "monetary.premine.li2": "Sem recompensa para fundadores, sem venda de tokens, sem alocação de nenhum tipo. Toda moeda é minerada, e a regra da coinbase permite apenas o subsídio mais as taxas.",
   "monetary.premine.li3": "Sem chave de administrador, chave de alerta ou botão de desligamento, e sem checkpoints alteráveis remotamente.",
-  "monetary.premine.p1": "O bloco gênese da rede principal é minerado em uma cerimônia pública, com uma manchete do dia na coinbase, para que ninguém possa ter minerado a cadeia em segredo antes.",
+  "monetary.premine.p1": "O bloco gênese da rede principal está fixado no código, não é minerado e traz seu horário de início, {date}. Os nós só aceitam blocos da rede principal a partir de duas horas antes desse horário.",
   "monetary.premine.more": "Os princípios de lançamento",
 
   "monetary.other.title": "Outras redes",
@@ -970,7 +970,7 @@ export const ptBR: Readonly<Record<string, string>> = {
   "faq.get.q": "Como faço para obter Lataris?",
   "faq.get.a": "Baixe o [aplicativo para desktop](/download) para Windows, macOS ou Linux: ele executa um nó e uma carteira no seu computador e se conecta à testnet pública, onde o faucet fornece moedas de teste. O projeto não vende LTR: todas as moedas são mineradas.",
   "faq.live.q": "A rede principal está ativa?",
-  "faq.live.a": "Não. A [testnet](/testnet) pública funciona hoje. A rede principal será lançada com uma cerimônia pública de gênese.",
+  "faq.live.a": "Ainda não. A [testnet](/testnet) pública funciona hoje. A rede principal começa em {date}, com um bloco gênese já fixado no código.",
   "faq.quantum.q": "Como Lataris é pós-quântico?",
   "faq.quantum.a": "Cada gasto é assinado com ML-DSA-65 (FIPS 204), projetado para resistir a ataques quânticos conhecidos contra assinaturas. Até que uma moeda seja gasta, somente um hash da chave pública fica na cadeia, e as conexões entre pares são criptografadas com uma troca de chaves pós-quântica. Veja [Por que Lataris](/why).",
   "faq.mine.q": "Como faço mineração?",

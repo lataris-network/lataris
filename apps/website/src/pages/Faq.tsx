@@ -14,7 +14,7 @@ interface Qa {
 const qas = (x: I18n): Qa[] => [
   { id: "what", q: x.t("faq.what.q"), a: <p>{x.rich("faq.what.a")}</p> },
   { id: "get", q: x.t("faq.get.q"), a: <p>{x.rich("faq.get.a")}</p> },
-  { id: "live", q: x.t("faq.live.q"), a: <p>{x.rich("faq.live.a")}</p> },
+  { id: "live", q: x.t("faq.live.q"), a: <p>{x.rich("faq.live.a", { date: x.date(net("main").genesisTime) })}</p> },
   { id: "quantum", q: x.t("faq.quantum.q"), a: <p>{x.rich("faq.quantum.a")}</p> },
   { id: "mine", q: x.t("faq.mine.q"), a: <p>{x.rich("faq.mine.a")}</p> },
   {
