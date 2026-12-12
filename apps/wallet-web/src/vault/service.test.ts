@@ -65,6 +65,18 @@ describe("the wallet service client", () => {
     }
   });
 
+  it("gives up on a request the service never answers", async () => {
+    // Review C, L3: a hostile service must not hold a restore (and the unlocked wallet) open forever.
+    const hang: Fetch = (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      });
+    const s = new WalletService(hang, "/api/wallet/v1", 0, 50);
+    const e = await s.tip().catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ServiceError);
+    expect((e as ServiceError).code).toBe("offline");
+  });
+
   it("waits out a short rate limit and asks again, and paces its requests", async () => {
     const seen: { url: string; init?: RequestInit }[] = [];
     const s = new WalletService(

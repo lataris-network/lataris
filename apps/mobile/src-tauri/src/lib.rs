@@ -17,6 +17,23 @@ struct App {
     service: Option<std::sync::Arc<ltr_walletd::service::Service>>,
 }
 
+/// Whether screenshots of the app may be taken: only in the emulator smoke build, by its Cargo feature
+/// (security review C, L5). `MainActivity` sets `FLAG_SECURE` unless this says yes.
+pub const fn allows_screenshots() -> bool {
+    cfg!(feature = "smoke")
+}
+
+/// [`allows_screenshots`] for `MainActivity` (`NativeBuild.allowsScreenshots`, a JNI static method:
+/// `JNIEnv*` and `jclass` in, `jboolean` out).
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_lataris_wallet_NativeBuild_allowsScreenshots(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+) -> u8 {
+    u8::from(allows_screenshots())
+}
+
 /// The page's wallet call (`fetch("/api/...")`, replaced by `shim.js`).
 #[tauri::command]
 async fn api(app: tauri::State<'_, App>, request: ApiRequest) -> Result<ApiReply, String> {
@@ -76,5 +93,16 @@ pub fn run() {
             }
         }),
         Err(e) => log::error!("the app could not start: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_the_smoke_build_allows_screenshots() {
+        #[cfg(not(feature = "smoke"))]
+        assert!(!super::allows_screenshots());
+        #[cfg(feature = "smoke")]
+        assert!(super::allows_screenshots());
     }
 }

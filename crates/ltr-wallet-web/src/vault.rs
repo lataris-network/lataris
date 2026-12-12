@@ -431,6 +431,13 @@ impl VaultCore {
         Ok(have.first().is_some_and(|(_, a)| *a == want))
     }
 
+    /// The words check of the open, unlocked vault for the vault `id` ([`Wallet::words_check`]):
+    /// kept beside each vault, and compared with the old vault's before a replacing restore
+    /// deletes it (review C, L1).
+    pub fn words_check(&self, id: &[u8; 16]) -> Result<[u8; 32]> {
+        Ok(self.wallet(|w| w.words_check(id))??)
+    }
+
     /// What a restore found: receive addresses with a payment, and the last such index.
     pub fn restore_summary(&self) -> Result<(u32, Option<u32>)> {
         self.wallet(|w| {

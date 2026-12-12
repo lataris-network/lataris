@@ -56,9 +56,15 @@ for its wallet: `--swap-esplora` (two or more) or `--swap-bitcoind` for Bitcoin,
   Claims and refunds pay a receive address of the wallet (Lataris) or, selling LTR, the Bitcoin address the
   user gave; Bitcoin refunds pay the swap's deposit address.
 - Records are swap rows of `wallet.redb` ([WAL-13] kind 8; 6 and 7 are the browser vault's kinds): sealed
-  with the rest of an encrypted database, so such a wallet's swaps wait while it is locked.
+  with the rest of an encrypted database. They hold no secret, so when such a database seals at a lock the
+  open swaps' records stay in memory (`Wallet::hold_swap_rows`, `WalletStore::hold_open_swaps`): those swaps
+  claim, refund and bump their fees while it is locked, and their changes are written at the next unlock (a
+  process that stops before then loses them; the chains keep what was sent, and the next unlock reads them
+  again). Nothing new starts while locked. After a restart the records are sealed until the first unlock.
 - While unlocked the engine holds every swap key; locked, only those of open swaps (`SwapKeys::retain`), so
-  swaps finish while the wallet is locked; after a restart, none until the first unlock.
+  swaps finish while the wallet is locked; after a restart, none until the first unlock. A start or a quote
+  waiting on a maker gives up at the lock (`SwapRuntime::revoke_keys`), so the engine holding the seed never
+  outlives it by more than a moment.
 - The swap screens (New swap, Your swaps, one swap) read `getswap`; the Swap tab shows where
   `getswapinfo.available` (the testnet once policy trees are active there, and regtest).
 

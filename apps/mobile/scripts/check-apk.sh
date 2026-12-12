@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Check a built APK against the app's rules (docs/ANDROID.md, "Security"). Usage:
-#   scripts/check-apk.sh <apk> [--smoke]       (--smoke: the emulator test build, which must carry the override)
+#   scripts/check-apk.sh <apk> [--smoke|--debug-signed]
+#     --smoke         the emulator test build, which must carry the override (debug-signed)
+#     --debug-signed  a test build of the release code signed with the debug key (build-apk.sh --debug-sign)
+# Without either, the APK is a release: signed with the release key, never the Android debug key.
 # Fails (exit 1) on the first rule broken.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -13,7 +16,14 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 echo "== signature"
-apksigner verify --verbose "$apk" | head -4
+certs="$(apksigner verify --verbose --print-certs "$apk")"
+head -4 <<<"$certs"
+if grep -q "CN=Android Debug" <<<"$certs"; then
+  case "$smoke" in
+    --smoke | --debug-signed) echo "signed with the Android debug key (a test build)" ;;
+    *) fail "signed with the Android debug key: a release APK is signed with the release key (docs/ANDROID.md, \"Release signing\")" ;;
+  esac
+fi
 
 echo "== alignment (zip, 16 KB)"
 zipalign -c -P 16 -v 4 "$apk" | tail -2
@@ -47,6 +57,8 @@ for so in "$tmp"/x/lib/*/*.so; do
 done
 
 echo "== smoke override"
+# FLAG_SECURE follows the same feature: MainActivity asks the library (NativeBuild.allowsScreenshots), which only a
+# smoke build answers yes. No marker, so no screenshot.
 found=0
 for so in "$tmp"/x/lib/*/*.so; do
   grep -aq "LATARIS-SMOKE-OVERRIDE" "$so" && found=1

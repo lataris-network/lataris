@@ -31,6 +31,11 @@ pub struct SwapConfig {
     pub makers: Vec<String>,
     /// How often open swaps are stepped.
     pub step_every: Duration,
+    /// Whether the node the wallet follows estimates Lataris fee rates. A light client does not:
+    /// its rate is the relay floor, so a swap's lock and claims could not outbid congestion, and
+    /// swaps are refused (`no_fee_estimates`) until a host has a fee source (security review C,
+    /// L9; docs/ANDROID.md).
+    pub lataris_fee_estimates: bool,
 }
 
 /// The default interval between steps of open swaps.
@@ -44,6 +49,7 @@ impl SwapConfig {
             bitcoin: BitcoinSources::None,
             makers: Vec::new(),
             step_every: DEFAULT_STEP,
+            lataris_fee_estimates: true,
         }
     }
 }

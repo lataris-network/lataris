@@ -9,6 +9,7 @@ pub mod config;
 pub mod glue;
 pub mod methods;
 pub mod quotes;
+mod revoke;
 pub mod runtime;
 pub mod status;
 

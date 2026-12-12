@@ -25,6 +25,7 @@ export const es: Catalogue = {
   "browserlayout.something_went_wrong_try_again": "Algo salió mal. Inténtalo de nuevo.",
   "browserlayout.that_password_is_not_right": "Esa contraseña no es correcta.",
   "browserlayout.these_are_not_24_valid_recovery": "Estas no son 24 palabras de recuperación válidas. Revisa cada palabra.",
+  "browserlayout.these_words_are_not_this_wallet": "Estas palabras y esta frase de contraseña no son las de la billetera de este navegador, así que se ha conservado. Revisa cada palabra y la frase de contraseña.",
   "browserlayout.the_test_network_was_reset": "Se restableció la red de prueba. Restaura tu billetera con sus palabras de recuperación para seguir la nueva red.",
   "browserlayout.the_wallet_service_cannot_be_reached": "No se puede acceder al servicio de la billetera. Inténtalo de nuevo en un momento.",
   "browserlayout.the_wallet_was_closed_unlock_it": "Se cerró la billetera. Desbloquéala de nuevo.",

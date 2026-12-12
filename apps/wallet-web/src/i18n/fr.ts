@@ -25,6 +25,7 @@ export const fr: Catalogue = {
   "browserlayout.something_went_wrong_try_again": "Une erreur s’est produite. Réessayez.",
   "browserlayout.that_password_is_not_right": "Ce mot de passe n’est pas correct.",
   "browserlayout.these_are_not_24_valid_recovery": "Ces mots ne sont pas 24 mots de récupération valides. Vérifiez chaque mot.",
+  "browserlayout.these_words_are_not_this_wallet": "Ces mots et cette phrase secrète ne sont pas ceux du portefeuille de ce navigateur, il a donc été conservé. Vérifiez chaque mot et la phrase secrète.",
   "browserlayout.the_test_network_was_reset": "Le réseau de test a été réinitialisé. Restaurez votre portefeuille à partir de ses mots de récupération pour suivre le nouveau réseau.",
   "browserlayout.the_wallet_service_cannot_be_reached": "Le service du portefeuille est inaccessible. Réessayez dans un instant.",
   "browserlayout.the_wallet_was_closed_unlock_it": "Le portefeuille a été fermé. Déverrouillez-le à nouveau.",

@@ -10,9 +10,10 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     // The wallet's screens (balance, addresses, the recovery words and their quiz) are never in a
     // screenshot, a screen recording or the recent-apps picture. Always on, for the whole app: the
-    // web wallet is not changed to say which screen is which. Only the emulator smoke build
-    // (LATARIS_SMOKE=1 when it is built) turns it off, so the test can take screenshots.
-    if (!BuildConfig.ALLOW_SCREENSHOTS) {
+    // web wallet is not changed to say which screen is which. Only the emulator smoke build turns it
+    // off, so the test can take screenshots: the native library says so, from the Cargo feature it was
+    // compiled with (`smoke`), never from the build's environment.
+    if (!NativeBuild.allowsScreenshots()) {
       window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
     }
     enableEdgeToEdge()
@@ -27,4 +28,14 @@ class MainActivity : TauriActivity() {
       WindowInsetsCompat.CONSUMED
     }
   }
+}
+
+/** What the app's native library was compiled as. */
+object NativeBuild {
+  init {
+    System.loadLibrary("lataris_mobile_lib")
+  }
+
+  /** True only in the emulator smoke build (the library's `smoke` Cargo feature). */
+  @JvmStatic external fun allowsScreenshots(): Boolean
 }

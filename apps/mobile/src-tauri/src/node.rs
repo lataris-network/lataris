@@ -106,6 +106,12 @@ pub fn start(files: &Path, target: &Target) -> Result<Running, String> {
         poll: POLL,
     };
     let service = Arc::new(Service::open(config, node.clone())?);
+    // Wrong passwords stay counted across a force-stop: the count is kept in the app's private storage
+    // (security review C, L6).
+    service
+        .passwords()
+        .keep_in(&attempts_file(files, target.network))
+        .map_err(|e| format!("the count of wrong passwords: {e}"))?;
     service.attach_swaps(swap_config());
     let weak = Arc::downgrade(&service);
     node.follow_wallet(move || weak.upgrade()?.wallet());
@@ -131,11 +137,24 @@ pub fn start(files: &Path, target: &Target) -> Result<Running, String> {
     })
 }
 
-/// Swaps (docs/SWAPS.md): the desktop wallet service's runtime, here too. The app names no Bitcoin
-/// source yet, so swaps say "no Bitcoin sources" and the Swap tab stays hidden until a release gives the
-/// app two Esplora servers of independent operators.
+/// Where the wallet service keeps its count of wrong passwords for `network`: beside the wallet's
+/// directory, in the app's private storage.
+fn attempts_file(files: &Path, network: Network) -> std::path::PathBuf {
+    files
+        .join("wallet")
+        .join(format!("{}.attempts", network.name()))
+}
+
+/// Swaps (docs/SWAPS.md): the desktop wallet service's runtime, here too, refused for now. The light
+/// client's fee rate is the relay floor (it sees no mempool to estimate from), so a swap's lock and
+/// claims could not outbid congestion: swaps say `no_fee_estimates`, whatever Bitcoin sources a
+/// release names, until the app has a fee source (security review C, L9; docs/ANDROID.md). The app
+/// names no Bitcoin source either, so the Swap tab stays hidden.
 fn swap_config() -> SwapConfig {
-    SwapConfig::none()
+    SwapConfig {
+        lataris_fee_estimates: false,
+        ..SwapConfig::none()
+    }
 }
 
 /// The service's sync thread, the node's event follower, the unlock timer and the swaps' steps.
@@ -180,6 +199,21 @@ mod tests {
             swap_config().bitcoin,
             ltr_wallet_api::swap::BitcoinSources::None
         );
+    }
+
+    #[test]
+    fn the_password_count_is_kept_in_private_storage() {
+        let files = Path::new("/data/data/org.lataris.wallet/files");
+        assert_eq!(
+            attempts_file(files, Network::Devnet),
+            files.join("wallet").join("devnet.attempts")
+        );
+    }
+
+    #[test]
+    fn swaps_are_refused_until_the_app_has_a_fee_source() {
+        // Review C, L9: the light client's fee rate is the relay floor (docs/ANDROID.md).
+        assert!(!swap_config().lataris_fee_estimates);
     }
 
     #[cfg(feature = "smoke")]

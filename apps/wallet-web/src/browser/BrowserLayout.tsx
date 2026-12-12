@@ -71,6 +71,8 @@ export function vaultErrorText(e: unknown): string {
         return t("browserlayout.this_is_not_a_wallet_file");
       case VaultCode.BAD_WORDS:
         return t("browserlayout.these_are_not_24_valid_recovery");
+      case VaultCode.NOT_THIS_WALLET:
+        return t("browserlayout.these_words_are_not_this_wallet");
       case VaultCode.WEAK_PASSWORD:
         return t("browserlayout.use_at_least_10_characters");
       case VaultCode.SERVICE_UNAVAILABLE:

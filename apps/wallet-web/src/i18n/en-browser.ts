@@ -26,6 +26,7 @@ export const enBrowser = {
   "browserlayout.something_went_wrong_try_again": "Something went wrong. Try again.",
   "browserlayout.that_password_is_not_right": "That password is not right.",
   "browserlayout.these_are_not_24_valid_recovery": "These are not 24 valid recovery words. Check each word.",
+  "browserlayout.these_words_are_not_this_wallet": "These words and passphrase are not this browser's wallet, so it was kept. Check each word and the passphrase.",
   "browserlayout.the_test_network_was_reset": "The test network was reset. Restore your wallet from its recovery words to follow the new one.",
   "browserlayout.the_wallet_service_cannot_be_reached": "The wallet service cannot be reached. Try again in a moment.",
   "browserlayout.the_wallet_was_closed_unlock_it": "The wallet was closed. Unlock it again.",

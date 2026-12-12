@@ -349,7 +349,10 @@ repository's `apps/wallet-web/dist`.
    closes the wallet window. If the wallet service exits, the node keeps running.
 7. **On quit** (the Quit button, or closing the main window): it closes the wallet window, stops
    `ltr-walletd`, then `latarisd`. For each, it sends the RPC `stop`, waits (wallet 20 s, node 60 s),
-   then SIGTERM, waits (10 s, 20 s), then SIGKILL to that PID's process group. Then it exits.
+   then SIGTERM, waits (10 s, 20 s), then SIGKILL to that PID's process group. Then it exits. On Windows
+   the signal is Ctrl-Break, which cannot reach a child without a console the app can attach to; a child
+   that took the RPC stop still gets the signal's wait (it is writing its state), so the node always has
+   its 80 s before the kill. A child that took no RPC stop and gets no signal is killed at once.
 
 **Restart** goes through the same stop sequence, then starts both programs again.
 

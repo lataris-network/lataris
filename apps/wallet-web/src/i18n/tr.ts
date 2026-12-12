@@ -25,6 +25,7 @@ export const tr: Catalogue = {
   "browserlayout.something_went_wrong_try_again": "Bir şeyler yanlış gitti. Tekrar deneyin.",
   "browserlayout.that_password_is_not_right": "Bu parola doğru değil.",
   "browserlayout.these_are_not_24_valid_recovery": "Bunlar geçerli 24 kurtarma kelimesi değil. Her kelimeyi kontrol edin.",
+  "browserlayout.these_words_are_not_this_wallet": "Bu kelimeler ve parola ifadesi bu tarayıcıdaki cüzdana ait değil, bu yüzden cüzdan korundu. Her kelimeyi ve parola ifadesini kontrol edin.",
   "browserlayout.the_test_network_was_reset": "Test ağı sıfırlandı. Yeni ağı takip etmek için cüzdanınızı kurtarma kelimeleriyle geri yükleyin.",
   "browserlayout.the_wallet_service_cannot_be_reached": "Cüzdan hizmetine ulaşılamıyor. Birazdan tekrar deneyin.",
   "browserlayout.the_wallet_was_closed_unlock_it": "Cüzdan kapatıldı. Kilidini tekrar açın.",

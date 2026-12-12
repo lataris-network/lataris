@@ -122,8 +122,11 @@ impl Server {
         });
         Http {
             base,
+            // A fresh connection per request: the server may close one after a refused request
+            // whose body it did not read, and a pooled connection picked in that moment fails.
             agent: ureq::Agent::config_builder()
                 .http_status_as_error(false)
+                .max_idle_connections(0)
                 .build()
                 .into(),
         }

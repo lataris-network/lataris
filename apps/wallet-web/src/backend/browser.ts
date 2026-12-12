@@ -57,9 +57,15 @@ export class VaultClient {
   private next = 1;
   private readonly pending = new Map<number, { resolve(v: unknown): void; reject(e: unknown): void }>();
   private readonly listeners = new Set<(e: Event) => void>();
+  /** This tab's claim on the vault's store (idb.ts, `owner`): the same for every worker the tab starts. */
+  private readonly token = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 
-  /** Fetch and check the worker's script, start it, and open the stored vault (sealed). */
-  async start(): Promise<Status> {
+  /**
+   * Fetch and check the worker's script, start it, and open the stored vault (sealed). `steal`: take the vault
+   * from another tab ("Use it here", or this tab holds the Web Lock); without it a vault another tab holds is
+   * refused (code -68).
+   */
+  async start(steal = false): Promise<Status> {
     this.stop();
     const r = await fetch(WORKER_URL, { cache: "no-store", credentials: "same-origin" });
     const bytes = await r.arrayBuffer();
@@ -78,7 +84,8 @@ export class VaultClient {
     this.worker = w;
     // The end-to-end tests' fast clock (window.__LTR_TEST_TIME_SCALE); the worker ignores it but on regtest.
     const timeScale = (globalThis as { __LTR_TEST_TIME_SCALE?: number }).__LTR_TEST_TIME_SCALE;
-    return this.send<Status>(timeScale ? { op: "start", timeScale } : { op: "start" });
+    const owner = { token: this.token, steal };
+    return this.send<Status>(timeScale ? { op: "start", owner, timeScale } : { op: "start", owner });
   }
 
   /** End the worker (its memory goes with it). Calls waiting for an answer are refused. */

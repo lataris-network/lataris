@@ -112,7 +112,10 @@ one after another; a browser cannot batch them either (see "The web wallet"). Ea
 with the method and the count, never the password or words.
 
 The count is kept in memory: restarting the service (which needs the cookie or the account it runs under)
-starts it again. `ltr-wallet-cli`'s offline commands (`sign`, `decode`, `export-watch`, `rescue-drill`) read
+starts it again. The Android app, whose process anyone holding the phone can end (a force-stop), keeps it in its
+private storage instead (`wallet/<network>.attempts`): each try is written there before its key derivation
+runs, and when the app starts again the wait starts again in full, so neither a restart nor a clock moved
+forward shortens it. `ltr-wallet-cli`'s offline commands (`sign`, `decode`, `export-watch`, `rescue-drill`) read
 `wallet.ltw` themselves and are not counted: whoever can read the file can guess against it without the
 service, at the cost of the key derivation ([WAL-3]).
 
@@ -1164,9 +1167,16 @@ it can be guessed offline, so it is kept like the words.
 vault closes after 15 minutes hidden: the page reports use and visibility and locks at once on `pagehide`, and
 the worker checks the deadlines itself before every message, on every resume and on every sync tick, taking
 the larger of the wall clock's and the monotonic clock's elapsed time; while a restore or an import runs they
-wait (its scan derives keys as it finds payments), and start again when it ends. Closing ends the worker, so nothing read
+wait (its scan derives keys as it finds payments), and start again when it ends. The scan cannot keep them
+waiting for long, whatever the wallet service answers: a request it does not answer within 60 seconds fails,
+a wait it asks for (Retry-After) is cut to 30 seconds, and the whole scan ends after 20 minutes as a failed
+restore (the old vault stays). Closing ends the worker, so nothing read
 from the vault stays in memory. One tab holds the vault (Web Lock `lataris-vault`); another tab offers
-"Use it here".
+"Use it here". Underneath, with or without Web Locks, the worker claims the vault's store for its tab before it
+reads anything (an `owner` lease in `prefs`, renewed every 5 seconds, free 15 seconds after its tab is gone), and
+every write it makes reads that claim in its own transaction and aborts when it is another tab's: a worker that
+"Use it here" displaced writes nothing once the new tab's claim is in, closes its vault and shows the other-tab
+screen. Without Web Locks the claim alone tells a second tab that the vault is open elsewhere.
 
 **Password attempts.** Walletd's schedule ("Password attempts" above), with the count kept in the vault's
 `guard` store and written before the key derivation runs, so a reload during an unlock has spent its try. The
@@ -1184,9 +1194,14 @@ on the same words handed out is found by the desktop wallet, or by restoring aga
 with no estimate the wallet uses its floor, and it never signs below the floor. A finalized payment is sent
 through the service and recorded only once the service accepted it.
 
-**Forgot the password.** Restore with the words: a new vault is made under a fresh id and scanned; it must
-open with the new password and its first receive address must be the words' before one transaction makes it
-the vault in use; only then a second deletes the old one. A failure before the switch keeps the old vault.
+**Forgot the password.** Restore with the words: first the words and passphrase typed are checked against the
+old vault (each vault keeps a words check beside it in plain, HMAC-SHA256 under the seed of its id, which tells
+nothing of the words; `Wallet::words_check`), and other words, or another passphrase, are refused ("These words and
+passphrase are not this browser's wallet") with the old vault untouched. Then a new vault is made under a fresh
+id and scanned; it must open with the new password before one transaction makes it the vault in use; only then a
+second deletes the old one. A failure before the switch keeps the old vault. A vault made before words checks were
+kept gets one at its next unlock; one replaced before that is kept in the browser's storage, not deleted, as its
+words cannot be checked.
 
 **Not here.** Invoices, savings, multisig, watch-only, coin control, message signing, transfer frames, the work
 on top of a payment, database encryption, webhooks and "Look further for payments" stay with the desktop

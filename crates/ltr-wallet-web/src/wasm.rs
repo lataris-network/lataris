@@ -234,6 +234,15 @@ impl Core {
         self.0.first_address_matches(&w, &pp).map_err(|e| err(&e))
     }
 
+    /// The words check (32 bytes) of the open, unlocked vault for the vault `id`, kept beside each
+    /// vault: a replacing restore compares it with the old vault's.
+    pub fn words_check(&self, id: &[u8]) -> Result<Vec<u8>, JsError> {
+        self.0
+            .words_check(&id16(id)?)
+            .map(|c| c.to_vec())
+            .map_err(|e| err(&e))
+    }
+
     /// `{"addresses": n, "last_used": k|null}` after a restore.
     pub fn restore_summary(&self) -> Result<String, JsError> {
         let (n, k) = self.0.restore_summary().map_err(|e| err(&e))?;

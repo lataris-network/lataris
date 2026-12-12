@@ -30,14 +30,37 @@ impl Chainstate {
     ///
     /// The new headers of a batch are written to disk in one transaction, not one each: a
     /// transaction waits for the disk to confirm it, and a `headers` message holds up to 2,000.
+    /// If that write fails, the headers it held leave memory too: the index in memory never runs
+    /// ahead of the one on disk, and the same headers sent again are new.
     pub fn process_headers(&mut self, headers: &[BlockHeader], now: u64) -> Result<HeadersOutcome> {
         let mut pending = Vec::new();
         let result = self.process_headers_into(headers, now, &mut pending);
         // Whatever stopped the batch, the headers before it are stored.
-        self.persist_batch(&mut pending)?;
+        if let Err(e) = self.persist_batch(&mut pending) {
+            self.forget_unwritten(&pending);
+            self.pin_tip_keys();
+            return Err(e);
+        }
         // The best header may have moved: the keys of the sync frontier change with it.
         self.pin_tip_keys();
         result
+    }
+
+    /// Take the entries of a batch whose write failed out of memory (the index, the children,
+    /// the anchors), and find the best header again.
+    fn forget_unwritten(&mut self, pending: &[BlockEntry]) {
+        for e in pending {
+            self.index.remove(&e.hash);
+            if let Some(kids) = self.children.get_mut(&e.header.prev_hash) {
+                kids.retain(|k| *k != e.hash);
+                if kids.is_empty() {
+                    self.children.remove(&e.header.prev_hash);
+                }
+            }
+            self.firsts.retain(|(h, _)| *h != e.hash);
+            self.relaunches.retain(|(h, _)| *h != e.hash);
+        }
+        self.recompute_best_header();
     }
 
     /// Write the entries in `pending` in one transaction, and empty it.

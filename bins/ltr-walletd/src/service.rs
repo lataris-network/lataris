@@ -154,12 +154,13 @@ impl Service {
     }
 
     /// Record that the wallet was locked (or is about to be unlocked again). The swaps drop
-    /// every key but their open swaps' at once.
+    /// every key but their open swaps' at once, and a start or a quote waiting on a maker gives
+    /// up, letting go of the seed.
     pub fn note_lock(&self) {
         *guard(&self.unlock.0) = UnlockState::default();
         self.unlock.1.notify_all();
         if let Some(s) = self.swaps.get() {
-            s.wake();
+            s.revoke_keys();
         }
     }
 
@@ -194,6 +195,9 @@ impl Service {
                         tracing::info!(
                             "the unlock timed out: wallet locked, keys wiped from memory"
                         );
+                        if let Some(s) = self.swaps.get() {
+                            s.revoke_keys();
+                        }
                     }
                     st = guard(lock);
                 }
@@ -967,6 +971,28 @@ mod tests {
     }
 
     #[test]
+    fn swaps_are_refused_where_the_node_estimates_no_fees() {
+        // covers: review C, L9 (a light client's fee rate is the relay floor: a swap's lock and
+        // claims could not outbid congestion, so the Android app runs no swap until it has a
+        // fee source, whatever Bitcoin sources it is given)
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(&tmp.path().join("w"));
+        svc.attach_swaps(SwapConfig {
+            bitcoin: ltr_wallet_api::swap::BitcoinSources::Esplora(vec![
+                "http://127.0.0.1:9".into(),
+                "http://127.0.0.1:10".into(),
+            ]),
+            lataris_fee_estimates: false,
+            ..SwapConfig::none()
+        });
+        let v = methods::call(&svc, "getswapinfo", &json!([])).unwrap();
+        assert_eq!(v["available"], false);
+        assert_eq!(v["reason"], "no_fee_estimates");
+        let e = methods::call(&svc, "listswaps", &json!([])).unwrap_err();
+        assert!(e.message.contains("no_fee_estimates"), "{}", e.message);
+    }
+
+    #[test]
     fn locked_runtime_keeps_open_swap_keys_only() {
         // covers: docs/SWAPS.md "Keys while locked"
         use ltr_swap::record::State;
@@ -1001,6 +1027,140 @@ mod tests {
         done.version = 1;
         store.put(&done).unwrap();
         methods::call(&svc, "unlock", &json!([PW, 60])).unwrap();
+        assert_eq!(rt.keys_held().unwrap(), None);
+        methods::call(&svc, "lock", &json!([])).unwrap();
+        assert_eq!(rt.keys_held().unwrap(), Some(vec![7]));
+    }
+
+    /// A maker that takes connections and never answers; the count of connections it took.
+    fn silent_maker() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let taken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&taken);
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for s in listener.incoming().flatten() {
+                count.fetch_add(1, Ordering::SeqCst);
+                held.push(s);
+            }
+        });
+        (url, taken)
+    }
+
+    #[test]
+    fn a_lock_ends_an_in_flight_swap_request_and_drops_the_seed() {
+        // covers: docs/SWAPS.md "Keys while locked" (review C: a start or a quote request in
+        // flight kept the engine, seed included, alive past the lock)
+        use ltr_swap::terms::{Direction, Quote, Signed};
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(&tmp.path().join("w"));
+        let (maker, taken) = silent_maker();
+        svc.attach_swaps(SwapConfig {
+            bitcoin: ltr_wallet_api::swap::BitcoinSources::Esplora(vec![
+                "http://127.0.0.1:9".into(),
+                "http://127.0.0.1:10".into(),
+            ]),
+            makers: vec![maker.clone()],
+            ..SwapConfig::none()
+        });
+        let rt = Arc::clone(svc.swaps().unwrap());
+        methods::call(&svc, "unlock", &json!([PW, 600])).unwrap();
+        assert_eq!(rt.keys_held().unwrap(), None);
+        let tip = ltr_swap::chain::ChainTip {
+            height: 1,
+            hash: [0; 32],
+            time: 0,
+            mtp: 0,
+        };
+        let quote = Quote {
+            quote_id: [1; 16],
+            networks: rt.networks(),
+            direction: Direction::SellBtcForLtr,
+            amount_c1: 100_000,
+            amount_c2: 100_000_000,
+            expires: u64::MAX,
+            lataris_tip: tip,
+            bitcoin_tip: tip,
+        };
+        let signed = Signed {
+            bytes: quote.encode(),
+            signature: vec![],
+        };
+        let (done, ended) = std::sync::mpsc::channel();
+        {
+            let rt = Arc::clone(&rt);
+            std::thread::spawn(move || {
+                let _ = done.send(rt.start(&signed, &maker, None));
+            });
+        }
+        let waited = Instant::now();
+        while taken.load(Ordering::SeqCst) == 0 {
+            assert!(
+                waited.elapsed() < Duration::from_secs(20),
+                "the start never asked the maker"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The maker never answers (a request's own timeout is 30 s): the lock ends the start.
+        methods::call(&svc, "lock", &json!([])).unwrap();
+        let r = ended
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the start still holds the engine after the lock");
+        assert!(matches!(r, Err(ltr_swap::SwapError::Locked(_))), "{r:?}");
+        assert_eq!(rt.keys_held().unwrap(), Some(vec![]));
+        assert!(
+            !rt.full_keys_in_memory(),
+            "the seed left memory with the lock"
+        );
+    }
+
+    #[test]
+    fn an_encrypted_database_keeps_its_open_swaps_while_locked() {
+        // covers: docs/SWAPS.md "Keys while locked" (review C, M2: the records and keys of open
+        // swaps outlive the seal, so claims, refunds and fee bumps go on)
+        use ltr_swap::record::State;
+        use ltr_swap::store::{SwapStore, WalletStore};
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(&tmp.path().join("w"));
+        let w = svc.wallet().unwrap();
+        guard(&w).unlock(PW, None).unwrap();
+        guard(&w).encrypt_db(PW).unwrap();
+        guard(&w).lock();
+        assert!(guard(&w).is_db_sealed());
+        svc.attach_swaps(SwapConfig {
+            bitcoin: ltr_wallet_api::swap::BitcoinSources::Esplora(vec![
+                "http://127.0.0.1:9".into(),
+                "http://127.0.0.1:10".into(),
+            ]),
+            ..SwapConfig::none()
+        });
+        let rt = svc.swaps().unwrap();
+        assert_eq!(rt.keys_held().unwrap(), Some(vec![]));
+        let store = WalletStore::new(w.clone());
+        assert!(store.list().is_err(), "sealed since the start: unreadable");
+        methods::call(&svc, "unlock", &json!([PW, 60])).unwrap();
+        store.put(&swap_record(5, State::Locked)).unwrap();
+        store.put(&swap_record(2, State::Done)).unwrap();
+        store.put(&swap_record(7, State::RefundPending)).unwrap();
+        assert_eq!(rt.keys_held().unwrap(), None);
+        methods::call(&svc, "lock", &json!([])).unwrap();
+        assert!(guard(&w).is_db_sealed());
+        assert_eq!(
+            rt.keys_held().unwrap(),
+            Some(vec![5, 7]),
+            "sealed: the open swaps' keys are kept"
+        );
+        // Their records are readable and a step's write is taken while sealed.
+        let ids: Vec<u32> = store.list().unwrap().iter().map(|r| r.n).collect();
+        assert_eq!(ids, vec![5, 7]);
+        let mut done = swap_record(5, State::Done);
+        done.version = 1;
+        store.put(&done).unwrap();
+        assert_eq!(store.get(&[5; 16]).unwrap().unwrap().state, State::Done);
+        // The unlock writes it to the database; the next lock keeps only swap 7.
+        methods::call(&svc, "unlock", &json!([PW, 60])).unwrap();
+        assert_eq!(store.get(&[5; 16]).unwrap().unwrap().version, 1);
         assert_eq!(rt.keys_held().unwrap(), None);
         methods::call(&svc, "lock", &json!([])).unwrap();
         assert_eq!(rt.keys_held().unwrap(), Some(vec![7]));

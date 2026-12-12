@@ -209,7 +209,7 @@ pub(crate) struct Sealer {
 // Both fields wipe themselves when dropped.
 impl zeroize::ZeroizeOnDrop for Sealer {}
 
-fn hmac(key: &[u8], label: &[u8], parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
+pub(crate) fn hmac(key: &[u8], label: &[u8], parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
     // HMAC accepts keys of any length, so this cannot fail.
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key)
         .unwrap_or_else(|_| unreachable!("HMAC takes any key length"));

@@ -25,6 +25,7 @@ export const ru: Catalogue = {
   "browserlayout.something_went_wrong_try_again": "Что-то пошло не так. Попробуйте ещё раз.",
   "browserlayout.that_password_is_not_right": "Неверный пароль.",
   "browserlayout.these_are_not_24_valid_recovery": "Это не 24 допустимых слова восстановления. Проверьте каждое слово.",
+  "browserlayout.these_words_are_not_this_wallet": "Эти слова и кодовая фраза не принадлежат кошельку этого браузера, поэтому он сохранён. Проверьте каждое слово и кодовую фразу.",
   "browserlayout.the_test_network_was_reset": "Тестовую сеть сбросили. Восстановите кошелёк с помощью слов восстановления, чтобы следить за новой сетью.",
   "browserlayout.the_wallet_service_cannot_be_reached": "Не удаётся связаться со службой кошелька. Попробуйте ещё раз чуть позже.",
   "browserlayout.the_wallet_was_closed_unlock_it": "Кошелёк закрыт. Разблокируйте его снова.",

@@ -6,15 +6,19 @@
 //!   the wallet is locked (a browser session unlocks it for at most five minutes; a swap takes
 //!   longer). Starting a swap, restoring from the words and any new index need an unlock. After a
 //!   restart the engine has no key until the first unlock, and sends only what its records hold
-//!   (the pre-signed Bitcoin refunds).
-//! - **Records** are rows of the wallet's database ([`WalletStore`]): with an encrypted database
-//!   they are sealed while the wallet is locked, and swaps wait for the unlock.
+//!   (the pre-signed Bitcoin refunds). A start or a quote waiting on a maker gives up at the lock
+//!   ([`SwapRuntime::revoke_keys`]), so the engine holding the seed goes with it.
+//! - **Records** are rows of the wallet's database ([`WalletStore`]). With an encrypted database
+//!   the open swaps' records stay in memory when it seals at a lock (they hold no secret,
+//!   [`WalletStore::hold_open_swaps`]), so those swaps go on; their changes reach the database at
+//!   the next unlock. After a restart the records are sealed until the first unlock.
 //! - **Chains.** Lataris is the wallet service's own node; Bitcoin is the configured quorum
 //!   (design §6).
 //! - **Steps** happen in [`SwapRuntime::run`] every few seconds and at once after a change; every
 //!   change to a swap holds one lock, so a user's cancel never races a step.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 
 use ltr_crypto::mldsa::PublicKey;
@@ -47,6 +51,7 @@ use serde_json::{Value, json};
 use super::config::{BitcoinSources, SwapConfig, networks_for};
 use super::glue::{HostNode, WalletFunds, host, wallet_err};
 use super::quotes::{self, Fees, Maker, MakerSource};
+use super::revoke::Revocable;
 use super::status::{ChainFacts, StatusContext, can_cancel, status_json};
 use crate::host::Host;
 use crate::methods::lock;
@@ -99,6 +104,11 @@ pub struct SwapRuntime {
     /// Identity keys of makers, by URL, as their `/v1/info` showed them and checked.
     identities: Mutex<HashMap<String, PublicKey>>,
     wake: (Mutex<bool>, Condvar),
+    /// Moves on at every lock: maker requests made before it give up ([`Revocable`]).
+    locks: Arc<AtomicU64>,
+    /// Every engine built with every key (the seed's): alive while loaded and unlocked, or while a
+    /// request holds it.
+    full_engines: Mutex<Vec<Weak<Engine>>>,
 }
 
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -148,7 +158,31 @@ impl SwapRuntime {
             errors: Mutex::new(HashMap::new()),
             identities: Mutex::new(HashMap::new()),
             wake: (Mutex::new(false), Condvar::new()),
+            locks: Arc::new(AtomicU64::new(0)),
+            full_engines: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The wallet locked (or is about to): every maker request of a start or a quote under way
+    /// gives up at once, and the engine holding the seed is rebuilt without it at the next step,
+    /// which this wakes. Takes no lock but the wake's: callable with the wallet's held.
+    pub fn revoke_keys(&self) {
+        self.locks.fetch_add(1, Ordering::SeqCst);
+        self.wake();
+    }
+
+    /// Whether an engine holding every swap key (from the seed) is still in memory: the loaded
+    /// one while the wallet is unlocked, or one a request under way holds. For tests.
+    pub fn full_keys_in_memory(&self) -> bool {
+        let mut engines = guard(&self.full_engines);
+        engines.retain(|e| e.strong_count() > 0);
+        !engines.is_empty()
+    }
+
+    /// The HTTP of a start's or a quote's maker requests: they end at the next lock. Made before
+    /// the engine is taken, so a lock in between ends them too.
+    fn revocable(&self) -> Arc<Revocable> {
+        Revocable::new(self.http.clone(), Arc::clone(&self.locks))
     }
 
     /// The networks swaps run on.
@@ -160,6 +194,9 @@ impl SwapRuntime {
     pub fn unavailable(&self) -> Option<&'static str> {
         if self.networks.check_allowed().is_err() {
             return Some("main_network");
+        }
+        if !self.config.lataris_fee_estimates {
+            return Some("no_fee_estimates");
         }
         if self.config.bitcoin == BitcoinSources::None {
             return Some("no_bitcoin_sources");
@@ -236,8 +273,10 @@ impl SwapRuntime {
             funds,
             start,
         ));
+        let store = Arc::new(WalletStore::new(wallet.clone()));
+        store.hold_open_swaps();
         Ok(Parts {
-            store: Arc::new(WalletStore::new(wallet.clone())),
+            store,
             wallet,
             btc: Arc::new(self.quorum()?),
             ltr,
@@ -257,7 +296,8 @@ impl SwapRuntime {
         Ok(e)
     }
 
-    /// The indices of swaps not finished (none while the records are sealed).
+    /// The indices of swaps not finished (none while the records are sealed and none were kept
+    /// at the seal).
     fn open_indices(store: &WalletStore) -> BTreeSet<u32> {
         store.list().map_or_else(
             |_| BTreeSet::new(),
@@ -294,6 +334,10 @@ impl SwapRuntime {
         {
             return Ok(Some(l.clone()));
         }
+        if locked && slot.as_ref().is_some_and(|l| l.keys == KeysHeld::Full) {
+            // Locked since the last look (a timeout, say): requests holding the old engine end.
+            self.locks.fetch_add(1, Ordering::SeqCst);
+        }
         let parts = match slot.as_ref() {
             Some(l) => l.parts.clone(),
             None => Arc::new(self.parts(&h, wallet.clone())?),
@@ -326,6 +370,9 @@ impl SwapRuntime {
             parts,
             keys: held,
         });
+        if live.keys == KeysHeld::Full {
+            guard(&self.full_engines).push(Arc::downgrade(&live.engine));
+        }
         *slot = Some(live.clone());
         Ok(Some(live))
     }
@@ -370,7 +417,8 @@ impl SwapRuntime {
                         }
                     }
                 }
-                // Sealed records (an encrypted database, locked): nothing to step.
+                // Sealed records (an encrypted database locked since the start): nothing to
+                // step until the first unlock.
                 Err(SwapError::Locked(_)) => return Ok(()),
                 Err(e) => return Err(e),
             }
@@ -620,9 +668,14 @@ impl SwapRuntime {
             })
     }
 
-    /// The maker at `url`'s info and identity key, checked against what the wallet knows.
-    fn identity(&self, maker: &Maker) -> Result<(ltr_swap::protocol::InfoResponse, PublicKey)> {
-        let client = MakerClient::new(&maker.url, self.http.clone());
+    /// The maker at `url`'s info and identity key (asked over `http`), checked against what the
+    /// wallet knows.
+    fn identity(
+        &self,
+        maker: &Maker,
+        http: Arc<dyn Http>,
+    ) -> Result<(ltr_swap::protocol::InfoResponse, PublicKey)> {
+        let client = MakerClient::new(&maker.url, http);
         let info = client.info()?;
         if info.networks != self.networks {
             return Err(SwapError::Refused(format!(
@@ -646,7 +699,7 @@ impl SwapRuntime {
             source: MakerSource::Added,
             key_hash: None,
         };
-        let (info, pk) = self.identity(&probe)?;
+        let (info, pk) = self.identity(&probe, self.http.clone())?;
         let maker = Maker {
             name: name
                 .map(str::trim)
@@ -716,18 +769,23 @@ impl SwapRuntime {
     /// `getswapquotes`: every maker's quote for locking `amount` (C1 units) in `direction`,
     /// best first, and the makers that gave none.
     pub fn quotes(&self, direction: Direction, amount: u64) -> Result<Value> {
+        let http = self.revocable();
         let live = self.live()?;
         let fees = self.fees(&live, direction)?;
-        let makers = self.makers();
         let genesis = live.engine.genesis();
+        // The makers are asked without the engine: a slow one keeps no key in memory.
+        drop(live);
+        let makers = self.makers();
         let now = self.clock.now();
         let results: Vec<(Maker, std::result::Result<Value, String>)> = std::thread::scope(|s| {
             let handles: Vec<_> = makers
                 .iter()
                 .map(|m| {
+                    let http = Arc::clone(&http);
                     s.spawn(move || {
                         let r = (|| {
-                            let (info, pk) = self.identity(m).map_err(|e| e.to_string())?;
+                            let (info, pk) =
+                                self.identity(m, http.clone()).map_err(|e| e.to_string())?;
                             if info.paused {
                                 return Err("paused".to_owned());
                             }
@@ -743,7 +801,7 @@ impl SwapRuntime {
                                     Amount::from_units(pair.max_c1)
                                 ));
                             }
-                            let client = MakerClient::new(&m.url, self.http.clone());
+                            let client = MakerClient::new(&m.url, http);
                             let signed = client
                                 .quote(&QuoteRequest {
                                     direction,
@@ -823,6 +881,7 @@ impl SwapRuntime {
         maker_url: &str,
         btc_address: Option<&str>,
     ) -> Result<Value> {
+        let http = self.revocable();
         let live = self.live()?;
         if live.keys != KeysHeld::Full {
             return Err(SwapError::Locked(
@@ -854,9 +913,9 @@ impl SwapRuntime {
         let cached = guard(&self.identities).get(&maker.url).cloned();
         let pk = match cached {
             Some(pk) if maker.is_identity(&pk) => pk,
-            _ => self.identity(&maker)?.1,
+            _ => self.identity(&maker, http.clone())?.1,
         };
-        let client = MakerClient::new(&maker.url, self.http.clone());
+        let client = MakerClient::new(&maker.url, http.clone());
         let stepping = guard(&self.step_lock);
         let id = live
             .engine

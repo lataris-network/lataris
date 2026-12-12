@@ -541,7 +541,10 @@ pub fn stop(
 }
 
 /// [`stop`], with `terminate` as the SIGTERM (Ctrl-Break) step: it says whether the signal was
-/// sent. A signal that could not be sent is not waited for.
+/// sent. A signal that could not be sent is not waited for, unless the child took the RPC stop:
+/// then it is still stopping (a node writing its chain state, on Windows without a console for
+/// Ctrl-Break), and it keeps the signal's time too before the kill, as it did before the signal
+/// step could fail (security review C, L8: the node's 60 s and 20 s, within the app's quit limit).
 fn stop_with(
     p: &mut Proc,
     rpc_stop: impl FnOnce() -> Result<(), String>,
@@ -553,8 +556,10 @@ fn stop_with(
         return Stopped::AlreadyExited;
     }
     let pid = p.pid();
+    let mut stopping = false;
     match rpc_stop() {
         Ok(()) => {
+            stopping = true;
             logs.push(
                 Source::App,
                 &format!("asked {} (PID {pid}) to stop", p.name),
@@ -584,6 +589,9 @@ fn stop_with(
             Source::App,
             &format!("{TERM} could not be sent to {} (PID {pid})", p.name),
         );
+        if stopping && p.wait_for(policy.after_term).is_some() {
+            return Stopped::ByRpc;
+        }
     }
     logs.push(
         Source::App,
@@ -721,7 +729,7 @@ mod tests {
     }
 
     #[test]
-    fn a_signal_that_cannot_be_sent_is_not_waited_for() {
+    fn without_an_rpc_stop_a_signal_that_cannot_be_sent_is_not_waited_for() {
         let dir = TempDir::new("stop-nosignal");
         let logs = Logs::new();
         let (mut p, _flag) = obedient(dir.path(), &logs);
@@ -731,7 +739,13 @@ mod tests {
             after_term: Duration::from_secs(30),
         };
         let started = Instant::now();
-        let how = stop_with(&mut p, || Ok(()), |_| false, slow, &logs);
+        let how = stop_with(
+            &mut p,
+            || Err("connection refused".into()),
+            |_| false,
+            slow,
+            &logs,
+        );
         assert_eq!(how, Stopped::Killed);
         assert!(
             started.elapsed() < Duration::from_secs(10),
@@ -743,6 +757,36 @@ mod tests {
                 .iter()
                 .any(|l| l.contains("could not be sent"))
         );
+    }
+
+    #[test]
+    fn an_accepted_rpc_stop_keeps_its_grace_when_no_signal_can_be_sent() {
+        // Review C, L8: a node that took the RPC stop and is still flushing (Windows, no console
+        // for Ctrl-Break) gets the signal's time too before the kill, as it did before.
+        let dir = TempDir::new("stop-grace");
+        let logs = Logs::new();
+        let flag = dir.path().join("stop");
+        let mut p = sh(
+            &format!(
+                "trap '' TERM; while [ ! -e '{}' ]; do sleep 0.02; done; sleep 0.7; echo bye",
+                flag.display()
+            ),
+            &logs,
+        );
+        let pid = p.pid();
+        let policy = StopPolicy {
+            after_rpc: Duration::from_millis(100),
+            after_term: Duration::from_secs(5),
+        };
+        let how = stop_with(
+            &mut p,
+            || std::fs::write(&flag, b"").map_err(|e| e.to_string()),
+            |_| false,
+            policy,
+            &logs,
+        );
+        assert_eq!(how, Stopped::ByRpc, "the flush was cut short");
+        assert!(!pid_alive(pid));
     }
 
     #[test]

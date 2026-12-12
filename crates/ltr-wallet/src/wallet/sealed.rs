@@ -65,12 +65,15 @@ impl Wallet {
 
     /// Forget everything read from an encrypted database: the wallet in memory becomes what
     /// [`Wallet::open`] gives before an unlock.
+    /// The rows of open swaps stay when a hold asks for them ([`Wallet::hold_swap_rows`]).
     pub(super) fn reseal(&mut self) {
         let mut store = std::mem::take(&mut self.store);
         store.forget_keys();
         let home = std::mem::take(&mut self.home);
         let (network, kind, options) = (self.network(), self.kind, self.options);
+        let held = self.take_held_swaps();
         *self = Self::empty(home, store, network, kind, 0, options);
+        self.put_back_held_swaps(held);
     }
 
     /// The wallet directory of a native wallet.
@@ -103,17 +106,22 @@ impl Wallet {
             Err(e) => return Err(e),
         };
         self.store.set_sealer(sealer);
+        // The swap rows kept at the seal: the ones changed since go into the database.
+        let held = self.take_held_swaps();
         let loaded = match self.store.load() {
             Ok(l) => l,
             Err(e) => {
+                self.put_back_held_swaps(held);
                 self.reseal();
                 return Err(e);
             }
         };
         if let Err(e) = self.load_contents(loaded) {
+            self.put_back_held_swaps(held);
             self.reseal();
             return Err(e);
         }
+        self.save_held_swaps(held);
         Ok(())
     }
 

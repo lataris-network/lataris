@@ -287,6 +287,28 @@ fn a_restore_scans_a_5000_window_and_its_first_address_matches_the_words() {
 }
 
 #[test]
+fn the_words_check_tells_the_same_wallet_from_another() {
+    // covers: review C, L1 (a replacing restore compares it with the old vault's before deleting
+    // the old vault)
+    let (mut c, _, words) = created();
+    let old = c.words_check(&ID).unwrap();
+    // The same words and passphrase, restored as a new vault: the same check for the old id.
+    let mut same = VaultCore::for_tests(NET);
+    same.restore([6; 16], &words, "", PW).unwrap();
+    assert_eq!(same.words_check(&ID).unwrap(), old);
+    assert_ne!(same.words_check(&[6; 16]).unwrap(), old, "bound to the id");
+    // Another passphrase is another wallet.
+    let mut other = VaultCore::for_tests(NET);
+    other
+        .restore([6; 16], &words, "another passphrase", PW)
+        .unwrap();
+    assert_ne!(other.words_check(&ID).unwrap(), old);
+    // It needs the seed: refused while signing is locked.
+    c.lock_keys();
+    assert!(c.words_check(&ID).is_err());
+}
+
+#[test]
 fn a_wallet_file_imports_once_and_a_weak_one_is_refused() {
     let (_, idb, words) = created();
     // The test core seals at the test cost: below the floor, refused.

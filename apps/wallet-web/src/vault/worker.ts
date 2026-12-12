@@ -9,13 +9,16 @@
 // - Flush before ack: a call that changes the vault is answered only after its IndexedDB transaction
 //   completed. The sync flushes at least every 2 s.
 // - Secrets: password and word buffers are wiped once the core has copied them.
+// - One writer: the worker claims the store for its tab before anything else (idb.ts, `owner`), renews the claim
+//   every few seconds, and every write checks it; displaced by another tab, it closes the vault and says so.
 
 import { Core, initSync } from "virtual:ltr-wallet-core";
 import type { Event, Request, Status, WireError, WorkerState } from "../backend/protocol";
 import { type Moment, Deadlines } from "./deadline";
 import { beforeTry, CLEAR, type Guard } from "./guard";
-import { openDb, VaultStore } from "./idb";
+import { Displaced, LEASE_MS, openDb, VaultStore } from "./idb";
 import { decodeChanges, encodeRows, fromHex, toHex } from "./rows";
+import { ScanClock } from "./scanlimit";
 import { ServiceError, WalletService } from "./service";
 
 interface Scope {
@@ -28,6 +31,8 @@ const VISIBLE_POLL_MS = 15_000;
 const HIDDEN_POLL_MS = 120_000;
 const FLUSH_MS = 2_000;
 const FEES_MS = 30_000;
+/** The claim on the store is renewed this often (it lasts LEASE_MS). */
+const RENEW_MS = LEASE_MS / 3;
 /** A restore's scan waits this long between rounds while the service's node catches up. */
 const SCAN_RETRY_MS = 3_000;
 
@@ -43,6 +48,10 @@ const Code = {
   TESTNET_RESET: -62,
   SERVICE_UNAVAILABLE: -64,
   BAD_FILE: -65,
+  /** Another tab of this browser holds the vault (review C, L2). */
+  ELSEWHERE: -68,
+  /** The words and passphrase of a replacing restore are not the stored vault's (review C, L1). */
+  NOT_THIS_WALLET: -69,
 } as const;
 
 class Fail extends Error {
@@ -58,6 +67,7 @@ class Fail extends Error {
 /** A core error ("<code>|<text>") or anything else, as a Fail. */
 function failOf(e: unknown): Fail {
   if (e instanceof Fail) return e;
+  if (e instanceof Displaced) return new Fail(Code.ELSEWHERE, "elsewhere");
   if (e instanceof ServiceError) return new Fail(e.status === 422 ? Code.REJECTED : Code.SERVICE_UNAVAILABLE, e.code, e.retryAfter ?? undefined);
   const text = e instanceof Error ? e.message : String(e);
   const m = /^(-?\d+)\|([\s\S]*)$/.exec(text);
@@ -85,7 +95,13 @@ let syncing: Promise<void> | null = null;
 let scanning = false;
 /** A restore or an import is under way (its scan, the check that it opens, the switch). */
 let restoring = false;
+/** The running scan's time (scanlimit.ts): its rounds and waits end when it is up. */
+let scanClock: ScanClock | null = null;
 let dead = false;
+/** Another tab took the store: this worker writes nothing more and answers nothing but "elsewhere". */
+let gone = false;
+/** When the claim on the store was last renewed. */
+let renewedAt = 0;
 let ticker: ReturnType<typeof setInterval> | null = null;
 
 function c(): Core {
@@ -130,13 +146,35 @@ function emitState() {
   emit({ event: "state", status: status() });
 }
 
-/** Write what the core changed, in one transaction (`create`: the vault's first write). */
+/** Write what the core changed, in one transaction (`create`: the vault's first write, with its words check). */
 async function flush(create?: { staging: boolean }, activate = false): Promise<void> {
   if (!core || !vaultId) return;
+  const id = vaultId;
   const ch = decodeChanges(core.take_changes());
   if (!create && !ch.ltw && ch.rows.length === 0 && !activate) return;
-  await s().write(vaultId, ch, create ? { network: core.network(), staging: create.staging } : undefined, activate);
+  const made = create ? { network: core.network(), staging: create.staging, check: core.words_check(fromHex(id)) } : undefined;
+  await s().write(id, ch, made, activate);
   lastFlush = Date.now();
+}
+
+/** Another tab took the store (a write or the renewal found its claim): close the vault here and say so. */
+function displaced(): void {
+  if (gone) return;
+  gone = true;
+  try {
+    core?.close();
+  } catch {
+    // Closing what is already closed.
+  }
+  vaultId = null;
+  emit({ event: "fatal", code: "elsewhere" });
+}
+
+/** Renew the claim on the store when it is due. */
+async function keepClaim(): Promise<void> {
+  if (gone || !store || Date.now() - renewedAt < RENEW_MS) return;
+  renewedAt = Date.now();
+  if (!(await store.renew(renewedAt))) displaced();
 }
 
 /** Open the stored vault, sealed (state `closed`), or none. */
@@ -189,6 +227,7 @@ async function round(onProgress?: (keys: number, found: number) => void): Promis
   let found = 0;
   for (;;) {
     if (!isOpen()) throw new Fail(Code.CLOSED, "closed");
+    if (scanClock?.expired(performance.now())) throw new Fail(Code.SERVICE_UNAVAILABLE, "scan");
     const req = c().sync_request(Math.floor(Date.now() / 1000));
     if (req === undefined) break;
     const body = JSON.parse(req) as { keys: string[] };
@@ -257,9 +296,11 @@ async function scan(): Promise<void> {
   scanning = true;
   try {
     await syncing;
+    scanClock = new ScanClock(performance.now());
     await scanRounds();
   } finally {
     scanning = false;
+    scanClock = null;
   }
 }
 
@@ -274,13 +315,18 @@ async function scanRounds(): Promise<void> {
     }, true).catch(async (e: unknown) => {
       const f = failOf(e);
       if (f.code !== Code.SERVICE_UNAVAILABLE || tries > 200) throw f;
-      await new Promise((r) => setTimeout(r, (f.waitSecs ?? 3) * 1000));
+      // The service's wait, capped, and never past the scan's time (review C, L3).
+      const wait = scanClock?.wait(f.waitSecs, performance.now(), SCAN_RETRY_MS) ?? null;
+      if (wait === null) throw new Fail(Code.SERVICE_UNAVAILABLE, "scan");
+      await new Promise((r) => setTimeout(r, wait));
     });
     asked += round;
     const info = JSON.parse(c().call("getwalletinfo", "{}")) as { result?: { restore_scanning?: boolean } };
     if (!info.result?.restore_scanning) return;
     if (tries > 200) throw new Fail(Code.SERVICE_UNAVAILABLE, "scan");
-    await new Promise((r) => setTimeout(r, SCAN_RETRY_MS));
+    const pause = scanClock?.wait(undefined, performance.now(), SCAN_RETRY_MS) ?? null;
+    if (pause === null) throw new Fail(Code.SERVICE_UNAVAILABLE, "scan");
+    await new Promise((r) => setTimeout(r, pause));
   }
 }
 
@@ -320,6 +366,12 @@ async function unlock(password: Uint8Array): Promise<null> {
   }
   deadlines.touch(now());
   await flush();
+  // A vault made before words checks were kept gets one now (a replacing restore compares it).
+  if (vaultId) {
+    const id = vaultId;
+    const rec = await s().record(id);
+    if (rec && !rec.check) await s().putCheck(id, c().words_check(fromHex(id)));
+  }
   nextSync = 0;
   emitState();
   sync();
@@ -354,41 +406,52 @@ async function afterNew(staging: boolean): Promise<void> {
 
 /**
  * A new vault from words or a wallet file, scanned. Replacing (forgot password) follows the design's order: a
- * staged vault under a fresh id, the scan, then the check that it opens with the new password (and, from
- * words, that its first address is theirs), one transaction to make it the vault in use, and only then a
+ * staged vault under a fresh id, the check that its words are the old vault's (review C, L1: the old vault's
+ * words check against the new one's; a vault made before checks were kept is kept, not deleted), the scan, then
+ * the check that it opens with the new password, one transaction to make it the vault in use, and only then a
  * second that deletes the old one. A failure before the switch keeps the old vault and drops the staged one.
  */
 async function restoreLike(
   make: (id: Uint8Array) => void,
   password: Uint8Array,
   replace: boolean,
-  confirm: () => boolean,
   failAt?: number,
 ): Promise<{ addresses: number; lastUsed: number | null }> {
   const old = vaultId;
   if (isOpen() || (old && !replace)) throw new Fail(Code.BAD_PARAMETER, "vault_exists");
   restoring = true;
   try {
-    return await restoreSteps(make, password, old, confirm, failAt);
+    return await restoreSteps(make, password, old, failAt);
   } finally {
     restoring = false;
     deadlines.touch(now());
   }
 }
 
+/** Whether two byte strings are equal. */
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
 async function restoreSteps(
   make: (id: Uint8Array) => void,
   password: Uint8Array,
   old: string | null,
-  confirm: () => boolean,
   failAt?: number,
 ): Promise<{ addresses: number; lastUsed: number | null }> {
   c().close();
   vaultId = null;
   const id = newId();
   const hexId = toHex(id);
+  // The old vault is deleted only when its words check says these are its words.
+  let deleteOld = false;
   try {
     make(id);
+    if (old) {
+      const want = (await s().record(old))?.check;
+      if (want && !sameBytes(c().words_check(fromHex(old)), want)) throw new Fail(Code.NOT_THIS_WALLET, "not_this_wallet");
+      deleteOld = want !== undefined;
+    }
     vaultId = hexId;
     await afterNew(true);
     emitState();
@@ -401,10 +464,9 @@ async function restoreSteps(
     if (!v) throw new Fail(Code.MISC, "staging");
     c().open(id, v.record.ltw, encodeRows(v.rows));
     c().unlock(password);
-    if (!confirm()) throw new Fail(Code.INCONSISTENT, "first_address");
     // Step 4, then step 5.
     await s().flip(hexId);
-    if (old) await s().remove(old);
+    if (old && deleteOld) await s().remove(old);
     deadlines.touch(now());
     emitState();
     return { addresses: sum.addresses, lastUsed: sum.last_used };
@@ -422,7 +484,7 @@ async function handle(req: Request): Promise<{ result: unknown; transfer?: Trans
   if (req.op !== "start") await enforce();
   switch (req.op) {
     case "start": {
-      const st = await start();
+      const st = await start(req.owner);
       // The end-to-end tests' fast clock: honoured by the regtest core only, never by a release.
       if (req.timeScale && c().network() === "regtest") deadlines.setScale(req.timeScale);
       return { result: st };
@@ -499,13 +561,7 @@ async function handle(req: Request): Promise<{ result: unknown; transfer?: Trans
     case "restore": {
       const { words, passphrase, password } = req;
       try {
-        const out = await restoreLike(
-          (id) => c().restore(id, words, passphrase, password),
-          password,
-          req.replace,
-          () => c().first_address_matches(words, passphrase),
-          req.failAt,
-        );
+        const out = await restoreLike((id) => c().restore(id, words, passphrase, password), password, req.replace, req.failAt);
         return { result: out };
       } finally {
         wipe(words, passphrase, password);
@@ -514,12 +570,7 @@ async function handle(req: Request): Promise<{ result: unknown; transfer?: Trans
     case "import": {
       const { file, password, newPassword } = req;
       try {
-        const out = await restoreLike(
-          (id) => c().import_file(id, file, password, newPassword),
-          newPassword,
-          req.replace,
-          () => true,
-        );
+        const out = await restoreLike((id) => c().import_file(id, file, password, newPassword), newPassword, req.replace);
         return { result: out };
       } finally {
         wipe(password, newPassword);
@@ -595,9 +646,15 @@ function b64(buf: ArrayBuffer): string {
   return btoa(s);
 }
 
-/** Load the core (checking the wasm's SHA-384), open the store, drop a restore cut short, open the vault. */
-async function start(): Promise<Status> {
+/**
+ * Claim the store for this tab (another tab holding it: "elsewhere"), load the core (checking the wasm's
+ * SHA-384), drop a restore cut short, open the vault.
+ */
+async function start(owner: { token: string; steal: boolean }): Promise<Status> {
   if (core) return status();
+  const db = new VaultStore(await openDb(), displaced);
+  if (!(await db.claim(owner.token, owner.steal, Date.now()))) throw new Fail(Code.ELSEWHERE, "elsewhere");
+  renewedAt = Date.now();
   const r = await fetch(new URL(__VAULT_WASM_URL__, self.location.origin), { cache: "no-store", credentials: "omit" });
   const bytes = new Uint8Array(await r.arrayBuffer());
   if (!r.ok || b64(await crypto.subtle.digest("SHA-384", bytes)) !== __VAULT_WASM_SHA384__) {
@@ -607,7 +664,7 @@ async function start(): Promise<Status> {
   }
   initSync({ module: bytes });
   core = new Core();
-  store = new VaultStore(await openDb());
+  store = db;
   for (const id of await store.staged()) await store.remove(id);
   const minutes = await store.getPref<number>("autolock");
   deadlines = new Deadlines(now(), (minutes ?? 5) * 60_000);
@@ -619,6 +676,7 @@ async function start(): Promise<Status> {
   }
   await openStored();
   ticker ??= setInterval(() => {
+    void keepClaim().catch(() => undefined);
     void enforce().then(sync, () => undefined);
   }, 1_000);
   emitState();
@@ -632,6 +690,10 @@ scope.onmessage = (e: MessageEvent<Request>) => {
   queue = queue.then(async () => {
     if (dead) {
       scope.postMessage({ id: req.id, error: { code: Code.MISC, message: "integrity" } });
+      return;
+    }
+    if (gone) {
+      scope.postMessage({ id: req.id, error: { code: Code.ELSEWHERE, message: "elsewhere" } });
       return;
     }
     try {

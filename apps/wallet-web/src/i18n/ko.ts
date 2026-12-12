@@ -25,6 +25,7 @@ export const ko: Catalogue = {
   "browserlayout.something_went_wrong_try_again": "문제가 발생했습니다. 다시 시도하십시오.",
   "browserlayout.that_password_is_not_right": "비밀번호가 올바르지 않습니다.",
   "browserlayout.these_are_not_24_valid_recovery": "유효한 복구 단어 24개가 아닙니다. 각 단어를 확인하십시오.",
+  "browserlayout.these_words_are_not_this_wallet": "이 단어와 암호 문구는 이 브라우저의 지갑 것이 아니므로 지갑은 그대로 유지되었습니다. 각 단어와 암호 문구를 확인하십시오.",
   "browserlayout.the_test_network_was_reset": "테스트 네트워크가 초기화되었습니다. 새 네트워크를 따라가려면 복구 단어로 지갑을 복원하십시오.",
   "browserlayout.the_wallet_service_cannot_be_reached": "지갑 서비스에 연결할 수 없습니다. 잠시 후 다시 시도하십시오.",
   "browserlayout.the_wallet_was_closed_unlock_it": "지갑이 닫혔습니다. 다시 잠금 해제하십시오.",

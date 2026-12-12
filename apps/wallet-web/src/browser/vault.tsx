@@ -49,6 +49,10 @@ export const VaultCode = {
   BAD_WORDS: -66,
   /** The password is too short (at least 10 characters). */
   WEAK_PASSWORD: -67,
+  /** Another tab of this browser holds the vault. */
+  ELSEWHERE: -68,
+  /** A replacing restore's words and passphrase are not the stored wallet's: it was kept. */
+  NOT_THIS_WALLET: -69,
 } as const;
 
 /** A refused vault operation: `code` is one of {@link VaultCode} (or a wallet RPC code). */
@@ -112,8 +116,8 @@ export interface VaultApi {
   create(password: string, passphrase: string): Promise<void>;
   /**
    * Restore from words: a new vault, scanned until the service has nothing more (5,000-address window).
-   * With `replace`, the old vault is kept until the new one opens with the new password and its first
-   * address matches the words; only then is it replaced.
+   * With `replace`, the words and passphrase must be the old vault's ({@link VaultCode.NOT_THIS_WALLET}), and
+   * the old vault is kept until the new one opens with the new password; only then is it replaced.
    */
   restore(
     words: string,
@@ -216,7 +220,12 @@ export function VaultProvider({ children, onTripwire }: { children: ReactNode; o
         queries.clear();
         void client.start().then(
           (s) => setStatus(s),
-          () => setProblem("integrity"),
+          (e: unknown) => {
+            if (e instanceof WorkerError && e.code === VaultCode.ELSEWHERE) {
+              client.stop();
+              setState("elsewhere");
+            } else setProblem("integrity");
+          },
         );
       }
       wasOpen.current = open;
@@ -225,14 +234,31 @@ export function VaultProvider({ children, onTripwire }: { children: ReactNode; o
     [client, queries],
   );
 
-  const boot = useCallback(async () => {
-    try {
-      apply(await client.start());
-    } catch {
-      setProblem("integrity");
-      setState("unsupported");
-    }
-  }, [client, apply]);
+  /** Start the worker on this tab's claim (`steal`: take the vault from another tab). */
+  const boot = useCallback(
+    async (steal: boolean) => {
+      try {
+        apply(await client.start(steal));
+      } catch (e) {
+        if (e instanceof WorkerError && e.code === VaultCode.ELSEWHERE) {
+          client.stop();
+          setState("elsewhere");
+          return;
+        }
+        setProblem("integrity");
+        setState("unsupported");
+      }
+    },
+    [client, apply],
+  );
+
+  /** Another tab took the vault: end the worker here and say so. */
+  const lost = useCallback(() => {
+    client.stop();
+    wasOpen.current = false;
+    queries.clear();
+    setState("elsewhere");
+  }, [client, queries]);
 
   // The worker's events.
   useEffect(
@@ -240,18 +266,22 @@ export function VaultProvider({ children, onTripwire }: { children: ReactNode; o
       client.on((e: Event) => {
         if (e.event === "state") apply(e.status);
         else if (e.event === "changed") void queries.invalidateQueries();
+        else if (e.event === "fatal" && e.code === "elsewhere") lost();
         else if (e.event === "fatal")
           setProblem(e.code === "testnet_reset" ? "testnet_reset" : e.code === "inconsistent" ? "inconsistent" : "integrity");
       }),
-    [client, apply, queries],
+    [client, apply, queries, lost],
   );
 
-  // One tab holds the vault.
+  // One tab holds the vault: the Web Lock where the browser has one, and in every case the worker's claim on the
+  // store (idb.ts), which a worker another tab displaced cannot write past.
   const hold = useCallback(
     (steal: boolean) => {
       const locks = (navigator as { locks?: Locks }).locks;
       if (!locks) {
-        void boot();
+        // No Web Locks: the claim alone (a lease in IndexedDB) says whether another tab holds the vault.
+        setState("starting");
+        void boot(steal);
         return;
       }
       locks
@@ -261,20 +291,18 @@ export function VaultProvider({ children, onTripwire }: { children: ReactNode; o
             return;
           }
           setState("starting");
-          await boot();
+          // This tab holds the lock: its worker takes the store, and the displaced one writes nothing more.
+          await boot(true);
           await new Promise<void>((r) => {
             release.current = r;
           });
         })
         .catch(() => {
           // Another tab took the vault ("Use it here" there): close it here.
-          client.stop();
-          wasOpen.current = false;
-          queries.clear();
-          setState("elsewhere");
+          lost();
         });
     },
-    [boot, client, queries],
+    [boot, lost],
   );
 
   useEffect(() => {

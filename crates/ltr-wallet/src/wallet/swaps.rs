@@ -4,12 +4,16 @@
 //!   record by its 16-byte id, as the swap engine (`ltr-swap`) serialises it, and the swap
 //!   counter `n` under the key `counter`. The wallet does not read the records; it keeps them
 //!   durable (written before the engine broadcasts anything) and, in an encrypted database,
-//!   sealed like every other row: readable only while the wallet is unlocked. They hold no secret.
+//!   sealed like every other row: readable only while the wallet is unlocked. They hold no secret,
+//!   so the rows of open swaps may stay in memory when the database seals
+//!   ([`Wallet::hold_swap_rows`]): those swaps claim, refund and bump their fees while the wallet
+//!   is locked. Their changes stay in memory until the next unlock writes them.
 //! - The [WAL-1] seed, for the swap keys (Bitcoin BIP84 account 7', Lataris `m/204'/coin'/4'/…`,
 //!   secrets `m/206'/coin'/n'/j'`), derived by `ltr-swap`.
 //! - The funding of a swap's policy-tree lock, with the swap's 78-byte memo as a data carrier.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use ltr_crypto::Hash256;
 use ltr_primitives::lock::LockKind;
@@ -30,6 +34,17 @@ const COUNTER_KEY: &[u8] = b"counter";
 /// Swap rows are records (16-byte keys), the counter, or a setting (a named key of another
 /// length, such as the makers a user added).
 const RECORD_KEY_LEN: usize = 16;
+
+/// Given a swap row's bytes, whether the row stays in memory when an encrypted database seals:
+/// the swap engine's test for an open swap ([`Wallet::hold_swap_rows`]).
+pub type SwapHold = Arc<dyn Fn(&[u8]) -> bool + Send + Sync>;
+
+/// What a seal keeps of the swap rows, carried across the wallet's reset to empty.
+pub(super) struct HeldSwaps {
+    hold: Option<SwapHold>,
+    rows: BTreeMap<[u8; 16], Vec<u8>>,
+    unsaved: BTreeSet<[u8; 16]>,
+}
 
 impl Wallet {
     /// Read the swap rows of a database.
@@ -67,15 +82,102 @@ impl Wallet {
     }
 
     /// Store the row of swap `id`, durably, before returning (the engine broadcasts only what a
-    /// stored record knows). An encrypted database refuses while it is sealed.
+    /// stored record knows). While an encrypted database is sealed, only a row its seal kept
+    /// ([`Wallet::hold_swap_rows`]) is stored, in memory, and written at the next unlock; any
+    /// other is refused.
     pub fn put_swap_row(&mut self, id: [u8; 16], value: Vec<u8>) -> Result<()> {
+        if self.is_db_sealed() {
+            if !self.swaps_held || !self.swaps.contains_key(&id) {
+                return Err(WalletError::DbLocked);
+            }
+            self.swaps.insert(id, value);
+            self.swaps_unsaved.insert(id);
+            return Ok(());
+        }
         let batch = Batch {
             swaps: vec![(id.to_vec(), value.clone())],
             ..Batch::default()
         };
         self.store.commit(&batch)?;
         self.swaps.insert(id, value);
+        self.swaps_unsaved.remove(&id);
         Ok(())
+    }
+
+    /// Keep the swap rows `hold` picks (the open swaps) in memory when an encrypted database
+    /// seals ([WAL-13]), so they stay readable, and writable, while the wallet is locked: their
+    /// claims, refunds and fee bumps go on. The rows hold no secret. Changes made while sealed
+    /// are written at the next unlock; a process that stops before it loses them (the chains
+    /// keep what was sent). After a restart nothing is held until the first unlock and lock.
+    pub fn hold_swap_rows(&mut self, hold: SwapHold) {
+        self.swap_hold = Some(hold);
+    }
+
+    /// True while the database is sealed and holds the rows its seal kept: [`Wallet::swap_rows`]
+    /// shows them (the open swaps), not nothing.
+    pub fn swap_rows_held(&self) -> bool {
+        self.swaps_held && !self.db_contents_in_memory()
+    }
+
+    /// Before a seal: the rows to keep (written while sealed, or picked by the hold).
+    pub(super) fn take_held_swaps(&mut self) -> HeldSwaps {
+        let hold = self.swap_hold.take();
+        let unsaved = std::mem::take(&mut self.swaps_unsaved);
+        let all = std::mem::take(&mut self.swaps);
+        let rows = match &hold {
+            Some(h) => all
+                .into_iter()
+                .filter(|(id, row)| unsaved.contains(id) || h(row))
+                .collect(),
+            None => BTreeMap::new(),
+        };
+        HeldSwaps {
+            hold,
+            rows,
+            unsaved,
+        }
+    }
+
+    /// After a seal: keep `held` in memory.
+    pub(super) fn put_back_held_swaps(&mut self, held: HeldSwaps) {
+        self.swaps_held = held.hold.is_some();
+        self.swap_hold = held.hold;
+        self.swaps = held.rows;
+        self.swaps_unsaved = held.unsaved;
+    }
+
+    /// After an unseal loaded the database: write the rows changed while it was sealed (newer
+    /// than the database's), in one commit. A failed write keeps them in memory, still unsaved,
+    /// for the next write or seal.
+    #[cfg(feature = "native")]
+    pub(super) fn save_held_swaps(&mut self, held: HeldSwaps) {
+        self.swap_hold = held.hold;
+        self.swaps_held = false;
+        let changed: Vec<([u8; 16], Vec<u8>)> = held
+            .rows
+            .into_iter()
+            .filter(|(id, _)| held.unsaved.contains(id))
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        let batch = Batch {
+            swaps: changed
+                .iter()
+                .map(|(id, row)| (id.to_vec(), row.clone()))
+                .collect(),
+            ..Batch::default()
+        };
+        let saved = self.store.commit(&batch);
+        if let Err(e) = &saved {
+            tracing::warn!(error = %e, "could not write the swap rows changed while locked");
+        }
+        for (id, row) in changed {
+            self.swaps.insert(id, row);
+            if saved.is_err() {
+                self.swaps_unsaved.insert(id);
+            }
+        }
     }
 
     /// The next unused swap index `n`, counted as used (durably) when this returns.

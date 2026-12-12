@@ -57,6 +57,7 @@ mod verify;
 mod watched;
 mod window;
 
+pub use swaps::SwapHold;
 pub use vault::{VaultChanges, VaultImage};
 
 pub use migrate::{
@@ -474,6 +475,12 @@ pub struct Wallet {
     swap_next: u32,
     /// Swap settings by name (the makers a user added).
     swap_settings: BTreeMap<String, Vec<u8>>,
+    /// Which swap rows an encrypted database's seal keeps in memory ([`Wallet::hold_swap_rows`]).
+    swap_hold: Option<SwapHold>,
+    /// The database is sealed and `swaps` holds the rows its seal kept.
+    swaps_held: bool,
+    /// Swap rows written while the database was sealed: in the database from the next unlock.
+    swaps_unsaved: BTreeSet<[u8; 16]>,
 }
 
 /// The meta key prefix of stored invoices ([WAL-8]).
@@ -896,6 +903,9 @@ impl Wallet {
             swaps: BTreeMap::new(),
             swap_next: 0,
             swap_settings: BTreeMap::new(),
+            swap_hold: None,
+            swaps_held: false,
+            swaps_unsaved: BTreeSet::new(),
         }
     }
 

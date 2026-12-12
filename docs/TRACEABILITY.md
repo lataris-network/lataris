@@ -71,7 +71,7 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | P2P-1 | 2 | n/a (not consensus) |  |
 | P2P-2 | 3 | n/a (not consensus) |  |
 | P2P-3 | 1 | n/a (not consensus) |  |
-| P2P-4 | 3 | n/a (not consensus) |  |
+| P2P-4 | 4 | n/a (not consensus) |  |
 | P2P-5 | 4 | n/a (not consensus) |  |
 | P2P-6 | 1 | n/a (not consensus) |  |
 | P2P-7 | 2 | n/a (not consensus) |  |

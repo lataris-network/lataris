@@ -19,8 +19,6 @@ android {
     namespace = "org.lataris.wallet"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        // The emulator smoke build only (LATARIS_SMOKE=1): lets adb take screenshots (see MainActivity).
-        buildConfigField("boolean", "ALLOW_SCREENSHOTS", if (System.getenv("LATARIS_SMOKE") == "1") "true" else "false")
         applicationId = "org.lataris.wallet"
         minSdk = 26
         targetSdk = 37
@@ -29,7 +27,9 @@ android {
     }
     // Release signing: keystore.properties (storeFile, storePassword, keyAlias, keyPassword) next to
     // this project's settings.gradle holds the release key (not in git). Without it, the release APK is
-    // left unsigned, unless LATARIS_DEBUG_SIGN=1 signs it with the debug key (testing only).
+    // left unsigned, unless LATARIS_DEBUG_SIGN=1 signs it with the debug key (a test build only:
+    // scripts/build-apk.sh sets it for --debug-sign and --smoke, and scripts/check-apk.sh fails a
+    // debug-signed APK unless told it is a test build).
     val keystoreProps = Properties().apply {
         val f = rootProject.file("keystore.properties")
         if (f.exists()) f.inputStream().use { load(it) }

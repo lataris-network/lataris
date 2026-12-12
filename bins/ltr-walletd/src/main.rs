@@ -466,6 +466,8 @@ fn swap_config(args: &Args) -> Result<SwapConfig, BoxError> {
         bitcoin,
         makers: args.swap_makers.clone(),
         step_every: Duration::from_secs(args.swap_step_secs),
+        // The service's node is a full node: it estimates fee rates.
+        lataris_fee_estimates: true,
     })
 }
 

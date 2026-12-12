@@ -25,6 +25,7 @@ declare module "virtual:ltr-wallet-core" {
     take_changes(): Uint8Array;
     epoch(): number | undefined;
     first_address_matches(words: Uint8Array, passphrase: Uint8Array): boolean;
+    words_check(id: Uint8Array): Uint8Array;
     restore_summary(): string;
     set_tip(tip: string): void;
     set_fees(fees: string): void;

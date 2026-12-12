@@ -276,6 +276,8 @@ fn write_whole(
         .map_err(std::io::IntoInnerError::into_error)?
         .sync_all()?;
     std::fs::rename(tmp, path)?;
+    // Windows cannot open a directory as a file (nor needs to: NTFS journals the rename).
+    #[cfg(unix)]
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         File::open(dir)?.sync_all()?;
     }

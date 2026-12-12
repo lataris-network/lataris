@@ -51,7 +51,8 @@ apps): `light/devnet/` (headers, filter headers), `wallet/devnet/` (the wallet f
 | | |
 |---|---|
 | Backup | `android:allowBackup="false"`, and `backup_rules.xml` / `data_extraction_rules.xml` exclude every domain from cloud backup and device-to-device transfer. The recovery words are the backup. |
-| Screenshots | `FLAG_SECURE` is **always on**, for the whole app (`MainActivity.kt`): no screenshot, screen recording or recent-apps picture of any screen. (A per-screen switch needs the web wallet to tell the app which screen it shows; always-on is simpler and also hides the balance.) Only the emulator smoke build turns it off. |
+| Screenshots | `FLAG_SECURE` is **always on**, for the whole app (`MainActivity.kt`): no screenshot, screen recording or recent-apps picture of any screen. (A per-screen switch needs the web wallet to tell the app which screen it shows; always-on is simpler and also hides the balance.) Only the emulator smoke build turns it off: the activity asks the native library (`NativeBuild.allowsScreenshots`), which says yes only when compiled with the Cargo feature `smoke`, the feature whose marker `check-apk.sh` refuses in a release. No environment variable of the build decides it. |
+| Wrong passwords | Counted as on the desktop ([WALLET.md](WALLET.md), "Password attempts"), and kept in the app's private storage (`wallet/<network>.attempts`), so a force-stop does not start the count or its wait again. |
 | Permissions | `INTERNET` only (the light client's peer-to-peer connections). No storage, no camera in this pass, no location. |
 | Cleartext | Not allowed for HTTP(S); the app makes no HTTP request. (The peer-to-peer protocol is raw TCP, which this setting does not govern; peers' traffic is the encrypted v2 transport when the peer offers it.) |
 | 16 KB pages | Native libraries are linked with `max-page-size=16384` (`src-tauri/.cargo/config.toml`) and stored uncompressed, 16 KB aligned, in the APK. `scripts/check-apk.sh` checks both. Tested on an Android 17 (API 37) 16 KB-page emulator image. |
@@ -71,8 +72,11 @@ scripts/heavy.sh apps/mobile/scripts/build-apk.sh            # out/lataris-arm64
 apps/mobile/scripts/check-apk.sh apps/mobile/out/lataris-x86_64.apk
 ```
 
-The APKs are signed with the Android **debug key** unless a release key is given (testing only: a debug-signed
-APK cannot be updated by a release-signed one).
+Without the release key (`keystore.properties`, below) `build-apk.sh` refuses to build. A test build may be signed
+with the Android **debug key**: `build-apk.sh --debug-sign` (and every `--smoke` build). `check-apk.sh` fails an APK
+signed with the debug key unless it is told it checks a test build (`--debug-signed`, `--smoke`): a debug-signed APK
+is never a release (and cannot be updated by a release-signed one). `apps/mobile/scripts/signing_test.sh` checks both
+rules with fake Android tools.
 
 ### Release signing (the owner's step)
 
@@ -88,7 +92,8 @@ APK cannot be updated by a release-signed one).
 ## Smoke test on an emulator
 
 `apps/mobile/scripts/smoke.mjs` is one heavy job (`scripts/heavy.sh node apps/mobile/scripts/smoke.mjs`; it needs the APK
-of `build-apk.sh --smoke`, node binaries in `target/debug`, and an AVD it creates itself):
+of `build-apk.sh --smoke`, the release code's APK (`build-apk.sh`, or `build-apk.sh --debug-sign` without the release key),
+node binaries in `target/debug`, and an AVD it creates itself):
 
 1. two regtest `latarisd` (`--blockfilterindex`, loopback P2P ports 38601 and 38602) and a regtest `ltr-walletd` (the
    "other side": a full-node wallet);
@@ -98,7 +103,8 @@ of `build-apk.sh --smoke`, node binaries in `target/debug`, and an AVD it create
    light client cross-checks filter headers across at least two peers ([LIGHT.md](LIGHT.md)), so "one peer" is two
    regtest nodes. The override exists only with the `smoke` feature (`node.rs`, `Target::for_build`); `check-apk.sh`
    fails a release APK that contains the marker string `LATARIS-SMOKE-OVERRIDE`. The same feature turns on the
-   WebView debugging port the test drives the page with, and `LATARIS_SMOKE=1` turns `FLAG_SECURE` off;
+   WebView debugging port the test drives the page with, and turns `FLAG_SECURE` off (`allows_screenshots`);
+   `LATARIS_SMOKE=1` adds only the local-network permission, which `check-apk.sh` refuses in a release;
 4. the flow: no listening socket (`/proc/net/tcp`) -> create a wallet (words, quiz) -> coins mined to it -> seen at 1
    confirmation -> confirmed at 3 -> spendable -> sent back to the other wallet, which receives them -> restart of the
    app (the wallet is still there) -> the release build's window carries `FLAG_SECURE` -> uninstall.
@@ -110,8 +116,19 @@ three-button bar, which does not. The emulator package was updated to 37.3.10 fo
 
 Last clean run (one heavy job, from a fresh AVD): 2026-12-11, merged with main (light-client security fixes), exit 0,
 every check passed and 14 screenshots were taken. Since then the app's wallet service attaches the swap runtime
-(`Service::attach_swaps`, docs/SWAPS.md) and steps it on a thread of its own; the app names no Bitcoin source yet, so
-its Swap tab stays hidden until a release gives it two Esplora servers of independent operators.
+(`Service::attach_swaps`, docs/SWAPS.md) and steps it on a thread of its own; swaps are refused on the phone until it
+has a fee source ("Swaps and fee rates" below), so its Swap tab stays hidden.
+
+## Swaps and fee rates
+
+The light client sees no mempool, so it has no fee estimate: the fee rate it gives the wallet is the relay floor
+(`ltr-light`, `LightNode::fee_rate`). Payments made at the floor confirm on an uncongested chain, but a swap must
+not depend on that: its lock, claim and refund have deadlines, and at the floor they could not outbid congestion.
+The app's swap runtime is therefore built with `lataris_fee_estimates: false` (`node.rs`, `swap_config`), and the
+runtime refuses swaps there (`getswapinfo` says `no_fee_estimates`, the Swap tab stays hidden) whatever Bitcoin
+sources a release names. Swaps open on Android only with a fee source of the light client's own (for example fee
+rates read from recent blocks' transactions it already downloads, or from the wallet service), at which point
+that switch is turned on in the same change.
 
 ## CI and release wiring
 
@@ -135,7 +152,7 @@ with a 16 KB-page system image, which does not fit the job's budget; it stays a 
 
 ## Open points
 
-- **Release key**: the APKs here are debug-signed (see "Release signing"). Google Play needs an `.aab` and an account.
+- **Release key**: until the owner makes it, only debug-signed test builds exist (`--debug-sign`, see "Release signing"). Google Play needs an `.aab` and an account.
 - **Biometric unlock** and a per-screen `FLAG_SECURE`: not built (see "Security").
 - **Background**: the light client runs while the app's process lives; Android may freeze it in the background. The wallet
   catches up on return (headers and filters are fetched from where it stopped). There is no foreground service and no

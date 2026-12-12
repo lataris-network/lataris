@@ -50,7 +50,7 @@ pub use wallet::{
 };
 pub use wallet::{
     Balances, CoinControl, ContactLabel, DEFAULT_WATCH_EXPORT, KEY_POOL_WARN, LabelImport,
-    MAX_ADDRESS_SEARCH, MAX_RESCAN_GAP, MIN_PASSWORD_CHARS, ReceiveAddress, SpendOptions,
+    MAX_ADDRESS_SEARCH, MAX_RESCAN_GAP, MIN_PASSWORD_CHARS, ReceiveAddress, SpendOptions, SwapHold,
     TxSummary, Utxo, VaultChanges, VaultImage, WATCH_BUNDLE_FORMAT, Wallet, WalletInfo, WalletKind,
     WalletOptions, WatchKey, check_new_password, first_receive_address, parse_watch_keys,
     watch_bundle_json,

@@ -25,6 +25,7 @@ export const sq: Catalogue = {
   "browserlayout.something_went_wrong_try_again": "Diçka shkoi keq. Provoni përsëri.",
   "browserlayout.that_password_is_not_right": "Ky fjalëkalim nuk është i saktë.",
   "browserlayout.these_are_not_24_valid_recovery": "Këto nuk janë 24 fjalë të vlefshme rikuperimi. Kontrolloni secilën fjalë.",
+  "browserlayout.these_words_are_not_this_wallet": "Këto fjalë dhe fraza e kalimit nuk janë të portofolit të këtij shfletuesi, prandaj ai u ruajt. Kontrolloni secilën fjalë dhe frazën e kalimit.",
   "browserlayout.the_test_network_was_reset": "Rrjeti provë u rivendos. Rikthejeni portofolin tuaj me fjalët e rikuperimit për të ndjekur rrjetin e ri.",
   "browserlayout.the_wallet_service_cannot_be_reached": "Shërbimi i portofolit nuk mund të arrihet. Provoni përsëri pas pak.",
   "browserlayout.the_wallet_was_closed_unlock_it": "Portofoli u mbyll. Zhbllokojeni përsëri.",

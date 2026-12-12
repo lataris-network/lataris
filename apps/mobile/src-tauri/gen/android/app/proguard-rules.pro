@@ -19,3 +19,8 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# MainActivity's question to the native library (NativeBuild.allowsScreenshots, a JNI method found by its
+# class and method names): never renamed or removed.
+-keep class org.lataris.wallet.NativeBuild {
+  native <methods>;
+}

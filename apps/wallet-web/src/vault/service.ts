@@ -32,6 +32,9 @@ export const BASE = "/api/wallet/v1";
 export const MIN_GAP_MS = 220;
 /** A `rate_limited` refusal with a wait this short (seconds) is waited out and asked again, up to 3 times. */
 const SHORT_WAIT_SECS = 5;
+/** A request the service has not answered after this long fails as `offline` (review C, L3: a service that
+ * never answers must not hold a restore, and the unlocked wallet, open). */
+export const REQUEST_TIMEOUT_MS = 60_000;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /** When the next request may go (shared by every client in this worker). */
@@ -52,10 +55,18 @@ export class WalletService {
 
   private readonly gapMs: number;
 
-  constructor(fetchFn: Fetch = (i, init) => fetch(i, init), base = defaultBase(), gapMs = MIN_GAP_MS) {
+  private readonly timeoutMs: number;
+
+  constructor(
+    fetchFn: Fetch = (i, init) => fetch(i, init),
+    base = defaultBase(),
+    gapMs = MIN_GAP_MS,
+    timeoutMs = REQUEST_TIMEOUT_MS,
+  ) {
     this.fetchFn = fetchFn;
     this.base = base;
     this.gapMs = gapMs;
+    this.timeoutMs = timeoutMs;
   }
 
   private async ask(path: string, body?: unknown): Promise<unknown> {
@@ -74,20 +85,29 @@ export class WalletService {
   }
 
   private async askOnce(path: string, body?: unknown): Promise<unknown> {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), this.timeoutMs);
     let r: Response;
+    let answer: unknown;
     try {
-      r = await this.fetchFn(this.base + path, {
-        method: body === undefined ? "GET" : "POST",
-        headers: body === undefined ? {} : { "content-type": "application/json" },
-        body: body === undefined ? null : JSON.stringify(body),
-        cache: "no-store",
-        credentials: "omit",
-        referrerPolicy: "no-referrer",
-      });
-    } catch {
-      throw new ServiceError(0, "offline");
+      try {
+        r = await this.fetchFn(this.base + path, {
+          method: body === undefined ? "GET" : "POST",
+          headers: body === undefined ? {} : { "content-type": "application/json" },
+          body: body === undefined ? null : JSON.stringify(body),
+          cache: "no-store",
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
+          signal: abort.signal,
+        });
+      } catch {
+        throw new ServiceError(0, "offline");
+      }
+      answer = await r.json().catch(() => null);
+      if (abort.signal.aborted) throw new ServiceError(0, "offline");
+    } finally {
+      clearTimeout(timer);
     }
-    const answer: unknown = await r.json().catch(() => null);
     if (!r.ok) {
       const code =
         typeof answer === "object" && answer !== null && "code" in answer && typeof answer.code === "string"

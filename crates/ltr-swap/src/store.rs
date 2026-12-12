@@ -179,7 +179,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// Records in the wallet's database: each record's JSON in a swap row, written durably (redb
 /// commits are fsynced) before [`SwapStore::put`] returns. While an encrypted database is locked
-/// the rows are sealed: every call fails with [`SwapError::Locked`].
+/// the rows are sealed: every call fails with [`SwapError::Locked`], except on the open swaps'
+/// records its seal kept in memory ([`WalletStore::hold_open_swaps`]): those are read and
+/// written there (in the database from the next unlock).
 pub struct WalletStore {
     wallet: Arc<Mutex<Wallet>>,
 }
@@ -194,10 +196,25 @@ impl WalletStore {
         self.wallet.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether the records can be read now (not a locked, encrypted database).
+    /// Whether the records can be read now (not a locked, encrypted database, or one whose seal
+    /// kept the open swaps' records).
     pub fn readable(&self) -> bool {
-        !self.wallet().is_db_sealed()
+        readable(&mut self.wallet())
     }
+
+    /// Make the wallet keep its open swaps' records in memory when its encrypted database
+    /// seals at a lock (they hold no secret), so those swaps claim, refund and bump their fees
+    /// while it is locked (review C, M2).
+    pub fn hold_open_swaps(&self) {
+        self.wallet().hold_swap_rows(Arc::new(|row: &[u8]| {
+            serde_json::from_slice::<SwapRecord>(row).is_ok_and(|r| !r.state.is_final())
+        }));
+    }
+}
+
+/// Whether `w`'s swap rows can be read: not sealed, or sealed with its open swaps held.
+fn readable(w: &mut Wallet) -> bool {
+    !w.is_db_sealed() || w.swap_rows_held()
 }
 
 fn wallet_err(e: WalletError) -> SwapError {
@@ -226,7 +243,7 @@ impl SwapStore for WalletStore {
     fn put(&self, record: &SwapRecord) -> Result<()> {
         // Read, compare and write under one hold of the wallet: nothing can slip in between.
         let mut w = self.wallet();
-        if w.is_db_sealed() {
+        if !readable(&mut w) {
             return Err(wallet_err(WalletError::DbLocked));
         }
         let stored = w
@@ -240,7 +257,7 @@ impl SwapStore for WalletStore {
 
     fn get(&self, id: &[u8; 16]) -> Result<Option<SwapRecord>> {
         let mut w = self.wallet();
-        if w.is_db_sealed() {
+        if !readable(&mut w) {
             return Err(wallet_err(WalletError::DbLocked));
         }
         w.swap_row(id).map(|b| parse(id, &b)).transpose()
@@ -248,7 +265,7 @@ impl SwapStore for WalletStore {
 
     fn list(&self) -> Result<Vec<SwapRecord>> {
         let mut w = self.wallet();
-        if w.is_db_sealed() {
+        if !readable(&mut w) {
             return Err(wallet_err(WalletError::DbLocked));
         }
         w.swap_rows().iter().map(|(id, b)| parse(id, b)).collect()

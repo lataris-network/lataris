@@ -262,6 +262,119 @@ test("two tabs: \"Use it here\" takes the vault, the first tab shows the other-t
   page = second;
 });
 
+/** Put a lease of another tab in the vault's store, as a tab that took the vault would (idb.ts `owner`), and at
+ * once (same task, so the worker's renewal cannot come between) submit the auto-lock form: the worker's write. */
+async function anotherTabTakesThenSave(p: Page) {
+  await p.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const r = indexedDB.open("lataris-wallet");
+        r.onerror = () => reject(new Error("idb"));
+        r.onsuccess = () => {
+          const tx = r.result.transaction("prefs", "readwrite");
+          tx.objectStore("prefs").put({ name: "owner", value: { token: "another tab", until: Date.now() + 3_600_000 } });
+          tx.oncomplete = () => {
+            r.result.close();
+            const save = document.querySelector("input[type=number]")?.closest("form")?.querySelector("button[type=submit]");
+            if (!(save instanceof HTMLButtonElement)) {
+              reject(new Error("no auto-lock form"));
+              return;
+            }
+            save.click();
+            resolve();
+          };
+          tx.onerror = () => reject(new Error("idb"));
+        };
+      }),
+  );
+}
+
+/** The auto-lock minutes stored in the vault's store, as the worker wrote them. */
+async function storedAutolock(p: Page): Promise<unknown> {
+  return p.evaluate(
+    () =>
+      new Promise<unknown>((resolve, reject) => {
+        const r = indexedDB.open("lataris-wallet");
+        r.onerror = () => reject(new Error("idb"));
+        r.onsuccess = () => {
+          const get = r.result.transaction("prefs", "readonly").objectStore("prefs").get("autolock");
+          get.onsuccess = () => {
+            r.result.close();
+            resolve((get.result as { value?: unknown } | undefined)?.value);
+          };
+        };
+      }),
+  );
+}
+
+test("two tabs without Web Locks: one holds the vault, \"Use it here\" takes it, the other writes nothing more", async ({ browser }) => {
+  // Review C, L2: the one-tab guarantee holds without navigator.locks (a lease in IndexedDB), and a worker
+  // another tab displaced can write nothing (every write checks the lease in its own transaction).
+  const ctx = await openContext(browser, s);
+  await testHooks(ctx);
+  await ctx.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, "locks", { get: () => undefined, configurable: true });
+  });
+  try {
+    const first = await ctx.newPage();
+    const own = await toCheck(first);
+    await expect(first.locator(".word-open label")).toHaveCount(3);
+    await answerCheck(first, own);
+    await heading(first, "Set a password");
+    await setPasswordAndCreate(first, PASSWORD);
+    const second = await ctx.newPage();
+    await second.goto("/");
+    await heading(second, "This wallet is open in another tab.");
+    await second.getByRole("button", { name: "Use it here" }).click();
+    await heading(second, "Unlock your wallet");
+    await heading(first, "This wallet is open in another tab.");
+    // Back in the first tab; then a third tab takes the vault while the first is about to save a setting.
+    await first.getByRole("button", { name: "Use it here" }).click();
+    await heading(first, "Unlock your wallet");
+    await unlock(first);
+    await heading(first, "Overview");
+    await heading(second, "This wallet is open in another tab.");
+    await nav(first, "Settings").click();
+    await heading(first, "Settings");
+    await first.getByLabel("Minutes without use before signing locks").fill("9");
+    await anotherTabTakesThenSave(first);
+    await heading(first, "This wallet is open in another tab.");
+    expect(await storedAutolock(first)).not.toBe(9);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test("forgot the password: the words with another passphrase never replace (or delete) the wallet", async ({ browser }) => {
+  // Review C, L1: the typed words and passphrase are checked against the old wallet before anything changes. Its
+  // own profile and wallet, so it runs on its own.
+  const ctx = await openContext(browser, s);
+  await testHooks(ctx);
+  try {
+    const p = await ctx.newPage();
+    const own = await toCheck(p);
+    await expect(p.locator(".word-open label")).toHaveCount(3);
+    await answerCheck(p, own);
+    await heading(p, "Set a password");
+    await setPasswordAndCreate(p, PASSWORD);
+    await p.goto("/");
+    await heading(p, "Unlock your wallet");
+    await p.getByRole("link", { name: "Restore with your recovery words" }).click();
+    await heading(p, "Restore your wallet");
+    await p.locator("details.advanced summary").click();
+    await p.getByLabel("Passphrase (optional)").fill("not this wallet's passphrase");
+    await fillRestore(p, own, NEW_PASSWORD);
+    await expect(p.getByText("These words and passphrase are not this browser's wallet")).toBeVisible({ timeout: 180_000 });
+    await expect(p.getByText(/^Restored/)).toHaveCount(0);
+    await p.goto("/");
+    await heading(p, "Unlock your wallet");
+    await unlock(p, PASSWORD);
+    await heading(p, "Overview");
+  } finally {
+    await ctx.close();
+  }
+});
+
 test("export the wallet file, remove it from this browser, open the file with its password and a new one", async ({}, info) => {
   await nav(page, "Settings").click();
   await heading(page, "Settings");

@@ -25,6 +25,7 @@ export const ar: Catalogue = {
   "browserlayout.something_went_wrong_try_again": "حدث خطأ ما. حاول مرة أخرى.",
   "browserlayout.that_password_is_not_right": "كلمة المرور هذه غير صحيحة.",
   "browserlayout.these_are_not_24_valid_recovery": "هذه ليست 24 كلمة استعادة صالحة. تحقّق من كل كلمة.",
+  "browserlayout.these_words_are_not_this_wallet": "هذه الكلمات وعبارة المرور ليست لمحفظة هذا المتصفح، لذا احتُفظ بها. تحقّق من كل كلمة ومن عبارة المرور.",
   "browserlayout.the_test_network_was_reset": "أُعيد ضبط الشبكة التجريبية. استعد محفظتك باستخدام كلمات الاستعادة لمتابعة الشبكة الجديدة.",
   "browserlayout.the_wallet_service_cannot_be_reached": "يتعذر الوصول إلى خدمة المحفظة. حاول مرة أخرى بعد لحظات.",
   "browserlayout.the_wallet_was_closed_unlock_it": "أُغلقت المحفظة. افتح قفلها مجددًا.",

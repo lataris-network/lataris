@@ -1758,6 +1758,53 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_header_batch_write_leaves_memory_as_the_disk() {
+        // covers: [P2P-4] (review C, L7: memory never runs ahead of the one write of a batch)
+        let dir = tempfile::tempdir().expect("tmp");
+        let params = ltr_consensus::params(Network::Regtest);
+        let mut cs = Chainstate::open(dir.path(), params, ChainConfig::default()).expect("open");
+        let k = TestKey::new(1);
+        let mut parent = params.genesis.header;
+        let mut headers = Vec::new();
+        for height in 1..=3 {
+            let b = build_block(
+                params,
+                &parent,
+                height,
+                parent.time + 1,
+                &k.lock(),
+                Amount::ZERO,
+                vec![],
+            );
+            headers.push(b.header);
+            parent = b.header;
+        }
+        let last = parent.hash();
+
+        FAIL_INDEX_WRITE.with(|f| f.set(true));
+        let failed = cs.process_headers(&headers, 4_000_000_000);
+        FAIL_INDEX_WRITE.with(|f| f.set(false));
+        assert!(matches!(failed, Err(ChainError::Storage(_))), "{failed:?}");
+        for h in &headers {
+            assert!(cs.entry(&h.hash()).is_none(), "not on disk, not in memory");
+        }
+        assert_eq!(cs.best_header().hash, params.genesis_hash);
+        assert!(
+            cs.children
+                .get(&params.genesis_hash)
+                .is_none_or(Vec::is_empty)
+        );
+
+        // The same batch again is new, and written.
+        let out = cs.process_headers(&headers, 4_000_000_000).expect("stored");
+        assert_eq!(out.new, 3);
+        assert_eq!(cs.best_header().hash, last);
+        drop(cs);
+        let cs = Chainstate::open(dir.path(), params, ChainConfig::default()).expect("reopen");
+        assert_eq!(cs.best_header().hash, last);
+    }
+
+    #[test]
     fn blk13_output_overwrite_is_rejected() {
         // covers: [BLK-13]
         // Creating an outpoint that already exists unspent needs a txid collision, so plant the

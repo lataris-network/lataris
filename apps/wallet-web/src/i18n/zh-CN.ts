@@ -25,6 +25,7 @@ export const zhCN: Catalogue = {
   "browserlayout.something_went_wrong_try_again": "出了点问题。请重试。",
   "browserlayout.that_password_is_not_right": "密码不正确。",
   "browserlayout.these_are_not_24_valid_recovery": "这不是24个有效的恢复助记词。请检查每个词。",
+  "browserlayout.these_words_are_not_this_wallet": "这些助记词和口令不属于此浏览器中的钱包，因此钱包已保留。请检查每个词和口令。",
   "browserlayout.the_test_network_was_reset": "测试网已重置。请使用恢复助记词恢复钱包，以便跟随新的测试网。",
   "browserlayout.the_wallet_service_cannot_be_reached": "无法连接钱包服务。请稍后重试。",
   "browserlayout.the_wallet_was_closed_unlock_it": "钱包已关闭。请重新解锁。",

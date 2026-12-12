@@ -25,6 +25,7 @@ export const ja: Catalogue = {
   "browserlayout.something_went_wrong_try_again": "問題が発生しました。もう一度お試しください。",
   "browserlayout.that_password_is_not_right": "そのパスワードは正しくありません。",
   "browserlayout.these_are_not_24_valid_recovery": "これらは有効なリカバリーワード24個ではありません。各単語を確認してください。",
+  "browserlayout.these_words_are_not_this_wallet": "これらの単語とパスフレーズはこのブラウザーのウォレットのものではないため、ウォレットはそのまま残されました。各単語とパスフレーズを確認してください。",
   "browserlayout.the_test_network_was_reset": "テストネットがリセットされました。新しいテストネットを追跡するには、リカバリーワードからウォレットを復元してください。",
   "browserlayout.the_wallet_service_cannot_be_reached": "ウォレットサービスに接続できません。少ししてからもう一度お試しください。",
   "browserlayout.the_wallet_was_closed_unlock_it": "ウォレットが閉じられました。もう一度ロックを解除してください。",

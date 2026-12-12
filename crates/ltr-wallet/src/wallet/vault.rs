@@ -13,6 +13,9 @@ use crate::store::snapshot::SnapshotStore;
 use crate::store::{DB_VERSION_VAULT, Store};
 use ltr_primitives::Network;
 
+/// What a words check ([`Wallet::words_check`]) is keyed with, before its context.
+const WORDS_CHECK: &[u8] = b"lataris vault words check v1";
+
 /// A vault as its host keeps it.
 #[derive(Clone, Debug, Default)]
 pub struct VaultImage {
@@ -100,6 +103,19 @@ impl Wallet {
     /// True for a browser vault.
     pub fn is_vault(&self) -> bool {
         self.store.is_vault()
+    }
+
+    /// A check of the words and passphrase this wallet holds, for `context` (a browser vault's
+    /// id): HMAC-SHA256 under the [WAL-1] seed. Two wallets give the same check only with the same
+    /// words and passphrase, and it tells nothing of them to whoever lacks them. The browser wallet
+    /// keeps it beside each vault in plain, so a replacing restore can tell, before it deletes the
+    /// old vault, that the words typed are that vault's (review C, L1). Needs an unlock.
+    pub fn words_check(&mut self, context: &[u8]) -> Result<[u8; 32]> {
+        if !self.holds_secrets() {
+            return Err(WalletError::WatchOnly);
+        }
+        let seed = self.seed().ok_or(WalletError::Locked)?;
+        Ok(*crate::dbseal::hmac(&seed[..], WORDS_CHECK, &[context]))
     }
 
     /// A vault's id.

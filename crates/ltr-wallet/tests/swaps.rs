@@ -157,6 +157,67 @@ fn swap_rows_are_sealed_in_an_encrypted_db() {
 }
 
 #[test]
+fn open_swap_rows_stay_in_memory_across_a_lock_of_an_encrypted_db() {
+    // covers: docs/SWAPS.md "Keys while locked" (review C, M2: an encrypted database's open swaps
+    // go on while it is locked)
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("w");
+    let mut w = create(&path, Network::Regtest, true);
+    // The swap engine says which rows are open swaps: here, every row but "done".
+    w.hold_swap_rows(std::sync::Arc::new(|row: &[u8]| row != b"done"));
+    w.put_swap_row([1; 16], b"open".to_vec()).unwrap();
+    w.put_swap_row([2; 16], b"done".to_vec()).unwrap();
+    w.lock();
+    assert!(w.is_db_sealed());
+    assert!(w.swap_rows_held(), "the open swaps were kept at the seal");
+    assert_eq!(w.swap_rows(), vec![([1; 16], b"open".to_vec())]);
+    assert_eq!(
+        w.swap_row(&[2; 16]),
+        None,
+        "a finished swap goes with the rest"
+    );
+    // An open swap steps on while sealed; nothing new starts.
+    w.put_swap_row([1; 16], b"claimed".to_vec()).unwrap();
+    assert!(matches!(
+        w.put_swap_row([3; 16], b"new".to_vec()),
+        Err(WalletError::DbLocked)
+    ));
+    assert!(matches!(w.next_swap_index(), Err(WalletError::DbLocked)));
+    // Nothing of it reached the disk in plaintext.
+    let bytes = std::fs::read(path.join("wallet.redb")).unwrap();
+    assert!(!bytes.windows(7).any(|b| b == b"claimed"));
+    // A second lock (an unlock timeout while sealed) keeps what was written.
+    w.lock();
+    assert_eq!(w.swap_row(&[1; 16]), Some(b"claimed".to_vec()));
+    // The unlock writes it to the database.
+    w.unlock(PW, None).unwrap();
+    assert!(!w.swap_rows_held());
+    assert_eq!(w.swap_row(&[1; 16]), Some(b"claimed".to_vec()));
+    assert_eq!(w.swap_row(&[2; 16]), Some(b"done".to_vec()));
+    drop(w);
+    let mut w = Wallet::open(&path, Network::Regtest, opts(true)).unwrap();
+    assert!(!w.swap_rows_held(), "after a restart, nothing is held");
+    assert_eq!(w.swap_rows(), vec![]);
+    w.unlock(PW, None).unwrap();
+    assert_eq!(w.swap_row(&[1; 16]), Some(b"claimed".to_vec()));
+}
+
+#[test]
+fn without_a_hold_a_lock_forgets_every_swap_row() {
+    // covers: [WAL-13] (the default: nothing of an encrypted database stays in memory)
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = create(&dir.path().join("w"), Network::Regtest, true);
+    w.put_swap_row([1; 16], b"open".to_vec()).unwrap();
+    w.lock();
+    assert!(!w.swap_rows_held());
+    assert_eq!(w.swap_rows(), vec![]);
+    assert!(matches!(
+        w.put_swap_row([1; 16], b"claimed".to_vec()),
+        Err(WalletError::DbLocked)
+    ));
+}
+
+#[test]
 fn swap_seed_needs_an_unlock() {
     // covers: [WAL-1] (the swap keys come from the same seed, design §4.1)
     let dir = tempfile::tempdir().unwrap();

@@ -25,6 +25,7 @@ export const de: Catalogue = {
   "browserlayout.something_went_wrong_try_again": "Etwas ist schiefgelaufen. Versuchen Sie es erneut.",
   "browserlayout.that_password_is_not_right": "Dieses Passwort ist nicht richtig.",
   "browserlayout.these_are_not_24_valid_recovery": "Dies sind keine 24 gültigen Wiederherstellungswörter. Überprüfen Sie jedes Wort.",
+  "browserlayout.these_words_are_not_this_wallet": "Diese Wörter und diese Passphrase gehören nicht zum Wallet dieses Browsers, daher wurde es behalten. Überprüfen Sie jedes Wort und die Passphrase.",
   "browserlayout.the_test_network_was_reset": "Das Testnetz wurde zurückgesetzt. Stellen Sie Ihr Wallet anhand seiner Wiederherstellungswörter wieder her, um dem neuen Testnetz zu folgen.",
   "browserlayout.the_wallet_service_cannot_be_reached": "Der Wallet-Dienst ist nicht erreichbar. Versuchen Sie es gleich noch einmal.",
   "browserlayout.the_wallet_was_closed_unlock_it": "Das Wallet wurde geschlossen. Entsperren Sie es erneut.",

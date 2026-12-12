@@ -10,8 +10,12 @@ export type WorkerState = "none" | "closed" | "view" | "unlocked";
 export type Secret = Uint8Array;
 
 export type Op =
-  /** Load the core and open the stored vault (sealed). `timeScale`: the end-to-end tests' fast clock (regtest only). */
-  | { op: "start"; timeScale?: number }
+  /**
+   * Claim the vault's store for this tab (`owner.token`; `steal`: "Use it here", or the tab holds the Web Lock),
+   * load the core and open the stored vault (sealed). Refused with code -68 when another tab holds the store.
+   * `timeScale`: the end-to-end tests' fast clock (regtest only).
+   */
+  | { op: "start"; owner: { token: string; steal: boolean }; timeScale?: number }
   /** A wallet method (walletd's names and JSON); `unlock`, `lock` and `changepassword` map to the vault's own. */
   | { op: "call"; method: string; params: unknown }
   | { op: "newwords" }
@@ -59,7 +63,7 @@ export interface Status {
 
 export type Event =
   | { event: "state"; status: Status }
-  /** The vault cannot go on: `testnet_reset`, `inconsistent`, `wasm`, `integrity`. */
+  /** The vault cannot go on: `testnet_reset`, `inconsistent`, `wasm`, `integrity`, `elsewhere` (another tab took it). */
   | { event: "fatal"; code: string }
   /** A restore's scan: addresses asked about, transactions found. */
   | { event: "progress"; keys: number; found: number }
