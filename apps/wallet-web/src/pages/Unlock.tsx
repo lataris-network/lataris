@@ -5,7 +5,8 @@ import { useLocation, useNavigate } from "react-router";
 import { wallet } from "../api";
 import { usePageTitle } from "../layout";
 import { useLoaded } from "../wallet";
-import { errorText, UnlockFields } from "./common";
+import { BIOMETRIC_QUERY, BiometricUnlockButton } from "./Biometric";
+import { errorText, UNLOCK_CHOICES, UnlockFields } from "./common";
 import { t } from "../i18n/t";
 
 export function UnlockPage() {
@@ -22,6 +23,8 @@ export function UnlockPage() {
     try {
       await wallet.unlock(password, secs);
       await client.invalidateQueries({ queryKey: ["info"] });
+      // A password unlock starts biometric unlock's failed attempts and its three days again.
+      void client.invalidateQueries({ queryKey: BIOMETRIC_QUERY });
       void navigate(from);
     } catch (e) {
       setError(errorText(e));
@@ -30,6 +33,10 @@ export function UnlockPage() {
     }
   };
   const unlocked = info !== undefined && !info.locked;
+  const unlockedByFinger = async () => {
+    await client.invalidateQueries({ queryKey: ["info"] });
+    void navigate(from);
+  };
   return (
     <div className="stack unlock">
       <div className="page-head">
@@ -40,7 +47,10 @@ export function UnlockPage() {
           {unlocked ? (
             <p role="status">{t("unlock.the_wallet_is_unlocked")}</p>
           ) : (
-            <UnlockFields busy={busy} error={error} submitText={t("unlock.unlock")} onSubmit={(p, s) => void unlock(p, s)} />
+            <>
+              <BiometricUnlockButton secs={UNLOCK_CHOICES[0][0]} onUnlocked={() => void unlockedByFinger()} />
+              <UnlockFields busy={busy} error={error} submitText={t("unlock.unlock")} onSubmit={(p, s) => void unlock(p, s)} />
+            </>
           )}
         </Panel>
         {!unlocked && <p className="flow-aside hint">{t("unlock.unlocking_lets_the_wallet_sign_payments")}</p>}

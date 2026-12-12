@@ -11,6 +11,10 @@
 //! - **Virtual machines.** Pooled, one per thread that is hashing at the moment (2 MiB each), re-pointed at the cache
 //!   of the key asked for. The fast pool uses the JIT where it can; the reference pool is interpreter-only with
 //!   software AES, for the second opinion consensus asks for when the fast path says a header misses its target.
+//! - **Giving memory back** (a phone: docs/ANDROID.md). [`RandomxEngine::holding_only_pinned`] drops a cache as soon
+//!   as its key is no longer pinned, so two caches are held only while a batch crosses a key change, and
+//!   [`RandomxEngine::release_idle`] drops caches unused for a while (an app in the background). A dropped cache is
+//!   built again the next time a pinned key needs it.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -50,6 +54,8 @@ pub struct RandomxEngine {
     building: Mutex<()>,
     max_caches: usize,
     opts: Options,
+    /// Drop a cache as soon as its key is no longer pinned ([`RandomxEngine::holding_only_pinned`]).
+    only_pinned: bool,
 }
 
 impl std::fmt::Debug for RandomxEngine {
@@ -57,6 +63,7 @@ impl std::fmt::Debug for RandomxEngine {
         f.debug_struct("RandomxEngine")
             .field("max_caches", &self.max_caches)
             .field("opts", &self.opts)
+            .field("only_pinned", &self.only_pinned)
             .finish_non_exhaustive()
     }
 }
@@ -74,7 +81,31 @@ impl RandomxEngine {
             building: Mutex::new(()),
             max_caches: max_caches.max(1),
             opts,
+            only_pinned: false,
         }
+    }
+
+    /// The same engine, keeping a cache only while its key is pinned: when [`PowHasher::pin`] names other keys,
+    /// the caches of the keys it no longer names are dropped (with their machines). For a light client, whose every
+    /// check pins its keys first, two caches are then held only while one batch crosses a key change.
+    #[must_use]
+    pub fn holding_only_pinned(mut self) -> Self {
+        self.only_pinned = true;
+        self
+    }
+
+    /// Drop every cache not used for `idle` or longer (`Duration::ZERO`: every cache), pinned or not, with the
+    /// machines pointing at it, and return how many went. Hashing goes on: the next hash under a dropped key builds
+    /// its cache again (about a second on a desktop). A cache in use by a hash at this moment is freed when that
+    /// hash ends.
+    pub fn release_idle(&self, idle: Duration) -> usize {
+        let mut st = self.lock();
+        let before = st.slots.len();
+        let now = Instant::now();
+        st.slots
+            .retain(|s| idle > Duration::ZERO && now.saturating_duration_since(s.last_used) < idle);
+        drop_unheld_vms(&mut st);
+        before - st.slots.len()
     }
 
     /// Install a new engine as this program's ([`ltr_consensus::pow::set_engine`]) and log how it hashes.
@@ -278,11 +309,24 @@ impl PowHasher for RandomxEngine {
     fn pin(&self, keys: &[BlockHash]) {
         let mut st = self.lock();
         st.pinned = keys.to_vec();
+        if self.only_pinned {
+            let pinned = st.pinned.clone();
+            st.slots.retain(|s| pinned.contains(&s.key));
+            drop_unheld_vms(&mut st);
+        }
     }
 
     fn has_key(&self, seed: &BlockHash) -> bool {
         self.lock().slots.iter().any(|s| s.key == *seed)
     }
+}
+
+/// Drop the pooled machines whose cache is no longer held, so its memory goes now.
+fn drop_unheld_vms(st: &mut State) {
+    let held: Vec<Arc<Cache>> = st.slots.iter().map(|s| Arc::clone(&s.cache)).collect();
+    let keep = |vm: &LightVm| held.iter().any(|c| Arc::ptr_eq(c, vm.cache()));
+    st.fast_vms.retain(keep);
+    st.reference_vms.retain(keep);
 }
 
 fn hex_lower(bytes: &[u8]) -> String {

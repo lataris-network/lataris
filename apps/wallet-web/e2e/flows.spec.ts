@@ -1006,8 +1006,11 @@ test("move a payment: the camera goes off when closed while asking, and a refuse
       return false;
     }
   });
-  if (!canFake) await cam.close();
-  test.skip(!canFake, "this engine cannot fake a camera: no navigator.mediaDevices, or no video track from canvas.captureStream");
+  // Playwright's WebKit on Linux has both, yet the page's call never reaches the test's getUserMedia, so no
+  // track ever exists there; camera reading is covered on Chromium and Firefox.
+  const skipCamera = !canFake || test.info().project.use.browserName === "webkit";
+  if (skipCamera) await cam.close();
+  test.skip(skipCamera, "this engine cannot fake a camera here (no video track from canvas.captureStream, or WebKit on Linux, where getUserMedia cannot be replaced)");
   await cam.goto("/transfer");
   const read = cam.getByRole("region", { name: "Read a payment", exact: true });
 

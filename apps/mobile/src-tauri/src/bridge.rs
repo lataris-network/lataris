@@ -11,9 +11,13 @@
 //! `Origin` or `X-CSRF-Token` is dropped. When the service forgets the session (idle, a restart,
 //! a sign-out) it signs in again and repeats the call once: a refusal for a missing session or
 //! token comes before any of the call is run, so repeating it cannot repeat an effect.
+//!
+//! Biometric unlock (docs/ANDROID.md) uses the same session: its unlock is [`Bridge::app_rpc`], so
+//! the page may sign with it as with its own, and [`Bridge::watch`] tells it when the page itself
+//! unlocked with the password or changed it.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use axum::Router;
 use axum::body::Body;
@@ -74,6 +78,18 @@ struct Creds {
     csrf: String,
 }
 
+/// A call of the page that biometric unlock needs to know of ([`Bridge::watch`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Watched {
+    /// The page unlocked the wallet with its password.
+    PasswordUnlock,
+    /// The page changed the wallet password.
+    PasswordChanged,
+}
+
+/// What [`Bridge::watch`] calls.
+type Watcher = Box<dyn Fn(Watched) + Send + Sync>;
+
 /// Runs the page's calls through the wallet service's routes.
 pub struct Bridge {
     router: Router,
@@ -82,6 +98,7 @@ pub struct Bridge {
     session: Mutex<Option<Creds>>,
     /// One sign-in at a time.
     signing_in: tokio::sync::Mutex<()>,
+    watcher: OnceLock<Watcher>,
 }
 
 impl Bridge {
@@ -92,6 +109,69 @@ impl Bridge {
             authorization,
             session: Mutex::new(None),
             signing_in: tokio::sync::Mutex::new(()),
+            watcher: OnceLock::new(),
+        }
+    }
+
+    /// Call `f` after each call of the page that unlocked the wallet with the password, or
+    /// changed the password (once set, kept).
+    pub fn watch(&self, f: impl Fn(Watched) + Send + Sync + 'static) {
+        if self.watcher.set(Box::new(f)).is_err() {
+            log::warn!("the bridge is watched already");
+        }
+    }
+
+    /// Tell the watcher about the page's call `body` if it is one it watches and `reply` says it
+    /// succeeded.
+    fn note(&self, body: &[u8], reply: &ApiReply) {
+        let Some(f) = self.watcher.get() else {
+            return;
+        };
+        let method = serde_json::from_slice::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| v.get("method")?.as_str().map(str::to_owned));
+        let event = match method.as_deref() {
+            Some("unlock") => Watched::PasswordUnlock,
+            Some("changepassword") => Watched::PasswordChanged,
+            _ => return,
+        };
+        let succeeded = reply.status == 200
+            && serde_json::from_str::<serde_json::Value>(&reply.body).is_ok_and(|v| {
+                v.get("result").is_some() && v.get("error").is_none_or(serde_json::Value::is_null)
+            });
+        if succeeded {
+            f(event);
+        }
+    }
+
+    /// A JSON-RPC call of the app's own (biometric unlock) in the page's session: the page may use
+    /// what it does (an unlock: sign), but it is not watched, and the page never sees its answer.
+    /// The `result`, or the service's `error` object.
+    pub async fn app_rpc(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, serde_json::Value> {
+        // It may carry the password: wiped when sent.
+        let body = zeroize::Zeroizing::new(
+            serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })
+                .to_string()
+                .into_bytes(),
+        );
+        let json = "application/json";
+        let mut reply = self.send(&Method::POST, "/api/rpc", json, &body).await;
+        if matches!(reply.status, 401 | 403) {
+            reply = match self.sign_in().await {
+                Ok(_) => self.send(&Method::POST, "/api/rpc", json, &body).await,
+                Err(refused) => refused,
+            };
+        }
+        let v = serde_json::from_str::<serde_json::Value>(&reply.body)
+            .map_err(|_| serde_json::json!({ "code": -1, "message": reply.body }))?;
+        match v.get("error") {
+            Some(e) if !e.is_null() => Err(e.clone()),
+            _ if reply.status != 200 => Err(serde_json::json!({ "code": -1, "message": v })),
+            _ => Ok(v.get("result").cloned().unwrap_or_default()),
         }
     }
 
@@ -148,6 +228,9 @@ impl Bridge {
         }
         if path == "/api/session" && method == Method::DELETE && reply.status == 200 {
             self.set_creds(None);
+        }
+        if path == "/api/rpc" && method == Method::POST {
+            self.note(&body, &reply);
         }
         reply
     }
@@ -276,11 +359,12 @@ impl Bridge {
     clippy::indexing_slicing,
     clippy::panic
 )]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::node::{Target, start};
+    use crate::node::{Target, start, start_with};
     use ltr_primitives::Network;
     use serde_json::{Value, json};
+    use std::sync::Arc;
 
     /// A bridge to a real wallet service (regtest, no peers) in `dir`.
     fn bridge(dir: &std::path::Path) -> Bridge {
@@ -290,6 +374,101 @@ mod tests {
         };
         let r = start(dir, &target).unwrap();
         Bridge::new(r.router, r.authorization)
+    }
+
+    pub(crate) const PASSWORD: &str = "a wallet password";
+
+    /// Wallet options that make tests quick: a tiny key derivation (regtest is not held to the
+    /// floor) and the smallest key pool.
+    pub(crate) fn quick() -> ltr_wallet::WalletOptions {
+        ltr_wallet::WalletOptions {
+            kdf: ltr_wallet::file::KdfParams::INSECURE_TEST,
+            lookahead: 20,
+            ..ltr_wallet::WalletOptions::default()
+        }
+    }
+
+    /// A bridge to a real wallet service in `dir` with a wallet (password [`PASSWORD`], locked),
+    /// and the service.
+    pub(crate) async fn with_wallet(
+        dir: &std::path::Path,
+    ) -> (Bridge, Arc<ltr_walletd::service::Service>) {
+        let target = Target {
+            network: Network::Regtest,
+            peers: Vec::new(),
+        };
+        let r = start_with(dir, &target, quick()).unwrap();
+        let br = Bridge::new(r.router, r.authorization);
+        let made = br
+            .call(req(
+                "POST",
+                "/api/rpc",
+                Some(json!({"jsonrpc": "2.0", "id": 1, "method": "createwallet", "params": [PASSWORD]})),
+            ))
+            .await;
+        assert!(json_of(&made)["error"].is_null(), "{}", made.body);
+        (br, r.service)
+    }
+
+    pub(crate) fn rpc_with(method: &str, params: Value) -> ApiRequest {
+        req(
+            "POST",
+            "/api/rpc",
+            Some(json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})),
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_page_s_password_unlock_and_password_change_are_watched() {
+        let dir = tempfile::tempdir().unwrap();
+        let (br, _) = with_wallet(dir.path()).await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s = Arc::clone(&seen);
+        br.watch(move |e| s.lock().unwrap().push(e));
+        let wrong = br
+            .call(rpc_with("unlock", json!(["not the password", 60])))
+            .await;
+        assert_eq!(json_of(&wrong)["error"]["code"], -14);
+        let right = br.call(rpc_with("unlock", json!([PASSWORD, 60]))).await;
+        assert!(json_of(&right)["error"].is_null(), "{}", right.body);
+        let refused = br
+            .call(rpc_with(
+                "changepassword",
+                json!(["not the password", "another password"]),
+            ))
+            .await;
+        assert_eq!(json_of(&refused)["error"]["code"], -14);
+        let changed = br
+            .call(rpc_with(
+                "changepassword",
+                json!([PASSWORD, "another password"]),
+            ))
+            .await;
+        assert!(json_of(&changed)["error"].is_null(), "{}", changed.body);
+        br.call(rpc("getwalletinfo")).await;
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![Watched::PasswordUnlock, Watched::PasswordChanged]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_app_s_own_unlock_is_the_page_s_session_and_is_not_watched() {
+        let dir = tempfile::tempdir().unwrap();
+        let (br, _) = with_wallet(dir.path()).await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s = Arc::clone(&seen);
+        br.watch(move |e| s.lock().unwrap().push(e));
+        let refused = br
+            .app_rpc("unlock", json!(["not the password", 60]))
+            .await
+            .unwrap_err();
+        assert_eq!(refused["code"], -14);
+        br.app_rpc("unlock", json!([PASSWORD, 60])).await.unwrap();
+        assert!(seen.lock().unwrap().is_empty(), "not the page's password");
+        // The page's session made the unlock, so the page may sign with it.
+        let info = json_of(&br.call(rpc("getwalletinfo")).await);
+        assert_eq!(info["result"]["locked"], false, "{info}");
     }
 
     fn req(method: &str, path: &str, body: Option<Value>) -> ApiRequest {

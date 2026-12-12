@@ -330,6 +330,27 @@ Checks: `e2e/languages.spec.ts` (13 languages, 8 screens each, desktop and phone
 nothing wider than the screen, axe on Settings, the menu in Settings and the header remembered across a reload, Arabic code
 and hashes left to right); Arabic and Japanese screenshots at 1280 and 412 px reviewed.
 
+### Biometric unlock in the Android app (2026-12-12)
+
+24 new keys of the web wallet (`biometric.*` and `unlock.or_use_the_password`: the unlock screen's fingerprint or face
+button, Settings' "Unlock with fingerprint or face", the reasons it turns itself off, why the password is needed this
+time, and the titles and button of the phone's biometric prompt, which the page passes to the app) in the 12 other
+languages. Drafts by the Codex CLI on `gpt-6-luna` (three calls of four languages, with each catalogue's own words for
+wallet, password, unlock, recovery words and Settings, and the glossary), validated for keys, the `{detail}` placeholder
+and the ellipsis. Then a separate fresh-context `gpt-6-luna` call per language: a back-translation of each item and any
+change of meaning against the conditions of the English (five failed attempts, at least every three days, what turns it
+off, the password sealed by a key only the fingerprint or face can use, what still needs the password). It flagged 60 of
+288 (es 15, sq 14, pt-BR 12, de 4, fr 3, ru 3, zh-CN 2, ja 2, ar 2, it 1, tr 1, ko 1), and each corrected text was applied
+after the placeholders were checked again, but one: Spanish `biometric.dismiss`, which the checker read as the prompt's
+button and wanted as "Cancelar"; it closes the notice on the unlock screen, so it is "Cerrar". Meaning changes found:
+German and Brazilian Portuguese had "was turned off" where the English says it turned itself off (now "automatisch",
+"automaticamente"); Chinese and Korean added "in a row" to the five failed attempts (removed: the English does not say
+it); Japanese `biometric.prompt_turn_on` had dropped "turn on"; French, Spanish and Brazilian Portuguese "after five
+failures" now say failed biometric attempts. Wording: Spanish and Brazilian Portuguese name face unlock as phones do
+("reconocimiento facial", "reconhecimento facial"); Albanian uses the catalogue's "zhbllokoni" (33 uses) instead of
+the glossary's "shkyç". For native review: the face-unlock wording in every language, Russian "данные распознавания
+лица", and how each language names the prompt's "Use the password" button next to Android's own prompt.
+
 ### Swap screen: swaps while the wallet is locked (2026-12-12)
 
 `swap.swaps_wait_while_the_wallet_is_locked` (the Swap screen's help panel, shown on encrypted-database wallets) said swaps wait while the wallet is locked. After the security fix open swaps keep claiming, refunding and raising fees while locked, and only after the app restarts wait for the next unlock (pre-signed Bitcoin refunds still go out), so the English text and the twelve translations were rewritten (the key is unchanged). Drafted by the Codex CLI on `gpt-6-luna` (one call, with each catalogue's own words for claim, refund, fee and lock), then a separate fresh-context `gpt-6-luna` call per language gave a back-translation and any change of meaning against the three points of the English (open swaps do not stop; only a restart waits for the next unlock; signed Bitcoin refunds still go out). 11 of 12 drafts were flagged, all for term consistency with the catalogue ("claim" rendered as collect, demand, redeem or purchase; "refund fee" wording), none for a change of the safety meaning; the reviewer's sentences were applied (Spanish unchanged). `swap.attention_refund_stuck` ("Unlock the wallet so it can raise the fee") said the same thing about fee raises and got the same treatment (second sentence now: the wallet raises the fee by itself, even while locked; after an app restart, unlock it first); the checker asked each language to say "even while locked" explicitly, and its sentences were applied. `unlock_the_wallet_to_continue_this_swap` and `unlock_the_wallet_so_it_can_raise_the_fee` are shown only for a swap whose keys are not in memory, which now means after a restart, and stay as they are.

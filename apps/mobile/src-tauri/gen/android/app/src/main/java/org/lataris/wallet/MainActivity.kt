@@ -28,6 +28,17 @@ class MainActivity : TauriActivity() {
       WindowInsetsCompat.CONSUMED
     }
   }
+
+  // The RandomX caches (256 MiB each) are given back when the app stays off the screen (src/pow.rs).
+  override fun onResume() {
+    super.onResume()
+    NativeBuild.onScreen(true)
+  }
+
+  override fun onPause() {
+    NativeBuild.onScreen(false)
+    super.onPause()
+  }
 }
 
 /** What the app's native library was compiled as. */
@@ -38,4 +49,7 @@ object NativeBuild {
 
   /** True only in the emulator smoke build (the library's `smoke` Cargo feature). */
   @JvmStatic external fun allowsScreenshots(): Boolean
+
+  /** The activity came on the screen or left it: the library gives its RandomX caches back after a while away. */
+  @JvmStatic external fun onScreen(visible: Boolean)
 }

@@ -2776,20 +2776,25 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "log",
+ "ltr-consensus",
+ "ltr-crypto",
  "ltr-light",
  "ltr-primitives",
+ "ltr-randomx",
  "ltr-rpc",
  "ltr-wallet",
  "ltr-wallet-api",
  "ltr-walletd",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tempfile",
  "tokio",
  "tower",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -3018,6 +3023,18 @@ dependencies = [
  "bech32",
  "ltr-crypto",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ltr-randomx"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "ltr-consensus",
+ "ltr-crypto",
+ "ltr-primitives",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

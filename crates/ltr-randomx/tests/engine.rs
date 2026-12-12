@@ -62,3 +62,47 @@ fn caches_for_keys_the_chain_did_not_pin_are_built_at_most_once_every_ten_second
     engine.hash(&key(5), &header(0)).expect("pinned");
     assert_eq!(engine.cache_count(), 2);
 }
+
+#[test]
+fn released_caches_go_and_are_built_again_when_a_key_is_needed() {
+    // A phone in the background gives its 256 MiB back (docs/ANDROID.md); the next header builds the cache again.
+    let engine = RandomxEngine::new(2);
+    engine.pin(&[key(6)]);
+    let first = engine.hash(&key(6), &header(1)).expect("hash");
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert_eq!(
+        engine.release_idle(std::time::Duration::from_secs(60)),
+        0,
+        "used moments ago: kept"
+    );
+    assert_eq!(engine.release_idle(std::time::Duration::from_millis(10)), 1);
+    assert_eq!(engine.cache_count(), 0);
+    assert!(!engine.has_key(&key(6)));
+    assert_eq!(engine.hash(&key(6), &header(1)).expect("rebuilt"), first);
+    assert_eq!(engine.cache_count(), 1);
+    assert_eq!(
+        engine.release_idle(std::time::Duration::ZERO),
+        1,
+        "zero: every cache"
+    );
+}
+
+#[test]
+fn holding_only_pinned_keys_keeps_a_second_cache_only_while_a_key_change_needs_it() {
+    let engine = RandomxEngine::new(2).holding_only_pinned();
+    // A batch crossing an epoch pins both keys: both caches are kept.
+    engine.pin(&[key(7), key(8)]);
+    engine.hash(&key(7), &header(0)).expect("hash");
+    engine.hash(&key(8), &header(0)).expect("hash");
+    assert_eq!(engine.cache_count(), 2);
+    // The next batch needs the new key only: the old key's cache goes at once.
+    engine.pin(&[key(8)]);
+    assert_eq!(engine.cached_keys(), vec![key(8)]);
+    // An engine that keeps unpinned caches (a node serving forks) keeps it.
+    let node = RandomxEngine::new(2);
+    node.pin(&[key(7), key(8)]);
+    node.hash(&key(7), &header(0)).expect("hash");
+    node.hash(&key(8), &header(0)).expect("hash");
+    node.pin(&[key(8)]);
+    assert_eq!(node.cache_count(), 2);
+}

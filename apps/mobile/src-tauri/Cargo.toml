@@ -23,7 +23,12 @@ tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
 tauri = { version = "2.13.0", features = [] }
+ltr-consensus = { path = "../../../crates/ltr-consensus" }
+ltr-crypto = { path = "../../../crates/ltr-crypto" }
 ltr-light = { path = "../../../crates/ltr-light" }
+# The proof-of-work engine the light client checks headers with (src/pow.rs): the vendored RandomX C++, built for
+# each Android ABI with the NDK's clang (the C++ runtime linked statically, as c++_static).
+ltr-randomx = { path = "../../../crates/ltr-randomx" }
 ltr-primitives = { path = "../../../crates/ltr-primitives" }
 ltr-rpc = { path = "../../../crates/ltr-rpc" }
 ltr-wallet = { path = "../../../crates/ltr-wallet" }
@@ -36,6 +41,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 getrandom = "0.4"
 hex = "0.4"
+# The digest of wallet.ltw that biometric unlock is bound to (src/biometric.rs).
+sha2 = "0.11"
+# The password opened by a biometric prompt is wiped from memory once used.
+zeroize = "1"
 # tracing's `log` feature: the events of the light client and the wallet reach logcat through
 # android_logger (no subscriber is installed).
 tracing = { version = "0.1", features = ["log"] }

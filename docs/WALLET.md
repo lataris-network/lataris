@@ -119,6 +119,13 @@ forward shortens it. `ltr-wallet-cli`'s offline commands (`sign`, `decode`, `exp
 `wallet.ltw` themselves and are not counted: whoever can read the file can guess against it without the
 service, at the cost of the key derivation ([WAL-3]).
 
+The Android app's optional biometric unlock ([ANDROID.md](ANDROID.md), "Biometric unlock") keeps the wallet password
+sealed by a Keystore key that only a strong fingerprint or face opens, and gives the opened password to the same
+`unlock`: it goes through this count like a typed password, waits when the count says wait, and clears it only when the
+wallet unlocked. Turning it on checks the password through the count first. It turns itself off (the sealed password
+deleted) when `wallet.ltw` changes in any way (a new password, a restore, a replacement) or goes, and asks for the
+password again after 5 failed biometric attempts or 72 hours.
+
 ### Weak key-derivation parameters
 `wallet.ltw` names its own Argon2id parameters, and an attacker who steals the file needs only as much work
 as they say. On main and on testnet (identifier `devnet`), a file below `m = 19,456 KiB` (19 MiB) or `t = 2`
@@ -1047,7 +1054,8 @@ refused and fills nothing; a link can also come in the page address, `/send?uri=
 parameter, written as it is or encoded as a whole with `encodeURIComponent`; the amount; the fee choice: fast, normal, slow or custom; then a review of the exact transaction, with the
 password asked for there if the wallet is locked; it locks again right after signing), history and
 transaction details, address book, settings (change password, check the written recovery words, labels
-export and import, look further for payments after a restore with its progress, sign out), "Choose coins" and the fee and dust warnings on Send, the recovery card (its
+export and import, look further for payments after a restore with its progress, sign out; in the Android app also
+"Unlock with fingerprint or face", whose button is then on the unlock page too), "Choose coins" and the fee and dust warnings on Send, the recovery card (its
 restore test runs on the command line), and "Move a payment" (animated QR codes).
 
 Everyday features of the pages (see "Send everything", "Cancelling a payment", "Searching the history" and

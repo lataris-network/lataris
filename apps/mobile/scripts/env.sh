@@ -11,5 +11,7 @@ export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:
 _tc="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 export CC_aarch64_linux_android="$_tc/aarch64-linux-android26-clang" AR_aarch64_linux_android="$_tc/llvm-ar"
 export CC_x86_64_linux_android="$_tc/x86_64-linux-android26-clang" AR_x86_64_linux_android="$_tc/llvm-ar"
+# ltr-randomx's C++ (the vendored RandomX): the NDK's clang++, whose C++ runtime build.rs links as c++_static.
+export CXX_aarch64_linux_android="$_tc/aarch64-linux-android26-clang++" CXX_x86_64_linux_android="$_tc/x86_64-linux-android26-clang++"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$_tc/aarch64-linux-android26-clang"
 export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$_tc/x86_64-linux-android26-clang"

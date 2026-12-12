@@ -39,6 +39,36 @@ for flag in --debug-signed --smoke; do
   grep -q "FAKE-ZIPALIGN-REACHED" <<<"$out" || fail "check-apk $flag stopped at the signature: $out"
 done
 
+# Permissions (docs/ANDROID.md, "Security"): biometric unlock's normal permissions (androidx.biometric's manifest:
+# USE_BIOMETRIC, and USE_FINGERPRINT for Android 8) pass; a dangerous one still fails. A release-signed fake APK
+# whose manifest is otherwise right; the check then stops at its (missing) native libraries.
+sdk2="$tmp/sdk2"
+mkdir -p "$sdk2/build-tools/99.0.0"
+cat >"$sdk2/build-tools/99.0.0/apksigner" <<'EOF'
+#!/usr/bin/env bash
+echo "Verifies"
+echo "Signer #1 certificate DN: CN=Lataris release"
+EOF
+cat >"$sdk2/build-tools/99.0.0/zipalign" <<'EOF'
+#!/usr/bin/env bash
+echo "Verification successful"
+EOF
+cat >"$sdk2/build-tools/99.0.0/aapt2" <<'EOF'
+#!/usr/bin/env bash
+case "$2" in
+  badging) for p in $FAKE_PERMS; do echo "uses-permission: name='$p'"; done ;;
+  xmltree) echo "A: android:allowBackup(0x01010280)=false"; echo "A: android:dataExtractionRules(0x0101063e)=@0x7f150000" ;;
+esac
+EOF
+chmod +x "$sdk2/build-tools/99.0.0/"*
+biometric="android.permission.INTERNET android.permission.USE_BIOMETRIC android.permission.USE_FINGERPRINT"
+out="$(FAKE_PERMS="$biometric" ANDROID_HOME="$sdk2" "$here/check-apk.sh" "$tmp/app.apk" 2>&1)" || true
+grep -q "unexpected permission" <<<"$out" && fail "check-apk refused biometric unlock's normal permissions: $out"
+grep -q "== native libraries" <<<"$out" || fail "check-apk stopped before the native libraries: $out"
+out="$(FAKE_PERMS="android.permission.INTERNET android.permission.CAMERA" ANDROID_HOME="$sdk2" "$here/check-apk.sh" "$tmp/app.apk" 2>&1)" &&
+  fail "check-apk passed a dangerous permission"
+grep -q "unexpected permission android.permission.CAMERA" <<<"$out" || fail "check-apk did not name the dangerous permission: $out"
+
 # Fake pnpm: records that the build started and with which signing switch.
 bin="$tmp/bin"
 mkdir -p "$bin"

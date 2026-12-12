@@ -85,6 +85,18 @@ pub struct Running {
 
 /// Start the light client and the wallet service with their files under `files`.
 pub fn start(files: &Path, target: &Target) -> Result<Running, String> {
+    start_with(files, target, WalletOptions::default())
+}
+
+/// [`start`] with wallet `options` (tests: a quick key derivation on regtest).
+pub fn start_with(
+    files: &Path,
+    target: &Target,
+    options: WalletOptions,
+) -> Result<Running, String> {
+    // The light client checks RandomX-LTR on its window and samples (docs/LIGHT.md): without an engine it accepts
+    // no header at all.
+    crate::pow::install().map_err(|e| format!("proof of work: {e}"))?;
     let mut light = LightConfig::new(
         target.network,
         files.join("light").join(target.network.name()),
@@ -101,8 +113,8 @@ pub fn start(files: &Path, target: &Target) -> Result<Running, String> {
     let node = LightNode::new(Arc::clone(&light));
     let config = ServiceConfig {
         network: target.network,
-        dir: files.join("wallet").join(target.network.name()),
-        options: WalletOptions::default(),
+        dir: wallet_dir(files, target.network),
+        options,
         poll: POLL,
     };
     let service = Arc::new(Service::open(config, node.clone())?);
@@ -135,6 +147,16 @@ pub fn start(files: &Path, target: &Target) -> Result<Running, String> {
         router,
         authorization: Auth::header_for(API_USER, &password),
     })
+}
+
+/// The wallet's directory for `network`.
+fn wallet_dir(files: &Path, network: Network) -> std::path::PathBuf {
+    files.join("wallet").join(network.name())
+}
+
+/// The wallet's secrets file for `network` (biometric unlock is bound to it).
+pub fn wallet_file(files: &Path, network: Network) -> std::path::PathBuf {
+    wallet_dir(files, network).join("wallet.ltw")
 }
 
 /// Where the wallet service keeps its count of wrong passwords for `network`: beside the wallet's
@@ -207,6 +229,15 @@ mod tests {
         assert_eq!(
             attempts_file(files, Network::Devnet),
             files.join("wallet").join("devnet.attempts")
+        );
+    }
+
+    #[test]
+    fn biometric_unlock_is_bound_to_the_wallet_s_secrets_file() {
+        let files = Path::new("/data/data/org.lataris.wallet/files");
+        assert_eq!(
+            wallet_file(files, Network::Devnet),
+            files.join("wallet").join("devnet").join("wallet.ltw")
         );
     }
 

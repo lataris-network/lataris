@@ -36,6 +36,16 @@
     });
   };
 
+  // Biometric unlock (docs/ANDROID.md): the page asks, the app shows the phone's prompt and unlocks the wallet in
+  // the page's own session. The password the prompt opens goes from the app to the wallet service, never here;
+  // every call answers {outcome, status, error}. Only this app defines it, so the page offers it only here.
+  window.__LATARIS_BIOMETRIC__ = Object.freeze({
+    status: () => invoke("biometric_status"),
+    enable: (password, texts) => invoke("biometric_enable", { password, texts }),
+    disable: () => invoke("biometric_disable"),
+    unlock: (secs, texts) => invoke("biometric_unlock", { secs, texts }),
+  });
+
   // wallet-web signs in when the address carries `#token=<64 hex>`: that is how the app starts it.
   // The value is never used (the app signs in itself).
   if (!/token=[0-9a-f]{64}/i.test(window.location.hash)) {

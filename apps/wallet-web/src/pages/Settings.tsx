@@ -9,12 +9,14 @@ import { MIN_GAP, parseGap, scanProgress, suggestedGap } from "../rescan";
 import { useSession } from "../session";
 import { displayLabel } from "../text";
 import { useWalletInfo } from "../wallet";
+import { BIOMETRIC_QUERY, BiometricSettings } from "./Biometric";
 import { checkNewPassword, errorText, NewPassword, Section } from "./common";
 import { WalletLanguageMenu } from "../i18n/language";
 import { t } from "../i18n/t";
 
 function ChangePassword() {
   const announce = useAnnounce();
+  const client = useQueryClient();
   const id = useId();
   const [old, setOld] = useState("");
   const [pw, setPw] = useState("");
@@ -37,6 +39,8 @@ function ChangePassword() {
       setTried(false);
       setDone(true);
       announce(t("settings.password_changed"));
+      // A new password turns biometric unlock off (the Android app): its section says so.
+      void client.invalidateQueries({ queryKey: BIOMETRIC_QUERY });
     } catch (err) {
       setError(errorText(err));
     }
@@ -430,6 +434,7 @@ export function SettingsPage() {
           <Section title={t("settings.change_password")}>
             <ChangePassword />
           </Section>
+          <BiometricSettings />
           <Section title={t("settings.appearance")}>
             <ThemeSwitch
               legend={t("settings.colour_scheme")}

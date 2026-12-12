@@ -37,6 +37,9 @@ for p in $perms; do
   case "$p" in
     android.permission.INTERNET|android.permission.ACCESS_NETWORK_STATE) ;;
     *.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION) ;;  # added by AndroidX for every app
+    # Biometric unlock (androidx.biometric's manifest): normal permissions, granted at install, never asked for.
+    # USE_FINGERPRINT is the one Android 8 and 8.1 use.
+    android.permission.USE_BIOMETRIC|android.permission.USE_FINGERPRINT) ;;
     android.permission.ACCESS_LOCAL_NETWORK)         # the emulator smoke build's host loopback only
       [ "$smoke" = "--smoke" ] || fail "a release build asks for the local network" ;;
     *) fail "unexpected permission $p" ;;
@@ -54,6 +57,17 @@ for so in "$tmp"/x/lib/*/*.so; do
   bad="$("$readelf" -lW "$so" | awk '$1=="LOAD" && $NF!="0x4000" && $NF!="0x10000" {print $NF}' | head -1)"
   [ -z "$bad" ] || fail "$so has a LOAD segment aligned to $bad"
   echo "$(basename "$(dirname "$so")")/$(basename "$so"): LOAD aligned >= 16 KB"
+  # The system's C library is shared: a copy of bionic linked into the library (a sysroot folder holding libc.a on
+  # the link's search path) crashes at load, in its own getauxval. The C++ runtime is static (c++_static).
+  needed="$("$readelf" -dW "$so" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | tr '\n' ' ')"
+  case " $needed " in
+    *" libc.so "*) ;;
+    *) fail "$so does not link libc.so dynamically (NEEDED: $needed): the C library was linked statically" ;;
+  esac
+  case " $needed " in
+    *" libc++_shared.so "*) fail "$so needs libc++_shared.so: the C++ runtime is linked statically (c++_static)" ;;
+  esac
+  echo "$(basename "$(dirname "$so")")/$(basename "$so"): libc.so shared, C++ runtime static (NEEDED: $needed)"
 done
 
 echo "== smoke override"

@@ -1,8 +1,14 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "main",
-  "description": "The app's own window: the one command `api`, which runs the web wallet's requests through the wallet service's routes. No plugin, no other command.",
+  "description": "The app's own window: the command `api`, which runs the web wallet's requests through the wallet service's routes, and biometric unlock's four commands (the page asks; the app prompts and unlocks, and the opened password never reaches the page). No plugin command, no other command.",
   "local": true,
   "windows": ["main"],
-  "permissions": ["allow-api"]
+  "permissions": [
+    "allow-api",
+    "allow-biometric-status",
+    "allow-biometric-enable",
+    "allow-biometric-disable",
+    "allow-biometric-unlock"
+  ]
 }

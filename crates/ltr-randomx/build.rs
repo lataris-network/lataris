@@ -13,7 +13,9 @@
 //!   `argon2_avx2.c`, and `/fp:precise` (MSVC does not fuse multiply-adds under it).
 //!
 //! The C++ runtime is linked statically on Linux and Windows (`MinGW`), so the programs need no `libstdc++` beside
-//! them, and as `c++_static` on Android; macOS uses the system's `libc++`. `scripts/randomx_upstream_vectors.sh`
+//! them, and as `c++_static` and `c++abi` on Android (from the NDK's sysroot, with compiler-rt's builtins on `aarch64`
+//! for the JIT's instruction-cache flush, since Rust links Android programs without default libraries); macOS uses
+//! the system's `libc++`. `scripts/randomx_upstream_vectors.sh`
 //! builds upstream's own tests with the same flags (it reads them from `build_flags.txt`, which this script writes).
 
 use std::env;
@@ -158,7 +160,10 @@ fn main() {
     lib.cpp_link_stdlib(None::<&str>);
     lib.compile("ltr_randomx");
 
-    link_cpp_runtime(&t.os, &t.env_abi);
+    link_cpp_runtime(&t.os, &t.env_abi, &out);
+    if t.os == "android" && t.arch == "aarch64" {
+        link_android_builtins(&out);
+    }
     if t.os == "windows" {
         // virtual_memory.c asks for SeLockMemoryPrivilege (large pages) through advapi32.
         println!("cargo:rustc-link-lib=advapi32");
@@ -243,11 +248,18 @@ fn base(cpp: bool, src: &Path, msvc: bool) -> cc::Build {
     b
 }
 
-/// Link the C++ standard library: statically where the toolchain ships a static one.
-fn link_cpp_runtime(os: &str, env_abi: &str) {
+/// Link the C++ standard library: statically where the toolchain ships a static one. `out` is `OUT_DIR`, which is on
+/// the link's search path already (the `cc` crate puts this crate's archive there).
+fn link_cpp_runtime(os: &str, env_abi: &str, out: &Path) {
     match (os, env_abi) {
         ("macos" | "ios", _) => println!("cargo:rustc-link-lib=c++"),
         ("android", _) => {
+            // The NDK keeps its static C++ runtime in the target's sysroot folder, beside a static libc.a: that folder
+            // must never be on the search path (the program's -lc would then link bionic statically, and the app
+            // crashes at load). The two archives are copied into OUT_DIR instead.
+            for name in ["libc++_static.a", "libc++abi.a"] {
+                copy_archive(&format!("-print-file-name={name}"), out, name);
+            }
             println!("cargo:rustc-link-lib=static=c++_static");
             println!("cargo:rustc-link-lib=static=c++abi");
         }
@@ -263,17 +275,45 @@ fn link_cpp_runtime(os: &str, env_abi: &str) {
     }
 }
 
+/// The ARM64 JIT flushes the instruction cache with `__clear_cache`, which compiler-rt's builtins define. Rust links
+/// Android programs with `-nodefaultlibs`, so the NDK clang's builtins archive (`-print-libgcc-file-name`) is named
+/// here; the linker takes only the members it needs from it.
+fn link_android_builtins(out: &Path) {
+    let file = compiler_print("-print-libgcc-file-name")
+        .and_then(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_owned));
+    let Some(file) = file else {
+        println!("cargo:warning=no compiler-rt builtins found: the ARM64 JIT needs __clear_cache");
+        return;
+    };
+    copy_archive("-print-libgcc-file-name", out, &file);
+    if let Some(name) = file.strip_prefix("lib").and_then(|n| n.strip_suffix(".a")) {
+        println!("cargo:rustc-link-lib=static={name}");
+    }
+}
+
+/// Copy the archive the C++ compiler prints for `arg` into `out` as `name`, so it is linked from there.
+fn copy_archive(arg: &str, out: &Path, name: &str) {
+    match compiler_print(arg) {
+        Some(path) => {
+            if let Err(e) = std::fs::copy(&path, out.join(name)) {
+                println!("cargo:warning=could not copy {}: {e}", path.display());
+            }
+        }
+        None => println!("cargo:warning=the C++ compiler names no {name}"),
+    }
+}
+
 /// Where the C++ compiler keeps `name`, from `<c++> -print-file-name=<name>`.
 fn static_lib_dir(name: &str) -> Option<PathBuf> {
+    compiler_print(&format!("-print-file-name={name}"))?
+        .parent()
+        .map(Path::to_path_buf)
+}
+
+/// The existing file the C++ compiler prints for `arg` (`-print-file-name=…`, `-print-libgcc-file-name`).
+fn compiler_print(arg: &str) -> Option<PathBuf> {
     let compiler = cc::Build::new().cpp(true).get_compiler();
-    let output = Command::new(compiler.path())
-        .arg(format!("-print-file-name={name}"))
-        .output()
-        .ok()?;
+    let output = Command::new(compiler.path()).arg(arg).output().ok()?;
     let path = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim());
-    if path.is_absolute() && path.exists() {
-        path.parent().map(Path::to_path_buf)
-    } else {
-        None
-    }
+    (path.is_absolute() && path.exists()).then_some(path)
 }

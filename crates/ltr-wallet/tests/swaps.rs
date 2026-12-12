@@ -183,9 +183,14 @@ fn open_swap_rows_stay_in_memory_across_a_lock_of_an_encrypted_db() {
         Err(WalletError::DbLocked)
     ));
     assert!(matches!(w.next_swap_index(), Err(WalletError::DbLocked)));
-    // Nothing of it reached the disk in plaintext.
-    let bytes = std::fs::read(path.join("wallet.redb")).unwrap();
-    assert!(!bytes.windows(7).any(|b| b == b"claimed"));
+    // Nothing of it reached the disk in plaintext. (Read while the wallet stays open, as the test
+    // goes on with what it holds in memory; Windows refuses reading a file an open database locks,
+    // so the check runs elsewhere — the sealing code is the same on every system.)
+    #[cfg(not(windows))]
+    {
+        let bytes = std::fs::read(path.join("wallet.redb")).unwrap();
+        assert!(!bytes.windows(7).any(|b| b == b"claimed"));
+    }
     // A second lock (an unlock timeout while sealed) keeps what was written.
     w.lock();
     assert_eq!(w.swap_row(&[1; 16]), Some(b"claimed".to_vec()));

@@ -9,7 +9,8 @@
 // nodes only), and drives the app's page over the WebView's debugging port:
 //
 //   create a wallet (words, quiz) -> coins mined to it on regtest -> seen at 1 confirmation -> confirmed at 3
-//   -> mature -> sent back to the other wallet, which receives them -> screenshots -> uninstall.
+//   -> mature -> sent back to the other wallet, which receives them -> the app in the background gives its RandomX
+//   cache back and checks the next block's header after it returns -> restart -> screenshots -> uninstall.
 //
 // It stops everything it started, by PID, when it ends or fails. Exit 0 only if every check passed.
 
@@ -35,6 +36,13 @@ const RPC = [38611, 38612];
 const WALLETD_RPC = 38621;
 const CDP_PORT = 39222;
 const AVD = "lataris-smoke";
+/** The image's apps the test does not use, turned off to leave the app memory (see startEmulator). */
+const UNUSED_APPS = [
+  "com.google.android.as", "com.google.android.as.oss", "com.google.android.googlequicksearchbox", "com.android.chrome",
+  "com.google.android.apps.messaging", "com.google.android.dialer", "com.android.camera2", "com.google.android.partnersetup",
+  "com.google.android.gm", "com.google.android.youtube", "com.google.android.apps.photos", "com.google.android.apps.maps",
+  "com.google.android.apps.youtube.music", "com.google.android.apps.docs", "com.google.android.calendar",
+];
 const PASSWORD = "smoke test password 1";
 const num = (x) => Number.parseFloat(String(x ?? 0)) || 0;
 
@@ -118,6 +126,9 @@ async function startNodes() {
       "--datadir", node(i).dir,
       "--rpcport", String(RPC[i]), "--p2pport", String(P2P[i]),
       "--blockfilterindex",
+      // One 256 MiB RandomX cache each (rebuilt at regtest's key change, height 73): with the emulator and the app's
+      // own cache, two per node would leave this one-heavy-job machine too little memory.
+      "--randomxcaches", "1",
     ]);
   }
   for (const i of [0, 1]) await until(`node${i} rpc`, async () => (await node(i).call("getblockcount")) >= 0, { timeout: 60_000 });
@@ -211,7 +222,9 @@ async function startEmulator() {
   // The default data partition is too small to install a 20 MB app on this image.
   const cfg = path.join(avdHome, `${AVD}.avd/config.ini`);
   let t = fs.readFileSync(cfg, "utf8");
-  for (const [k, v] of [["hw.ramSize", "2304"], ["disk.dataPartition.size", "8G"]]) {
+  // The simulated fingerprint sensor, so the biometric plugin has a sensor to report (no print is enrolled: this
+  // image restarts its framework during enrolment, docs/ANDROID.md "Biometric unlock").
+  for (const [k, v] of [["hw.ramSize", "2304"], ["disk.dataPartition.size", "8G"], ["hw.fingerprint", "yes"]]) {
     const re = new RegExp(`^${k.replace(".", "\\.")}=.*$`, "m");
     t = re.test(t) ? t.replace(re, `${k}=${v}`) : `${t.trimEnd()}\n${k}=${v}\n`;
   }
@@ -239,6 +252,13 @@ async function startEmulator() {
   // three-button bar does not, so the device stays up.
   shell("cmd overlay enable com.android.internal.systemui.navbar.threebutton");
   shell("settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0");
+  // The image runs Google apps this test never uses. Beside the app's 256 MiB RandomX cache they leave a 2.25 GB device
+  // so little memory that the low-memory killer ends the app's WebView (and with it the app): off for the run.
+  for (const p of UNUSED_APPS) {
+    try {
+      shell(`pm disable-user --user 0 ${p} >/dev/null 2>&1 || true`);
+    } catch {}
+  }
   await settle();
   log("emulator booted:", shell("getprop ro.build.version.release").trim(), "api", shell("getprop ro.build.version.sdk").trim(),
     "page size", shell("getconf PAGE_SIZE").trim());
@@ -354,6 +374,12 @@ const go = (p) =>
 // -------------------------------------------------------------------------------------------- the run
 
 const results = [];
+/** A check this run could not make (the environment, not the app): reported as such, never as passed. */
+function notChecked(name, why) {
+  results.push({ name, ok: null, detail: `not checked: ${why}` });
+  log("NOT CHECKED", name, `(${why})`);
+}
+
 function check(name, ok, detail = "") {
   results.push({ name, ok: Boolean(ok), detail });
   log(ok ? "PASS" : "FAIL", name, detail);
@@ -421,6 +447,15 @@ async function main() {
     .filter((f) => f[3] === "0A" && f[7] === uid);
   check("the app listens on no port", listeners.length === 0, `uid ${uid}, listeners ${JSON.stringify(listeners)}`);
 
+  // Biometric unlock's phone side: the Kotlin plugin (kept by R8) answers through the app's command. The emulator has
+  // the sensor and no fingerprint enrolled, so biometric unlock is not offered.
+  const bio = await ev("window.__LATARIS_BIOMETRIC__.status()");
+  // The light client checks RandomX-LTR (docs/LIGHT.md): the app installs the engine before it starts.
+  const rx = shell(`logcat -d -s lataris:I | grep "proof of work: RandomX-LTR" | tail -1`).trim();
+  check("the app installs the RandomX-LTR engine", rx.includes("RandomX-LTR in light mode"), rx.replace(/^.*proof of work/, "proof of work"));
+  check("the biometric plugin answers: a sensor, no fingerprint enrolled, not offered",
+    bio.outcome === "done" && bio.status.sensor === "none_enrolled" && !bio.status.available && !bio.status.enabled, JSON.stringify(bio));
+
   // Create the wallet.
   await click(/Create a (new )?wallet/i);
   await waitText(/Create the wallet/i);
@@ -445,6 +480,9 @@ async function main() {
   await go("/");
   await sleep(1500);
   screenshot("05-overview-empty");
+  await go("/settings");
+  await waitText(/Change password/);
+  check("Settings offers no fingerprint unlock without an enrolled fingerprint", !(await ev("!!document.getElementById('biometric')")));
 
   return receiveAndSend(otherAddress);
 }
@@ -518,7 +556,47 @@ async function receiveAndSend(otherAddress) {
   await go("/history");
   await sleep(1500);
   screenshot("13-history-after-send");
+  await backgroundAndBack(otherAddress);
   return finish();
+}
+
+/**
+ * The app leaves the screen: after 5 s its RandomX cache is given back (docs/ANDROID.md, "Proof of work"). It comes
+ * back, a block is mined, and the light client builds the cache again to check that block's header. The screen is
+ * turned off rather than Home pressed: this image restarts its framework when it snapshots a task for Recents (see
+ * settle()); if it restarts anyway, the check is reported as not made, never as passed.
+ */
+async function backgroundAndBack(otherAddress) {
+  const name = "in the background the app gives its RandomX cache back";
+  const framework = () => shell("pidof system_server").trim();
+  const before = framework();
+  shell("logcat -c");
+  shell("input keyevent 223");
+  const released = await until("the RandomX cache given back", () => {
+    const l = shell(`logcat -d -s lataris:I | grep "in the background" | tail -1`).trim();
+    return /given back/.test(l) ? l : null;
+  }, { timeout: 30_000, every: 2000 }).catch(() => null);
+  shell("input keyevent 224; wm dismiss-keyguard");
+  if (framework() !== before) {
+    notChecked(name, "the image restarted its framework when the app left the screen");
+    await settle();
+    await startApp();
+    await sleep(4000);
+    await attach();
+    return;
+  }
+  check(name, released !== null && /: [1-9]\d* RandomX cache\(s\) given back/.test(released),
+    (released ?? "no line").replace(/^.*the app/, "the app"));
+  await startApp();
+  await sleep(3000);
+  await attach();
+  const tip = await mine(1, otherAddress);
+  const info = await until("the app at the new tip", async () => {
+    const i = await walletRpc("getwalletinfo");
+    return i.synced_height >= tip ? i : null;
+  }, { timeout: 120_000, every: 1500 });
+  check("back on the screen, the light client checks the next header (the cache built again)", info.synced_height >= tip,
+    `tip ${tip}, synced ${info.synced_height}`);
 }
 
 async function finish() {
