@@ -16,7 +16,7 @@ export interface CoinChoice {
 function coinState(c: Coin): string {
   if (c.frozen) return "frozen";
   if (!c.spendable) return c.confirmations === 0 ? t("coins.unconfirmed") : t("coins.not_mature_yet");
-  return `${c.confirmations} ${c.confirmations === 1 ? t("coins.confirmation") : t("coins.confirmations")}`;
+  return t("common.n_confirmations", { count: c.confirmations });
 }
 
 /** The "Choose coins" panel of Send (coin control): tick coins to spend, freeze or unfreeze them.
@@ -113,7 +113,7 @@ export function CoinChooser({ choice, onChange }: { choice: CoinChoice; onChange
               t("coins.the_wallet_chooses_the_coins")
             ) : (
               <>
-                {choice.inputs.length} {choice.inputs.length === 1 ? t("coins.coin") : t("coins.coins")}{t("coins.chosen")}<Amount units={total} />
+                {t("common.n_coins", { count: choice.inputs.length })}{t("coins.chosen")}<Amount units={total} />
               </>
             )}
           </p>

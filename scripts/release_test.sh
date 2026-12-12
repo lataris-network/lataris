@@ -790,6 +790,17 @@ else
 fi
 grep -qF -- '--remap-path-prefix=$src=/lataris' <<<"$(declare -f release_build_wasm)" && grep -qF -- '-ffile-prefix-map=$src=/lataris' <<<"$(declare -f release_build_wasm)" &&
   ok "the wallet core is built with the source and cargo paths remapped, as the binaries are" || bad "release_build_wasm does not remap paths"
+# repro.sh (and release.sh) hand release_build to a fresh bash with declare -f: every function it calls must go
+# along (a missing release_remap_check once ended repro.sh with "command not found").
+# shellcheck disable=SC2016 # the line of repro.sh, as written
+if grep -qF '$(declare -f release_remap_check release_build)' "$ROOT/scripts/repro.sh"; then
+  got="$(bash -c "$(declare -f release_remap_check release_build); release_build '$tmp' '$tmp/t'" 2>&1 </dev/null; echo "rc=$?")"
+  # (cargo finds no workspace in the empty directory and stops at once; only a missing function is looked for)
+  grep -q "command not found" <<<"$got" && bad "repro.sh: a function release_build calls is not declared: $got" ||
+    ok "repro.sh declares release_remap_check beside release_build"
+else
+  bad "repro.sh does not declare release_remap_check for release_build"
+fi
 expect 2 "may not be called wallet" "a signer named wallet is refused (SHA256SUMS.wallet.<name>.sig would be ambiguous)" -- \
   --sign "$tmp/alice" --signer wallet
 expect 2 "nothing to sign" "--wallet-only with --sign is refused" -- --wallet-only --sign "$tmp/alice" --signer alice

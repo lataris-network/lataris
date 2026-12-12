@@ -173,7 +173,7 @@ export function HistoryPage() {
                 <>
                   {filtering && (
                     <p className="hint" role="status">
-                      {t("history.n_transactions_match_on_this_page", { n: shown.length })}
+                      {t("history.n_transactions_match_on_this_page", { count: shown.length })}
                     </p>
                   )}
                   <HistoryTable

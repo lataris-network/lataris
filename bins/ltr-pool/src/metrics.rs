@@ -44,9 +44,25 @@ pub struct Metrics {
     pub share_window: Mutex<ShareWindow>,
     /// Authorized connections by worker name (a name as the miner sent it, possibly empty).
     pub workers: Mutex<BTreeMap<String, u64>>,
+    /// The Unix time the share windows use in place of the system clock; 0 is the system clock.
+    clock: AtomicU64,
 }
 
 impl Metrics {
+    /// The Unix time (seconds) the share windows count shares and `/stats` reads them at.
+    pub fn now(&self) -> u64 {
+        match self.clock.load(Ordering::Relaxed) {
+            0 => crate::job::unix_now(),
+            fixed => fixed,
+        }
+    }
+
+    /// Fix the clock of the share windows at `secs` (Unix seconds; 0 returns to the system clock), so a
+    /// test's shares and its read of `/stats` fall in the same minute whatever the machine's speed.
+    pub fn set_clock(&self, secs: u64) {
+        self.clock.store(secs, Ordering::Relaxed);
+    }
+
     /// Count a refused share.
     pub fn reject(&self, reason: &'static str) {
         let mut m = self
@@ -58,7 +74,7 @@ impl Metrics {
 
     /// Count an accepted share of `work`, now.
     pub fn accept(&self, work: u128) {
-        self.accept_at(work, crate::job::unix_now());
+        self.accept_at(work, self.now());
     }
 
     /// Count an accepted share of `work` at `now` (Unix seconds).
@@ -279,5 +295,23 @@ mod tests {
                 .totals(600, 1),
             (1, 5)
         );
+    }
+
+    #[test]
+    fn a_fixed_clock_stands_for_the_share_windows_until_it_is_released() {
+        let m = Metrics::default();
+        m.set_clock(6_000);
+        assert_eq!(m.now(), 6_000);
+        m.accept(7);
+        let held = |at: u64| {
+            m.share_window
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .totals(at, 1)
+        };
+        assert_eq!(held(6_000), (1, 7));
+        assert_eq!(held(6_060), (0, 0), "the next minute has none");
+        m.set_clock(0);
+        assert!(m.now() > 1_700_000_000, "the system clock again");
     }
 }

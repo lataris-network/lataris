@@ -12,10 +12,12 @@ import { type Event, isEvent, isReply, type Op, type Status, type WireError } fr
 export class WorkerError extends Error {
   readonly code: number;
   readonly waitSecs: number | undefined;
+  readonly data: unknown;
   constructor(e: WireError) {
     super(e.message);
     this.code = e.code;
     this.waitSecs = e.wait_secs;
+    this.data = e.data;
   }
 }
 
@@ -147,7 +149,7 @@ export function browserBackend(client: VaultClient, network: () => string): Wall
       try {
         return await client.send<T>({ op: "call", method, params });
       } catch (e) {
-        if (e instanceof WorkerError) throw new ApiError(200, e.message, e.code);
+        if (e instanceof WorkerError) throw new ApiError(200, e.message, e.code, e.data);
         throw e;
       }
     },

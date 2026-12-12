@@ -217,9 +217,9 @@ function LookFurther() {
   };
   return (
     <form className="form" onSubmit={(e) => void submit(e)} noValidate>
-      <p>{t("settings.a_restored_wallet_finds_payments_up", { window: info.gap_window })}</p>
+      <p>{t("settings.a_restored_wallet_finds_payments_up", { count: info.gap_window })}</p>
       <p>{t("settings.look_further_the_wallet_makes_the", { birth: info.birth_height })}</p>
-      {info.gap_window_set !== null && <p>{t("settings.this_wallet_already_looks_window", { window: info.gap_window_set })}</p>}
+      {info.gap_window_set !== null && <p>{t("settings.this_wallet_already_looks_window", { count: info.gap_window_set })}</p>}
       <Field
         id={`${id}-gap`}
         label={t("settings.addresses_to_look_past_the_last")}
@@ -257,7 +257,7 @@ function LookFurther() {
         </p>
       )}
       {progress?.state === "done" && run && (
-        <p role="status">{t("settings.done_the_wallet_looked_window", { window: run.window, tip: progress.tip })}</p>
+        <p role="status">{t("settings.done_the_wallet_looked_window", { count: run.window, tip: progress.tip })}</p>
       )}
     </form>
   );
@@ -345,18 +345,20 @@ function LabelFiles() {
       </Field>
       {report && (
         <p role="status">
-          {t("settings.imported", { addresses: report.addresses, transactions: report.transactions, outputs: report.outputs })}{" "}
-          {t("settings.coins_frozen_or_unfrozen", { frozen: report.frozen })}
-          {report.contacts > 0 ? ` ${t("settings.contacts_contacts", { contacts: report.contacts })}` : ""}
-          {report.skipped > 0 ? ` ${t("settings.skipped_records_of_other_kinds_skipped", { skipped: report.skipped })}` : ""}
+          {t("settings.imported", {
+            addresses: t("settings.imported_addresses", { count: report.addresses }),
+            transactions: t("settings.imported_transactions", { count: report.transactions }),
+            outputs: t("settings.imported_outputs", { count: report.outputs }),
+          })}{" "}
+          {t("settings.coins_frozen_or_unfrozen", { count: report.frozen })}
+          {report.contacts > 0 ? ` ${t("settings.contacts_contacts", { count: report.contacts })}` : ""}
+          {report.skipped > 0 ? ` ${t("settings.skipped_records_of_other_kinds_skipped", { count: report.skipped })}` : ""}
         </p>
       )}
       {held && (
         <div className="notice notice-warn" role="alert">
           <p>
-            {held.contacts.length === 1
-              ? t("settings.the_file_also_labels_one")
-              : t("settings.the_file_also_labels_n", { n: held.contacts.length })}
+            {t("settings.the_file_also_labels", { count: held.contacts.length })}
             {t("settings.those_labels_go_into_your")}
           </p>
           <ul className="held-contacts">

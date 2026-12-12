@@ -133,7 +133,7 @@ const SPEEDS: [Exclude<Speed, "custom">, string][] = [
 
 function blocksText(n: number) {
   if (n <= 1) return tr("send.next_block");
-  return tr("send.within_about_n_blocks", { n });
+  return tr("send.within_about_n_blocks", { count: n });
 }
 
 function FormStep({ initial, onReview }: { initial: Draft; onReview: (r: Review) => void }) {
@@ -565,7 +565,7 @@ function FormStep({ initial, onReview }: { initial: Draft; onReview: (r: Review)
       </div>
       {more.length > 0 && total !== null && (
         <p className="hint" role="status">
-          {tr("send.n_recipients_x_ltr_in_all", { n: more.length + 1, amount: unitsToCoins(total) })}
+          {tr("send.n_recipients_x_ltr_in_all", { count: more.length + 1, amount: unitsToCoins(total) })}
         </p>
       )}
       <fieldset aria-describedby="fee-hint">
@@ -818,7 +818,7 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
         ))}
         {newcomers.length > 0 && (
           <p className="notice" role="status">
-            {newcomers.length === 1 ? tr("send.you_have_not_paid_this_address_before") : tr("send.you_have_not_paid_these_addresses_before")}
+            {tr("send.you_have_not_paid_addresses_before", { count: newcomers.length })}
           </p>
         )}
         <Card title={tr("send.payment")}>
@@ -836,7 +836,7 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
               },
               {
                 label: tr("send.coins_spent"),
-                value: `${decoded.inputs.length} ${decoded.inputs.length === 1 ? tr("send.input") : tr("send.inputs")}${draft.choices?.inputs ? tr("send.chosen_by_you") : ""}`,
+                value: `${tr("common.n_inputs", { count: decoded.inputs.length })}${draft.choices?.inputs ? tr("send.chosen_by_you") : ""}`,
               },
             ]}
           />

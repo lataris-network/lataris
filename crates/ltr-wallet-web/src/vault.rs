@@ -92,6 +92,9 @@ pub struct CoreError {
     pub code: i64,
     /// What happened.
     pub message: String,
+    /// The error's `data` (docs/RPC.md, "Error reasons"): a stable `reason` and the figures of
+    /// a sentence in the page's language.
+    pub data: Option<Value>,
 }
 
 impl CoreError {
@@ -99,13 +102,32 @@ impl CoreError {
         Self {
             code,
             message: message.into(),
+            data: None,
         }
+    }
+
+    fn with_reason(self, reason: &'static str) -> Self {
+        self.with_data_member("reason", json!(reason))
+    }
+
+    fn with_data_member(mut self, key: &str, value: Value) -> Self {
+        let mut m = match self.data.take() {
+            Some(Value::Object(m)) => m,
+            _ => serde_json::Map::new(),
+        };
+        m.insert(key.to_owned(), value);
+        self.data = Some(Value::Object(m));
+        self
     }
 }
 
 impl From<RpcError> for CoreError {
     fn from(e: RpcError) -> Self {
-        Self::new(e.code, e.message)
+        Self {
+            code: e.code,
+            message: e.message,
+            data: e.data,
+        }
     }
 }
 
@@ -118,7 +140,12 @@ impl From<WalletError> for CoreError {
             WalletError::Mnemonic(_) => Code::BAD_WORDS,
             _ => wallet_err(&e).code,
         };
-        Self::new(code, e.to_string())
+        let data = wallet_err(&e).data;
+        Self {
+            code,
+            message: e.to_string(),
+            data,
+        }
     }
 }
 
@@ -468,7 +495,9 @@ impl VaultCore {
             return Err(CoreError::new(
                 METHOD_NOT_FOUND,
                 format!("{method} is not available in the browser wallet"),
-            ));
+            )
+            .with_reason("not_available_here")
+            .with_data_member("method", json!(method)));
         }
         let p = Params(params);
         match method {

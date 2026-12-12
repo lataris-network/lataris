@@ -1,0 +1,30 @@
+# Text is LF in the repository and in every checkout, on Windows too (a Windows checkout's default is CRLF).
+# Several tests hash or byte-compare text files that the code includes with include_str!/include_bytes!
+# (the BIP-39 wordlist, testdata/, the vectors, contrib/makers, the sources the tests scan), and the shell
+# scripts and Dockerfiles must have LF to run. Files git takes for binary stay as they are.
+* text=auto eol=lf
+
+# Batch files need CRLF to run on Windows.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Vendored upstream sources are byte-for-byte what VENDOR.md names (one file there mixes LF and CRLF).
+crates/ltr-randomx/vendor/** -text
+
+# Binary files.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.icns binary
+*.webp binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.wasm binary
+*.jar binary
+*.apk binary
+*.pdf binary
+*.zip binary

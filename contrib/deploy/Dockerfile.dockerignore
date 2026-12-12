@@ -7,10 +7,11 @@
 !.cargo/config.toml
 !crates
 !bins
-!tests/functional
+!tests
 !benches
 !packages/sdk-rust
 !testdata/wallet/rescue.json
+!contrib/makers
 !package.json
 !pnpm-lock.yaml
 !pnpm-workspace.yaml

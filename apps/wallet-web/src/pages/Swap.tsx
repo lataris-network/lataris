@@ -501,11 +501,11 @@ function NewSwap({ info }: { info: SwapInfo }) {
           <p className="hint">
             {payAsset === LTR
               ? chosen
-                ? t("swap.if_maker_never_locks_your_ltr", { maker: chosen.maker.name, hours: REFUND_AFTER_HOURS })
-                : t("swap.if_the_maker_never_locks_your_ltr", { hours: REFUND_AFTER_HOURS })
+                ? t("swap.if_maker_never_locks_your_ltr", { maker: chosen.maker.name, count: REFUND_AFTER_HOURS })
+                : t("swap.if_the_maker_never_locks_your_ltr", { count: REFUND_AFTER_HOURS })
               : chosen
-                ? t("swap.if_maker_never_locks_your_bitcoin", { maker: chosen.maker.name, hours: REFUND_AFTER_HOURS })
-                : t("swap.if_the_maker_never_locks_your_bitcoin", { hours: REFUND_AFTER_HOURS })}
+                ? t("swap.if_maker_never_locks_your_bitcoin", { maker: chosen.maker.name, count: REFUND_AFTER_HOURS })
+                : t("swap.if_the_maker_never_locks_your_bitcoin", { count: REFUND_AFTER_HOURS })}
           </p>
         </section>
       </aside>
@@ -675,7 +675,7 @@ function QuoteList({
               <Status kind="failed" tone="muted">
                 {e.maker.name}
               </Status>{" "}
-              {t("swap.sent_no_quote_reason", { reason: quoteErrorText(e.error) })}
+              {t("swap.sent_no_quote_reason", { reason: quoteErrorText(e.error, e.reason, { ...e, asset: quotes.data?.direction === "sell_ltr_for_btc" ? "LTR" : "BTC" }) })}
             </li>
           ))}
         </ul>

@@ -105,7 +105,8 @@ and wallet servers do.
 ## JSON-RPC 2.0: `POST /`
 Request `{"jsonrpc":"2.0","id":…,"method":…,"params":[…]}`. Parameters are positional. Batches
 (a JSON array of requests) are supported; each call in a batch is checked against the caller's role
-on its own. Responses are HTTP 200 with either `result` or `error: {code, message}`.
+on its own. Responses are HTTP 200 with either `result` or `error: {code, message}`, and an error that a
+person can meet also has `error.data` (see *Error reasons*).
 
 `POST /` also refuses, before running any method, what a web page in a browser could send: a body not
 declared `Content-Type: application/json` (415; a page can send that type to another origin only
@@ -240,6 +241,52 @@ Error codes (−32700 to −32603 are the JSON-RPC 2.0 codes):
 | −27 | already in the chain |
 | −29 | node not connected |
 | −30 | invalid IP |
+
+### Error reasons
+An error that a person can meet carries `error.data`, an object with a stable `reason` (lower-case words with
+underscores) and, for some, the figures a sentence needs. It is additive: the `code` and the English `message` are as
+before, an error without a reason has no `data`, and a client that ignores `data` loses nothing. A client that words
+errors in the user's language (the web wallet, `apps/wallet-web/src/errorreason.ts`) maps each reason to a sentence of
+its own and shows the English `message` only for a reason it does not know. A reason is never renamed or reused; a new one
+is added with its sentence in all thirteen catalogues.
+
+| Reason | Where | `data` besides `reason` |
+|---|---|---|
+| `wallet_locked`, `wallet_db_locked` | -13 | |
+| `unlocked_elsewhere` | -13 (a browser asked to sign with an unlock made from the command line or by another browser session) | |
+| `wrong_password` | -14 | |
+| `too_many_attempts` | -52 | `wait_secs` |
+| `no_wallet` | -18 | |
+| `insufficient_funds` | -6 | `needed_units`, `available_units` |
+| `fee_too_high` | -50, -8 | `max` (units/vB, when the limit is a rate) |
+| `fee_too_low`, `fee_rate_out_of_range` | -8 | `max` (`fee_rate_out_of_range`) |
+| `not_enough_for_fee` | -8 | `fee`, `dust` (units) |
+| `uneconomic_output` | -51 | `spend_cost_units`, `fee_rate` |
+| `invalid_address` | -5 | |
+| `address_wrong_network` | -5 | `expected`, `found` (network names) |
+| `amount_below_dust` | -8 | `dust` (units) |
+| `invoice_amount_out_of_range` | -8 | `dust` (units) |
+| `amount_invalid`, `no_recipients`, `invalid_pslt`, `invalid_words` | -8 | |
+| `wallet_not_synced`, `node_unreachable`, `storage_error` | -8, -1 | |
+| `tx_rejected`, `tx_already_confirmed` | the node's -25, -26, -27 | |
+| `rate_limited` | -32003 | |
+| `method_not_allowed`, `answer_too_large` | -32001, -32002 | |
+| `not_available_here` | -32601 (a method the web or browser wallet does not offer) | `method` |
+| `swaps_elsewhere` | -32601 (swap methods in a host without swaps) | |
+| `watch_only`, `wallet_exists`, `key_pool_empty`, `wallet_wrong_network`, `bad_wallet_file`, `weak_wallet_file`, `wallet_inconsistent`, `unknown_coin` | -4 | |
+| `swap_*` | the swap methods | `getswapquotes` rows in `errors` also carry `reason` (and `min_units`, `max_units` for `swap_amount_range`) |
+
+The swap reasons are `swap_quote_expired`, `swap_not_signed`, `swap_quote_other_network`, `swap_terms_differ`,
+`swap_exists`, `swap_maker_paused`, `swap_pair_not_traded`, `swap_amount_range`, `swap_quote_mismatch`,
+`swap_fees_exceed`, `swap_chain_stale`, `swap_maker_unknown`, `swap_maker_identity`, `swap_maker_url_invalid`,
+`swap_bitcoin_address_invalid`, `swap_no_bitcoin_address_needed`, `swap_cannot_cancel`, `swap_nothing_to_refund`,
+`swap_refund_not_open`, `swap_abort_unavailable`, `swap_node_refused`, `swap_network_not_allowed`, `swap_internal`,
+`swap_source_unreachable`, `swap_sources_disagree`, `swap_storage`, `swap_changed`, `swap_request_failed`,
+`swap_not_set_up`, `swap_not_found` and, for a refusal the engine words in none of these ways, `swap_refused`. The
+reasons of a swap method that cannot run at all (`getswapinfo`'s `unavailable`) are the existing
+`main_network`, `no_fee_estimates`, `no_bitcoin_sources`, `no_wallet`, `watch_only` and `not_active`.
+The web wallet's test (`errorreason.test.ts`) reads the Rust sources and fails when a reason is raised that the wallet
+has no sentence for, or has a sentence for a reason nothing raises.
 
 ## REST (read-only, same auth, every role)
 `GET /rest/chaininfo`, `/rest/block/{hash}` (verbosity 2), `/rest/headers/{hash}`,

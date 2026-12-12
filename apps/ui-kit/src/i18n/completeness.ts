@@ -24,9 +24,12 @@ const SCRIPT: Partial<Record<Locale, RegExp>> = {
 };
 
 const SUFFIX = new RegExp(`\\.(${PLURAL_CATEGORIES.join("|")})$`);
-/** `many` in Spanish, French, Italian and Portuguese is only for millions ("1 millón de …"); sentences that never reach it need no variant. */
-const requiredCategories = (locale: Locale) =>
-  pluralCategories(locale).filter((c) => !(c === "many" && ["es", "fr", "it", "pt-BR"].includes(locale)));
+/**
+ * Every category the language's plural rules can return, so a counted text has every form it can be asked for.
+ * `many` in Spanish, French, Italian and Portuguese is the form for millions ("1 000 000 de bloques"): rare, but a
+ * block count or a hash count reaches it, so it is written too.
+ */
+const requiredCategories = (locale: Locale) => pluralCategories(locale);
 const baseOf = (key: string) => key.replace(SUFFIX, "");
 const isVariant = (key: string) => SUFFIX.test(key);
 

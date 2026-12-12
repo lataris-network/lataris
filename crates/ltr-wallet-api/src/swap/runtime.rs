@@ -111,6 +111,39 @@ pub struct SwapRuntime {
     full_engines: Mutex<Vec<Weak<Engine>>>,
 }
 
+/// Why a maker gave no quote: its English text, the stable reason, and the amounts a maker takes.
+struct QuoteFail {
+    reason: &'static str,
+    message: String,
+    range: Option<(u64, u64)>,
+}
+
+impl QuoteFail {
+    fn new(reason: &'static str, message: &str) -> Self {
+        Self {
+            reason,
+            message: message.to_owned(),
+            range: None,
+        }
+    }
+
+    /// The row of `quotes`' `errors`: the maker and why it gave no quote.
+    fn json(&self, maker: &Maker) -> Value {
+        let mut v = json!({ "maker": maker.json(), "error": self.message, "reason": self.reason });
+        if let (Some((min, max)), Some(o)) = (self.range, v.as_object_mut()) {
+            o.insert("min_units".to_owned(), json!(min));
+            o.insert("max_units".to_owned(), json!(max));
+        }
+        v
+    }
+}
+
+impl From<SwapError> for QuoteFail {
+    fn from(e: SwapError) -> Self {
+        Self::new(e.reason(), &e.to_string())
+    }
+}
+
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -124,7 +157,7 @@ pub fn rpc_err(e: &SwapError) -> RpcError {
         }
         _ => ltr_json::error::MISC_ERROR,
     };
-    RpcError::new(code, e.to_string())
+    RpcError::new(code, e.to_string()).with_reason(e.reason())
 }
 
 /// Raise `rec`'s version for its next store (the stores refuse a write that is not newer).
@@ -138,8 +171,9 @@ fn next_version(rec: &mut SwapRecord) -> Result<()> {
 
 fn parse_id(id: &str) -> std::result::Result<[u8; 16], RpcError> {
     let mut out = [0u8; 16];
-    hex::decode_to_slice(id, &mut out)
-        .map_err(|_| RpcError::params("id must be a swap id (32 hex digits)"))?;
+    hex::decode_to_slice(id, &mut out).map_err(|_| {
+        RpcError::params("id must be a swap id (32 hex digits)").with_reason("swap_not_found")
+    })?;
     Ok(out)
 }
 
@@ -777,62 +811,90 @@ impl SwapRuntime {
         drop(live);
         let makers = self.makers();
         let now = self.clock.now();
-        let results: Vec<(Maker, std::result::Result<Value, String>)> = std::thread::scope(|s| {
-            let handles: Vec<_> = makers
-                .iter()
-                .map(|m| {
-                    let http = Arc::clone(&http);
-                    s.spawn(move || {
-                        let r = (|| {
-                            let (info, pk) =
-                                self.identity(m, http.clone()).map_err(|e| e.to_string())?;
-                            if info.paused {
-                                return Err("paused".to_owned());
-                            }
-                            let pair = info
-                                .pairs
-                                .iter()
-                                .find(|p| p.direction == direction)
-                                .ok_or_else(|| "does not trade this way".to_owned())?;
-                            if amount < pair.min_c1 || amount > pair.max_c1 {
-                                return Err(format!(
-                                    "takes from {} to {}",
-                                    Amount::from_units(pair.min_c1),
-                                    Amount::from_units(pair.max_c1)
-                                ));
-                            }
-                            let client = MakerClient::new(&m.url, http);
-                            let signed = client
-                                .quote(&QuoteRequest {
-                                    direction,
-                                    amount_c1: amount,
+        let results: Vec<(Maker, std::result::Result<Value, QuoteFail>)> =
+            std::thread::scope(|s| {
+                let handles: Vec<_> = makers
+                    .iter()
+                    .map(|m| {
+                        let http = Arc::clone(&http);
+                        s.spawn(move || {
+                            let r = (|| {
+                                let (info, pk) =
+                                    self.identity(m, http.clone()).map_err(QuoteFail::from)?;
+                                if info.paused {
+                                    return Err(QuoteFail::new("swap_maker_paused", "paused"));
+                                }
+                                let pair = info
+                                    .pairs
+                                    .iter()
+                                    .find(|p| p.direction == direction)
+                                    .ok_or_else(|| {
+                                        QuoteFail::new(
+                                            "swap_pair_not_traded",
+                                            "does not trade this way",
+                                        )
+                                    })?;
+                                if amount < pair.min_c1 || amount > pair.max_c1 {
+                                    return Err(QuoteFail {
+                                        reason: "swap_amount_range",
+                                        message: format!(
+                                            "takes from {} to {}",
+                                            Amount::from_units(pair.min_c1),
+                                            Amount::from_units(pair.max_c1)
+                                        ),
+                                        range: Some((pair.min_c1, pair.max_c1)),
+                                    });
+                                }
+                                let client = MakerClient::new(&m.url, http);
+                                let signed = client
+                                    .quote(&QuoteRequest {
+                                        direction,
+                                        amount_c1: amount,
+                                    })
+                                    .map_err(QuoteFail::from)?;
+                                if !signed.verify(&pk, &genesis) {
+                                    return Err(QuoteFail::new(
+                                        "swap_not_signed",
+                                        "the quote is not signed by this maker",
+                                    ));
+                                }
+                                let q = Quote::decode(&signed.bytes).map_err(QuoteFail::from)?;
+                                if q.direction != direction
+                                    || q.amount_c1 != amount
+                                    || q.networks != self.networks
+                                {
+                                    return Err(QuoteFail::new(
+                                        "swap_quote_mismatch",
+                                        "the quote is not the one asked for",
+                                    ));
+                                }
+                                quotes::quote_row(
+                                    m,
+                                    &signed,
+                                    &q,
+                                    fees,
+                                    (pair.min_c1, pair.max_c1),
+                                    now,
+                                )
+                                .ok_or_else(|| {
+                                    QuoteFail::new(
+                                        "swap_fees_exceed",
+                                        "the network fees are more than the swap",
+                                    )
                                 })
-                                .map_err(|e| e.to_string())?;
-                            if !signed.verify(&pk, &genesis) {
-                                return Err("the quote is not signed by this maker".into());
-                            }
-                            let q = Quote::decode(&signed.bytes).map_err(|e| e.to_string())?;
-                            if q.direction != direction
-                                || q.amount_c1 != amount
-                                || q.networks != self.networks
-                            {
-                                return Err("the quote is not the one asked for".into());
-                            }
-                            quotes::quote_row(m, &signed, &q, fees, (pair.min_c1, pair.max_c1), now)
-                                .ok_or_else(|| "the network fees are more than the swap".into())
-                        })();
-                        (m.clone(), r)
+                            })();
+                            (m.clone(), r)
+                        })
                     })
-                })
-                .collect();
-            handles.into_iter().filter_map(|h| h.join().ok()).collect()
-        });
+                    .collect();
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            });
         let mut rows = Vec::new();
         let mut errors = Vec::new();
         for (m, r) in results {
             match r {
                 Ok(v) => rows.push(v),
-                Err(e) => errors.push(json!({ "maker": m.json(), "error": e })),
+                Err(e) => errors.push(e.json(&m)),
             }
         }
         quotes::rank(&mut rows);
@@ -996,7 +1058,9 @@ impl SwapRuntime {
             .store
             .get(&id)
             .map_err(|e| rpc_err(&e))?
-            .ok_or_else(|| RpcError::params("no swap with this id"))?;
+            .ok_or_else(|| {
+                RpcError::params("no swap with this id").with_reason("swap_not_found")
+            })?;
         Ok(self.status(&live, &rec))
     }
 
@@ -1018,10 +1082,9 @@ impl SwapRuntime {
         let live = self.live().map_err(|e| rpc_err(&e))?;
         let stepping = guard(&self.step_lock);
         let store = &live.parts.store;
-        let mut rec = store
-            .get(&id)
-            .map_err(|e| rpc_err(&e))?
-            .ok_or_else(|| RpcError::params("no swap with this id"))?;
+        let mut rec = store.get(&id).map_err(|e| rpc_err(&e))?.ok_or_else(|| {
+            RpcError::params("no swap with this id").with_reason("swap_not_found")
+        })?;
         let terms = rec.terms().map_err(|e| rpc_err(&e))?;
         // Read now, not from the last step: BTC may have reached the deposit address meanwhile.
         let deposit = self.read_facts(&live, &rec).deposit.map_or(0, |(_, v)| v);
@@ -1063,7 +1126,9 @@ impl SwapRuntime {
             .store
             .get(&id)
             .map_err(|e| rpc_err(&e))?
-            .ok_or_else(|| RpcError::params("no swap with this id"))?;
+            .ok_or_else(|| {
+                RpcError::params("no swap with this id").with_reason("swap_not_found")
+            })?;
         let terms = rec.terms().map_err(|e| rpc_err(&e))?;
         let view = live
             .engine

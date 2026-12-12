@@ -10,7 +10,7 @@
 #   REPRO_DIR=target/repro-containers                   work directory (sources, cargo homes, targets, report)
 #   REPRO_JOBS=4  REPRO_MEMORY=8g                       cargo jobs and memory cap per container
 #
-# Each container installs gcc and libc6-dev from its distribution (the linker and C runtime the build
+# Each container installs gcc, g++ and libc6-dev from its distribution (the compilers, linker and C runtime the build
 # uses), and rustup with the toolchain pinned in rust-toolchain.toml; it then runs the same
 # release_build as release.sh and repro.sh (scripts/release-env.sh), as the calling user, with the
 # commit's `git archive` mounted read-only at /src. When a binary differs, the report lists which
@@ -295,7 +295,7 @@ for image in "${images[@]}"; do
   cat >"$ctx/Dockerfile" <<EOF
 FROM $image
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
-      ca-certificates curl gcc libc6-dev && rm -rf /var/lib/apt/lists/*
+      ca-certificates curl gcc g++ libc6-dev && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:\$PATH
 RUN set -eu; base=https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu; \\
     curl --proto '=https' --tlsv1.2 -sSfO "\$base/rustup-init"; \\

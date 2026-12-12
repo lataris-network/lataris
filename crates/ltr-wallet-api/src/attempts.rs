@@ -174,7 +174,9 @@ impl PasswordGuard {
             return Err(RpcError::new(
                 WALLET_TOO_MANY_ATTEMPTS,
                 format!("too many attempts, try again in {secs} s"),
-            ));
+            )
+            .with_reason("too_many_attempts")
+            .with_data("wait_secs", serde_json::json!(secs)));
         }
         // Kept as spent before the key derivation runs: a process ended during it has used its try.
         self.save(st.failures.saturating_add(1))?;

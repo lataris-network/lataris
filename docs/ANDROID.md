@@ -138,7 +138,7 @@ command-line tools build 11076708 (its SHA-256 is checked; `sdkmanager` checks e
 Google's index), `platforms;android-37.0` (the app's `compileSdk`), `build-tools;36.0.0` (the Android Gradle plugin's
 default), NDK 27.1.12297006, and the two Rust targets. The Gradle wrapper checks its download against
 `distributionSha256Sum`. The job builds the web wallet, runs rustfmt, clippy `-D warnings` (host, `aarch64-linux-android`,
-`x86_64-linux-android`) and the tests of `src-tauri`, builds both APKs with `build-apk.sh`, runs `check-apk.sh` on each
+`x86_64-linux-android`) and the tests of `src-tauri`, builds both APKs with `build-apk.sh --debug-sign` (CI has no release key), runs `check-apk.sh --debug-signed` on each
 and keeps them, with `SHA256SUMS`, as the `android-apks` artifact (14 days). The CI APKs are signed with the debug key.
 
 To change a pinned version, change the `ANDROID_*` values at the top of `check.yml` (and, for the SDK tools, the SHA-256

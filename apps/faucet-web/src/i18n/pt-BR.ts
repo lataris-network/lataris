@@ -131,4 +131,5 @@ export const ptBR: Readonly<Record<string, string>> = {
   "refusal.network_detail": "Não foi possível acessar o faucet. Verifique sua conexão e tente novamente.",
   "refusal.failed_title": "A solicitação falhou.",
   "refusal.said": "O faucet disse: {message}",
+  "hashes.many": "{n} de hashes",
 };

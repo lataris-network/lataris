@@ -295,13 +295,15 @@ pub async fn serve(
         }),
     );
     if let Some(pool) = pool {
+        let metrics = Arc::clone(pool.metrics());
         app = app
             .route(
                 "/stats",
                 axum::routing::get(move || {
                     let p = Arc::clone(&pool);
+                    let now = metrics.now();
                     async move {
-                        let v = stats_json(&p, crate::job::unix_now(), show_worker_names);
+                        let v = stats_json(&p, now, show_worker_names);
                         (
                             [
                                 (header::CONTENT_TYPE, "application/json"),

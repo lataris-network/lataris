@@ -525,17 +525,20 @@ fn check_spend(
     options: &SpendOptions,
 ) -> Result<()> {
     if payments.is_empty() {
-        return Err(WalletError::Invalid("no recipients".into()));
+        return Err(WalletError::reasoned("no_recipients", "no recipients"));
     }
     if fee_rate == 0 {
-        return Err(WalletError::Invalid(
-            "the fee rate must be at least 1 unit/vB".into(),
+        return Err(WalletError::reasoned(
+            "fee_too_low",
+            "the fee rate must be at least 1 unit/vB",
         ));
     }
     if fee_rate > MAX_FEE_RATE {
-        return Err(WalletError::Invalid(format!(
-            "the fee rate must be at most {MAX_FEE_RATE} units/vB"
-        )));
+        return Err(WalletError::reasoned(
+            "fee_too_high",
+            format!("the fee rate must be at most {MAX_FEE_RATE} units/vB"),
+        )
+        .with_arg("max", MAX_FEE_RATE));
     }
     check_rate_cap(fee_rate, options.limits)?;
     if options.coins.spend_only && options.coins.inputs.is_empty() {
@@ -592,11 +595,15 @@ fn check_built_cap(limits: Option<FeeLimits>, fee: Amount, vsize: u64) -> Result
         };
     }
     if build_limits(None).exceeded(fee, vsize).is_some() {
-        return Err(WalletError::Invalid(format!(
-            "the fee rate of {} units/vB is above the limit of {MAX_FEE_RATE} units/vB, which \
-             allowing a high fee does not lift; choose a lower rate or other coins",
-            fee.units().div_ceil(vsize.max(1))
-        )));
+        return Err(WalletError::reasoned(
+            "fee_too_high",
+            format!(
+                "the fee rate of {} units/vB is above the limit of {MAX_FEE_RATE} units/vB, which \
+                 allowing a high fee does not lift; choose a lower rate or other coins",
+                fee.units().div_ceil(vsize.max(1))
+            ),
+        )
+        .with_arg("max", MAX_FEE_RATE));
     }
     Ok(())
 }
@@ -2417,9 +2424,13 @@ impl Wallet {
         now: u64,
     ) -> Result<Invoice> {
         if amount.units() < DUST_LIMIT || !amount.is_valid_money() {
-            return Err(WalletError::Invalid(format!(
-                "an invoice asks for at least {DUST_LIMIT} units (the dust limit) and at most 21,000,000 LTR"
-            )));
+            return Err(WalletError::reasoned(
+                "invoice_amount_out_of_range",
+                format!(
+                    "an invoice asks for at least {DUST_LIMIT} units (the dust limit) and at most 21,000,000 LTR"
+                ),
+            )
+            .with_arg("dust", DUST_LIMIT));
         }
         let expires_in = expires_in.unwrap_or(DEFAULT_INVOICE_EXPIRY);
         if !(1..=MAX_INVOICE_EXPIRY).contains(&expires_in) {
@@ -3077,14 +3088,18 @@ impl Wallet {
                 savings.map_or(DUST_LIMIT, SavingsKind::dust_limit)
             };
             if amount.units() < dust {
-                return Err(WalletError::Invalid(match savings {
-                    None => format!("{amount} is below the dust limit of {dust} units"),
-                    Some(k) => format!(
-                        "{amount} is below the dust limit of {dust} units for a {} savings \
-                         address",
-                        k.name()
-                    ),
-                }));
+                return Err(WalletError::reasoned(
+                    "amount_below_dust",
+                    match savings {
+                        None => format!("{amount} is below the dust limit of {dust} units"),
+                        Some(k) => format!(
+                            "{amount} is below the dust limit of {dust} units for a {} savings \
+                             address",
+                            k.name()
+                        ),
+                    },
+                )
+                .with_arg("dust", dust));
             }
             outputs.push((
                 TxOut {
@@ -3130,9 +3145,9 @@ impl Wallet {
         fee_rate: u64,
         options: &SpendOptions,
     ) -> Result<Pslt> {
-        let tip = self
-            .synced_height()
-            .ok_or_else(|| WalletError::Invalid("the wallet has not synced yet".into()))?;
+        let tip = self.synced_height().ok_or_else(|| {
+            WalletError::reasoned("wallet_not_synced", "the wallet has not synced yet")
+        })?;
         let amount = Amount::checked_sum(outputs.iter().map(|(o, _)| o.value))
             .ok_or_else(|| WalletError::Invalid("amount overflow".into()))?;
 
@@ -3297,9 +3312,7 @@ impl Wallet {
         limits: Option<FeeLimits>,
     ) -> Result<Pslt> {
         if fee_rate == 0 || fee_rate > MAX_FEE_RATE {
-            return Err(WalletError::Invalid(format!(
-                "the fee rate must be 1..={MAX_FEE_RATE} units/vB"
-            )));
+            return Err(WalletError::fee_rate_range(MAX_FEE_RATE));
         }
         check_rate_cap(fee_rate, limits)?;
         let pslt = self.build_bump(txid, fee_rate, false)?;
@@ -3510,14 +3523,12 @@ impl Wallet {
         limits: Option<FeeLimits>,
     ) -> Result<Pslt> {
         if fee_rate == 0 || fee_rate > MAX_FEE_RATE {
-            return Err(WalletError::Invalid(format!(
-                "the fee rate must be 1..={MAX_FEE_RATE} units/vB"
-            )));
+            return Err(WalletError::fee_rate_range(MAX_FEE_RATE));
         }
         check_rate_cap(fee_rate, limits)?;
-        let tip = self
-            .synced_height()
-            .ok_or_else(|| WalletError::Invalid("the wallet has not synced yet".into()))?;
+        let tip = self.synced_height().ok_or_else(|| {
+            WalletError::reasoned("wallet_not_synced", "the wallet has not synced yet")
+        })?;
         match self.txs.get(txid) {
             Some(r) if r.status == TxStatus::Pending => {}
             Some(_) => {

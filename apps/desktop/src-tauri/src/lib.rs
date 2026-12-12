@@ -118,6 +118,8 @@ struct Defaults {
     min_prune_mib_devnet: u64,
     min_prune_mib_regtest: u64,
     settings_file: String,
+    /// The Bitcoin servers swaps start with on the testnet (none on regtest).
+    swap_esplora_devnet: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -188,6 +190,11 @@ struct Choice {
     /// Accept incoming connections from other nodes.
     #[serde(default)]
     accept_incoming: bool,
+    /// The Bitcoin servers for swaps (`https://…`, two to eight). Absent or null: the network's
+    /// defaults ("Restore defaults" sends null); a list, also an empty one (swaps off), is the
+    /// user's own choice and wins.
+    #[serde(default)]
+    swap_esplora: Option<Vec<String>>,
 }
 
 /// A remote node as the screen sends it: an empty password keeps the saved one (for the same
@@ -217,12 +224,14 @@ fn settings_from_choice(
     packaged: bool,
 ) -> Settings {
     let saved_remote = saved.as_ref().and_then(|s| s.remote.clone());
-    // The screen does not ask for the swaps' Bitcoin servers: kept while the network stays (another
-    // network's servers would serve another chain).
-    let swap_esplora = saved
-        .as_ref()
-        .filter(|s| s.network == choice.network)
-        .map_or_else(Vec::new, |s| s.swap_esplora.clone());
+    // The swaps' Bitcoin servers come from the screen: none given means the network's defaults.
+    // Each entry is trimmed, and blank ones dropped, as the peers are.
+    let swap_esplora = choice.swap_esplora.as_ref().map(|list| {
+        list.iter()
+            .map(|u| u.trim().to_owned())
+            .filter(|u| !u.is_empty())
+            .collect::<Vec<_>>()
+    });
     // A development build keeps the program and web directories an operator wrote into the file;
     // a packaged app drops them, so saving here clears a refused bin_dir or web_dir.
     let (bin_dir, web_dir) = config::dev_dirs_to_keep(saved, packaged);
@@ -317,6 +326,7 @@ fn status(webview: Webview, state: State<'_, AppState>) -> Result<StatusView, St
             min_prune_mib_devnet: Network::Devnet.min_prune_mib(),
             min_prune_mib_regtest: Network::Regtest.min_prune_mib(),
             settings_file: state.settings_path.display().to_string(),
+            swap_esplora_devnet: config::default_swap_esplora(Network::Devnet),
         },
     })
 }
@@ -1297,22 +1307,60 @@ mod tests {
     }
 
     #[test]
-    fn the_swap_servers_in_the_file_survive_a_save_from_the_screen() {
+    fn the_screens_swap_servers_are_the_users_choice_and_none_means_the_defaults() {
         let home = Path::new("/home/ada");
-        let mut saved = settings_from_choice(choice(Mode::Local, None), None, home, true);
-        assert!(saved.swap_esplora.is_empty());
-        saved.swap_esplora = vec!["https://a.example".into(), "https://b.example".into()];
-        let again =
-            settings_from_choice(choice(Mode::Local, None), Some(saved.clone()), home, true);
-        assert_eq!(again.swap_esplora, saved.swap_esplora);
-        // Another network's servers serve another chain: dropped.
+        // No choice: the settings leave the servers unset, so the network's defaults apply.
+        let unset = settings_from_choice(choice(Mode::Local, None), None, home, true);
+        assert_eq!(unset.swap_esplora, None);
+        assert_eq!(
+            unset.swap_servers(),
+            config::default_swap_esplora(Network::Devnet)
+        );
+        // A list from the screen is saved as it is (trimmed), and wins over the defaults.
+        let mut c = choice(Mode::Local, None);
+        c.swap_esplora = Some(vec![
+            " https://a.example ".into(),
+            String::new(),
+            "https://b.example".into(),
+        ]);
+        let own = settings_from_choice(c, Some(unset.clone()), home, true);
+        assert_eq!(
+            own.swap_servers(),
+            ["https://a.example", "https://b.example"]
+        );
+        // An empty list is a choice too (swaps off).
+        let mut c = choice(Mode::Local, None);
+        c.swap_esplora = Some(Vec::new());
+        assert!(
+            settings_from_choice(c, None, home, true)
+                .swap_servers()
+                .is_empty()
+        );
+        // "Restore defaults" sends none again: the saved list goes.
+        let restored = settings_from_choice(choice(Mode::Local, None), Some(own), home, true);
+        assert_eq!(restored.swap_esplora, None);
+        // Regtest's default is no server.
         let mut other = choice(Mode::Local, None);
         other.network = Network::Regtest;
         assert!(
-            settings_from_choice(other, Some(saved), home, true)
-                .swap_esplora
+            settings_from_choice(other, None, home, true)
+                .swap_servers()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn the_choice_reads_swap_servers_from_json() {
+        let c: Choice = serde_json::from_str(
+            r#"{"network":"devnet","datadir":"/d","prune_mib":0,"swap_esplora":null}"#,
+        )
+        .unwrap();
+        assert_eq!(c.swap_esplora, None);
+        let c: Choice = serde_json::from_str(
+            r#"{"network":"devnet","datadir":"/d","prune_mib":0,"swap_esplora":["https://a.example"]}"#,
+        )
+        .unwrap();
+        assert_eq!(c.swap_esplora, Some(vec!["https://a.example".to_owned()]));
     }
 
     fn choice(mode: Mode, remote: Option<RemoteChoice>) -> Choice {
@@ -1324,6 +1372,7 @@ mod tests {
             mode,
             watch_only: false,
             accept_incoming: false,
+            swap_esplora: None,
             remote,
         }
     }

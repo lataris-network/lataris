@@ -276,7 +276,7 @@ export function RequestPage() {
                       ? [{ label: tr("requests.note_to_the_payer"), value: <span className="ledger-text">{displayLabel(inv.message)}</span> }]
                       : []),
                     {
-                      label: inv.txids.length === 1 ? tr("requests.payment") : tr("requests.payments"),
+                      label: tr("requests.payments", { count: inv.txids.length }),
                       value: inv.txids.length ? (
                         <ul className="plain">
                           {inv.txids.map((t) => (

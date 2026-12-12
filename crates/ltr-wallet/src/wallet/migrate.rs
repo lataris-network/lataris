@@ -570,14 +570,12 @@ impl Wallet {
             .recommended_savings()
             .ok_or_else(|| WalletError::Invalid(self.savings_inactive_reason()))?;
         if o.fee_rate == 0 || o.fee_rate > MAX_FEE_RATE {
-            return Err(WalletError::Invalid(format!(
-                "the fee rate must be 1..={MAX_FEE_RATE} units/vB"
-            )));
+            return Err(WalletError::fee_rate_range(MAX_FEE_RATE));
         }
         check_rate_cap(o.fee_rate, o.limits)?;
-        let tip = self
-            .synced_height()
-            .ok_or_else(|| WalletError::Invalid("the wallet has not synced yet".into()))?;
+        let tip = self.synced_height().ok_or_else(|| {
+            WalletError::reasoned("wallet_not_synced", "the wallet has not synced yet")
+        })?;
         let next_block = tip.saturating_add(1);
         let (wanted, spacing, first, continuing) = if let Some(m) = self.migration {
             (

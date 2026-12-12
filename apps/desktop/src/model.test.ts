@@ -13,7 +13,9 @@ import {
   hasErrors,
   hostOk,
   forwardingSteps,
+  defaultSwapServers,
   initialForm,
+  swapServersText,
   isLoopbackHost,
   linkProblemText,
   MINE_SHARES,
@@ -58,6 +60,7 @@ const d: Defaults = {
   min_prune_mib_devnet: 3072,
   min_prune_mib_regtest: 1,
   settings_file: "/home/u/.config/org.lataris.desktop/settings.json",
+  swap_esplora_devnet: ["https://mempool.space/signet/api", "https://blockstream.info/signet/api"],
 };
 
 const form: SetupForm = { ...initialForm(null, d), datadir: "~/.lataris-desktop" };
@@ -282,13 +285,14 @@ describe("modes in the form", () => {
       prune_mib: 4000,
       peers: ["127.0.0.1:47433"],
       accept_incoming: false,
+      swap_esplora: null,
     });
     // Accepting incoming connections is for the app's own node only.
     expect(choiceFromForm({ ...form, acceptIncoming: true }).accept_incoming).toBe(true);
     expect(choiceFromForm({ ...form, mode: "cold", acceptIncoming: true }).accept_incoming).toBe(false);
     expect(choiceFromForm({ ...remote, acceptIncoming: true }).accept_incoming).toBe(false);
     const cold = choiceFromForm({ ...form, mode: "cold", watchOnly: true, peers: "10.0.0.1", pruned: true });
-    expect(cold).toEqual({ network: "devnet", datadir: "~/.lataris-desktop", mode: "cold", watch_only: false, prune_mib: 0, peers: [], accept_incoming: false });
+    expect(cold).toEqual({ network: "devnet", datadir: "~/.lataris-desktop", mode: "cold", watch_only: false, prune_mib: 0, peers: [], accept_incoming: false, swap_esplora: null });
     expect(choiceFromForm({ ...remote, remoteHost: " 10.0.0.2 " }).remote).toEqual({
       host: "10.0.0.2",
       rpc_port: 47432,
@@ -579,5 +583,62 @@ describe("the texts the app shows for the system", () => {
       "tray_wallet",
       "wallet_window",
     ]);
+  });
+});
+
+
+describe("the Bitcoin servers for swaps", () => {
+  const signet = ["https://mempool.space/signet/api", "https://blockstream.info/signet/api"];
+
+  it("start from the network's defaults: the signet pair on Testnet, none on regtest", () => {
+    expect(defaultSwapServers("devnet", d)).toEqual(signet);
+    expect(defaultSwapServers("regtest", d)).toEqual([]);
+    expect(defaultSwapServers("main", d)).toEqual([]);
+    expect(initialForm(null, d).swapEsplora).toBeNull();
+    expect(swapServersText(initialForm(null, d), d)).toBe(signet.join(" "));
+    expect(swapServersText({ network: "regtest", swapEsplora: null }, d)).toBe("");
+    expect(hasErrors(checkSetup(form, d, true))).toBe(false);
+  });
+
+  it("show a saved choice instead of the defaults, and send it back as it is", () => {
+    const saved = initialForm({ network: "devnet", datadir: "/data/ltr", prune_mib: 0, swap_esplora: ["https://a.example", "https://b.example"] }, d);
+    expect(swapServersText(saved, d)).toBe("https://a.example https://b.example");
+    expect(choiceFromForm(saved).swap_esplora).toEqual(["https://a.example", "https://b.example"]);
+    // Defaults are sent as null, so the saved file follows them.
+    expect(choiceFromForm(form).swap_esplora).toBeNull();
+    // Typing an empty list turns swaps off: an empty list, not the defaults.
+    const off = updateForm(saved, { swapEsplora: "" }, undefined);
+    expect(swapServersText(off, d)).toBe("");
+    expect(choiceFromForm(off).swap_esplora).toEqual([]);
+    expect(hasErrors(checkSetup(off, d, true))).toBe(false);
+    // Restore defaults: back to null, whatever was typed.
+    expect(choiceFromForm(updateForm(off, { swapEsplora: null }, undefined)).swap_esplora).toBeNull();
+    // Another network starts from its own defaults.
+    expect(updateForm(saved, { network: "regtest" }, undefined).swapEsplora).toBeNull();
+    // The offline signer keeps what was saved.
+    expect(choiceFromForm({ ...saved, mode: "cold" }).swap_esplora).toEqual(["https://a.example", "https://b.example"]);
+  });
+
+  it("need two to eight distinct https addresses, or none", () => {
+    const check = (swapEsplora: string) => checkSetup({ ...form, swapEsplora }, d, true).swap;
+    expect(check("https://a.example https://b.example")).toBeUndefined();
+    expect(check("https://a.example,https://b.example/api")).toBeUndefined();
+    expect(check("http://127.0.0.1:3002 http://localhost:3003/api")).toBeUndefined();
+    expect(check("")).toBeUndefined();
+    expect(check("https://a.example")).toMatch(/2 to 8/);
+    expect(check("https://a.example https://a.example")).toMatch(/2 to 8/);
+    expect(check(Array.from({ length: 9 }, (_, i) => `https://s${i}.example`).join(" "))).toMatch(/2 to 8/);
+    expect(check("https://a.example http://esplora.example")).toMatch(/http:\/\/esplora\.example/);
+    expect(check("https://a.example ftp://b.example")).toMatch(/ftp:\/\/b\.example/);
+    expect(check("https://a.example http://127.0.0.1.evil.example")).toMatch(/evil/);
+    expect(check("https:// https://b.example")).toBeTruthy();
+    // The offline signer reads no Bitcoin, so its form is not held to it.
+    expect(checkSetup({ ...form, mode: "cold", swapEsplora: "nonsense" }, d, true).swap).toBeUndefined();
+    // The remote mode runs the wallet service, so it is.
+    expect(checkSetup(
+        { ...form, mode: "remote", remoteHost: "10.0.0.2", remotePort: "47432", remoteUser: "alice", remotePassword: "pw", remoteUnderstood: true, swapEsplora: "nonsense" },
+        d,
+        true,
+      ).swap).toBeTruthy();
   });
 });

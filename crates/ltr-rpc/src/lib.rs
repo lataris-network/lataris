@@ -258,6 +258,7 @@ async fn utxo_stats(app: &App) -> Result<Value, RpcError> {
                             app.limits.utxo_stats_interval.as_secs()
                         ),
                     )
+                    .with_reason("rate_limited")
                 });
             }
             s.running = true;
@@ -287,7 +288,8 @@ async fn run_as(
         return Err(RpcError::new(
             error::METHOD_NOT_ALLOWED,
             "method not allowed for this user",
-        ));
+        )
+        .with_reason("method_not_allowed"));
     }
     if method == "gettxoutsetinfo" && user.role != Role::Admin {
         return utxo_stats(app).await;

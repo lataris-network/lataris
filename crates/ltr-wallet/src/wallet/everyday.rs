@@ -94,9 +94,7 @@ impl Wallet {
         options: &SpendOptions,
     ) -> Result<Pslt> {
         if fee_rate == 0 || fee_rate > MAX_FEE_RATE {
-            return Err(WalletError::Invalid(format!(
-                "the fee rate must be 1..={MAX_FEE_RATE} units/vB"
-            )));
+            return Err(WalletError::fee_rate_range(MAX_FEE_RATE));
         }
         check_rate_cap(fee_rate, options.limits)?;
         if options.coins.spend_only && options.coins.inputs.is_empty() {
@@ -153,12 +151,17 @@ impl Wallet {
         let fee = fee_for(weight, fee_rate);
         let dust = target.map_or(DUST_LIMIT, SavingsKind::dust_limit);
         let value = total.checked_sub(fee).filter(|v| *v >= dust).ok_or_else(|| {
-            WalletError::Invalid(format!(
-                "everything the wallet can spend ({}) is not enough to pay the fee of {} units at \
-                 {fee_rate} units/vB and leave the {dust} units an output needs",
-                Amount::from_units(total),
-                fee
-            ))
+            WalletError::reasoned(
+                "not_enough_for_fee",
+                format!(
+                    "everything the wallet can spend ({}) is not enough to pay the fee of {} units at \
+                     {fee_rate} units/vB and leave the {dust} units an output needs",
+                    Amount::from_units(total),
+                    fee
+                ),
+            )
+            .with_arg("fee", fee)
+            .with_arg("dust", dust)
         })?;
         let output = TxOut {
             value: Amount::from_units(value),
@@ -188,16 +191,14 @@ impl Wallet {
         limits: Option<FeeLimits>,
     ) -> Result<Pslt> {
         if fee_rate == 0 || fee_rate > MAX_FEE_RATE {
-            return Err(WalletError::Invalid(format!(
-                "the fee rate must be 1..={MAX_FEE_RATE} units/vB"
-            )));
+            return Err(WalletError::fee_rate_range(MAX_FEE_RATE));
         }
         check_rate_cap(fee_rate, limits)?;
         let pslt = self.build_bump(txid, fee_rate, true).map_err(|e| match e {
-            WalletError::InsufficientFunds { .. } => WalletError::Invalid(
+            WalletError::InsufficientFunds { .. } => WalletError::reasoned(
+                "not_enough_for_fee",
                 "the coins of this payment cannot pay a fee that high and still leave an output \
-                 worth keeping: try a lower fee rate"
-                    .into(),
+                 worth keeping: try a lower fee rate",
             ),
             other => other,
         })?;

@@ -743,8 +743,31 @@ function useScrolls(wrap: { current: HTMLElement | null }): { scrolls: boolean; 
 }
 
 /** The cue under a table that scrolls sideways: what reads as the whole table on a phone may hide its
- * amount column. */
-const MORE_COLUMNS = "More columns →";
+ * amount column. The arrow is not part of the words: `moreColumnsCue` adds the one that points where
+ * the columns continue. */
+const MORE_COLUMNS = "More columns";
+
+/** The arrow that points the way a table's hidden columns lie: right in a left-to-right document,
+ * left in a right-to-left one (its columns start at the right edge and continue to the left). */
+export function directionArrow(dir: "ltr" | "rtl"): "→" | "←" {
+  return dir === "rtl" ? "←" : "→";
+}
+
+/** The document direction at `el`: the nearest `dir` attribute above it, else the page's. */
+export function elementDir(el: { closest?: (selector: string) => { getAttribute: (name: string) => string | null } | null } | null): "ltr" | "rtl" {
+  const found = el?.closest?.("[dir]")?.getAttribute("dir");
+  if (found !== null && found !== undefined) return found.toLowerCase() === "rtl" ? "rtl" : "ltr";
+  const root = (globalThis as { document?: { documentElement?: { dir?: string } } }).document?.documentElement;
+  return root?.dir?.toLowerCase() === "rtl" ? "rtl" : "ltr";
+}
+
+/** The words of the "More columns" cue with the arrow of `dir`. A catalogue may still end its words with
+ * an arrow of either kind (an older translation, or a language's own habit): it is replaced, never doubled,
+ * so a translation cannot point the wrong way. */
+export function moreColumnsCue(label: string, dir: "ltr" | "rtl"): string {
+  const words = label.replace(/[\s\u200e\u200f\u061c]*[→←⟶⟵➔➜]+[\s\u200e\u200f\u061c]*$/u, "").trimEnd();
+  return `${words} ${directionArrow(dir)}`;
+}
 
 /**
  * A data table with a caption, on a recessed sheet: seams between rows, numbers
@@ -773,7 +796,7 @@ export function Table<R>({
   rowClass?: (row: R) => string | undefined;
   empty?: string;
   reflow?: boolean;
-  /** The words of the "More columns →" cue, for a translated app. */
+  /** The words of the "More columns" cue, for a translated app; the arrow follows the document's direction. */
   moreLabel?: string;
 }) {
   if (rows.length === 0 && empty) {
@@ -818,14 +841,20 @@ export function Table<R>({
 /**
  * The scroll box around a table (`.table-wrap`), a named focusable region only while it scrolls. Also
  * for tables an app writes itself: `<TableWrap caption="Fee bands"><table>…</table></TableWrap>`. While
- * more of the table lies to the right, a cue follows the box ("More columns →",
- * `.table-more`); it goes once the end is reached, and is never there when the table fits. It is
+ * more of the table lies beyond its edge, a cue follows the box ("More columns →", or "←" in a
+ * right-to-left document, where the columns continue to the left; `.table-more`, at the end side); it goes once the end is reached, and is never there when the table fits. It is
  * aria-hidden: the named region already tells assistive technology. A table that can stack or drop a
  * column at 390 px still should, rather than rely on the cue.
  */
 export function TableWrap({ caption, children, moreLabel = MORE_COLUMNS }: { caption: string; children: ReactNode; moreLabel?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const { scrolls, more } = useScrolls(ref);
+  // The reader's direction decides the arrow; read after each render, as a language change flips it.
+  const [dir, setDir] = useState<"ltr" | "rtl">("ltr");
+  useEffect(() => {
+    const now = elementDir(ref.current);
+    setDir((d) => (d === now ? d : now));
+  });
   return (
     <>
       <div className="table-wrap" ref={ref} {...(scrolls ? { tabIndex: 0, role: "region", "aria-label": caption } : {})}>
@@ -833,7 +862,7 @@ export function TableWrap({ caption, children, moreLabel = MORE_COLUMNS }: { cap
       </div>
       {more && (
         <p className="table-more" aria-hidden="true">
-          {moreLabel}
+          {moreColumnsCue(moreLabel, dir)}
         </p>
       )}
     </>

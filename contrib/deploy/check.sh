@@ -983,6 +983,52 @@ check "the runtime image has rpc-init and the volumes' directories as its user's
   && grep -qx '!contrib/deploy/rpc-init.sh' '$kit/Dockerfile.dockerignore' \
   && grep -qF 'install -d -o ltr -g ltr -m 0700 /secrets /recovery /rpc /rpc/explorer /rpc/walletd /rpc/miner /rpc-auth /nodeconf' '$kit/Dockerfile'"
 
+# The image builds the workspace from the sources Dockerfile.dockerignore lets in: each workspace member
+# of the root Cargo.toml (cargo stops on a missing manifest) and each file a built crate compiles in with
+# include_str!/include_bytes! from outside its own directory must be inside one of them, and the Dockerfile
+# must copy that source.
+image_sources() {
+  python3 -I - "$repo" <<'PY' || return 1
+import glob, os, re, sys, tomllib
+repo = sys.argv[1]
+kit = repo + "/contrib/deploy"
+allowed = [l[1:].strip() for l in open(kit + "/Dockerfile.dockerignore").read().splitlines() if l.startswith("!")]
+copied = []
+for m in re.finditer(r"^COPY\s+(?:--\S+\s+)*(\S+)\s+\S+\s*$", open(kit + "/Dockerfile").read(), re.M):
+    copied.append(m.group(1).rstrip("/"))
+def under(path, roots):
+    return any(path == r or path.startswith(r + "/") for r in roots)
+problems = []
+def need(path, why):
+    if not under(path, allowed):
+        problems.append("%s (%s) is not let in by Dockerfile.dockerignore" % (path, why))
+    if not under(path, copied):
+        problems.append("%s (%s) is not copied by the Dockerfile" % (path, why))
+members = []
+for pat in tomllib.load(open(repo + "/Cargo.toml", "rb"))["workspace"]["members"]:
+    members += [os.path.relpath(p, repo) for p in sorted(glob.glob(os.path.join(repo, pat)))]
+for mem in members:
+    need(mem + "/Cargo.toml", "workspace member")
+for mem in members:
+    for root, dirs, fs in os.walk(os.path.join(repo, mem)):
+        dirs[:] = [d for d in dirs if d not in ("target", "node_modules", "vendor")]
+        for f in fs:
+            if not f.endswith(".rs"):
+                continue
+            path = os.path.join(root, f)
+            for m in re.finditer(r'^[^/\n]*\binclude_(?:str|bytes)!\(\s*"([^"]+)"\s*\)', open(path).read(), re.M):
+                target = os.path.relpath(os.path.normpath(os.path.join(root, m.group(1))), repo)
+                if not target.startswith(mem + "/"):
+                    need(target, "include in " + os.path.relpath(path, repo))
+if not members:
+    problems.append("no workspace member found: the check itself is broken")
+if problems:
+    sys.exit("\n".join(problems))
+print("image sources: %d workspace members and their outside includes are let in and copied" % len(members))
+PY
+}
+check "the image's sources: every workspace member and compiled-in file is let in and copied" image_sources
+
 # Every script an image or a compose file runs is executable in git's index (a checkout gives the file the
 # index's mode), and the kit's Dockerfile copies programs with --chmod=0755 as well.
 scripts_executable() {

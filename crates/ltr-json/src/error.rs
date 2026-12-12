@@ -8,8 +8,12 @@ use serde_json::{Value, json};
 pub struct RpcError {
     /// Error code.
     pub code: i64,
-    /// Human-readable message.
+    /// Human-readable message (English; for logs and for callers that know no better).
     pub message: String,
+    /// Machine-readable detail, an object: `reason` is a stable `snake_case` name of what went
+    /// wrong (docs/RPC.md, "Error reasons"), the other members are the figures a translated
+    /// sentence needs. Sent as the response's `error.data`; absent for most errors.
+    pub data: Option<Value>,
 }
 
 /// Invalid JSON.
@@ -60,7 +64,32 @@ impl RpcError {
         Self {
             code,
             message: message.into(),
+            data: None,
         }
+    }
+
+    /// This error with the stable `reason` (`data.reason`).
+    #[must_use]
+    pub fn with_reason(self, reason: &'static str) -> Self {
+        self.with_data("reason", json!(reason))
+    }
+
+    /// This error with a member `key` of its `data` (a figure a sentence in the caller's
+    /// language needs).
+    #[must_use]
+    pub fn with_data(mut self, key: &str, value: Value) -> Self {
+        let mut m = match self.data.take() {
+            Some(Value::Object(m)) => m,
+            _ => serde_json::Map::new(),
+        };
+        m.insert(key.to_owned(), value);
+        self.data = Some(Value::Object(m));
+        self
+    }
+
+    /// The stable reason, if the error has one.
+    pub fn reason(&self) -> Option<&str> {
+        self.data.as_ref()?.get("reason")?.as_str()
     }
 
     /// `INVALID_PARAMS`.
@@ -75,7 +104,11 @@ impl RpcError {
 
     /// The `error` member of a response.
     pub fn to_json(&self) -> Value {
-        json!({ "code": self.code, "message": self.message })
+        let mut v = json!({ "code": self.code, "message": self.message });
+        if let (Some(data), Some(o)) = (&self.data, v.as_object_mut()) {
+            o.insert("data".to_owned(), data.clone());
+        }
+        v
     }
 }
 
@@ -86,3 +119,28 @@ impl std::fmt::Display for RpcError {
 }
 
 impl std::error::Error for RpcError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_without_data_is_as_it_was() {
+        let e = RpcError::new(MISC_ERROR, "boom");
+        assert_eq!(e.to_json(), json!({ "code": -1, "message": "boom" }));
+        assert_eq!(e.reason(), None);
+    }
+
+    #[test]
+    fn a_reason_and_figures_travel_in_data() {
+        let e = RpcError::new(-6, "short")
+            .with_reason("insufficient_funds")
+            .with_data("needed_units", json!(7));
+        assert_eq!(e.reason(), Some("insufficient_funds"));
+        assert_eq!(
+            e.to_json(),
+            json!({ "code": -6, "message": "short",
+                    "data": { "reason": "insufficient_funds", "needed_units": 7 } })
+        );
+    }
+}

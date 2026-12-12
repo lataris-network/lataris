@@ -142,7 +142,7 @@ function RestoreResult({ r }: { r: Restored }) {
   return (
     <div className="stack-s">
       <p role="status">
-        {r.restored === 0 ? t("swap.no_swaps_found") : r.restored === 1 ? t("swap.found_one_swap") : t("swap.found_n_swaps", { n: r.restored })}
+        {r.restored === 0 ? t("swap.no_swaps_found") : t("swap.found_swaps", { count: r.restored })}
       </p>
       {r.deposits.length > 0 && (
         <>

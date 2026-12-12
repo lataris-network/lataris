@@ -432,7 +432,10 @@ fn the_signer_judges_change_by_its_own_keys() {
     // The builder refuses a custom rate above the limit too.
     assert!(matches!(
         g.create_pslt(&[(dest, Amount::from_units(COIN))], MAX_FEE_RATE + 1),
-        Err(WalletError::Invalid(_))
+        Err(WalletError::Reasoned {
+            reason: "fee_too_high",
+            ..
+        })
     ));
 
     // A key hint cannot make the signer sign for a lock it does not hold.
@@ -845,7 +848,10 @@ fn bumps_and_children_keep_to_the_fee_cap() {
     );
     assert!(matches!(
         g.create_bump_pslt_with(&parent.txid(), MAX_FEE_RATE + 1, None),
-        Err(WalletError::Invalid(_))
+        Err(WalletError::Reasoned {
+            reason: "fee_rate_out_of_range",
+            ..
+        })
     ));
     drop(g);
 

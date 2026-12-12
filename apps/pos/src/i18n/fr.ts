@@ -141,4 +141,6 @@ export const fr: Readonly<Record<string, string>> = {
   "error.too_many_tokens": "Trop de jetons d’accès incorrects depuis cette adresse. Réessayez dans {wait}.",
   "error.internal": "Le serveur du point de vente a rencontré une erreur interne.",
   "error.generic": `Un problème est survenu. Détail technique${NB}: {detail}`,
+  "confirmations.many": "{count} de confirmations",
+  "receipt.transaction.many": "Transactions",
 };

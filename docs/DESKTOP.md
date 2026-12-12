@@ -668,12 +668,21 @@ wallet>`, and the payments list and the address link open `https://explorer.lata
 `/address/<address>`.
 
 ### Swaps (testnet and regtest)
-The wallet window's Swap tab (docs/SWAPS.md) needs a way to read Bitcoin: two or more Esplora servers of
-independent operators, listed in `settings.json` as `"swap_esplora": ["https://…", "https://…"]` (edit the
-file; the first-run screen does not ask). The app passes each to `ltr-walletd` as `--swap-esplora`. The list
-is checked like the rest of the file (two to eight distinct `https://` addresses; plain `http://` only on
-this computer), kept when the screen saves the settings, and dropped when the network changes. Without it,
-and wherever the network has not activated the swap outputs, the tab does not show.
+The wallet window's Swap tab (docs/SWAPS.md) needs a way to read Bitcoin: two to eight Esplora servers of
+independent operators. On Testnet the app starts with two Bitcoin signet servers, `https://mempool.space/signet/api`
+and `https://blockstream.info/signet/api` (run by different companies; both answer every request the swap client
+makes). Regtest and the main network start with none, so a regtest swap needs servers of the developer's own.
+
+The user can change them: Settings has a "Bitcoin servers for swaps" field (addresses separated by spaces; two to
+eight distinct `https://` addresses, plain `http://` only on this computer; empty turns swaps off) and a "Restore
+defaults" button. The offline signer does not show it. The app passes each address to `ltr-walletd` as
+`--swap-esplora`, and the wallet service still needs a quorum of at least two.
+
+In `settings.json`, `"swap_esplora"` is the user's own list and always wins: `["https://…", "https://…"]`, or `[]`
+for none. When the key is absent the network's defaults apply (and follow a later version's defaults); "Restore
+defaults" removes the key. Changing the network in the screen starts again from the new network's defaults, as another
+network's servers serve another chain. These servers see the swap addresses the wallet asks about, so a user who minds can name their own.
+Wherever the network has not activated the swap outputs, the tab does not show.
 
 ## Translations
 The app speaks the thirteen languages of docs/TRANSLATING.md (English, Spanish, Brazilian Portuguese, French, German,

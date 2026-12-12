@@ -131,4 +131,5 @@ export const es: Readonly<Record<string, string>> = {
   "refusal.network_detail": "No se puede conectar con el faucet. Revisa tu conexión e intenta de nuevo.",
   "refusal.failed_title": "La solicitud falló.",
   "refusal.said": "El faucet dijo: {message}",
+  "hashes.many": "{n} de hashes",
 };

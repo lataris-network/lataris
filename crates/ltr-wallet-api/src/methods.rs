@@ -165,24 +165,65 @@ pub type R = Result<Value, RpcError>;
 
 /// The error a wallet failure becomes.
 pub fn wallet_err(e: &WalletError) -> RpcError {
-    let code = match e {
-        WalletError::Locked | WalletError::DbLocked => WALLET_UNLOCK_NEEDED,
-        WalletError::Decrypt => WALLET_PASSPHRASE_INCORRECT,
-        WalletError::InsufficientFunds { .. } => WALLET_INSUFFICIENT_FUNDS,
-        WalletError::FeeCap(_) => WALLET_FEE_CAP,
-        WalletError::Mnemonic(_) | WalletError::Invalid(_) | WalletError::Pslt(_) => {
-            INVALID_PARAMETER
+    let (code, reason) = match e {
+        WalletError::Locked => (WALLET_UNLOCK_NEEDED, Some("wallet_locked")),
+        WalletError::DbLocked => (WALLET_UNLOCK_NEEDED, Some("wallet_db_locked")),
+        WalletError::Decrypt => (WALLET_PASSPHRASE_INCORRECT, Some("wrong_password")),
+        WalletError::InsufficientFunds { .. } => {
+            (WALLET_INSUFFICIENT_FUNDS, Some("insufficient_funds"))
         }
-        WalletError::Node(_) | WalletError::Io(_) | WalletError::Db(_) => MISC_ERROR,
-        _ => WALLET_ERROR,
+        WalletError::FeeCap(_) => (WALLET_FEE_CAP, Some("fee_too_high")),
+        WalletError::Mnemonic(_) => (INVALID_PARAMETER, Some("invalid_words")),
+        WalletError::Pslt(_) => (INVALID_PARAMETER, Some("invalid_pslt")),
+        WalletError::Invalid(_) => (INVALID_PARAMETER, None),
+        WalletError::Reasoned { reason, .. } => (INVALID_PARAMETER, Some(*reason)),
+        WalletError::Node(_) => (MISC_ERROR, Some("node_unreachable")),
+        WalletError::Io(_) | WalletError::Db(_) => (MISC_ERROR, Some("storage_error")),
+        WalletError::WatchOnly => (WALLET_ERROR, Some("watch_only")),
+        WalletError::AlreadyExists(_) => (WALLET_ERROR, Some("wallet_exists")),
+        WalletError::KeyPoolEmpty => (WALLET_ERROR, Some("key_pool_empty")),
+        WalletError::WrongNetwork { .. } => (WALLET_ERROR, Some("wallet_wrong_network")),
+        WalletError::File(_) => (WALLET_ERROR, Some("bad_wallet_file")),
+        WalletError::WeakKdf(_) => (WALLET_ERROR, Some("weak_wallet_file")),
+        WalletError::Inconsistent(_) | WalletError::Tampered(_) => {
+            (WALLET_ERROR, Some("wallet_inconsistent"))
+        }
+        WalletError::UnknownOutput(_) => (WALLET_ERROR, Some("unknown_coin")),
     };
-    RpcError::new(code, e.to_string())
+    let mut err = RpcError::new(code, e.to_string());
+    if let Some(r) = reason {
+        err = err.with_reason(r);
+    }
+    match e {
+        WalletError::InsufficientFunds { needed, available } => err
+            .with_data("needed_units", json!(needed))
+            .with_data("available_units", json!(available)),
+        WalletError::Reasoned { args, .. } => {
+            for (k, v) in args {
+                err = err.with_data(k, json!(v));
+            }
+            err
+        }
+        _ => err,
+    }
 }
 
 fn node_err(e: ClientError) -> RpcError {
     match e {
-        ClientError::Rpc { code, message } => RpcError::new(code, message),
-        ClientError::Connection(m) => RpcError::new(MISC_ERROR, format!("node unreachable: {m}")),
+        ClientError::Rpc { code, message } => {
+            let reason = match code {
+                ltr_json::error::BUSY => Some("rate_limited"),
+                ltr_json::error::VERIFY_ERROR | ltr_json::error::VERIFY_REJECTED => {
+                    Some("tx_rejected")
+                }
+                ltr_json::error::VERIFY_ALREADY_IN_CHAIN => Some("tx_already_confirmed"),
+                _ => None,
+            };
+            let err = RpcError::new(code, message);
+            reason.map_or(err.clone(), |r| err.with_reason(r))
+        }
+        ClientError::Connection(m) => RpcError::new(MISC_ERROR, format!("node unreachable: {m}"))
+            .with_reason("node_unreachable"),
     }
 }
 
@@ -206,6 +247,7 @@ pub fn required(svc: &dyn Host) -> Result<std::sync::Arc<Mutex<Wallet>>, RpcErro
             WALLET_NOT_FOUND,
             "no wallet loaded: call createwallet (new or restore) or createwatchonly",
         )
+        .with_reason("no_wallet")
     })
 }
 
@@ -223,8 +265,16 @@ fn active_versions(svc: &dyn Host) -> ActiveVersions {
 }
 
 fn address(svc: &dyn Host, s: &str) -> Result<Address, RpcError> {
-    Address::parse_for_active(s, svc.network(), active_versions(svc))
-        .map_err(|e| RpcError::new(INVALID_ADDRESS_OR_KEY, format!("{s}: {e}")))
+    Address::parse_for_active(s, svc.network(), active_versions(svc)).map_err(|e| {
+        let err = RpcError::new(INVALID_ADDRESS_OR_KEY, format!("{s}: {e}"));
+        match e {
+            ltr_primitives::AddressError::WrongNetwork { expected, found } => err
+                .with_reason("address_wrong_network")
+                .with_data("expected", json!(expected.user_name()))
+                .with_data("found", json!(found.user_name())),
+            _ => err.with_reason("invalid_address"),
+        }
+    })
 }
 
 /// `getnewaddress`'s `kind`: `p2pqh` (the default) or a savings kind, `hybrid` (also `p2hyb`)
@@ -376,7 +426,9 @@ pub fn refuse_while_db_locked(svc: &dyn Host, method: &str) -> Result<(), RpcErr
 fn swap_call(svc: &dyn Host, method: &str, params: &Value) -> R {
     match svc.swaps() {
         Some(rt) => crate::swap::methods::call(rt, method, params),
-        None => Err(RpcError::new(METHOD_NOT_FOUND, SWAPS_ELSEWHERE)),
+        None => {
+            Err(RpcError::new(METHOD_NOT_FOUND, SWAPS_ELSEWHERE).with_reason("swaps_elsewhere"))
+        }
     }
 }
 
@@ -384,7 +436,7 @@ fn swap_call(svc: &dyn Host, method: &str, params: &Value) -> R {
 #[cfg(not(feature = "swap"))]
 fn swap_call(svc: &dyn Host, method: &str, params: &Value) -> R {
     let _ = (svc, method, params);
-    Err(RpcError::new(METHOD_NOT_FOUND, SWAPS_ELSEWHERE))
+    Err(RpcError::new(METHOD_NOT_FOUND, SWAPS_ELSEWHERE).with_reason("swaps_elsewhere"))
 }
 
 /// Run `method` (every one but the host's own: [`METHODS`] lists those too).
@@ -1551,6 +1603,71 @@ mod tests {
                 e.message
             );
         }
+    }
+
+    #[test]
+    fn every_wallet_error_that_a_person_meets_has_a_reason() {
+        let reason = |e: WalletError| wallet_err(&e).reason().map(str::to_owned);
+        assert_eq!(
+            reason(WalletError::Locked).as_deref(),
+            Some("wallet_locked")
+        );
+        assert_eq!(
+            reason(WalletError::DbLocked).as_deref(),
+            Some("wallet_db_locked")
+        );
+        assert_eq!(
+            reason(WalletError::Decrypt).as_deref(),
+            Some("wrong_password")
+        );
+        assert_eq!(
+            reason(WalletError::FeeCap("x".into())).as_deref(),
+            Some("fee_too_high")
+        );
+        assert_eq!(
+            reason(WalletError::Node("down".into())).as_deref(),
+            Some("node_unreachable")
+        );
+        assert_eq!(
+            reason(WalletError::fee_rate_range(10)).as_deref(),
+            Some("fee_rate_out_of_range")
+        );
+        // A message with no reason keeps the English text for the caller.
+        assert_eq!(reason(WalletError::Invalid("x".into())), None);
+        let e = wallet_err(&WalletError::InsufficientFunds {
+            needed: 9,
+            available: 4,
+        });
+        assert_eq!(e.code, WALLET_INSUFFICIENT_FUNDS);
+        assert_eq!(
+            e.data,
+            Some(
+                json!({ "reason": "insufficient_funds", "needed_units": 9, "available_units": 4 })
+            )
+        );
+        let dust =
+            wallet_err(&WalletError::reasoned("amount_below_dust", "x").with_arg("dust", 5000));
+        assert_eq!(dust.code, INVALID_PARAMETER);
+        assert_eq!(
+            dust.data,
+            Some(json!({ "reason": "amount_below_dust", "dust": 5000 }))
+        );
+    }
+
+    #[test]
+    fn node_failures_have_reasons() {
+        let down = node_err(ClientError::Connection("refused".into()));
+        assert_eq!(down.reason(), Some("node_unreachable"));
+        let busy = node_err(ClientError::Rpc {
+            code: ltr_json::error::BUSY,
+            message: "later".into(),
+        });
+        assert_eq!(busy.reason(), Some("rate_limited"));
+        let other = node_err(ClientError::Rpc {
+            code: -1,
+            message: "odd".into(),
+        });
+        assert_eq!(other.data, None);
     }
 
     #[test]

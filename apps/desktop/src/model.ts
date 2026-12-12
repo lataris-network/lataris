@@ -73,6 +73,34 @@ export function parsePeers(text: string): string[] {
   return text.split(/[\s,]+/).filter(Boolean);
 }
 
+/** The fewest and most Bitcoin servers swaps read (`MAX_SWAP_ESPLORA` in src-tauri/src/config.rs). */
+export const MIN_SWAP_ESPLORA = 2;
+export const MAX_SWAP_ESPLORA = 8;
+
+/** The Bitcoin servers typed into the form, separated by spaces or commas. */
+export function parseSwapServers(text: string): string[] {
+  return text.split(/[\s,]+/).filter(Boolean);
+}
+
+/** The servers a network starts with: the signet pair on the testnet, none on regtest. */
+export function defaultSwapServers(network: Network, d: Defaults): string[] {
+  return network === "devnet" ? d.swap_esplora_devnet : [];
+}
+
+/** The servers the form shows: what was typed, or else the network's defaults. */
+export function swapServersText(f: Pick<SetupForm, "network" | "swapEsplora">, d: Defaults): string {
+  return f.swapEsplora ?? defaultSwapServers(f.network, d).join(" ");
+}
+
+/** An `https://` address, or `http://` for this computer only (as the app checks it). */
+export function swapServerOk(u: string): boolean {
+  const host = (rest: string) => rest.split(/[/:?#]/)[0] ?? "";
+  if (u.startsWith("https://")) return host(u.slice(8)) !== "";
+  if (!u.startsWith("http://")) return false;
+  const rest = u.slice(7);
+  return rest.startsWith("[::1]") || ["127.0.0.1", "localhost"].includes(host(rest));
+}
+
 function portOk(p: string | undefined): boolean {
   return p === undefined || (/^\d{1,5}$/.test(p) && Number(p) >= 1 && Number(p) <= 65_535);
 }
@@ -193,6 +221,8 @@ export interface SetupForm {
   remoteUnderstood: boolean;
   /** Accept incoming connections from other nodes. */
   acceptIncoming: boolean;
+  /** The Bitcoin servers for swaps, separated by spaces or commas; null keeps the network's defaults. */
+  swapEsplora: string | null;
 }
 
 /** The form for the current settings (or the defaults). */
@@ -214,6 +244,7 @@ export function initialForm(current: Settings | null, d: Defaults): SetupForm {
     remotePassword: "",
     remoteUnderstood: current?.mode === "remote",
     acceptIncoming: current?.accept_incoming ?? false,
+    swapEsplora: current?.swap_esplora ? current.swap_esplora.join(" ") : null,
   };
 }
 
@@ -228,6 +259,8 @@ function isSavedNode(f: SetupForm, saved: RemoteNode | undefined): boolean {
  */
 export function updateForm(f: SetupForm, patch: Partial<SetupForm>, saved: RemoteNode | undefined): SetupForm {
   const next = { ...f, ...patch };
+  // Another network's servers would serve another chain: a new network starts from its defaults.
+  if ("network" in patch && patch.network !== f.network && !("swapEsplora" in patch)) next.swapEsplora = null;
   const nodeChanged = "remoteHost" in patch || "remotePort" in patch;
   if (nodeChanged && !("remoteUnderstood" in patch) && !isSavedNode(next, saved)) next.remoteUnderstood = false;
   return next;
@@ -250,6 +283,7 @@ export interface SetupErrors {
   datadir?: string;
   prune?: string;
   peers?: string;
+  swap?: string;
   mode?: string;
   remoteHost?: string;
   remotePort?: string;
@@ -310,12 +344,20 @@ export function checkSetup(
     errors.datadir = t("model.enter_a_full_path_starting_with");
   else if (dir.split("/").includes("..")) errors.datadir = t("model.the_path_may_not_contain");
   else if (dir === "/") errors.datadir = t("model.choose_a_folder_not_the_root");
+  // The wallet service reads Bitcoin for swaps in the local and remote modes; the offline signer runs none.
+  if (f.mode !== "cold") {
+    const servers = parseSwapServers(swapServersText(f, d));
+    const badServer = servers.find((u) => !swapServerOk(u));
+    if (badServer !== undefined) errors.swap = t("model.swap_servers_bad_address", { bad: badServer });
+    else if (servers.length === 1 || servers.length > MAX_SWAP_ESPLORA || new Set(servers).size !== servers.length)
+      errors.swap = t("model.swap_servers_count", { min: MIN_SWAP_ESPLORA, max: MAX_SWAP_ESPLORA });
+  }
   // Peers and pruning belong to the app's own node; the other modes run none.
   if (f.mode !== "local") return errors;
   const peers = parsePeers(f.peers);
   const bad = peers.find((p) => !peerOk(p));
   if (bad !== undefined) errors.peers = t("model.bad_is_not_an_ip_address", { bad, LOCAL_DEVNET_PEER });
-  else if (peers.length > MAX_PEERS) errors.peers = t("model.at_most_max_peers_peers", { MAX_PEERS });
+  else if (peers.length > MAX_PEERS) errors.peers = t("model.at_most_max_peers_peers", { MAX_PEERS, count: MAX_PEERS });
   if (f.pruned) {
     const min = minPruneMib(f.network, d);
     const n = Number(f.pruneMib);
@@ -409,6 +451,8 @@ export function choiceFromForm(f: SetupForm): import("./api").Choice {
     datadir: f.datadir.trim(),
     mode: f.mode,
     watch_only: f.mode !== "cold" && f.watchOnly,
+    // The user's own list (also an empty one), or null for the network's defaults.
+    swap_esplora: f.swapEsplora === null ? null : parseSwapServers(f.swapEsplora),
   };
   if (f.mode === "local")
     return {

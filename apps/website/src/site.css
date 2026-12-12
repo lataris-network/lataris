@@ -831,8 +831,13 @@ details[open] > summary {
   justify-items: start;
   row-gap: var(--s-1);
 }
+/* A label may wrap: at 320 px the longer ones (German "Für Apple Silicon herunterladen", Japanese "Apple シリコン版を
+   ダウンロード") are wider than their box, and with another engine's font metrics than the document. */
 .download-files .button {
-  white-space: nowrap;
+  max-width: 100%;
+  padding-block: var(--s-2);
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 .download-for,
 .caption {

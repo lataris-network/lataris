@@ -1,17 +1,13 @@
 // An invoice's status in words (SPEC [WAL-8]). Never "final" (the confirmation meter explains why),
 // and never "paid" for a payment that is not in a block yet.
 
-import { formatNumber, type Tone } from "@ltr/ui-kit";
+import type { Tone } from "@ltr/ui-kit";
 import type { Invoice } from "./api";
 import { t } from "./i18n/t";
 
-function plural(n: number, one: string, many: string) {
-  return `${formatNumber(n)} ${n === 1 ? one : many}`;
-}
-
 /** The status in words. A late payment keeps its amount state: "Underpaid, after it expired". */
 export function statusText(i: Pick<Invoice, "status" | "confirmations" | "late">): { tone: Tone; text: string } {
-  const confirmations = plural(i.confirmations, t("invoice.confirmation"), t("invoice.confirmations"));
+  const confirmations = t("common.n_confirmations", { count: i.confirmations });
   switch (i.status) {
     case "unpaid":
       return { tone: "info", text: t("invoice.waiting_for_payment") };

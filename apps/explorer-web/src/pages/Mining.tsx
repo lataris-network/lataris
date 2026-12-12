@@ -57,7 +57,7 @@ function Reorgs() {
         {(r) => (
           <>
             <p className="card-text">
-              {t("mining.reorgs_text", { recorded: x.count(r.recorded), kept: x.count(r.kept), max: x.n("blocks", r.max_reorg) })}
+              {t("mining.reorgs_text", { recorded: x.count(r.recorded), kept: x.count(r.kept), count: r.kept, max: x.n("blocks", r.max_reorg) })}
             </p>
             <h3 className="card-subhead">{t("mining.by_depth")}</h3>
             {/* No chart of nine empty bars: with nothing kept there is nothing to count. */}

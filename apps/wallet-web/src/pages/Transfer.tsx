@@ -152,7 +152,7 @@ function ReadPayment() {
       if (what === "sign") {
         const signed = await wallet.sign(result.pslt);
         await finish(signed.pslt);
-        setDone(t("transfer.signed_signed_v1", { signed: signed.signed, v1: signed.signed === 1 ? t("transfer.input") : t("transfer.inputs") }));
+        setDone(t("transfer.signed_signed_v1", { count: signed.signed }));
       } else {
         const r = await wallet.broadcast(result.pslt);
         setDone(t("transfer.sent_transaction_txid", { txid: r.txid }));
@@ -201,7 +201,7 @@ function ReadPayment() {
       )}
       {scanning && <QrScanner onText={onFrame} label={t("transfer.camera_view_for_reading_the_animated")} />}
       <p aria-live="polite" role="status">
-        {progress.total !== null && !result ? t("transfer.read_read_of_total_frames", { read: progress.read, total: progress.total }) : ""}
+        {progress.total !== null && !result ? t("transfer.read_read_of_total_frames", { read: progress.read, count: progress.total }) : ""}
       </p>
       <form className="form" onSubmit={(e) => void submitPaste(e)} noValidate>
         <Field

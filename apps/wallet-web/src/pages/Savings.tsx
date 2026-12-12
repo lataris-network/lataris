@@ -273,7 +273,7 @@ function Migrate({ info, locked, tip }: { info: SavingsInfo; locked: boolean; ti
               )}
               <div className="actions">
                 <button type="submit" className="key-tag" disabled={busy || (locked && !password)}>
-                  {busy ? tr("savings.sending") : tr("savings.move_now_due_now_v1", { due_now: plan.due_now, v1: plan.due_now === 1 ? tr("savings.batch") : tr("savings.batches_2") })}
+                  {busy ? tr("savings.sending") : tr("savings.move_now_due_now", { count: plan.due_now })}
                 </button>
               </div>
             </form>
@@ -283,7 +283,7 @@ function Migrate({ info, locked, tip }: { info: SavingsInfo; locked: boolean; ti
       {result && (
         <div className="notice notice-ok" role="status">
           <p>
-            {tr("savings.sent")}{result.sent?.length ?? 0} {result.sent?.length === 1 ? tr("savings.batch") : tr("savings.batches_2")}:{" "}
+            {tr("savings.sent_batches", { count: result.sent?.length ?? 0 })}{" "}
             <Amount units={result.batches.slice(0, result.due_now).reduce((n, b) => n + b.output_units, 0)} />{tr("savings.on_its_way_to_savings")}
           </p>
           <ul className="plain">

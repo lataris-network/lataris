@@ -296,10 +296,19 @@ export const Code = {
 export class ApiError extends Error {
   readonly status: number;
   readonly code: number | null;
-  constructor(status: number, message: string, code: number | null = null) {
+  /** The error's `data` (docs/RPC.md, "Error reasons"): a stable `reason` and the figures of its sentence. */
+  readonly data: Readonly<Record<string, unknown>> | null;
+  constructor(status: number, message: string, code: number | null = null, data: unknown = null) {
     super(message);
     this.status = status;
     this.code = code;
+    this.data = typeof data === "object" && data !== null && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
+  }
+
+  /** What went wrong, by a stable name the service gave it (null: it gave none). */
+  get reason(): string | null {
+    const r = this.data?.reason;
+    return typeof r === "string" ? r : null;
   }
 }
 
@@ -401,8 +410,8 @@ export async function rpc<T>(method: string, params: unknown = []): Promise<T> {
   const body = (await request("/api/rpc", {
     method: "POST",
     body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
-  })) as { result?: T; error?: { code: number; message: string } };
-  if (body.error) throw new ApiError(200, body.error.message, body.error.code);
+  })) as { result?: T; error?: { code: number; message: string; data?: unknown } };
+  if (body.error) throw new ApiError(200, body.error.message, body.error.code, body.error.data);
   return body.result as T;
 }
 

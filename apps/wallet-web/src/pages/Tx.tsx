@@ -105,7 +105,7 @@ export function TxPage() {
                       label: tr("tx.block"),
                       value:
                         t.height !== undefined
-                          ? tr("tx.height_confirmations", { height: formatNumber(t.height), confirmations: formatNumber(t.confirmations) })
+                          ? tr("tx.height_confirmations", { height: formatNumber(t.height), confirmations: tr("common.n_confirmations", { count: t.confirmations }) })
                           : tr("tx.not_yet_in_a_block"),
                     },
                     {

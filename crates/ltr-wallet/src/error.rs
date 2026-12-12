@@ -61,6 +61,17 @@ pub enum WalletError {
     /// Bad user input (address, amount, fee rate, ...).
     #[error("{0}")]
     Invalid(String),
+    /// A refusal with a stable `reason` (docs/RPC.md, "Error reasons"): the English `message`
+    /// and the figures (`args`, units or counts) a sentence in another language needs.
+    #[error("{message}")]
+    Reasoned {
+        /// The stable `snake_case` name of the refusal.
+        reason: &'static str,
+        /// What happened, in English.
+        message: String,
+        /// Named figures of the message (`dust`, `max`, ...).
+        args: Vec<(&'static str, u64)>,
+    },
     /// The payment would pay more fee than the wallet's fee cap allows (docs/WALLET.md, "Fee
     /// cap"); it can be built with the cap raised or lifted explicitly.
     #[error("{0}")]
@@ -86,6 +97,35 @@ pub enum WalletError {
     /// Filesystem failure.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+}
+
+impl WalletError {
+    /// A refusal named `reason` with English `message`.
+    pub fn reasoned(reason: &'static str, message: impl Into<String>) -> Self {
+        Self::Reasoned {
+            reason,
+            message: message.into(),
+            args: Vec::new(),
+        }
+    }
+
+    /// This refusal with the figure `name`.
+    #[must_use]
+    pub fn with_arg(mut self, name: &'static str, value: u64) -> Self {
+        if let Self::Reasoned { args, .. } = &mut self {
+            args.push((name, value));
+        }
+        self
+    }
+
+    /// A fee rate outside `1..=max` units/vB.
+    pub fn fee_rate_range(max: u64) -> Self {
+        Self::reasoned(
+            "fee_rate_out_of_range",
+            format!("the fee rate must be 1..={max} units/vB"),
+        )
+        .with_arg("max", max)
+    }
 }
 
 #[cfg(feature = "native")]

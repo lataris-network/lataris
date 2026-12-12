@@ -57,10 +57,12 @@ const Code = {
 class Fail extends Error {
   readonly code: number;
   readonly waitSecs: number | undefined;
-  constructor(code: number, message: string, waitSecs?: number) {
+  readonly data: unknown;
+  constructor(code: number, message: string, waitSecs?: number, data?: unknown) {
     super(message);
     this.code = code;
     this.waitSecs = waitSecs;
+    this.data = data;
   }
 }
 
@@ -631,7 +633,7 @@ async function callMethod(method: string, params: unknown): Promise<unknown> {
   const out = JSON.parse(c().call(method, JSON.stringify(params ?? []))) as { result?: unknown; error?: WireError };
   await flush();
   if (c().take_woken()) nextSync = 0;
-  if (out.error) throw new Fail(out.error.code, out.error.message);
+  if (out.error) throw new Fail(out.error.code, out.error.message, undefined, out.error.data);
   if (method === "getwalletinfo" && out.result && typeof out.result === "object") {
     const info = out.result as Record<string, unknown>;
     info.unlocked_for = state() === "unlocked" ? deadlines.signingLeftSecs(now()) : null;
@@ -703,6 +705,7 @@ scope.onmessage = (e: MessageEvent<Request>) => {
       const f = failOf(err);
       const error: WireError = { code: f.code, message: f.message };
       if (f.waitSecs !== undefined) error.wait_secs = f.waitSecs;
+      if (f.data !== undefined) error.data = f.data;
       scope.postMessage({ id: req.id, error });
     }
   });

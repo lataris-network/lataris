@@ -53,12 +53,14 @@ fn refuse_keys_unlocked_elsewhere(svc: &Service, session: &str) -> Result<(), Rp
             WALLET_UNLOCK_NEEDED,
             "unlock the wallet in this browser first: another browser session unlocked it, and a \
              browser signs only with an unlock of its own",
-        )),
+        )
+        .with_reason("unlocked_elsewhere")),
         _ => Err(RpcError::new(
             WALLET_UNLOCK_NEEDED,
             "unlock the wallet in this browser first: it was unlocked from the command line, and a \
              browser signs only with an unlock of its own",
-        )),
+        )
+        .with_reason("unlocked_elsewhere")),
     }
 }
 
@@ -134,7 +136,8 @@ pub fn web_rescan(svc: &Service, session: &str, params: &Value) -> R {
             WALLET_UNLOCK_NEEDED,
             "unlock the wallet first: a browser session rescans only an unlocked wallet that \
              derives its own keys",
-        ));
+        )
+        .with_reason("wallet_locked"));
     }
     refuse_keys_unlocked_elsewhere(svc, session)?;
     call(svc, "rescan", params)

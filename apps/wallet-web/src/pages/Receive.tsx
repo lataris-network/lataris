@@ -61,7 +61,7 @@ export function ReceivePage() {
             const long = uriTooLong(full);
             const uri = long ? formatUri({ address, amount: amountText }) : full;
             const longError = long
-              ? t("receive.the_label_and_message_make_the", { v0: formatNumber(byteLength(full)), v1: formatNumber(MAX_URI_LEN) })
+              ? t("receive.the_label_and_message_make_the", { count: byteLength(full), max: formatNumber(MAX_URI_LEN) })
               : null;
             const longOn = long ? (linkText.message ? "message" : "label") : null;
             return (

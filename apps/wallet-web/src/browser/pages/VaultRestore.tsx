@@ -22,12 +22,10 @@ export function ScanStatus({ progress, restored }: { progress: ScanProgress | nu
         <Status kind="done">
           {restored.lastUsed === null
             ? t("vaultrestore.restored_no_address_has_been_used")
-            : restored.addresses === 1
-              ? t("vaultrestore.restored_1_address_last_used_index", { k: formatNumber(restored.lastUsed) })
-              : t("vaultrestore.restored_n_addresses_last_used_index", {
-                  n: formatNumber(restored.addresses),
-                  k: formatNumber(restored.lastUsed),
-                })}
+            : t("vaultrestore.restored_n_addresses_last_used_index", {
+                count: restored.addresses,
+                k: formatNumber(restored.lastUsed),
+              })}
         </Status>
       </p>
     );
@@ -36,8 +34,8 @@ export function ScanStatus({ progress, restored }: { progress: ScanProgress | nu
     <p className="scan-progress" role="status" aria-live="polite">
       {progress
         ? t("vaultrestore.asked_about_n_addresses_found_m", {
-            n: formatNumber(progress.keys),
-            m: formatNumber(progress.found),
+            addresses: t("common.n_addresses", { count: progress.keys }),
+            payments: t("common.n_payments", { count: progress.found }),
           })
         : t("vaultrestore.starting_the_scan")}
     </p>

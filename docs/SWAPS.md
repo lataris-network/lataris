@@ -51,6 +51,9 @@ sent again after a restart, never rebuilt differently.
 ## In the apps
 `ltr-walletd` (the desktop app's wallet service, and the Android app's in-process one) runs the taker's side
 for its wallet: `--swap-esplora` (two or more) or `--swap-bitcoind` for Bitcoin, its own node for Lataris.
+The desktop app gives the testnet's wallet service two Bitcoin signet Esplora servers by default
+(`https://mempool.space/signet/api` and `https://blockstream.info/signet/api`, different operators); the user can
+change them in Settings and restore the defaults (docs/DESKTOP.md, "Swaps"). Regtest and main have no default.
 - The wallet funds its lock with a PSLT of its own (`Wallet::create_tree_funding_pslt`: the tree output and the
   memo), under the service's send lock, and records it as sent before the engine stores and broadcasts it.
   Claims and refunds pay a receive address of the wallet (Lataris) or, selling LTR, the Bitcoin address the
@@ -87,8 +90,6 @@ signatures and kept outside the repository (`LTR_BITCOIND`, default
 ## Not yet
 - The Android shell attaches the swap runtime to its in-process service (`Service::attach_swaps`), with
   Bitcoin sources of its own; the light client then serves the blocks the tree-output index reads.
-- Testnet Bitcoin sources: two signet Esplora operators, given to the apps when policy trees activate on the
-  testnet.
 - Ethereum, USDC and USDT (the next revision): the chain types and checks are written to take a third chain.
 - SSHSIG verification of fetched maker lists comes with the release-signature code; until release keys exist,
   only the built-in list is used.

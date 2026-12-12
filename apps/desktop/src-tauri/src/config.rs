@@ -348,10 +348,13 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub accept_incoming: bool,
     /// Swaps (docs/SWAPS.md; testnet and regtest): the Esplora servers the wallet service reads
-    /// Bitcoin from (`--swap-esplora`), at least two of independent operators. Set by editing the
-    /// file; the screen does not ask. None: the wallet offers no swaps.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub swap_esplora: Vec<String>,
+    /// Bitcoin from (`--swap-esplora`), none or at least two of independent operators. Absent: the
+    /// network's defaults ([`default_swap_esplora`]: two signet servers on the testnet, none on
+    /// regtest and main), so a later version's defaults reach whoever never chose. Present: the
+    /// user's own choice, which always wins; an empty list turns swaps off. Set on the Settings
+    /// screen (or by editing the file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_esplora: Option<Vec<String>>,
 }
 
 impl Settings {
@@ -368,8 +371,17 @@ impl Settings {
             remote: None,
             watch_only: false,
             accept_incoming: false,
-            swap_esplora: Vec::new(),
+            swap_esplora: None,
         }
+    }
+
+    /// The Esplora servers the wallet service is given: the user's choice, else the network's
+    /// defaults.
+    #[must_use]
+    pub fn swap_servers(&self) -> Vec<String> {
+        self.swap_esplora
+            .clone()
+            .unwrap_or_else(|| default_swap_esplora(self.network))
     }
 
     /// The same settings without the remote node's password, for the screen.
@@ -436,7 +448,7 @@ impl Settings {
         for p in &self.peers {
             check_peer(p)?;
         }
-        check_swap_esplora(&self.swap_esplora)?;
+        check_swap_esplora(&self.swap_servers())?;
         if let Some(d) = &self.bin_dir {
             check_dir("program directory (bin_dir)", d)?;
         }
@@ -455,6 +467,26 @@ impl Settings {
             );
         }
         Ok(())
+    }
+}
+
+/// The Bitcoin signet servers the testnet's swaps read by default: two Esplora APIs of independent
+/// operators (mempool.space and Blockstream), which answer every endpoint `ltr-swap`'s Esplora
+/// client uses. The user can change them on the Settings screen.
+pub const TESTNET_SWAP_ESPLORA: [&str; 2] = [
+    "https://mempool.space/signet/api",
+    "https://blockstream.info/signet/api",
+];
+
+/// The swap Esplora servers a network starts with: the signet pair on the testnet; none on regtest
+/// (its Bitcoin is the developer's own) and none on main (no swaps there).
+pub fn default_swap_esplora(network: Network) -> Vec<String> {
+    match network {
+        Network::Devnet => TESTNET_SWAP_ESPLORA
+            .iter()
+            .map(|u| (*u).to_owned())
+            .collect(),
+        Network::Main | Network::Regtest => Vec::new(),
     }
 }
 
@@ -1150,7 +1182,7 @@ mod tests {
             remote: None,
             watch_only: false,
             accept_incoming: false,
-            swap_esplora: Vec::new(),
+            swap_esplora: None,
         }
     }
 
@@ -1564,32 +1596,73 @@ mod tests {
     fn swap_bitcoin_servers_are_checked() {
         let mut s = settings(Network::Regtest, 0);
         s.validate().unwrap();
-        s.swap_esplora = vec!["https://a.example/api".into()];
+        s.swap_esplora = Some(vec!["https://a.example/api".into()]);
         assert!(
             s.validate().unwrap_err().contains("2 to 8"),
             "one is no quorum"
         );
-        s.swap_esplora.push("https://b.example/api".into());
+        s.swap_esplora
+            .as_mut()
+            .unwrap()
+            .push("https://b.example/api".into());
         s.validate().unwrap();
-        s.swap_esplora.push("http://esplora.example/api".into());
+        s.swap_esplora
+            .as_mut()
+            .unwrap()
+            .push("http://esplora.example/api".into());
         assert!(s.validate().unwrap_err().contains("https://"));
-        s.swap_esplora = vec![
+        s.swap_esplora = Some(vec![
             "http://127.0.0.1:3002".into(),
             "http://localhost:3003/api".into(),
-        ];
+        ]);
         s.validate().unwrap();
-        s.swap_esplora = vec![
+        s.swap_esplora = Some(vec![
             "http://127.0.0.1.evil.example".into(),
             "https://b.example".into(),
-        ];
+        ]);
         assert!(s.validate().is_err());
-        s.swap_esplora = vec!["https://a.example".into(), "https://a.example".into()];
+        s.swap_esplora = Some(vec!["https://a.example".into(), "https://a.example".into()]);
         assert!(s.validate().unwrap_err().contains("twice"));
-        // Not written when empty, and a file without it reads as none.
+        // Not written when unchosen, and a file without it reads as the network's defaults.
         let v = serde_json::to_value(settings(Network::Regtest, 0)).unwrap();
         assert!(v.get("swap_esplora").is_none());
         let back: Settings = serde_json::from_value(v).unwrap();
-        assert!(back.swap_esplora.is_empty());
+        assert_eq!(back.swap_esplora, None);
+    }
+
+    #[test]
+    fn swap_servers_default_per_network_and_a_saved_choice_wins() {
+        let testnet = [
+            "https://mempool.space/signet/api",
+            "https://blockstream.info/signet/api",
+        ];
+        // The testnet starts with the two signet servers; regtest and main with none.
+        assert_eq!(settings(Network::Devnet, 0).swap_servers(), testnet);
+        assert!(settings(Network::Regtest, 0).swap_servers().is_empty());
+        assert!(settings(Network::Main, 0).swap_servers().is_empty());
+        assert!(default_swap_esplora(Network::Main).is_empty());
+        // The defaults pass the quorum rule (two of independent operators) and are two hosts.
+        check_swap_esplora(&default_swap_esplora(Network::Devnet)).unwrap();
+        assert_eq!(default_swap_esplora(Network::Devnet).len(), 2);
+        settings(Network::Devnet, 0).validate().unwrap();
+        // A saved choice wins on every network, also an empty one (swaps off).
+        let mut s = settings(Network::Devnet, 0);
+        s.swap_esplora = Some(vec!["https://a.example".into(), "https://b.example".into()]);
+        assert_eq!(s.swap_servers(), ["https://a.example", "https://b.example"]);
+        s.swap_esplora = Some(Vec::new());
+        assert!(s.swap_servers().is_empty());
+        s.validate().unwrap();
+        let back: Settings = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+        assert_eq!(back.swap_esplora, Some(Vec::new()));
+        let mut r = settings(Network::Regtest, 0);
+        r.swap_esplora = Some(vec![
+            "http://127.0.0.1:3002".into(),
+            "http://localhost:3003".into(),
+        ]);
+        assert_eq!(r.swap_servers().len(), 2);
+        // The quorum rule holds for the effective list: one server is refused whatever the network.
+        s.swap_esplora = Some(vec!["https://a.example".into()]);
+        assert!(s.validate().unwrap_err().contains("2 to 8"));
     }
 
     fn private_settings(dir: &Path) -> Settings {

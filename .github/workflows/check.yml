@@ -344,12 +344,13 @@ jobs:
           cd apps/mobile/src-tauri
           cargo test --locked
       - name: APKs - arm64 and x86_64, debug-signed (apps/mobile/scripts/build-apk.sh)
-        run: scripts/heavy.sh apps/mobile/scripts/build-apk.sh
+        # --debug-sign: CI has no release key, and build-apk.sh refuses a build without one unless it is a test build.
+        run: scripts/heavy.sh apps/mobile/scripts/build-apk.sh --debug-sign
       - name: APK checks (apps/mobile/scripts/check-apk.sh) - signature, 16 KB alignment, permissions, allowBackup, no smoke override
         run: |
           for abi in arm64 x86_64; do
             echo "::group::lataris-$abi.apk"
-            apps/mobile/scripts/check-apk.sh "apps/mobile/out/lataris-$abi.apk"
+            apps/mobile/scripts/check-apk.sh "apps/mobile/out/lataris-$abi.apk" --debug-signed
             echo "::endgroup::"
           done
           (cd apps/mobile/out && sha256sum -- *.apk | tee SHA256SUMS)

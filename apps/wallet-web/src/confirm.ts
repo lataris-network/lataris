@@ -36,16 +36,13 @@ function blocksFor(seconds: number, spacing: number): number {
 
 function about(blocks: number, spacing: number): string {
   const seconds = blocks * spacing;
-  if (seconds < 60) return t("confirm.about_seconds", { seconds });
+  if (seconds < 60) return t("confirm.about_seconds", { count: seconds });
   const minutes = Math.round(seconds / 60);
-  if (minutes === 1) return t("confirm.about_a_minute");
-  if (minutes < 90) return t("confirm.about_minutes", { minutes });
-  return t("confirm.about_hours", { hours: Math.round(minutes / 60) });
+  if (minutes < 90) return t("confirm.about_minutes", { count: minutes });
+  return t("confirm.about_hours", { count: Math.round(minutes / 60) });
 }
 
-function plural(n: number): string {
-  return `${n} ${n === 1 ? t("confirm.confirmation") : t("confirm.confirmations")}`;
-}
+const plural = (n: number): string => t("common.n_confirmations", { count: n });
 
 export function meter(network: string, confirmations: number): Meter {
   const spacing = BLOCK_SECONDS[network] ?? 60;
@@ -53,7 +50,7 @@ export function meter(network: string, confirmations: number): Meter {
   const everyday = blocksFor(STEPS.everyday, spacing);
   const large = blocksFor(STEPS.large, spacing);
   const toGo = (target: number) =>
-    t("confirm.count_more_about", { count: plural(target - confirmations), time: about(target - confirmations, spacing) });
+    t("confirm.count_more_about", { confirmations: plural(target - confirmations), time: about(target - confirmations, spacing) });
   if (confirmations < small) {
     return {
       stage: "seen",
@@ -120,11 +117,9 @@ export function workMeter(seconds: number): WorkMeter {
   let summary: string;
   // Under a second happens where blocks come faster than the target (regtest, a burst of hash power).
   if (s < 1) summary = t("confirm.work_under_a_second");
-  else if (s === 1) summary = t("confirm.work_a_second");
-  else if (s < 60) summary = t("confirm.work_seconds", { seconds: s });
-  else if (minutes === 1) summary = t("confirm.work_a_minute");
-  else if (minutes < 90) summary = t("confirm.work_minutes", { minutes });
-  else summary = t("confirm.work_hours", { hours: Math.round(minutes / 60) });
+  else if (s < 60) summary = t("confirm.work_seconds", { count: s });
+  else if (minutes < 90) summary = t("confirm.work_minutes", { count: minutes });
+  else summary = t("confirm.work_hours", { count: Math.round(minutes / 60) });
   return { stage, seconds: s, summary, waits: t("confirm.work_usual_waits") };
 }
 

@@ -2040,7 +2040,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
             remote: None,
             watch_only: false,
             accept_incoming: false,
-            swap_esplora: Vec::new(),
+            swap_esplora: None,
         };
         let env = Env {
             search: SearchPath::default(),

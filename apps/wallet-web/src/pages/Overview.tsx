@@ -36,7 +36,7 @@ export function StatusBadge({ tx }: { tx: HistoryTx }) {
   if (tx.status === "confirmed") {
     return (
       <Status kind="done">
-        {formatNumber(tx.confirmations)} {tx.confirmations === 1 ? tr("overview.confirmation") : tr("overview.confirmations")}
+        {tr("common.n_confirmations", { count: tx.confirmations })}
       </Status>
     );
   }

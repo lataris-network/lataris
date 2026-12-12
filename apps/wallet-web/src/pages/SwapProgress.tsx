@@ -464,7 +464,7 @@ function TrackStep({ n, kind, phase, s, left }: { n: number; kind: StepKind; pha
             </p>
           ) : (
             phase === "next" &&
-            s.own_lock && <p className="track-meta">{t("swap.once_your_lock_has_n_confirmations", { n: s.own_lock.needed })}</p>
+            s.own_lock && <p className="track-meta">{t("swap.once_your_lock_has_n_confirmations", { count: s.own_lock.needed })}</p>
           )}
         </>
       );
@@ -492,7 +492,7 @@ function TrackStep({ n, kind, phase, s, left }: { n: number; kind: StepKind; pha
               <p className="track-meta">
                 {t("swap.by_itself_once_makers_lock_has_n_confirmations", {
                   maker,
-                  n: s.maker_lock?.needed ?? s.maker_lock_needed,
+                  count: s.maker_lock?.needed ?? s.maker_lock_needed,
                   asset: takenName(s.pay_asset),
                 })}
               </p>

@@ -429,6 +429,10 @@ async fn a_pool_block_is_accepted_and_bad_shares_are_refused() {
         c.vardiff.retarget_secs = 3600;
     })
     .await;
+    // The share windows count in whole minutes of the wall clock; a minute boundary between the shares
+    // and the read of `/stats` (a slow run, or just bad luck) would move them out of the 1-minute window.
+    // So the windows' clock stands still, half way through a minute, for the whole test.
+    p.pool.metrics().set_clock(1_800_000_030);
     let mut m = Miner::connect(p.addr).await;
 
     // Order of the handshake.

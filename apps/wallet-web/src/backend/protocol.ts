@@ -45,6 +45,8 @@ export interface WireError {
   code: number;
   message: string;
   wait_secs?: number;
+  /** The wallet error's `data` (docs/RPC.md, "Error reasons"). */
+  data?: unknown;
 }
 
 export type Reply = { id: number; result: unknown } | { id: number; error: WireError };

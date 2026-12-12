@@ -41,9 +41,9 @@ The till's keypad accepts the language's decimal mark only as a key (English: `.
 5. **Never "final".** A confirmation makes a payment harder to reverse; no language may call it final or irreversible.
 6. **Right to left (Arabic):** `<html dir="rtl">` comes from the locale; layout uses logical properties; an amount, address, hash or link is wrapped in `<Ltr>` (or is `.num` / `code`, which the kit isolates); the key tag mirrors.
 7. **Numbers:** Latin digits everywhere in amounts; the language's decimal mark; groups of three separated by a no-break gap, never a comma or dot; dates in UTC.
-8. **Plurals** use the categories of the language (`Intl.PluralRules`): Japanese, Chinese and Korean need only `other`; Russian `one`, `few`, `many`, `other`; Arabic all six; Spanish, French, Italian and Portuguese need no `many` (millions only).
+8. **Plurals** use the categories of the language (`Intl.PluralRules`), and the completeness test requires every category the rules can return: Japanese, Chinese and Korean `other`; English, German, Turkish and Albanian `one`, `other`; Russian `one`, `few`, `many`, `other`; Arabic all six; Spanish, French, Italian and Portuguese `one`, `many`, `other`, where `many` is the form for millions ("1 000 000 de bloques"). Where a sentence has a noun or verb that must agree with a number, the number is the `{count}` of that sentence's own key; the code never picks a noun with `=== 1`.
 9. **Technical identifiers** (`regtest`, HTTP codes, `{detail}` from a service) stay as written; the sentence around them is translated.
-10. **Services' English errors map to catalogue codes** (apps/pos/src/api.ts shows how): a known reason has a sentence; an unknown one is shown after a translated sentence as technical detail.
+10. **Services' English errors map to catalogue codes.** `ltr-walletd` and the browser wallet core name a failure by `error.data.reason` (docs/RPC.md, "Error reasons"); each reason has a sentence `err.<reason>` in every catalogue of the web wallet (`apps/wallet-web/src/errorreason.ts`) and the English message is shown only for a failure with no reason or a reason the wallet does not know. A sentence that must carry the node's, a maker's or a source's own words ends with `{detail}`, which stays as written (rule 9). The point of sale maps its service's errors the same way (apps/pos/src/api.ts).
 11. The iOS install hint uses the words iOS itself uses (Share, Add to Home Screen) and writes iPhone and iPad as they are.
 
 ## Workflow
@@ -140,6 +140,82 @@ Notes:
 - **Russian `meter.togo`** reads "{confirmations}, {about}" after "осталось:" ("remaining:"), so "more" is carried by that word.
 - Items this pass could not settle, for the native-speaker review the plan recommends: Albanian "clipboard" (kept as the English loan word), Japanese and Korean "POS" as the app's word for point of sale, Albanian "kuotim" and "gjendja e portofolit", Korean "잔돈".
 - Product name "Point of Sale" is translated as a descriptor next to the untouched name Lataris (for example "Lataris Kasse", "Lataris 销售点"). If the owner treats "Point of Sale" as a product name, `shell.app` and `shell.title` are the only strings to change.
+
+### Errors in the reader's language and plural forms (2026-12-12)
+**What changed.** The web wallet shows the failures of `ltr-walletd`, the browser core and the swap service from a
+catalogue sentence chosen by a stable reason (docs/RPC.md, "Error reasons"; `apps/wallet-web/src/errorreason.ts`): 71
+sentences `err.<reason>` in each of the twelve languages (wrong password and locked wallet, too many tries, insufficient
+funds with the amounts, fee too high or too low, wrong or foreign-network addresses, amounts below the dust limit, node
+unreachable, rate limits, the browser wallet's "not available here", and every swap refusal the Swap screen can show,
+including a maker's reasons for giving no quote). The English message is kept only for a reason the wallet does not know.
+Counted texts of the wallet now have one key per plural category of the language (`Intl.PluralRules`): 53 counted texts
+and 4 reworded plain ones (`settings.imported`, `vaultrestore.asked_about_n_addresses_found_m`, `tx.height_confirmations`,
+`confirm.count_more_about`) in the web wallet, six more in the desktop app and the explorer (`range.blocks`,
+`range.or_more_blocks`, `supply.summary`, `mining.reorgs_text`, the prune keep count, the peer limit), and the form for
+millions (`many`) of every existing counted text of the explorer, faucet, desktop, point of sale and website in Spanish,
+French, Italian and Portuguese. Sentences whose nouns and verbs agreed with a number through `=== 1` in the code
+(savings plans, health findings, reorganisation notices, import results, the confirmation meter) are now one key per
+category, so Russian (`one`/`few`/`many`/`other`), Arabic (all six) and the languages with one form read right. The
+swap screens' counted texts were converted the same way afterwards (see "Swap screen plurals" below). The texts of the website that count a constant fixed at build time
+(`{years}`, `{hours}`, `{blocks}`, `{days}`) are written for that value.
+
+**How.** Drafts: the Codex CLI on `gpt-6-luna` (twelve languages, chunks of about fourteen keys, the glossary, the wallet's
+own words for nearby texts, the categories of the language with example numbers). Mechanical check on every draft (keys,
+placeholders, the categories the language needs) before it was kept. Safety check: a separate fresh `gpt-6-luna` call per
+language, over every error sentence and every counted text of the wallet (all categories, with example numbers), asking
+for a back-translation and any change of meaning, a wrong noun number or case for the stated numbers, and anything that
+could mislead about money or safety; FIX lines were applied after the placeholders were checked again. A register pass
+(a fresh call per language) found the German and Albanian drafts in the informal register (the wallet uses Sie and ju) and
+five Spanish and Turkish forms; all were rewritten. Two English forms the first test run exposed were restored
+("about a minute", "worth less than moving it would cost").
+
+| Language | Items checked | Flagged, pass 1 | Applied | Flagged, pass 2 | Applied | Register fixes |
+|---|---|---|---|---|---|---|
+| es | 242 | 56 | 4 | 52 | 0 | 5 |
+| pt-BR | 242 | 58 | 5 | 52 | 1 | 0 |
+| fr | 242 | 54 | 8 | 49 | 2 | 0 |
+| de | 186 | 4 | 4 | 8 | 8 | 33 |
+| zh-CN | 130 | 1 | 1 | 1 | 1 | 0 |
+| ja | 130 | 3 | 3 | 0 | 0 | 0 |
+| it | 242 | 59 | 8 | 52 | 1 | 0 |
+| tr | 186 | 1 | 1 | 0 | 0 | 2 |
+| ko | 130 | 3 | 3 | 1 | 1 | 0 |
+| ru | 298 | 13 | 13 | 12 | 12 | 0 |
+| ar | 410 | 10 | 10 | 11 | 11 | 0 |
+| sq | 186 | 2 | 2 | 1 | 1 | 32 |
+
+Notes:
+
+- **Declined flags: the millions form in Spanish, French, Italian and Portuguese.** The reviewer asked to drop "de"/"di" from the
+  `many` forms ("1 000 000 de bloques", "1 000 000 de blocs", "1 000 000 di blocchi", "1 000 000 de blocos"); the
+  `many` category is the form for millions and those languages write it with the preposition. Flags declined: es 52, pt-BR 53,
+  fr 46, it 51 in pass 1, and as many in pass 2 (the reviewer repeats them). Every other flag was applied except where it
+  would have changed a placeholder.
+- Pass 2 flagged fewer in the languages that were fixed in pass 1 (Japanese, Turkish, Korean, Albanian: none or one); the
+  Russian, Arabic and German flags of pass 2 were applied and are mostly agreement of a noun with an example number
+  (Russian `few`, Arabic `two` and `few`). Arabic forms for 0 and for 3 to 10 may share a word; the test only requires that
+  every category has a text.
+- The explorer, desktop, point-of-sale, faucet and website forms for millions (`many`) were drafted in Spanish, French,
+  Italian and Portuguese (64 texts each) and the six converted explorer and desktop texts in all twelve languages; the converted
+  texts were checked in a separate call (es 11 flagged, pt-BR 16, fr 5, it 5, de 3, ru 3, sq 3, ar 2, zh-CN 1, ko 1, ja 0, tr 0;
+  all applied but the `many` ones). The millions forms were not back-checked: they are mechanical extensions of the existing texts.
+- For the native-speaker review the plan recommends: the Arabic plural forms of `savings.*` and `health.*` sentences,
+  Albanian and Turkish forms of the swap refusal sentences, Japanese "ロック解除" against the glossary's word in the error
+  sentences, and the Russian `other` form (fractions, never reached by a count).
+
+### Swap screen plurals (2026-12-12)
+The counted `swap.*` texts are now one key per plural category in all thirteen catalogues: the confirmations of a lock
+(`swap.once_your_lock_has_n_confirmations`, `swap.by_itself_once_makers_lock_has_n_confirmations`,
+`swap.n_of_needed_confirmations_on_chain`), the remaining time (`swap.about_minutes_more`), the swaps found
+(`swap.found_swaps`) and the four refund explanations counted in hours (`swap.if_*_never_locks_*`). The confirmation
+noun phrase is the wallet's `common.n_confirmations`; `swap.one_confirmation`, `swap.n_confirmations`,
+`swap.about_a_minute_more`, `swap.about_n_minutes_more`, `swap.found_one_swap` and `swap.found_n_swaps` are gone. Drafted by
+the Codex CLI on `gpt-6-luna` with the wallet's glossary, its register and its old swap words; every draft checked for keys,
+placeholders and categories; then one fresh-context `gpt-6-luna` call per language over the 9 texts in every category (back-translation, meaning,
+noun number for the example numbers). Flags: es 9, fr 10, pt-BR 10, it 9 (all but one of the French and Portuguese
+`one` forms are the millions form `many`, declined as above), ko 1, ru 1, sq 1, ar 6 (applied), de, zh-CN, ja, tr 0;
+applied: pt-BR 1, fr 1, ko 1, ru 1, sq 1, ar 6. `catalogue.test.ts` now also runs the kit's `checkCatalogues` on every counted text of the
+wallet, so a missing category fails there as well as in the wallet's own test.
 
 ## The website (`apps/website`)
 
@@ -245,11 +321,15 @@ sending, fees, swaps, refunds, backups, keys, addresses and warnings. It flagged
 it 14, ja 13, sq 12, ko 11, de 9, es 9, tr 8, fr 6, zh-CN 6; 136 in all) and each corrected text it proposed was applied after the
 placeholders were checked again. Examples: "release keys" read as generic keys, an added reason for a session ending, "kept" for
 "keep the swap" read as "continue", "claim" as a right instead of the claiming transaction. The swap screens name Bitcoin and
-Ethereum as the English source does (the website's no-other-coin rule is for the website). Messages that `ltr-walletd` and the
-swap service send (errors, health findings) are shown as the service sends them, in English. Plurals follow English (one and
-other) in every language, and amounts in Arabic sentences are not isolated yet (a figure like "2 551.499 942 64 LTR" can
-reorder in the hint lines). Terms for native review: the swap vocabulary (maker, quote, claim, refund) in every language, Albanian
+Ethereum as the English source does (the website's no-other-coin rule is for the website). The failures that `ltr-walletd`
+and the swap service send are worded from catalogue sentences by reason, and counted texts have the plural forms of each
+language: see "Errors in the reader's language and plural forms" below (health findings are still matched by their
+English opening words). Amounts in Arabic sentences are isolated as left-to-right units. Terms for native review: the swap vocabulary (maker, quote, claim, refund) in every language, Albanian
 and Turkish wording around LTR, Korean and Japanese wording of "recovery words" and "Regtest".
 Checks: `e2e/languages.spec.ts` (13 languages, 8 screens each, desktop and phone: lang and dir, no catalogue key shown,
 nothing wider than the screen, axe on Settings, the menu in Settings and the header remembered across a reload, Arabic code
 and hashes left to right); Arabic and Japanese screenshots at 1280 and 412 px reviewed.
+
+### Swap screen: swaps while the wallet is locked (2026-12-12)
+
+`swap.swaps_wait_while_the_wallet_is_locked` (the Swap screen's help panel, shown on encrypted-database wallets) said swaps wait while the wallet is locked. After the security fix open swaps keep claiming, refunding and raising fees while locked, and only after the app restarts wait for the next unlock (pre-signed Bitcoin refunds still go out), so the English text and the twelve translations were rewritten (the key is unchanged). Drafted by the Codex CLI on `gpt-6-luna` (one call, with each catalogue's own words for claim, refund, fee and lock), then a separate fresh-context `gpt-6-luna` call per language gave a back-translation and any change of meaning against the three points of the English (open swaps do not stop; only a restart waits for the next unlock; signed Bitcoin refunds still go out). 11 of 12 drafts were flagged, all for term consistency with the catalogue ("claim" rendered as collect, demand, redeem or purchase; "refund fee" wording), none for a change of the safety meaning; the reviewer's sentences were applied (Spanish unchanged). `swap.attention_refund_stuck` ("Unlock the wallet so it can raise the fee") said the same thing about fee raises and got the same treatment (second sentence now: the wallet raises the fee by itself, even while locked; after an app restart, unlock it first); the checker asked each language to say "even while locked" explicitly, and its sentences were applied. `unlock_the_wallet_to_continue_this_swap` and `unlock_the_wallet_so_it_can_raise_the_fee` are shown only for a swap whose keys are not in memory, which now means after a restart, and stay as they are.

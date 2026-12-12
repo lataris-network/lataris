@@ -27,14 +27,18 @@ ENV CARGO_TERM_COLOR=never \
     RUSTFLAGS="--remap-path-prefix=/lataris=/lataris --remap-path-prefix=/usr/local/cargo=/cargo"
 COPY rust-toolchain.toml Cargo.toml Cargo.lock ./
 COPY .cargo .cargo
-# Every workspace member the root Cargo.toml lists (cargo reads each one's manifest), and the one data file
-# the build compiles in: ltr-wallet's rescue vectors (include_str!, checked before every rescue drill).
+# Every workspace member the root Cargo.toml lists (cargo reads each one's manifest, so a missing one stops
+# the build; tests/ is copied whole so a new member under it is found), and the data files the build
+# compiles in: ltr-wallet's rescue vectors (include_str!, checked before every rescue drill) and ltr-swap's
+# built-in maker lists (include_bytes!). contrib/deploy/check.sh checks that each member and each such file
+# is among the sources contrib/deploy/Dockerfile.dockerignore lets in.
 COPY crates crates
 COPY bins bins
-COPY tests/functional tests/functional
+COPY tests tests
 COPY benches benches
 COPY packages/sdk-rust packages/sdk-rust
 COPY testdata/wallet/rescue.json testdata/wallet/rescue.json
+COPY contrib/makers contrib/makers
 RUN cargo build --release --locked \
       -p latarisd -p ltr-walletd -p ltr-explorer -p ltr-faucet -p ltr-miner -p ltr-pool \
  && mkdir /out \

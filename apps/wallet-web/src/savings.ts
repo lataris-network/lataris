@@ -86,17 +86,13 @@ export function planChanged(e: unknown): boolean {
   return e instanceof ApiError && e.code === Code.BAD_PARAMETER && /^the plan changed/i.test(e.message);
 }
 
-function plural(n: number, one: string, many: string): string {
-  return `${formatNumber(n)} ${n === 1 ? one : many}`;
-}
-
 /** One sentence for a plan: what moves, what it costs, when. */
 export function planSummary(p: MigrationPlan): string {
   if (p.batches.length === 0) {
     return t("savings.nothing_to_move_no_spendable_coin");
   }
   const coins = p.batches.reduce((n, b) => n + b.count, 0);
-  const what = t("savings.v0_in_v1", { v0: plural(coins, t("savings.coin"), t("savings.coins_2")), v1: plural(p.batches.length, t("savings.batch"), t("savings.batches_3")) });
+  const what = t("savings.v0_in_v1", { v0: t("common.n_coins", { count: coins }), v1: t("common.n_batches", { count: p.batches.length }) });
   const target = p.target === "p2slh" ? "P2SLH" : "hybrid";
   const money = t("savings.v0_arrive_in_target_savings_for", { v0: formatAmount(p.total_output_units), target, v2: formatAmount(p.total_fee_units) });
   const later = p.batches.length - p.due_now;
@@ -105,7 +101,7 @@ export function planSummary(p: MigrationPlan): string {
       ? t("savings.all_of_it_now")
       : p.due_now === 0
         ? t("savings.nothing_now_the_next_batch_is", { v0: formatNumber(p.batches[0]?.not_before ?? 0) })
-        : t("savings.v0_now_the_rest_from_block", { v0: plural(p.due_now, t("savings.batch"), t("savings.batches_3")), v1: formatNumber(p.batches[p.due_now]?.not_before ?? 0) });
+        : t("savings.v0_now_the_rest_from_block", { v0: t("common.n_batches", { count: p.due_now }), v1: formatNumber(p.batches[p.due_now]?.not_before ?? 0) });
   return `${what}: ${money}; ${when}.`;
 }
 
@@ -116,30 +112,21 @@ export const DUST_LIMIT_UNITS: Record<SavingsKind, number> = { hybrid: 10_000, p
 /** What is skipped, in words; empty when nothing is. */
 export function skippedText(p: MigrationPlan): string[] {
   const out: string[] = [];
-  const left = (n: number) => t("savings.v0_left_where_v1", { v0: plural(n, t("savings.coin_is"), t("savings.coins_are")), v1: n === 1 ? t("savings.it_is") : t("savings.they_are") });
-  if (p.skipped_dust.length > 0) {
-    const n = p.skipped_dust.length;
-    out.push(t("savings.v0_worth_less_than_moving_v1", { v0: left(n), v1: n === 1 ? t("savings.it") : t("savings.them") }));
-  }
+  if (p.skipped_dust.length > 0) out.push(t("savings.skipped_dust", { count: p.skipped_dust.length }));
   if (p.skipped_small.length > 0) {
-    const n = p.skipped_small.length;
     const target = p.target === "p2slh" ? "P2SLH" : "hybrid";
-    out.push(
-      t("savings.v0_v1_for_its_own_move", { v0: left(n), v1: n === 1 ? t("savings.it_pays") : t("savings.each_pays"), v2: n === 1 ? t("savings.its_batch") : t("savings.their_batches"), v3: formatAmount(DUST_LIMIT_UNITS[p.target]), target, v5: n === 1 ? t("savings.it") : t("savings.them") }),
-    );
+    out.push(t("savings.skipped_small", { count: p.skipped_small.length, limit: formatAmount(DUST_LIMIT_UNITS[p.target]), target }));
   }
-  if (p.skipped_frozen > 0) out.push(t("savings.v0_left_alone", { v0: plural(p.skipped_frozen, t("savings.frozen_coin_is"), t("savings.frozen_coins_are")) }));
-  if (p.skipped_waiting > 0) {
-    out.push(t("savings.v0_for_a_block_or_to", { v0: plural(p.skipped_waiting, t("savings.coin_waits"), t("savings.coins_wait")) }));
-  }
+  if (p.skipped_frozen > 0) out.push(t("savings.skipped_frozen", { count: p.skipped_frozen }));
+  if (p.skipped_waiting > 0) out.push(t("savings.skipped_waiting", { count: p.skipped_waiting }));
   return out;
 }
 
 /** A migration in progress, in words. */
 export function scheduleText(s: MigrationSchedule, tip: number | null): string {
   const due = tip !== null && s.next_height <= tip + 1;
-  const left = plural(s.batches_left, t("savings.batch_is"), t("savings.batches_are"));
+  const every = s.spacing_blocks > 0 ? t("savings.then_one_every", { count: s.spacing_blocks }) : "";
   return due
-    ? t("savings.a_migration_is_in_progress_left", { left })
-    : t("savings.a_migration_is_in_progress_left_2", { left, v1: formatNumber(s.next_height), v2: s.spacing_blocks > 0 ? t("savings.then_one_every_v0", { v0: plural(s.spacing_blocks, t("savings.block"), t("savings.blocks")) }) : "" });
+    ? t("savings.migration_due", { count: s.batches_left })
+    : t("savings.migration_later", { count: s.batches_left, height: formatNumber(s.next_height), every });
 }

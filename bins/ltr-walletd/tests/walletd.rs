@@ -1032,6 +1032,24 @@ fn web_wallet_sessions_and_csrf() {
     // so it is refused for that (-13), not as a method the web wallet may not call.
     let rescan = call("rescan", json!({ "gap": 160 }));
     assert_eq!(rescan["error"]["code"], json!(-13), "{rescan}");
+    // The refusal has a stable reason for the page to word in its own language (docs/RPC.md,
+    // "Error reasons"); the code and the English message are as before.
+    assert_eq!(
+        rescan["error"]["data"]["reason"],
+        json!("wallet_locked"),
+        "{rescan}"
+    );
+    let stopped = call("stop", json!([]));
+    assert_eq!(
+        stopped["error"]["data"]["reason"],
+        json!("not_available_here"),
+        "{stopped}"
+    );
+    assert_eq!(
+        stopped["error"]["data"]["method"],
+        json!("stop"),
+        "{stopped}"
+    );
     // Without `gap` (a plain rescan: every confirmed payment pending again until the scan is
     // back) a browser session is refused, locked or not; it needs no password, so before this
     // check a stolen session could call it in a loop.
@@ -1268,6 +1286,7 @@ fn web_wallet_sessions_and_csrf() {
     for wrong in ["wrong password 1", "wrong password 2"] {
         let r = call("unlock", json!({ "password": wrong }));
         assert_eq!(r["error"]["code"], json!(-14), "{r}");
+        assert_eq!(r["error"]["data"]["reason"], json!("wrong_password"), "{r}");
     }
     assert_eq!(
         refused_code(w.call("revealmnemonic", &json!(["wrong password 3"]))),
@@ -1275,6 +1294,12 @@ fn web_wallet_sessions_and_csrf() {
     );
     let held = call("unlock", json!({ "password": PW }));
     assert_eq!(held["error"]["code"], json!(-52), "{held}");
+    assert_eq!(
+        held["error"]["data"]["reason"],
+        json!("too_many_attempts"),
+        "{held}"
+    );
+    assert_eq!(held["error"]["data"]["wait_secs"], json!(1), "{held}");
     assert_eq!(
         held["error"]["message"],
         json!("too many attempts, try again in 1 s")

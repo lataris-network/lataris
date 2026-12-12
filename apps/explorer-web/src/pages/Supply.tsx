@@ -240,6 +240,7 @@ function IssuanceDrawing({ eras, s, tip }: { eras: Era[]; s: Supply; tip: number
             tip: x.count(tip),
             percent: percent(s.schedule.issued, most, x),
             interval: x.count(s.schedule.halving_interval),
+            count: s.schedule.halving_interval,
             half: halfway ? x.count(halfway.to) : "—",
             end: x.count(end),
             eras: x.count(eras.length),

@@ -601,7 +601,8 @@ Error codes:
 | -51 | an output is worth less than spending it would cost, and that was not confirmed |
 | -52 | too many wrong passwords in a row: try again after the wait the message names (see "Password attempts") |
 
-Node rejections pass through with the node's code, for example -26.
+Node rejections pass through with the node's code, for example -26. An error a person can meet also has
+`error.data.reason`, a stable name the web wallet words in the reader's language (docs/RPC.md, "Error reasons").
 
 ### Signing messages
 `signmessage` (CLI: `message sign <address> <message|->`, web: Settings, "Sign or verify a message") signs a text
@@ -1133,10 +1134,24 @@ with (`main.tsx` loads the catalogue before it imports the app). Arabic reads ri
    (`about ${n} seconds`); the units LTR and vB do not count. A single word in a plain string outside the
    markup (`"Fee"` passed to a function) is not caught: that check is a heuristic, not a parser of meaning.
 
-Not covered yet: plurals follow English (one and other, chosen in the code, for every language), a sentence that wraps a link or
-emphasis is split into several keys around it, numbers and dates are formatted the same in every language,
-the shared components of `apps/ui-kit` (loading and copy texts, format helpers) keep their own English, and
-messages from `ltr-walletd` (errors, health findings, notices) are shown as the service sends them.
+**Plurals.** A counted text is one key per plural category of the language (`Intl.PluralRules`): `common.n_blocks.one` and
+`.other` in English, `.few` and `.many` more in Russian, all six in Arabic, `.other` only in Japanese, Chinese and Korean;
+Spanish, French, Italian and Portuguese add `.many` (millions). `t("common.n_blocks", { count })` picks the variant of
+the language for `count` and writes `{count}` as the language writes numbers. A counted text never builds a sentence from
+a noun that the code picks with `=== 1`; where a sentence has a noun that must agree with a number, the number is a
+`{count}` of that sentence's own key, and where it has several counts, each is a noun phrase of its own key
+(`common.n_coins`, `common.n_batches`) put into the sentence. `i18n/catalogue.test.ts` fails when a language lacks a
+category its rules can return.
+
+**Errors.** `ltr-walletd` and the browser core name a failure by `error.data.reason` (docs/RPC.md, "Error reasons");
+each reason has a sentence `err.<reason>` in every catalogue (`src/errorreason.ts`, which also says which figures the
+sentence takes). The English message of the service is shown only for a failure with no reason, or a reason this
+wallet does not know (a newer service), and as `{detail}` after the sentence of the few reasons that carry the node's or
+a maker's own words (`tx_rejected`, `swap_node_refused`, `swap_source_unreachable`, `swap_refused`).
+
+Not covered yet: a sentence that wraps a link or emphasis is split into several keys around it, dates are formatted the
+same in every language, the shared components of `apps/ui-kit` (loading and copy texts, format helpers) keep their own
+English, and the health findings and notices of `ltr-walletd` are matched by their English opening words (`health.ts`).
 
 ## The browser wallet
 `wallet.lataris.com` is this web wallet built with `VITE_WALLET_BACKEND=browser` (`apps/wallet-web/dist-browser`,

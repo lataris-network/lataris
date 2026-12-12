@@ -7,6 +7,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkCatalogues, LOCALES, pluralCategories, type Locale } from "@ltr/ui-kit";
 import { parseAst } from "vite";
 import { describe, expect, it } from "vitest";
 import { en } from "./en";
@@ -183,6 +184,16 @@ function calls(file: string): { at: string; key: string; vars: string[] | null }
 
 const placeholders = (text: string) => [...new Set([...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1] ?? ""))].sort();
 
+/** A counted text is one key per plural category (`confirmations.one`, `.other`, ...); `t("confirmations", { count })` picks it. */
+const VARIANT = /\.(zero|one|two|few|many|other)$/;
+const baseOf = (key: string) => key.replace(VARIANT, "");
+const isCounted = (base: string) => Object.keys(en).some((k) => VARIANT.test(k) && baseOf(k) === base);
+/** The keys a language must have: every plain key, and for a counted text every category its plural rules can return. */
+function keysFor(code: string): string[] {
+  const bases = [...new Set(Object.keys(en).map(baseOf))];
+  const categories = pluralCategories(code as Locale);
+  return bases.flatMap((b) => (isCounted(b) ? categories.map((c) => `${b}.${c}`) : [b]));
+}
 describe("the English catalogue", () => {
   const files = sources(SRC);
 
@@ -239,16 +250,22 @@ describe("the English catalogue", () => {
     const used = new Set<string>();
     for (const c of files.flatMap(calls)) {
       used.add(c.key);
-      const text = (en as Record<string, string>)[c.key];
+      const counted = isCounted(c.key);
+      const text = (en as Record<string, string>)[counted ? `${c.key}.other` : c.key];
       if (text === undefined) {
         problems.push(`${c.at} unknown key ${c.key}`);
         continue;
       }
-      if (c.vars !== null && placeholders(text).join() !== [...c.vars].sort().join()) {
-        problems.push(`${c.at} ${c.key}: placeholders ${placeholders(text).join()} but given ${c.vars.join()}`);
+      if (counted && !c.vars?.includes("count")) problems.push(`${c.at} ${c.key}: a counted text needs a count`);
+      // The count only chooses the variant; whether its sentence writes the number is the sentence's own matter.
+      const given = (c.vars ?? []).filter((v) => !counted || v !== "count");
+      const wanted = placeholders(text).filter((p) => !counted || p !== "count");
+      if (c.vars !== null && wanted.join() !== [...given].sort().join()) {
+        problems.push(`${c.at} ${c.key}: placeholders ${wanted.join()} but given ${given.join()}`);
       }
     }
-    for (const key of Object.keys(en)) if (!used.has(key)) problems.push(`unused key ${key}`);
+    // The failures' sentences are asked for by their reason, never by a literal key (src/errorreason.ts, tested there).
+    for (const key of Object.keys(en)) if (!used.has(key) && !used.has(baseOf(key)) && !key.startsWith("err.")) problems.push(`unused key ${key}`);
     expect(problems).toEqual([]);
   });
 
@@ -256,20 +273,74 @@ describe("the English catalogue", () => {
     await Promise.all(LANGUAGE_CODES.map(loadLanguage));
     expect(Object.keys(catalogues).sort()).toEqual([...LANGUAGE_CODES].sort());
     for (const [code, c] of Object.entries(catalogues)) {
-      expect(Object.keys(c).sort(), code).toEqual(Object.keys(en).sort());
-      for (const [key, text] of Object.entries(en)) {
-        expect(placeholders((c as Record<string, string>)[key] ?? ""), `${code} ${key}`).toEqual(placeholders(text));
+      expect(Object.keys(c).sort(), code).toEqual(keysFor(code).sort());
+      for (const [key, text] of Object.entries(c as Record<string, string>)) {
+        // A form for one, zero or two may write the number as a word, so it may leave {count} out; no form may add a placeholder.
+        const source = (en as Record<string, string>)[key] ?? (en as Record<string, string>)[`${baseOf(key)}.other`] ?? "";
+        const category = VARIANT.exec(key)?.[1];
+        const want = placeholders(source).filter((p) => !(p === "count" && (category === "zero" || category === "one" || category === "two")));
+        const got = placeholders(text);
+        // A form may write the number ({count}) where English writes "a minute"; it may not add any other placeholder.
+        expect(got.filter((p) => p !== "count" && !placeholders(source).includes(p)), `${code} ${key} adds a placeholder`).toEqual([]);
+        expect(want.filter((p) => !got.includes(p)), `${code} ${key} drops a placeholder`).toEqual([]);
       }
     }
   });
 
+  it("has, for every counted text, every plural category of every language", async () => {
+    await Promise.all(LANGUAGE_CODES.map(loadLanguage));
+    const counted = [...new Set(Object.keys(en).filter((k) => VARIANT.test(k)).map(baseOf))];
+    expect(counted.length).toBeGreaterThan(30);
+    expect(LOCALES.length).toBe(13);
+    for (const code of ["en", ...LANGUAGE_CODES.filter((c) => c !== "en")]) {
+      const c = catalogues[code] as Record<string, string>;
+      for (const base of counted) {
+        for (const category of pluralCategories(code as Locale)) {
+          expect(c[`${base}.${category}`], `${code} ${base}.${category}`).toBeTruthy();
+        }
+      }
+    }
+  });
+
+  it("passes the kit's plural completeness check for every counted text, the swap texts included", async () => {
+    await Promise.all(LANGUAGE_CODES.map(loadLanguage));
+    const counted = (c: Record<string, string>) => Object.fromEntries(Object.entries(c).filter(([k]) => VARIANT.test(k)));
+    const subset = Object.fromEntries(Object.entries(catalogues).map(([code, c]) => [code, counted(c as Record<string, string>)]));
+    expect(Object.keys(subset.en ?? {}).some((k) => k.startsWith("swap."))).toBe(true);
+    // Only the plural rules are asked of the kit here: the wallet's own test above holds the placeholders and the rest.
+    const problems = checkCatalogues(subset as never, { allowSame: Object.keys(subset.en ?? {}) }).filter((p) => /missing key|extra key|is empty/.test(p));
+    expect(problems).toEqual([]);
+  });
+
+  it("picks the variant of the language for the count", async () => {
+    await Promise.all(["ru", "ar", "ja"].map(loadLanguage));
+    try {
+      setLanguage("ru");
+      expect(t("common.n_blocks", { count: 1 })).toMatch(/^1 /);
+      const forms = new Set([1, 2, 5, 21, 22, 25].map((n) => t("common.n_blocks", { count: n }).replace(/^\d+\s*/, "")));
+      expect(forms.size).toBe(3);
+      setLanguage("ar");
+      const arabic = new Set([0, 1, 2, 3, 11, 100].map((n) => t("common.n_blocks", { count: n }).replace(/[\d\u2066\u2069\s]+/g, "")));
+      // Arabic's six categories share some words (3 to 10 and 0 are both plural, 11 and above and fractions both singular), but never fewer than three.
+      expect(arabic.size).toBeGreaterThanOrEqual(3);
+      expect(t("common.n_blocks", { count: 2 })).not.toBe(t("common.n_blocks", { count: 1 }));
+      setLanguage("ja");
+      expect(new Set([0, 1, 2, 50].map((n) => t("common.n_blocks", { count: n }).replace(/[\d\u2066\u2069\s]+/g, ""))).size).toBe(1);
+    } finally {
+      setLanguage("en");
+    }
+    expect(t("common.n_blocks", { count: 1 })).toBe("1 block");
+    expect(t("common.n_blocks", { count: 2 })).toBe("2 blocks");
+    expect(t("common.n_blocks", { count: 1234 })).toBe("1\u00a0234 blocks");
+  });
+
   it("fills placeholders and leaves the English text as it was", () => {
-    const key = (Object.keys(en) as (keyof typeof en)[]).find((k) => placeholders(en[k]).length > 0);
+    const key = (Object.keys(en) as (keyof typeof en)[]).find((k) => !VARIANT.test(k) && placeholders(en[k]).length > 0);
     expect(key).toBeDefined();
     if (key === undefined) return;
     const vars = Object.fromEntries(placeholders(en[key]).map((p) => [p, `<${p}>`]));
     expect(t(key, vars)).toBe(en[key].replace(/\{(\w+)\}/g, "<$1>"));
-    const plain = (Object.keys(en) as (keyof typeof en)[]).find((k) => placeholders(en[k]).length === 0);
+    const plain = (Object.keys(en) as (keyof typeof en)[]).find((k) => !VARIANT.test(k) && placeholders(en[k]).length === 0);
     if (plain !== undefined) expect(t(plain)).toBe(en[plain]);
   });
   it("keeps an amount, a figure and an address one left-to-right unit inside Arabic text, and adds nothing in English", async () => {
@@ -278,7 +349,7 @@ describe("the English catalogue", () => {
     try {
       const amount = t("send.amount_ltr", { amount: "2 551.499 942 64" });
       expect(amount).toBe("\u20662 551.499 942 64 LTR\u2069");
-      const hint = t("send.n_recipients_x_ltr_in_all", { n: 2, amount: "5.000 000 00" });
+      const hint = t("send.n_recipients_x_ltr_in_all", { count: 2, amount: "5.000 000 00" });
       expect(hint).toContain("\u20662\u2069");
       expect(hint).toContain("\u20665.000 000 00 LTR\u2069");
     } finally {

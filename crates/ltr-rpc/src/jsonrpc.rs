@@ -117,7 +117,8 @@ fn too_large(id: Value, limit: usize) -> Value {
         Err(RpcError::new(
             RESPONSE_TOO_LARGE,
             format!("the answer would pass {limit} bytes: ask for less, or split the batch"),
-        )),
+        )
+        .with_reason("answer_too_large")),
     )
 }
 

@@ -19,7 +19,7 @@ for side in first second-build; do
   mkdir -p "$src"
   git archive "$rev" | tar -x -C "$src"
   echo "==> build $side of ${rev:0:12} in $src"
-  HEAVY_LABEL="repro-$side" scripts/heavy.sh bash -c "$(declare -f release_build); release_build '$src' '$work/$side/target'"
+  HEAVY_LABEL="repro-$side" scripts/heavy.sh bash -c "$(declare -f release_remap_check release_build); release_build '$src' '$work/$side/target'"
 done
 
 status=0

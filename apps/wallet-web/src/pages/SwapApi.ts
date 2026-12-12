@@ -7,6 +7,7 @@ import { amountParts, type AmountParts, formatCoins, formatNumber, NBSP } from "
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, Code, rpc } from "../api";
 import { parseCoins } from "../amount";
+import { isReason, REASONS, reasonKey } from "../errorreason";
 import { t } from "../i18n/t";
 
 export type Direction = "sell_ltr_for_btc" | "sell_btc_for_ltr";
@@ -38,7 +39,7 @@ export interface SwapInfo {
   makers: Maker[];
   /** Starting a swap needs the wallet unlocked. */
   locked: boolean;
-  /** The wallet's database is encrypted: swaps wait while the wallet is locked. */
+  /** The wallet's database is encrypted: open swaps keep running while it is locked; after a restart they wait for the next unlock. */
   encrypted_db: boolean;
   /** The Bitcoin address prefix ("tb", "bcrt", "bc"). */
   btc_hrp: string;
@@ -80,7 +81,8 @@ export interface Quotes {
   amount: string;
   amount_units: number;
   quotes: Quote[];
-  errors: { maker: Maker; error: string }[];
+  /** A maker that gave no quote: its English words, the stable reason (docs/RPC.md, "Error reasons") and, for an amount outside what it takes, that range in units. */
+  errors: { maker: Maker; error: string; reason?: string; min_units?: number; max_units?: number }[];
 }
 
 export type SwapState = "accepted" | "locked" | "claiming" | "done" | "refund_pending" | "refunding" | "refunded" | "abandoned";
@@ -284,7 +286,7 @@ export function timeMore(leg: Leg): string | null {
   const missing = leg.needed - leg.confirmations;
   if (missing <= 0) return null;
   const minutes = Math.ceil((missing * blockSeconds(leg.chain)) / 60);
-  return minutes === 1 ? t("swap.about_a_minute_more") : t("swap.about_n_minutes_more", { n: formatNumber(minutes) });
+  return t("swap.about_minutes_more", { count: minutes });
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -438,11 +440,19 @@ export function needsUnlock(e: unknown): boolean {
 
 /** The maker's quote ran out before the swap started: ask for new quotes. */
 export function quoteExpired(e: unknown): boolean {
-  return e instanceof ApiError && /quote has expired/i.test(e.message);
+  return e instanceof ApiError && (e.reason === "swap_quote_expired" || /quote has expired/i.test(e.message));
 }
 
-/** A maker's refusal as the page says it: a stale chain tip in plain words, any other reason as given. */
-export function quoteErrorText(error: string): string {
+/**
+ * A maker's refusal as the page says it: in the reader's language by the reason the wallet gave (a failure of
+ * the wallet's own asking is a reason of a failed call: `errorreason.ts`), a stale chain tip in plain words, any
+ * other text as given.
+ */
+export function quoteErrorText(error: string, reason?: string, range?: { min_units?: number; max_units?: number; asset?: string }): string {
+  if (isReason(reason)) {
+    const data = { min_units: range?.min_units, max_units: range?.max_units, asset: range?.asset };
+    return t(reasonKey(reason), REASONS[reason](data, error));
+  }
   return /\bstale\b/i.test(error) ? t("swap.refused_a_network_has_had_no_new_block") : error;
 }
 
@@ -581,11 +591,11 @@ export function track(s: Pick<SwapStatus, "state" | "step" | "maker_lock">): { k
 /** A leg's confirmations in words: `"46 confirmations"`, `"1 of 2 confirmations on Bitcoin"`. */
 export function confirmationsText(leg: Leg): string {
   if (leg.confirmations >= leg.needed) {
-    return leg.confirmations === 1 ? t("swap.one_confirmation") : t("swap.n_confirmations", { n: formatNumber(leg.confirmations) });
+    return t("common.n_confirmations", { count: leg.confirmations });
   }
   return t("swap.n_of_needed_confirmations_on_chain", {
     n: formatNumber(leg.confirmations),
-    needed: formatNumber(leg.needed),
+    count: leg.needed,
     chain: chainName(leg.chain),
   });
 }

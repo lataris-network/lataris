@@ -2,22 +2,16 @@ import { Amount, BoxNumber, Card, CopyButton, ErrorMessage, Field, Figure, Hash,
 import type { UseQueryResult } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { ApiError, Code } from "../api";
+import { failureText } from "../errorreason";
 import { QrCode } from "../qr";
 import { t } from "../i18n/t";
 
 /** What to tell people about a failure (the service's own words, with the test network called testnet). */
 export function errorText(e: unknown): string {
   if (e instanceof ApiError) {
-    switch (e.code) {
-      case Code.WRONG_PASSWORD:
-        return t("common.that_password_is_not_right");
-      case Code.UNLOCK_NEEDED:
-        return t("common.unlock_the_wallet_first");
-      case Code.INSUFFICIENT_FUNDS:
-        return t("common.not_enough_spendable_coins_message", { message: e.message });
-      default:
-        return withNetworkNames(e.message);
-    }
+    // The service names what went wrong (docs/RPC.md, "Error reasons") and the sentence is the reader's language's;
+    // only a failure it names no known reason for is shown in the service's own words.
+    return failureText(e) ?? (e.code === Code.INSUFFICIENT_FUNDS ? t("common.not_enough_spendable_coins_message", { message: e.message }) : withNetworkNames(e.message));
   }
   return e instanceof Error ? e.message : String(e);
 }

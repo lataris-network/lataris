@@ -191,12 +191,17 @@ impl Core {
             .map_err(|_| CoreError {
                 code: -32700,
                 message: "params".into(),
+                data: None,
             })
             .and_then(|p| self.0.call(method, &p));
         match out {
             Ok(v) => serde_json::json!({ "result": v }).to_string(),
             Err(e) => {
-                serde_json::json!({ "error": { "code": e.code, "message": e.message } }).to_string()
+                let mut error = serde_json::json!({ "code": e.code, "message": e.message });
+                if let (Some(data), Some(o)) = (e.data, error.as_object_mut()) {
+                    o.insert("data".to_owned(), data);
+                }
+                serde_json::json!({ "error": error }).to_string()
             }
         }
     }

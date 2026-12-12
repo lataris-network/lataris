@@ -140,4 +140,6 @@ export const ptBR: Readonly<Record<string, string>> = {
   "error.too_many_tokens": "Muitos tokens de acesso incorretos foram enviados deste endereço. Tente de novo em {wait}.",
   "error.internal": "O servidor do ponto de venda teve um erro interno.",
   "error.generic": "Algo deu errado. Detalhe técnico: {detail}",
+  "confirmations.many": "{count} de confirmações",
+  "receipt.transaction.many": "Transações",
 };

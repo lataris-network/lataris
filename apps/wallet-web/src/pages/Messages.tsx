@@ -9,7 +9,7 @@ import { t } from "../i18n/t";
 
 function tooLong(text: string): string | null {
   const n = messageBytes(text);
-  return n > MAX_MESSAGE_BYTES ? t("messages.the_message_is_n_bytes_at", { n, MAX_MESSAGE_BYTES }) : null;
+  return n > MAX_MESSAGE_BYTES ? t("messages.the_message_is_n_bytes_at", { count: n, MAX_MESSAGE_BYTES }) : null;
 }
 
 /** Sign with the key of one of this wallet's addresses (SPEC [WAL-11]). */

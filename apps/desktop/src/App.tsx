@@ -39,6 +39,7 @@ import {
   durationRange,
   hasErrors,
   initialForm,
+  swapServersText,
   keepsSavedPassword,
   LOCAL_DEVNET_PEER,
   type LogFilter,
@@ -500,7 +501,7 @@ export function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone:
                       <small>
                         {status.prune_supported === false
                           ? tr("app.this_latarisd_has_no_prune_option")
-                          : tr("app.deletes_old_blocks_above_a_size", { v0: num(PRUNE_KEEPS_BLOCKS) })}
+                          : tr("app.deletes_old_blocks_above_a_size", { v0: num(PRUNE_KEEPS_BLOCKS), count: PRUNE_KEEPS_BLOCKS })}
                       </small>
                     </span>
                   </label>
@@ -519,6 +520,28 @@ export function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone:
             </>
           )}
           {form.mode === "remote" && <RemoteFields form={form} set={set} shown={shown} saved={saved} plate={plate} />}
+          {form.mode !== "cold" && (
+            <Panel number={plate()} className="setup-plate">
+              <Field id="swap-servers" label={tr("app.swap_servers")} hint={tr("app.swap_servers_hint")} error={shown.swap}>
+                {(c) => (
+                  <input
+                    {...c}
+                    type="text"
+                    className="path-input"
+                    spellCheck={false}
+                    autoComplete="off"
+                    value={swapServersText(form, d)}
+                    onChange={(e) => set({ swapEsplora: e.target.value })}
+                  />
+                )}
+              </Field>
+              <div className="actions">
+                <button type="button" className="button-quiet" onClick={() => set({ swapEsplora: null })} disabled={form.swapEsplora === null}>
+                  {tr("app.restore_defaults")}
+                </button>
+              </div>
+            </Panel>
+          )}
           {form.mode === "cold" && (
             <p className="notice mode-note">
               <Icon name="lock" size={18} />

@@ -129,7 +129,13 @@ impl Spend {
                      payment's own rate if higher); confirm to send it anyway (allow_uneconomic)",
                     fees::spend_cost(rate)
                 ),
-            ));
+            )
+            .with_reason("uneconomic_output")
+            .with_data(
+                "spend_cost_units",
+                serde_json::json!(fees::spend_cost(rate)),
+            )
+            .with_data("fee_rate", serde_json::json!(rate)));
         }
         Ok(())
     }

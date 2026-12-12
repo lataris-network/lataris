@@ -81,7 +81,9 @@ async fn run_rpc(app: &App, body: &[u8], caller: &Caller) -> Value {
                 (Caller::Web(_), m) if !WEB_METHODS.contains(&m) => Err(RpcError::new(
                     ltr_rpc::error::METHOD_NOT_FOUND,
                     format!("{method} is not available to the web wallet"),
-                )),
+                )
+                .with_reason("not_available_here")
+                .with_data("method", serde_json::json!(method))),
                 (Caller::Web(id), "rescan") => {
                     let id = id.clone();
                     blocking(Box::new(move || methods::web_rescan(&svc, &id, &params))).await

@@ -68,7 +68,9 @@ impl<'a> Params<'a> {
 
 /// A decimal string of coins, or a whole number of coins.
 pub fn parse_amount(v: &Value, name: &str) -> Result<Amount, RpcError> {
-    let bad = |e: String| RpcError::new(INVALID_PARAMETER, format!("{name}: {e}"));
+    let bad = |e: String| {
+        RpcError::new(INVALID_PARAMETER, format!("{name}: {e}")).with_reason("amount_invalid")
+    };
     match v {
         Value::String(s) => s.parse::<Amount>().map_err(|e| bad(e.to_string())),
         Value::Number(n) if n.is_u64() => n

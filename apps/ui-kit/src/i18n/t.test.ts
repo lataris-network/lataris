@@ -66,4 +66,12 @@ describe("checkCatalogues", () => {
     expect(problems).toContain("ru: missing key c.few");
     expect(problems).toContain("ru: missing key c.many");
   });
+  it("requires every category the plural rules can return, also `many` (millions) in Spanish, French, Italian and Portuguese", () => {
+    for (const locale of ["es", "fr", "it", "pt-BR"] as const) {
+      const text = { "c.one": "{count} x", "c.other": "{count} y" };
+      const problems = checkCatalogues({ en: { "c.one": "{count} item", "c.other": "{count} items" }, [locale]: text } as never, { locales: ["en", locale] });
+      expect(problems, locale).toContain(`${locale}: missing key c.many`);
+      expect(checkCatalogues({ en: { "c.one": "{count} item", "c.other": "{count} items" }, [locale]: { ...text, "c.many": "{count} de z" } } as never, { locales: ["en", locale] }), locale).toEqual([]);
+    }
+  });
 });

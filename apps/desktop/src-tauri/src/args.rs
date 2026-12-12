@@ -78,7 +78,7 @@ pub fn wallet_args(s: &Settings, ports: Ports, web_dir: &Path) -> Vec<OsString> 
     v.push("--web-dir".into());
     v.push(web_dir.as_os_str().to_owned());
     // Swaps: Bitcoin through the Esplora servers the settings name (docs/SWAPS.md).
-    for u in &s.swap_esplora {
+    for u in &s.swap_servers() {
         v.push("--swap-esplora".into());
         v.push(u.into());
     }
@@ -156,7 +156,7 @@ mod tests {
             remote: None,
             watch_only: false,
             accept_incoming: false,
-            swap_esplora: Vec::new(),
+            swap_esplora: None,
         }
     }
 
@@ -236,10 +236,10 @@ mod tests {
     #[test]
     fn swap_bitcoin_servers_go_to_the_wallet_service() {
         let mut settings = s(Network::Regtest, 0);
-        settings.swap_esplora = vec![
+        settings.swap_esplora = Some(vec![
             "https://esplora-a.example/api".into(),
             "https://esplora-b.example/api".into(),
-        ];
+        ]);
         let a = strings(&wallet_args(
             &settings,
             Ports::of(Network::Regtest),
@@ -262,6 +262,44 @@ mod tests {
     }
 
     #[test]
+    fn the_testnets_wallet_service_gets_the_default_signet_servers_and_a_choice_replaces_them() {
+        let wallet = |settings: &Settings| {
+            strings(&wallet_args(
+                settings,
+                Ports::of(settings.network),
+                Path::new("/w/dist"),
+            ))
+        };
+        let servers = |a: &[String]| -> Vec<String> {
+            a.windows(2)
+                .filter(|w| w[0] == "--swap-esplora")
+                .map(|w| w[1].clone())
+                .collect()
+        };
+        // Testnet: the two defaults, with nothing chosen.
+        let testnet = wallet(&s(Network::Devnet, 0));
+        assert_eq!(
+            servers(&testnet),
+            [
+                "https://mempool.space/signet/api",
+                "https://blockstream.info/signet/api"
+            ]
+        );
+        // Regtest has none, and so does main (no swaps there).
+        assert!(servers(&wallet(&s(Network::Regtest, 0))).is_empty());
+        assert!(servers(&wallet(&s(Network::Main, 0))).is_empty());
+        // A saved choice wins: its own list, or none at all.
+        let mut own = s(Network::Devnet, 0);
+        own.swap_esplora = Some(vec!["https://a.example".into(), "https://b.example".into()]);
+        assert_eq!(
+            servers(&wallet(&own)),
+            ["https://a.example", "https://b.example"]
+        );
+        own.swap_esplora = Some(Vec::new());
+        assert!(servers(&wallet(&own)).is_empty());
+    }
+
+    #[test]
     fn prune_support_is_read_from_help() {
         let new = "Options:\n      --txindex\n      --prune <MIB>\n          Delete old block…";
         let old =
@@ -280,6 +318,8 @@ mod tests {
                 rpc_user: (!cookie).then(|| "alice".to_owned()),
                 rpc_password: (!cookie).then(|| "s3cret pass".to_owned()),
             }),
+            // These tests are about the node's credentials: no swap servers on the line.
+            swap_esplora: Some(Vec::new()),
             ..s(Network::Devnet, 0)
         }
     }
