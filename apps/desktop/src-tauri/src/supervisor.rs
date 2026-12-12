@@ -315,7 +315,8 @@ impl Env {
 }
 
 enum Cmd {
-    Start(Settings),
+    // Boxed: Settings is the largest payload by far (over 270 bytes on Windows).
+    Start(Box<Settings>),
     Restart,
     OpenWallet {
         sign_in: bool,
@@ -450,7 +451,7 @@ impl Supervisor {
 
     /// (Re)start with `settings` (already validated and saved).
     pub fn start(&self, settings: Settings) {
-        self.send(Cmd::Start(settings));
+        self.send(Cmd::Start(Box::new(settings)));
     }
 
     /// Stop both children and start them again.
@@ -619,7 +620,7 @@ impl Worker {
     fn run(&mut self, rx: &Receiver<Cmd>) {
         loop {
             match rx.recv_timeout(self.env.tick) {
-                Ok(Cmd::Start(s)) => self.start(s),
+                Ok(Cmd::Start(s)) => self.start(*s),
                 Ok(Cmd::Restart) => match self.settings.clone() {
                     Some(s) => self.start(s),
                     None => self.log("nothing to restart: no settings yet"),
