@@ -1,9 +1,8 @@
 # Formal methods
 
-Lataris is pre-launch and unaudited. This page records what has been **proved with tools**, under
+Lataris is pre-launch. This page records what has been **proved with tools**, under
 which bounds and assumptions, and what has not. A proof here covers exactly the property and the
-bounds it states, and nothing else. It does not replace the tests, the fuzzing (docs/FUZZING.md)
-or an audit.
+bounds it states, and nothing else. It does not replace the tests, the fuzzing (docs/FUZZING.md).
 
 Two tools are used:
 

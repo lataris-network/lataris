@@ -71,7 +71,7 @@ test("overview shows the chain and the latest blocks", async ({ page }) => {
   // status line appears while the explorer has refused nothing.
   await expect(page.getByText(/Run by|operator is not named|one node’s view of the chain/)).toHaveCount(0);
   await expect(page.getByRole("complementary", { name: "Explorer status" })).toHaveCount(0);
-  await expect(page.getByText(/audited/i)).toHaveCount(0);
+  await expect(page.getByText(/pre-launch/i)).toHaveCount(0);
   await expect(page).toHaveTitle("Overview · Lataris Explorer");
   await fitsWidth(page);
   await accessible(page);

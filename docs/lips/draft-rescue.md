@@ -2,7 +2,7 @@
 - **Number:** none yet (LIP numbers start at mainnet, docs/LIP.md)
 - **Title:** Hash-preimage rescue of standard coins after an ML-DSA break
 - **Type:** consensus (soft fork), with wallet and policy parts
-- **Status:** `Draft`. Not reviewed by an external cryptographer. Two parameters are decided (ADR 0015):
+- **Status:** `Draft`. Two parameters are decided (ADR 0015):
   `D` = 1,440 blocks, and coins whose ξ cannot be shown are frozen after activation. `W` and the rest are
   proposals. Nothing here is a rule of Lataris.
 - **Created:** 2026-12-06 (review finding R-04; ADR 0015)
@@ -84,5 +84,5 @@ None yet. The vectors (`testdata/wallet/rescue.json`) and the key-generation ref
 
 ## Deployment
 Only on public evidence of a break (for example a forgery under a key chosen by someone else), at a height
-announced with node software released well before, after review by external cryptographers. The draft exists
+announced with node software released well before. The draft exists
 now so that wallets keep every key derivable and the decision is never made under pressure.

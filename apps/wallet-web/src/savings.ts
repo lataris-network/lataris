@@ -1,5 +1,5 @@
 // Savings accounts (docs/WALLET.md, "Savings"; SPEC [WAL-12]): P2SLH and hybrid outputs, active on
-// regtest only, with an SLH-DSA half from a new crate that nobody has audited. What the page says
+// regtest only, with an SLH-DSA half from a new crate. What the page says
 // about a lock, a migration plan and a migration in progress, kept here so it can be tested.
 
 import { formatAmount, formatNumber } from "@ltr/ui-kit";

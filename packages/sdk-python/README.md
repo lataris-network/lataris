@@ -5,7 +5,7 @@ and exact amounts ([WAL-8]), and a JSON-RPC client for the node (`latarisd`, `do
 service (`ltr-walletd`, `docs/WALLET.md`) with cookie authentication. It uses the standard library only:
 no third-party package is imported, at run time or in the tests.
 
-Lataris is pre-launch and unaudited, and so is this SDK. Do not secure real value with it. It is the
+Lataris is pre-launch, and so is this SDK. Do not secure real value with it. It is the
 Python twin of the TypeScript SDK (`packages/sdk`): the same checks in the same order, against the same
 vector file.
 

@@ -24,7 +24,7 @@ export const ar: Readonly<Record<string, string>> = {
   "route.security.h1": "الأمان",
   "route.security.title": "الأمان",
   "route.security.label": "الأمان",
-  "route.security.description": "التدقيق المستقل قبل الشبكة الرئيسية، وما يحميه التشفير، وكيفية الإبلاغ عن ثغرة.",
+  "route.security.description": "ما يحميه التشفير وما لا يحميه، وكيفية الإبلاغ عن ثغرة.",
   "route.download.h1": "تنزيل Lataris",
   "route.download.title": "التنزيل",
   "route.download.label": "التنزيل",
@@ -90,7 +90,7 @@ export const ar: Readonly<Record<string, string>> = {
   "doc.docs": "الوثائق",
   "doc.spec": "المواصفات",
   "doc.threatModel": "نموذج التهديدات",
-  "doc.audit": "حزمة التدقيق",
+  "doc.cryptography": "المرجع في التشفير",
   "doc.security": "سياسة الأمان",
   "doc.benchmarks": "اختبارات الأداء",
   "doc.economics": "الورقة الاقتصادية",
@@ -518,7 +518,7 @@ export const ar: Readonly<Record<string, string>> = {
 
   // The rescue rule: ξ (xi) is the 32-byte key-generation seed; keep the symbol as it is
   "crypto.rescue.title": "قاعدة الإنقاذ باستخدام مُدخل التجزئة",
-  "crypto.rescue.warn": "قاعدة الإنقاذ مسودة، و**ليست جزءًا من الإجماع**. لا تُفعَّل إلا عبر اقتراح تحسين لـ Lataris، بعد مراجعة خبير تشفير خارجي، وبأدلة علنية على حدوث كسر.",
+  "crypto.rescue.warn": "قاعدة الإنقاذ مسودة، و**ليست جزءًا من الإجماع**. لا تُفعَّل إلا عبر اقتراح تحسين لـ Lataris، بأدلة علنية على حدوث كسر.",
   "crypto.rescue.p1": "كل مفتاح تنشئه محفظة قياسية هو `ML-DSA-65.KeyGen(ξ)`، حيث ξ بذرة من 32 بايت مشتقة من كلمات الاستعادة الأربع والعشرين. يوسّع توليد المفاتيح ξ عبر SHAKE-256 قبل أي حساب على الشبكات، فلا يعرف ξ حتى مهاجم يستطيع تزوير تواقيع ML-DSA أو استعادة مفتاح سري من مفتاح عام. لذا فإن معرفة ξ إثبات ثانٍ للملكية قائم على التجزئة، حتى للمفاتيح المكشوفة أصلًا.",
   "crypto.rescue.steps": "للقاعدة المقترحة ثلاث خطوات.",
   "crypto.rescue.commit": "**الالتزام.** ينشر المالك `TaggedHash(\"LTR/rescue\", ξ ‖ outpoint ‖ txid)` في مخرج حامل بيانات.",
@@ -566,10 +566,6 @@ export const ar: Readonly<Record<string, string>> = {
   "security.terms.disclosure": "الإفصاح",
   "security.terms.disclosure.value": "بعد الإصلاح، وعادةً خلال 90 يومًا",
 
-  "security.audit.title": "التدقيق",
-  "security.audit.p1": "تُطلق الشبكة الرئيسية بعد تدقيق أمني مستقل، مع إصلاح نتائجه أو نشرها.",
-  "security.audit.p2": "يشمل التدقيق، بحسب الأولوية، الإجماع، والتشفير واستخدامه، والمحفظة، وحجب الخدمة بين النظراء، والواجهات المحلية.",
-  "security.audit.more": "حزمة التدقيق",
 
   "security.protects.title": "ما يحميه التشفير",
   "security.protects.spending": "**الإنفاق.** يُوقَّع كل إنفاق بـ ML-DSA-65، المصمَّم لمقاومة الهجمات الكمية المعروفة على التواقيع.",
@@ -1014,7 +1010,7 @@ export const ar: Readonly<Record<string, string>> = {
   "faq.get.q": "كيف أحصل عليه؟",
   "faq.get.a": "نزّل [تطبيق سطح المكتب](/download) لـ Windows أو macOS أو Linux: فهو يشغّل عقدة ومحفظة على حاسوبك وينضم إلى الشبكة التجريبية العامة، حيث يوفّر صنبور العملات التجريبية عملات تجريبية. لا يبيع المشروع LTR: بل تُعدّن كل عملة.",
   "faq.live.q": "هل الشبكة الرئيسية تعمل؟",
-  "faq.live.a": "لا. تعمل [الشبكة التجريبية](/testnet) العامة اليوم. تُطلق الشبكة الرئيسية بعد تدقيق أمني مستقل ومراسم إنشاء كتلة البداية علنية.",
+  "faq.live.a": "لا. تعمل [الشبكة التجريبية](/testnet) العامة اليوم. تُطلق الشبكة الرئيسية بمراسم علنية لإنشاء كتلة البداية.",
   "faq.quantum.q": "كيف يكون مقاومًا للكم؟",
   "faq.quantum.a": "تُوقّع كل عملية إنفاق باستخدام ML-DSA-65 (FIPS 204)، المصمم لمقاومة هجمات التوقيع الكمومية المعروفة. إلى أن تُنفق العملة، لا يوجد على السلسلة سوى تجزئة مفتاحها العام، وتُشفّر اتصالات النظراء عبر تبادل مفاتيح مقاوم للكم. راجع [لماذا Lataris](/why).",
   "faq.mine.q": "كيف أُعدّن؟",

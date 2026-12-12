@@ -24,7 +24,7 @@ export const es: Readonly<Record<string, string>> = {
   "route.security.h1": "Seguridad",
   "route.security.title": "Seguridad",
   "route.security.label": "Seguridad",
-  "route.security.description": "La auditoría independiente antes de la red principal, qué protege la criptografía y cómo reportar una vulnerabilidad.",
+  "route.security.description": "Qué protege la criptografía, qué no, y cómo reportar una vulnerabilidad.",
   "route.download.h1": "Descarga Lataris",
   "route.download.title": "Descarga",
   "route.download.label": "Descarga",
@@ -90,7 +90,7 @@ export const es: Readonly<Record<string, string>> = {
   "doc.docs": "Documentación",
   "doc.spec": "Especificación",
   "doc.threatModel": "Modelo de amenazas",
-  "doc.audit": "El paquete de auditoría",
+  "doc.cryptography": "La referencia de criptografía",
   "doc.security": "La política de seguridad",
   "doc.benchmarks": "Pruebas de rendimiento",
   "doc.economics": "El documento de economía",
@@ -518,7 +518,7 @@ export const es: Readonly<Record<string, string>> = {
 
   // The rescue rule: ξ (xi) is the 32-byte key-generation seed; keep the symbol as it is
   "crypto.rescue.title": "La regla de rescate por preimagen de hash",
-  "crypto.rescue.warn": "La regla de rescate es un borrador y **no forma parte del consenso**. Solo se activa mediante una Propuesta de Mejora de Lataris, tras la revisión de un criptógrafo externo, con evidencia pública de una ruptura.",
+  "crypto.rescue.warn": "La regla de rescate es un borrador y **no forma parte del consenso**. Solo se activa mediante una Propuesta de Mejora de Lataris, con evidencia pública de una ruptura.",
   "crypto.rescue.p1": "Toda clave que crea una billetera estándar es `ML-DSA-65.KeyGen(ξ)`, donde ξ es una semilla de 32 bytes derivada de las 24 palabras de recuperación. La generación de claves expande ξ con SHAKE-256 antes de cualquier aritmética de retículos, así que ni siquiera un atacante que pudiera falsificar firmas ML-DSA, o recuperar una clave secreta a partir de una pública, llegaría a conocer ξ. Conocer ξ es, por tanto, una segunda prueba de propiedad basada en hashes, incluso para claves ya reveladas.",
   "crypto.rescue.steps": "La regla en borrador tiene tres pasos.",
   "crypto.rescue.commit": "**Comprometer.** El dueño publica `TaggedHash(\"LTR/rescue\", ξ ‖ outpoint ‖ txid)` en una salida portadora de datos.",
@@ -566,10 +566,6 @@ export const es: Readonly<Record<string, string>> = {
   "security.terms.disclosure": "Divulgación",
   "security.terms.disclosure.value": "Después de una corrección, normalmente en un plazo de 90 días",
 
-  "security.audit.title": "Auditoría",
-  "security.audit.p1": "La red principal se lanza después de una auditoría de seguridad independiente, con sus hallazgos corregidos o publicados.",
-  "security.audit.p2": "La auditoría cubre, por orden de prioridad, el consenso, la criptografía y su uso, la billetera, la denegación de servicio entre pares y las interfaces locales.",
-  "security.audit.more": "El paquete de auditoría",
 
   "security.protects.title": "Lo que protege la criptografía",
   "security.protects.spending": "**Gastar.** Cada gasto se firma con ML-DSA-65, diseñado para resistir los ataques cuánticos conocidos contra firmas.",
@@ -974,7 +970,7 @@ export const es: Readonly<Record<string, string>> = {
   "faq.get.q": "¿Cómo lo obtengo?",
   "faq.get.a": "Descarga la [aplicación de escritorio](/download) para Windows, macOS o Linux: ejecuta un nodo y una billetera en tu computadora y se conecta a la testnet pública, donde el faucet entrega monedas de prueba. El proyecto no vende LTR: todas las monedas se minan.",
   "faq.live.q": "¿La red principal está activa?",
-  "faq.live.a": "No. La [testnet](/testnet) pública está funcionando hoy. La red principal se lanzará después de una auditoría de seguridad independiente y una ceremonia pública de génesis.",
+  "faq.live.a": "No. La [testnet](/testnet) pública está funcionando hoy. La red principal se lanzará con una ceremonia pública de génesis.",
   "faq.quantum.q": "¿Por qué es poscuántico?",
   "faq.quantum.a": "Cada gasto se firma con ML-DSA-65 (FIPS 204), diseñado para resistir los ataques conocidos de computación cuántica contra las firmas. Hasta que se gasta una moneda, solo hay un hash de su clave pública en la cadena, y las conexiones entre pares se cifran con un intercambio de claves poscuántico. Consulta [Por qué Lataris](/why).",
   "faq.mine.q": "¿Cómo mino?",

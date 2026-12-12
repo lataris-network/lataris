@@ -156,7 +156,7 @@ const NEVER: Readonly<Record<Exclude<Locale, "en">, readonly string[]>> = {
     "a prueba de (ataques )?cuántic|cuántico-seguro|seguro (contra|frente a) (lo )?cuántic", "inhackeable|imposible de hackear|inviolable", "garantizad[oa]s?",
     "capitalización (de mercado|bursátil)", "a la luna", "revolucionari[oa]", "(nuestros )?(usuarios|clientes) (confían|aman)", "alianza estratégica|asociad[oa] con",
     "demostrado matemáticamente|matemáticamente (demostrad|seguro|garantizad)", "(nivel|grado) (bancario|militar)", "a prueba de futuro", "resistente a (los )?ASIC",
-    "no tienen valor|sin valor|carecen de valor", "prelanzamiento|pre-lanzamiento|no (ha sido )?auditad|sin auditar|sin auditoría", "marcador de posición", "\\bdemo\\b",
+    "no tienen valor|sin valor|carecen de valor", "prelanzamiento|pre-lanzamiento", "marcador de posición", "\\bdemo\\b",
   ],
   "pt-BR": [
     "aconselhamento financeiro|conselho financeiro|consultoria financeira", "não é uma oferta", "decisões (em aberto|abertas)", "em andamento|em progresso",
@@ -164,7 +164,7 @@ const NEVER: Readonly<Record<Exclude<Locale, "en">, readonly string[]>> = {
     "à prova de (ataques )?quântic|quântico-seguro|seguro contra quântic", "inhackeável|impossível de hackear|inviolável", "garantid[oa]s?",
     "capitalização de mercado", "para a lua", "revolucionári[oa]", "(nossos )?(usuários|clientes) (confiam|amam)", "parceria",
     "comprovado (pela|por) matemática|matematicamente (comprovad|seguro|garantid)", "(nível|grau) (bancário|militar)", "à prova de futuro", "resistente a ASIC",
-    "não têm valor|sem valor", "pré-lançamento|não (foi )?auditad|sem auditoria", "marcador de posição|espaço reservado", "\\bdemo\\b",
+    "não têm valor|sem valor", "pré-lançamento", "marcador de posição|espaço reservado", "\\bdemo\\b",
   ],
   fr: [
     "conseils? financiers?", "n[’']est pas une offre", "décisions ouvertes", "en cours de (développement|construction|préparation)",
@@ -172,7 +172,7 @@ const NEVER: Readonly<Record<Exclude<Locale, "en">, readonly string[]>> = {
     "à l[’']épreuve (des attaques )?quantiques|quantum-safe|inviolable|infaillible", "inpiratable", "\\bgaranti[s]?\\b",
     "capitalisation boursière", "jusqu[’']à la lune|vers la lune", "révolutionnaire", "(nos )?(utilisateurs|clients) (nous font confiance|adorent|aiment)", "partenariat",
     "prouvé(e)? mathématiquement|mathématiquement (prouvé|sûr|garanti)", "(de )?(niveau|qualité|grade) (bancaire|militaire)", "pérenne|à l[’']épreuve du futur", "résistant aux ASIC",
-    "sans valeur|n[’']ont aucune valeur|ne valent rien", "pré-lancement|non audité|pas (encore )?été audité|sans audit", "\\bdemo\\b|démo\\b", "espace réservé|texte provisoire",
+    "sans valeur|n[’']ont aucune valeur|ne valent rien", "pré-lancement", "\\bdemo\\b|démo\\b", "espace réservé|texte provisoire",
   ],
   de: [
     "Finanzberatung|Anlageberatung|Finanzratschlag", "kein Angebot", "offene Entscheidungen", "in Arbeit|in Bearbeitung",
@@ -180,63 +180,63 @@ const NEVER: Readonly<Record<Exclude<Locale, "en">, readonly string[]>> = {
     "quantensicher|quantenfest", "unhackbar|unknackbar|unangreifbar", "\\bgarantiert\\b",
     "Marktkapitalisierung", "zum Mond", "revolutionär", "(unsere )?(Nutzer|Kunden) (vertrauen|lieben)", "Partnerschaft",
     "mathematisch (bewiesen|sicher|garantiert)|beweisbar sicher", "Banken(standard|niveau|qualität)|Militär(qualität|standard|stufe)|militärisch(e|er)? Sicherheit", "zukunftssicher", "ASIC-resistent|ASIC-fest",
-    "wertlos|ohne Wert|keinen Wert", "Vorabversion|nicht geprüft|ungeprüft|nicht auditiert", "Platzhalter", "\\bDemo\\b",
+    "wertlos|ohne Wert|keinen Wert", "Vorabversion|nicht geprüft|ungeprüft", "Platzhalter", "\\bDemo\\b",
   ],
   "zh-CN": [
     "投资建议|财务建议|理财建议", "不构成要约|并非要约|不是要约", "未决事项|待定决策", "进行中", "尚未发布|还未发布", "不作.{0,2}预测|不做预测|不会预测", "不提供价格|不给出价格|不给价格", "不是计划", "草案不是规则", "尚未决定|未决定",
     "量子安全|防量子|量子级安全|绝对安全", "不可破解|牢不可破|无法被攻破", "绝对保证|百分之百安全|一定安全",
     "市值", "登月|飞向月球", "革命性|颠覆性", "用户信赖|用户喜爱|客户信赖", "合作伙伴|战略合作",
     "数学上(已)?证明|可证明安全|数学保证", "银行级|军事级|军用级", "面向未来|永不过时", "抗 ?ASIC",
-    "没有价值|毫无价值|无价值", "预发布|未经审计|尚未审计|未审计", "占位符|演示", "demo",
+    "没有价值|毫无价值|无价值", "预发布", "占位符|演示", "demo",
   ],
   ja: [
     "投資助言|投資アドバイス|金融アドバイス", "勧誘ではありません|申し出ではありません", "未決定事項", "進行中", "まだリリースされていません|未リリース", "予測は(しません|行いません)", "価格は(示しません|提示しません)", "計画ではありません", "草案はルールではありません", "未定",
     "量子安全|量子コンピュータに安全", "ハッキング不可能|破られない|絶対に破れ", "保証されて|保証します|確実に安全",
     "時価総額", "月まで|ムーン", "革命的|画期的", "ユーザーに信頼|お客様に愛", "提携|パートナーシップ",
     "数学的に証明|証明可能な安全|数学的に安全", "銀行レベル|軍事レベル|軍用グレード|銀行級", "将来性|未来保証|将来にわたって安全", "ASIC耐性|ASICに耐",
-    "価値(は|が)(ありません|ない)|無価値", "プレリリース|監査されていません|未監査|監査を受けていません", "プレースホルダー|デモ", "demo",
+    "価値(は|が)(ありません|ない)|無価値", "プレリリース", "プレースホルダー|デモ", "demo",
   ],
   it: [
     "consulenza finanziaria|consigli? finanziari", "non è un[’']offerta", "decisioni aperte", "in fase di sviluppo|in costruzione|in lavorazione", "non ancora (rilasciat|pubblicat)", "non fa (alcuna )?previsioni", "non dà (alcun )?prezzo", "non è un piano", "una bozza non è una regola", "indeciso|da decidere",
     "a prova di quantistic|quantum-safe|sicuro dal quantistic", "inattaccabile|inviolabile|impossibile da hackerare", "garantit[oaie]\\b",
     "capitalizzazione di mercato", "verso la luna|sulla luna", "rivoluzionari[oa]", "(utenti|clienti) (si fidano|amano)", "partnership",
     "dimostrat\\w+ matematicamente|matematicamente (dimostrat|sicur|garantit)|dimostrabilmente sicur", "(livello|grado) (bancario|militare)", "a prova di futuro", "resistente agli ASIC",
-    "senza valore|non hanno valore|privi di valore", "pre-lancio|non (è stato )?audit|senza audit", "segnaposto", "\\bdemo\\b",
+    "senza valore|non hanno valore|privi di valore", "pre-lancio", "segnaposto", "\\bdemo\\b",
   ],
   tr: [
     "yatırım tavsiyesi|finansal tavsiye|finansal danışmanlık", "teklif değildir", "açık kararlar", "devam ediyor", "henüz (yayınlanmadı|yayımlanmadı)", "tahmin yapmaz", "fiyat vermez", "bir plan değildir", "taslak bir kural değildir", "karara bağlanmamış|henüz karar verilmemiş",
     "kuantum güvenli|kuantum-güvenli|kuantuma karşı güvenli|kuantum geçirmez", "hacklenemez|kırılamaz|aşılamaz", "garanti edilmiş|garantilidir|garanti eder",
     "piyasa değeri|piyasa kapitalizasyonu", "aya (gidiyor|doğru)", "devrim(sel| niteliğinde| yaratan)", "kullanıcılar(ımız)? (güveniyor|seviyor)", "ortaklık",
     "matematiksel olarak (kanıtlanmış|güvenli|garanti)|kanıtlanabilir (şekilde )?güvenli", "banka seviyesinde|askeri (seviye|düzey|sınıf)", "geleceğe dayanıklı|geleceğe hazır", "ASIC dirençli",
-    "değersiz|değeri yok|değer taşımaz", "ön sürüm|denetlenmemiş|denetimden geçmemiş", "yer tutucu", "\\bdemo\\b",
+    "değersiz|değeri yok|değer taşımaz", "ön sürüm", "yer tutucu", "\\bdemo\\b",
   ],
   ko: [
     "투자 조언|재정 조언|금융 자문|투자 권유", "제안이 아닙니다|권유가 아닙니다", "미결정 사항", "개발 중|준비 중", "아직 (출시되지|공개되지)", "예측하지 않", "가격을 제시하지", "계획이 아닙니다", "초안은 규칙이 아닙니다", "미정",
     "양자 안전|양자 방어|양자 보안 완벽", "해킹 불가능|해킹할 수 없|뚫을 수 없", "보장됩니다|보장합니다|보장된",
     "시가총액", "달까지", "혁명적|획기적", "사용자가 신뢰|고객이 신뢰", "파트너십|제휴",
     "수학적으로 (증명|보장|안전)|증명 가능하게 안전", "은행 수준|은행급|군사 등급|군사급", "미래 대비|미래 보장", "ASIC 저항|ASIC 내성",
-    "가치가 없|무가치", "출시 전|감사를 받지 않|감사되지 않|미감사", "자리 표시자|데모", "demo",
+    "가치가 없|무가치", "출시 전", "자리 표시자|데모", "demo",
   ],
   ru: [
     "финансов\\w+ (рекомендац|совет)|инвестиционн\\w+ совет", "не является (предложением|офертой)", "открытые решения|нерешённые вопросы", "в процессе разработки|ещё в разработке|находится в разработке", "ещё не (выпущен|опубликован)", "не делает (никаких )?прогноз", "не называет цену|не даёт цену", "не является планом", "черновик не является правилом", "не решено|не принято решени",
     "квантово-?безопасн|безопасн\\w* (против|для) квантов|защищ\\w+ от квант", "невзламываем|нерушим|неуязвим", "гарантирован\\w*|гарантирует",
     "рыночная капитализация|капитализация", "на луну|до луны", "революционн", "(пользователи|клиенты) (доверяют|любят)", "партн[её]рств",
     "математически (доказан|безопасн|гарантирован)|доказуемо безопасн", "банковск\\w+ (уровн|класс)|военн\\w+ (уровн|класс)", "защищённ\\w+ на будущее|на века", "устойчив\\w* к ASIC",
-    "не имеют ценности|без ценности|ничего не стоят|не имеют стоимости", "предварительн\\w+ релиз|не (прошёл|прошел) аудит|не аудирован|без аудита", "заглушка|демо\\b|demo", "плейсхолдер",
+    "не имеют ценности|без ценности|ничего не стоят|не имеют стоимости", "предварительн\\w+ релиз", "заглушка|демо\\b|demo", "плейсхолдер",
   ],
   ar: [
     "نصيحة مالية|نصائح مالية|استشارة مالية|مشورة مالية", "ليس عرضا|ليس عرضاً", "قرارات مفتوحة|قرارات معلقة", "قيد التنفيذ|قيد التطوير", "لم (يصدر|يُصدر) بعد", "لا يقدم أي توقع|لا يتنبأ", "لا يعطي سعرا|لا يحدد سعراً|لا يحدد سعرا", "ليس خطة", "المسودة ليست قاعدة", "لم يُحسم|لم يتقرر",
     "آمن ضد الكم|آمن كمياً|آمن من الحوسبة الكمية|مضاد للكم", "غير قابل للاختراق|لا يمكن اختراقه", "مضمون|نضمن|يضمن",
     "القيمة السوقية|رسملة السوق", "إلى القمر", "ثوري|ثورية", "يثق بنا|يثق المستخدمون", "شراكة",
     "مثبت رياضياً|آمن رياضياً|مضمون رياضياً|أثبتت الرياضيات", "بمستوى (بنكي|مصرفي|عسكري)|مستوى عسكري|مستوى مصرفي", "مقاوم للمستقبل|مضمون للمستقبل", "مقاوم لـ ?ASIC|مقاوم لأجهزة ASIC",
-    "بلا قيمة|ليس لها قيمة|عديمة القيمة", "قبل الإطلاق|لم يتم تدقيق|غير مدقق|لم يخضع للتدقيق", "عنصر نائب|عرض تجريبي|demo",
+    "بلا قيمة|ليس لها قيمة|عديمة القيمة", "قبل الإطلاق", "عنصر نائب|عرض تجريبي|demo",
   ],
   sq: [
     "këshillë financiare|këshilla financiare", "nuk është ofertë", "vendime të hapura", "në proces|në zhvillim", "ende nuk është (publikuar|lëshuar)", "nuk bën parashikim", "nuk jep çmim", "nuk është plan", "një draft nuk është rregull", "i pavendosur",
     "i sigurt nga kuantik|i sigurt ndaj kuantik|e sigurt kundër kuantik", "i pathyeshëm|i paprekshëm", "i garantuar|e garantuar|garanton",
     "kapitalizimi i tregut", "në hënë", "revolucionar", "përdoruesit (besojnë|duan)", "partneritet",
     "i provuar matematikisht|matematikisht (i sigurt|e garantuar)|dëshmuar matematikisht", "nivel bankar|nivel ushtarak|klasë ushtarake", "i sigurt për të ardhmen", "rezistent ndaj ASIC",
-    "pa vlerë|nuk kanë vlerë", "para lëshimit|nuk është audituar|pa audit", "\\bdemo\\b", "vendmbajtës",
+    "pa vlerë|nuk kanë vlerë", "para lëshimit", "\\bdemo\\b", "vendmbajtës",
   ],
 };
 
@@ -322,7 +322,7 @@ describe.each(LANGUAGES)("%s: what the pages never say", (locale) => {
 /** Sentences the English tests pin (honesty.test.ts, claims.test.ts, facts.test.ts), by a fragment of each:
  * their translations must stand on exactly the pages where the English stands. */
 const PINNED = [
-  "The main network launches after an independent security audit",
+  "The main network launches with a public genesis ceremony",
   "Measured on one machine",
   "not as figures for any other",
   "designed to resist known quantum attacks on signatures",

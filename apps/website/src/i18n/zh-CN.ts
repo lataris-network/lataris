@@ -24,7 +24,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "route.security.h1": "安全",
   "route.security.title": "安全",
   "route.security.label": "安全",
-  "route.security.description": "主网之前的独立审计、密码学保护的内容，以及如何报告漏洞。",
+  "route.security.description": "密码学保护什么、不保护什么，以及如何报告漏洞。",
   "route.download.h1": "下载 Lataris",
   "route.download.title": "下载",
   "route.download.label": "下载",
@@ -90,7 +90,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "doc.docs": "文档",
   "doc.spec": "规范",
   "doc.threatModel": "威胁模型",
-  "doc.audit": "审计资料包",
+  "doc.cryptography": "密码学参考",
   "doc.security": "安全政策",
   "doc.benchmarks": "基准测试",
   "doc.economics": "经济学论文",
@@ -518,7 +518,7 @@ export const zhCN: Readonly<Record<string, string>> = {
 
   // The rescue rule: ξ (xi) is the 32-byte key-generation seed; keep the symbol as it is
   "crypto.rescue.title": "哈希原像救援规则",
-  "crypto.rescue.warn": "救援规则只是草案，**不属于共识**。它只能通过 Lataris 改进提案激活，需经外部密码学家审查，并有公开证据表明已被攻破。",
+  "crypto.rescue.warn": "救援规则只是草案，**不属于共识**。它只能通过 Lataris 改进提案激活，且须有公开证据表明已被攻破。",
   "crypto.rescue.p1": "标准钱包生成的每个密钥都是 `ML-DSA-65.KeyGen(ξ)`，其中 ξ 是由 24 个恢复助记词派生的 32 字节种子。密钥生成在任何格运算之前，先用 SHAKE-256 扩展 ξ，因此即使攻击者能伪造 ML-DSA 签名，或从公钥恢复出私钥，也无法得知 ξ。所以知道 ξ 就是第二种基于哈希的所有权证明，即使对于已经公开的密钥也是如此。",
   "crypto.rescue.steps": "草案规则分为三步。",
   "crypto.rescue.commit": "**承诺。** 所有者在数据载体输出中发布 `TaggedHash(\"LTR/rescue\", ξ ‖ outpoint ‖ txid)`。",
@@ -566,10 +566,6 @@ export const zhCN: Readonly<Record<string, string>> = {
   "security.terms.disclosure": "披露",
   "security.terms.disclosure.value": "修复之后，通常在 90 天内",
 
-  "security.audit.title": "审计",
-  "security.audit.p1": "主网在一次独立的安全审计之后启动，审计发现的问题会被修复或公布。",
-  "security.audit.p2": "审计按优先级依次涵盖：共识、密码学及其使用、钱包、对等节点之间的拒绝服务，以及本地接口。",
-  "security.audit.more": "审计资料包",
 
   "security.protects.title": "密码学保护什么",
   "security.protects.spending": "**花费。** 每次花费都用 ML-DSA-65 签名，旨在抵御已知的针对签名的量子攻击。",
@@ -964,7 +960,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "faq.get.q": "如何获取？",
   "faq.get.a": "下载适用于Windows、macOS或Linux的[桌面应用](/download)：它会在你的电脑上运行节点和钱包，并接入公共测试网，水龙头会在测试网上发放测试币。该项目不出售 LTR：每个币都通过挖矿产生。",
   "faq.live.q": "主网络上线了吗？",
-  "faq.live.a": "没有。公共[测试网](/testnet)目前正在运行。主网络将在独立安全审计和公开创世仪式之后启动。",
+  "faq.live.a": "没有。公共[测试网](/testnet)目前正在运行。主网络将通过公开创世仪式启动。",
   "faq.quantum.q": "它是如何做到后量子的？",
   "faq.quantum.a": "每次支出都使用ML-DSA-65（FIPS 204）签名，该算法旨在抵御已知的针对签名的量子攻击。在币被支出之前，链上只有其公钥的哈希；对等节点连接使用后量子密钥交换进行加密。请参阅[为什么选择 Lataris](/why)。",
   "faq.mine.q": "如何挖矿？",

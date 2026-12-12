@@ -4,7 +4,7 @@
 (docs/WALLET.md, "API"), for applications written in TypeScript or JavaScript: shops, the
 point-of-sale app (docs/POS.md), scripts, services. It has no runtime dependencies (only `fetch`,
 `TextEncoder`, `AbortController`), runs in Node 22 and later and in browsers, and is ESM with strict
-types. It is part of a pre-launch, unaudited project; the package is `private` and not published.
+types. It is part of a pre-launch project; the package is `private` and not published.
 
 ## Layout
 

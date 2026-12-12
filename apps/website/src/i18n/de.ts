@@ -24,7 +24,7 @@ export const de: Readonly<Record<string, string>> = {
   "route.security.h1": "Sicherheit",
   "route.security.title": "Sicherheit",
   "route.security.label": "Sicherheit",
-  "route.security.description": "Das unabhängige Audit vor dem Hauptnetz, was die Kryptografie schützt und wie Sie eine Schwachstelle melden.",
+  "route.security.description": "Was die Kryptografie schützt, was nicht, und wie Sie eine Schwachstelle melden.",
   "route.download.h1": "Lataris herunterladen",
   "route.download.title": "Download",
   "route.download.label": "Download",
@@ -90,7 +90,7 @@ export const de: Readonly<Record<string, string>> = {
   "doc.docs": "Dokumentation",
   "doc.spec": "Spezifikation",
   "doc.threatModel": "Bedrohungsmodell",
-  "doc.audit": "Das Audit-Paket",
+  "doc.cryptography": "Die Kryptografie-Referenz",
   "doc.security": "Die Sicherheitsrichtlinie",
   "doc.benchmarks": "Benchmarks",
   "doc.economics": "Das Ökonomie-Papier",
@@ -518,7 +518,7 @@ export const de: Readonly<Record<string, string>> = {
 
   // The rescue rule: ξ (xi) is the 32-byte key-generation seed; keep the symbol as it is
   "crypto.rescue.title": "Die Rettungsregel über Hash-Urbilder",
-  "crypto.rescue.warn": "Die Rettungsregel ist ein Entwurf und **kein Teil des Konsenses**. Sie wird nur durch einen Lataris Improvement Proposal aktiviert, nach der Prüfung durch einen externen Kryptografen und bei öffentlichen Belegen für einen Bruch.",
+  "crypto.rescue.warn": "Die Rettungsregel ist ein Entwurf und **kein Teil des Konsenses**. Sie wird nur durch einen Lataris Improvement Proposal aktiviert, bei öffentlichen Belegen für einen Bruch.",
   "crypto.rescue.p1": "Jeder Schlüssel, den eine Standard-Wallet erzeugt, ist `ML-DSA-65.KeyGen(ξ)`, wobei ξ ein 32-Byte-Seed ist, der aus den 24 Wiederherstellungswörtern abgeleitet wird. Die Schlüsselerzeugung erweitert ξ über SHAKE-256, bevor irgendeine Gitterarithmetik stattfindet; selbst ein Angreifer, der ML-DSA-Signaturen fälschen oder aus einem öffentlichen Schlüssel einen geheimen zurückgewinnen könnte, würde ξ also nicht erfahren. ξ zu kennen ist daher ein zweiter, hashbasierter Eigentumsnachweis, selbst für bereits offengelegte Schlüssel.",
   "crypto.rescue.steps": "Die entworfene Regel hat drei Schritte.",
   "crypto.rescue.commit": "**Festlegen.** Der Besitzer veröffentlicht `TaggedHash(\"LTR/rescue\", ξ ‖ outpoint ‖ txid)` in einem Datenträger-Output.",
@@ -566,10 +566,6 @@ export const de: Readonly<Record<string, string>> = {
   "security.terms.disclosure": "Veröffentlichung",
   "security.terms.disclosure.value": "Nach einer Korrektur, normalerweise innerhalb von 90 Tagen",
 
-  "security.audit.title": "Audit",
-  "security.audit.p1": "Das Hauptnetz startet nach einem unabhängigen Sicherheitsaudit, dessen Befunde behoben oder veröffentlicht sind.",
-  "security.audit.p2": "Das Audit umfasst, in der Reihenfolge der Priorität, den Konsens, die Kryptografie und ihre Anwendung, die Wallet, Denial of Service zwischen Peers und die lokalen Schnittstellen.",
-  "security.audit.more": "Das Audit-Paket",
 
   "security.protects.title": "Was die Kryptografie schützt",
   "security.protects.spending": "**Ausgeben.** Jede Ausgabe wird mit ML-DSA-65 signiert, das darauf ausgelegt ist, bekannten Quantenangriffen auf Signaturen zu widerstehen.",
@@ -974,7 +970,7 @@ export const de: Readonly<Record<string, string>> = {
   "faq.get.q": "Wie bekomme ich es?",
   "faq.get.a": "Laden Sie die [Desktop-App](/download) für Windows, macOS oder Linux herunter: Sie betreibt einen Node und ein Wallet auf Ihrem Computer und verbindet sich mit dem öffentlichen Testnetz, wo der Faucet Testmünzen ausgibt. Das Projekt verkauft kein LTR: Jeder Coin wird durch Mining erzeugt.",
   "faq.live.q": "Ist das Hauptnetz live?",
-  "faq.live.a": "Nein. Das öffentliche [Testnetz](/testnet) läuft heute. Das Hauptnetz startet nach einem unabhängigen Sicherheitsaudit und einer öffentlichen Genesis-Zeremonie.",
+  "faq.live.a": "Nein. Das öffentliche [Testnetz](/testnet) läuft heute. Das Hauptnetz startet mit einer öffentlichen Genesis-Zeremonie.",
   "faq.quantum.q": "Wie ist es Post-Quantum?",
   "faq.quantum.a": "Jede Ausgabe wird mit ML-DSA-65 (FIPS 204) signiert, das darauf ausgelegt ist, bekannten Quantenangriffen auf Signaturen zu widerstehen. Bis ein Coin ausgegeben wird, befindet sich nur ein Hash seines öffentlichen Schlüssels in der Chain, und Peer-Verbindungen werden mit einem Post-Quantum-Schlüsselaustausch verschlüsselt. Siehe [Warum Lataris](/why).",
   "faq.mine.q": "Wie betreibe ich Mining?",

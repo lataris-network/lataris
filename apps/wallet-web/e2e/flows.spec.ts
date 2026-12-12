@@ -1100,9 +1100,9 @@ test("savings (regtest only): a lock to receive into, a migration planned, run i
   await expect(
     page.getByRole("heading", { level: 1, name: "Savings", exact: true }),
   ).toBeVisible();
-  // No audit or pre-launch notice on the page: the service's notice is not shown.
-  await expect(page.getByText("never been independently audited", { exact: false })).toHaveCount(0);
-  await expect(page.getByText(/unaudited|regtest only/i)).toHaveCount(0);
+  // No pre-launch notice on the page: the service's notice is not shown.
+  await expect(page.getByText("Not for real funds", { exact: false })).toHaveCount(0);
+  await expect(page.getByText(/pre-launch|regtest only/i)).toHaveCount(0);
   await expect(stat(page, "Total")).toHaveText(`${shownCoins(0, 8)} LTR`);
 
   // Receive: the lock, shown as its parts (no address form), the same as the service hands out.

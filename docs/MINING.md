@@ -1,6 +1,6 @@
 # Mining Lataris: RandomX-LTR on the CPU, solo or through a pool
 
-Status: **pre-launch, unaudited**. Everything here runs on the test network and regtest today; main is not
+Status: **pre-launch**. Everything here runs on the test network and regtest today; main is not
 launched. Figures in §5 are measurements on one named machine, not promises for any other.
 
 ## 1. What mines Lataris

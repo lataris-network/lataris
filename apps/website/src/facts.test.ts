@@ -175,13 +175,12 @@ describe("the pages say what the documents say", () => {
     expect(text).toContain("The rescue rule is a draft, and not part of consensus.");
     expect(text).toContain("are frozen");
     expect(text).toContain(htmlText(`D blocks deep, which is ${formatNumber(1440)} blocks, about one day.`));
-    expect(docWords("docs/lips/draft-rescue.md")).toContain("Not reviewed by an external cryptographer.");
+    expect(docWords("docs/lips/draft-rescue.md")).toContain("Nothing here is a rule of Lataris.");
   });
 
-  it("the main network: after an independent audit and a public genesis ceremony", () => {
-    expect(STATUS.mainAfterAudit.status).toBe("progress");
-    expect(pageText("/security")).toContain("The main network launches after an independent security audit");
-    expect(pageText("/faq")).toContain("The main network launches after an independent security audit and a public genesis ceremony.");
+  it("the main network: not launched, a public genesis ceremony", () => {
+    expect(STATUS.mainLaunch.status).toBe("progress");
+    expect(pageText("/faq")).toContain("The main network launches with a public genesis ceremony.");
     expect(pageText("/monetary-policy")).toContain("The main network’s genesis block is mined at a public ceremony");
   });
 

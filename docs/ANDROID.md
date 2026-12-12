@@ -4,7 +4,7 @@ A Tauri 2 app, "Lataris", for Android 8 (API 26) and newer. It holds the wallet 
 itself, through the light client ([LIGHT.md](LIGHT.md)); it runs no node and no server. The screens are
 the web wallet's (`apps/wallet-web`).
 
-**Pre-launch, not audited.** The app connects to the public test network only (the app shows Testnet; its
+**Pre-launch.** The app connects to the public test network only (the app shows Testnet; its
 identifier is `devnet`). The coins have no value.
 
 ```

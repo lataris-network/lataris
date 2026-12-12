@@ -119,8 +119,8 @@ export const STATUS = {
   ci: {
     // CI runs on GitHub-hosted runners: the Developers page names scripts/check.sh as the gate it runs.
     status: "done",
-    doc: "README.md",
-    quote: "GitHub Actions runs the checks below on every push and pull request",
+    doc: "docs/TESTING.md",
+    quote: "`.github/workflows/check.yml` runs on every push and pull request, on GitHub-hosted runners",
   },
   slhDsa: {
     status: "done",
@@ -148,11 +148,11 @@ export const STATUS = {
     doc: "docs/LAUNCH.md",
     quote: "The first 4,320 blocks (about 3 days) pay no subsidy, and for the first 43,200 blocks (about 30 days) the difficulty half-life is one hour, not two days ([SUBSIDY-1], [DIFF-1], ADR 0013).",
   },
-  mainAfterAudit: {
-    // Security and the FAQ: the main network launches after an independent audit.
+  mainLaunch: {
+    // The FAQ: the main network launches with a public genesis ceremony.
     status: "progress",
     doc: "docs/LAUNCH.md",
-    quote: "No mainnet launch before an independent audit has been done and its findings fixed or published",
+    quote: "Choose it on launch day.",
   },
   genesisCeremony: {
     status: "progress",

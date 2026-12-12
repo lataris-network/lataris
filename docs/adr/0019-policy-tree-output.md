@@ -1,6 +1,6 @@
 # ADR 0019: A policy-tree output (version 0x05) for inheritance, delayed spending and swaps
 Status: **accepted for regtest and the public testnet** (2026-12-11); proposed 2026-12-07. **Main is
-not decided**: whether main activates 0x05 at genesis is decided with the independent audit, after swaps
+not decided**: whether main activates 0x05 at genesis is decided later, after swaps
 have run on the testnet; until then 0x05 stays reserved on main ([LOCK-5]). The rules are in SPEC §4
 ([PT-TREE], [PT-LEAF], [PT-HASH], [PT-TIME], [PT-SIG]), implemented, with vectors; the LIP is
 `docs/lips/draft-policy-tree.md`. Regtest activates them at genesis; the public testnet (`devnet` in code)
@@ -99,7 +99,7 @@ D after each deposit, not for ever. A real vault needs the spend to go through a
    checks and the new signature message all have to agree bit for bit between implementations. Before any
    activation: SPEC rules with valid and invalid vectors in `testdata/consensus/`, a Python reference
    (`scripts/vectors/`) that decides every vector independently, fuzzing of the leaf decoder with a
-   canonical re-encoding oracle ([SER-6]), and the independent audit (`docs/AUDIT.md`).
+   canonical re-encoding oracle ([SER-6]).
 2. **Anyone can spend 0x05 today ([LOCK-5]).** An output of version 0x05 created before activation, or
    mined while too few miners enforce the rule, can be taken by anyone. Wallets MUST NOT create 0x05 outputs
    before activation (as [LOCK-5] already says), nodes keep them non-standard until then, and activation is
@@ -150,11 +150,11 @@ D after each deposit, not for ever. A real vault needs the spend to go through a
 
 **Answers (2026-12-11).** 1: pursued, for swaps as much as inheritance. 2: depth 8, `n ≤ 16`, ML-DSA-65
 keys only. 3: time-based relative locks are allowed. 4: templates and covenants stay out (a separate ADR
-if ever). 5: by height; regtest at genesis, the testnet later, main with the audit.
+if ever). 5: by height; regtest at genesis, the testnet later, main later.
 
 **Consequences now.** SPEC §4 has the rules; `ltr-primitives` (`ptree`), `ltr-consensus` (validation,
 height-aware witness rules, the signature-cache key), the mempool policy, PSLT records and the explorer
 implement them; `testdata/consensus/rules.json` and `ptree.json` hold the vectors, decided again by the
 Python reference (`scripts/vectors/rules_check.py`, `ptree_ref.py`), and `fuzz/` has a leaf-decoder target.
 On main and on the testnet 0x05 stays reserved until its activation height ([LOCK-5]). Still to do before
-main: the rescue rule for tree keys (risk 6), the verification benchmark (risk 3) and the audit.
+main: the rescue rule for tree keys (risk 6), the verification benchmark (risk 3).

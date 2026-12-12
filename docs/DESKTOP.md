@@ -4,7 +4,7 @@ A Tauri 2 app that runs a Lataris node (`latarisd`) and wallet service (`ltr-wal
 processes on this computer and shows the web wallet that `ltr-walletd` serves. It is a launcher and a
 window. It holds no keys and has no wallet logic of its own.
 
-**Pre-launch, not audited.** Lataris has not had a security audit, and neither has this app. The main
+**Pre-launch.** The main
 network has not launched: the app offers Testnet and, for developers, regtest, whose coins have no value.
 The app lists main but you cannot choose it ("not available yet").
 

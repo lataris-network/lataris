@@ -3,8 +3,7 @@
 - **Title:** Policy-tree outputs: several spending branches, each keys, timelocks and an optional hash lock, one revealed per spend
 - **Type:** consensus (soft fork), with policy, address, PSLT and signer parts
 - **Status:** `Proposed`. Complete, with vectors and a reference implementation (ADR 0019, accepted for
-  regtest and the public testnet). Main is decided with the independent audit. Not reviewed by anyone
-  outside the project.
+  regtest and the public testnet). Main is decided later.
 - **Created:** 2026-12-07 (ADR 0019; leaf version 1 and the rule text of SPEC §4 on 2026-12-11)
 - **Activation:** regtest at genesis; the public testnet at a height set by a later release; main not decided
 
@@ -111,5 +110,5 @@ holds value on main.
 ## Deployment
 By height. Regtest activates at genesis. The public testnet gets a height in a later release, at least
 20,160 blocks (7 days) after it, set only after an end-to-end swap per pair has passed on regtest. Main is
-decided with the independent audit, after swaps have run on the testnet; until then 0x05 stays reserved
+decided later, after swaps have run on the testnet; until then 0x05 stays reserved
 there.

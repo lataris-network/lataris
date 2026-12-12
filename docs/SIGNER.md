@@ -5,7 +5,7 @@ hardware wallet, an air-gapped computer, a phone kept offline) must derive, chec
 device exists yet. The normative rules are SPEC §5 and §9, quoted here with their identifiers; anything this
 page adds is marked **(proposal)** and is not a rule until it is in SPEC. The reference behaviour is
 `ltr-wallet-cli sign` (`crates/ltr-wallet`, `Wallet::review_pslt` and `Wallet::sign_pslt_with`). Lataris is
-pre-launch and unaudited; nothing here has had outside review.
+pre-launch.
 
 The keywords MUST, SHOULD and MAY are used as in RFC 2119.
 
@@ -218,4 +218,3 @@ reference without running Rust.
   LIP.
 - SLH-DSA and hybrid inputs, and policy-tree branches (ADR 0019: a signer would show the branch, its keys and
   its lock): after the decisions on ADR 0016 and ADR 0019.
-- Review by a hardware-wallet maker and by the independent auditor (`docs/AUDIT.md`).

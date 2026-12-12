@@ -57,7 +57,7 @@ async function shows(page: Page, path: string, h1: string, title: string) {
 async function noBanner(page: Page) {
   await expect(page.getByTestId("status-banner")).toHaveCount(0);
   await expect(page.locator("header .site-notice")).toHaveCount(0);
-  await expect(page.getByText(/pre-launch|not audited|hold real value/i)).toHaveCount(0);
+  await expect(page.getByText(/pre-launch|hold real value/i)).toHaveCount(0);
 }
 
 for (const r of ROUTES) {

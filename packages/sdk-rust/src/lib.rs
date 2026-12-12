@@ -7,7 +7,7 @@
 //! ([`Address`], [`AddressKind`], [`ActiveVersions`], [`Network`]); savings addresses (versions 3
 //! and 4, ADR 0020) are accepted only where the caller passes them as active.
 //!
-//! Lataris is pre-launch and unaudited; so is this SDK. Do not secure real value with it.
+//! Lataris is pre-launch; so is this SDK. Do not secure real value with it.
 //!
 //! ```
 //! use lataris_sdk::{Network, format_ltr, parse_ltr, parse_payment_uri};

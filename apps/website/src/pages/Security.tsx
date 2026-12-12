@@ -23,12 +23,6 @@ export function SecurityPage() {
         </>
       }
     >
-      <Section id="audit" title={x.t("security.audit.title")}>
-        <p>{x.t("security.audit.p1")}</p>
-        <p>{x.t("security.audit.p2")}</p>
-        <More doc="audit">{x.t("security.audit.more")}</More>
-      </Section>
-
       <Section id="protects" title={x.t("security.protects.title")}>
         <ul>
           <li>{x.rich("security.protects.spending")}</li>
@@ -36,6 +30,7 @@ export function SecurityPage() {
           <li>{x.rich("security.protects.peers")}</li>
           <li>{x.rich("security.protects.wallet")}</li>
         </ul>
+        <More doc="cryptography">{x.t("doc.cryptography")}</More>
       </Section>
 
       <Section id="limits" title={x.t("security.limits.title")}>

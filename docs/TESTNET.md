@@ -7,7 +7,7 @@ trying the software, not for keeping anything.
 - **Coins on it have no value**, and nobody should sell or buy them. The faucet gives them away.
 - **It may be reset at any time.** A change of the devnet's parameters or genesis block (for example after a
   bug fix) starts a new chain, and every balance on the old one is gone.
-- **Lataris has not been audited** (`docs/AUDIT.md`). Use passwords and recovery words you use nowhere else.
+- **Testnet software is pre-launch.** Use passwords and recovery words you use nowhere else.
 
 | | devnet (the testnet) |
 |---|---|

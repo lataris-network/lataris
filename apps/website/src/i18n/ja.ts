@@ -24,7 +24,7 @@ export const ja: Readonly<Record<string, string>> = {
   "route.security.h1": "セキュリティ",
   "route.security.title": "セキュリティ",
   "route.security.label": "セキュリティ",
-  "route.security.description": "メインネット前の独立監査、暗号技術が守るもの、脆弱性の報告方法。",
+  "route.security.description": "暗号技術が守るもの、守らないもの、脆弱性の報告方法。",
   "route.download.h1": "Lataris をダウンロード",
   "route.download.title": "ダウンロード",
   "route.download.label": "ダウンロード",
@@ -90,7 +90,7 @@ export const ja: Readonly<Record<string, string>> = {
   "doc.docs": "ドキュメント",
   "doc.spec": "仕様",
   "doc.threatModel": "脅威モデル",
-  "doc.audit": "監査パッケージ",
+  "doc.cryptography": "暗号技術リファレンス",
   "doc.security": "セキュリティポリシー",
   "doc.benchmarks": "ベンチマーク",
   "doc.economics": "経済に関する論文",
@@ -518,7 +518,7 @@ export const ja: Readonly<Record<string, string>> = {
 
   // The rescue rule: ξ (xi) is the 32-byte key-generation seed; keep the symbol as it is
   "crypto.rescue.title": "ハッシュ原像によるレスキュールール",
-  "crypto.rescue.warn": "レスキュールールは草案であり、**コンセンサスの一部ではありません**。外部の暗号研究者による審査を経て、破られたという公開の証拠がある場合に、Lataris 改善提案によってのみ有効になります。",
+  "crypto.rescue.warn": "レスキュールールは草案であり、**コンセンサスの一部ではありません**。破られたという公開の証拠がある場合に、Lataris 改善提案によってのみ有効になります。",
   "crypto.rescue.p1": "標準のウォレットが作るすべての鍵は `ML-DSA-65.KeyGen(ξ)` で、ξ は 24 語のリカバリーワードから導かれる 32 バイトのシードです。鍵生成は、格子の演算を行う前に ξ を SHAKE-256 で展開するため、ML-DSA の署名を偽造できる、あるいは公開鍵から秘密鍵を復元できる攻撃者でも、ξ は分かりません。したがって ξ を知っていることは、すでに明らかになった鍵に対しても、ハッシュに基づく 2 つ目の所有の証明になります。",
   "crypto.rescue.steps": "草案のルールは 3 つのステップからなります。",
   "crypto.rescue.commit": "**コミット。** 所有者は `TaggedHash(\"LTR/rescue\", ξ ‖ outpoint ‖ txid)` をデータキャリアのアウトプットに公開します。",
@@ -566,10 +566,6 @@ export const ja: Readonly<Record<string, string>> = {
   "security.terms.disclosure": "公開",
   "security.terms.disclosure.value": "修正後、通常は 90 日以内",
 
-  "security.audit.title": "監査",
-  "security.audit.p1": "メインネットは、独立したセキュリティ監査の後に開始され、その指摘事項は修正または公開されます。",
-  "security.audit.p2": "監査は、優先度の高い順に、コンセンサス、暗号技術とその使い方、ウォレット、ピア間のサービス拒否、ローカルのインターフェースを対象とします。",
-  "security.audit.more": "監査パッケージ",
 
   "security.protects.title": "暗号技術が守るもの",
   "security.protects.spending": "**支払い。** すべての支払いは ML-DSA-65 で署名されます。これは署名に対する既知の量子攻撃に耐えるよう設計されています。",
@@ -964,7 +960,7 @@ export const ja: Readonly<Record<string, string>> = {
   "faq.get.q": "どうすれば入手できますか？",
   "faq.get.a": "Windows、macOS、Linux用の[デスクトップアプリ](/download)をダウンロードしてください。お使いのコンピューターでノードとウォレットを実行し、公開テストネットに接続します。テストネットではフォーセットからテストコインを受け取れます。プロジェクトはLTRを販売していません。すべてのコインはマイニングされます。",
   "faq.live.q": "メインネットは稼働していますか？",
-  "faq.live.a": "いいえ。現在稼働しているのは公開[テストネット](/testnet)です。メインネットは、独立したセキュリティ監査と公開ジェネシスセレモニーの後に開始します。",
+  "faq.live.a": "いいえ。現在稼働しているのは公開[テストネット](/testnet)です。メインネットは、公開ジェネシスセレモニーとともに開始します。",
   "faq.quantum.q": "どのようにポスト量子なのですか？",
   "faq.quantum.a": "すべての支出は、既知の量子攻撃に耐えるよう設計されたML-DSA-65（FIPS 204）で署名します。コインが使われるまでは、公開鍵のハッシュだけがチェーン上にあります。また、ピア接続はポスト量子鍵交換で暗号化されます。[Latarisの理由](/why)をご覧ください。",
   "faq.mine.q": "どうすればマイニングできますか？",

@@ -3582,7 +3582,7 @@ fn savings_on_regtest_and_refused_on_devnet() {
         info["notice"]
             .as_str()
             .unwrap()
-            .contains("never been independently audited")
+            .contains("Not for real funds")
     );
     let lock = a.ok("getsavingslock", &json!({}));
     assert_eq!(lock["kind"], json!("hybrid"));

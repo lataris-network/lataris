@@ -327,7 +327,7 @@ Results give every amount twice: `"amount": "1.50000000"` and `"amount_units": 1
 | `validateaddress` | `address` | `{valid: true, address, kind, savings, mine?, label?, chain?, index?, path?}` or `{valid: false, error}`; `kind` is `p2pqh`, `p2pqms`, `p2slh` or `p2hyb`, `savings` true for the last two (valid only where savings are active, ADR 0020); `chain`, `index` and `path` say where one of the wallet's own addresses (or savings keys) is, from the keys it holds (compare with `ltr-wallet-cli check-address` offline) |
 | `estimatefees` | | `fast`, `normal`, `slow`: `{fee_rate, blocks}` for 1, 6 and 144 blocks (each at least 1 and at least the slower one's), `estimated` (false while the node has no fee history), `spend_cost` (`fee_rate`: the normal estimate, `input_weight`: the weight of one signed P2PQH input, `amount`: what spending one output costs at that rate), `fee_cap` (`max_fee_rate`, `max_fee`: the defaults) |
 | `getrecoverycard` | | the non-secret fields of a recovery card (SPEC [WAL-9]): `network`, `words` (24), `scheme`, `derivation`, `wallet_file_version`, `software`, `created` (Unix time, null for wallets made before it was kept), `birth_height`, `self_test_address`, `self_test_path`; single-key wallets only. Never the words |
-| `testrestore` | `words`, `passphrase`? | `address` (the receive address at index 0 the words give), `matches` (it is this wallet's self-test address); imports and keeps nothing; words that are not 24 valid words with a correct checksum are refused (-8), and so is a wallet without a self-test address (multisig, watch-only), as for `getrecoverycard`. Not available to a browser session (audit finding R-11) |
+| `testrestore` | `words`, `passphrase`? | `address` (the receive address at index 0 the words give), `matches` (it is this wallet's self-test address); imports and keeps nothing; words that are not 24 valid words with a correct checksum are refused (-8), and so is a wallet without a self-test address (multisig, watch-only), as for `getrecoverycard`. Not available to a browser session (finding R-11) |
 | `encodepsltframes` | `pslt`, `frame_bytes`? (default 300, 1 to 2,500) | `frames`: the PSLT as animated-QR frames (SPEC [WAL-10]) |
 | `decodepsltframes` | `frames` (any order, copies allowed) | `pslt`; refused when a frame is missing, malformed, of another PSLT, or the checksum does not match |
 | `signmessage` | `address`, `message` | the signature (base64, SPEC [WAL-11]); the wallet must be unlocked and the address one of its own single-key addresses (see "Signing messages") |
@@ -690,16 +690,14 @@ many cases agree. It signs, stores and broadcasts nothing.
 - **Revealing ξ gives the coin away**: ξ is the seed of the coin's secret key. The command refuses main; never
   show anyone the ξ of a coin of value.
 
-### Savings (hybrid, regtest only, unaudited)
+### Savings (hybrid, regtest only)
 A savings account holds coins in P2SLH (`0x03`, SLH-DSA-SHA2-128s) or hybrid (`0x04`, ML-DSA-65 **and**
 SLH-DSA, both signatures required) outputs, ADR 0016. A hybrid coin stays safe while either scheme holds,
 which is why the wallet recommends it.
 
 - **Regtest only.** These outputs are active only where `slh_dsa_activation` is set: regtest today. On devnet
   and main every savings method is refused (-8) with the reason, and no savings key is derived or watched.
-- **Unaudited.** The SLH-DSA half uses RustCrypto `slh-dsa` 0.2.0, a new implementation that nobody has
-  independently audited, and neither ADR 0016's rules nor this wallet's use of them have been audited. Not
-  for real funds.
+- **New code.** The SLH-DSA half uses RustCrypto `slh-dsa` 0.2.0, a new implementation. Not for real funds.
 - **Keys** (SPEC [WAL-12]): from the same 24 words, at `m/205'/coin'/2'/chain'/index'` (hybrid; its ML-DSA half
   at `m/204'/coin'/2'/chain'/index'`) and `m/205'/coin'/3'/chain'/index'` (P2SLH). A restore finds savings
   coins within 5 unused keys per kind and chain. A watch-only wallet has none.

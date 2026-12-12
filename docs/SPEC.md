@@ -168,7 +168,7 @@ Transaction (wire) =
   every block (no activation height is set: genesis or a later soft fork is not decided, ADR 0016),
   on regtest none; and 0x05 in every block below the network's `policy_tree_activation` height (§6.1), and
   at every height when its program is not 32 bytes: on main and devnet that is every block today (main is
-  decided with the audit, ADR 0019; devnet gets a height in a later release), on regtest only the programs
+  decided later, ADR 0019; devnet gets a height in a later release), on regtest only the programs
   that are not 32 bytes. No proposal may give 0x03, 0x04 or 0x05 another meaning than [LOCK-6], [LOCK-7] and
   [PT-TREE].
 - **[LOCK-6]** P2SLH spend, in a block at or above `slh_dsa_activation`: the spent output has version 0x03, and
@@ -400,7 +400,7 @@ The public test network, named testnet in every user interface, has the identifi
 | coinbase maturity | 1,000 (about 16.7 h) | 100 | 100 |
 | max block weight | 800,000 | 800,000 | 16,000,000 |
 | `slh_dsa_activation` ([LOCK-6], [LOCK-7]) | none (not decided, ADR 0016) | none | 0 (from genesis) |
-| `policy_tree_activation` ([PT-TREE]) | none (decided with the audit, ADR 0019) | none (a later release sets a height at least 20,160 blocks ahead) | 0 (from genesis) |
+| `policy_tree_activation` ([PT-TREE]) | none (decided later, ADR 0019) | none (a later release sets a height at least 20,160 blocks ahead) | 0 (from genesis) |
 
 Shared: MTP window 11. Main's maturity (1,000 blocks, about 16.7 hours) and halving interval (2,100,000
 blocks, about four years) were chosen for the time they take (ADR 0011). Its weight per hour is 48,000,000
@@ -1367,8 +1367,7 @@ Identifiers are `[WAL-n]`; they are tested like consensus rules.
   lock's version, program and encoding; it pays another wallet's savings address with that kind's dust limit
   ([POL-3]: 6,000 units P2SLH, 10,000 hybrid). Where savings are not active, a wallet hands out no savings
   address and refuses to pay or label one, saying why. The
-  SLH-DSA half uses a new implementation (RustCrypto `slh-dsa` 0.2.0) that has never been independently
-  audited. Vectors: `testdata/wallet/slh_derivation.json`, written and checked (`--check`) by
+  SLH-DSA half uses a new implementation (RustCrypto `slh-dsa` 0.2.0). Vectors: `testdata/wallet/slh_derivation.json`, written and checked (`--check`) by
   `scripts/vectors/slh_wallet_ref.py`, which recomputes every key with the pure-Python references
   (`wallet_ref.py`, `slhdsa_ref.py`, `mldsa_ref.py`) and no Rust code: an independent-implementation check,
   not a check of Rust output against itself.

@@ -30,7 +30,7 @@ describe("the overview's lede", () => {
 });
 
 // No page says anything about a test network beyond its name: no sentence on its coins' value or
-// its resets, no notice from the server, no operator line, no "not audited" footer.
+// its resets, no notice from the server, no operator line, no pre-launch footer.
 describe("what the pages say about the network and the explorer", () => {
   const layout = readFileSync(new URL("./layout.tsx", import.meta.url), "utf8");
   const network = readFileSync(new URL("./network.ts", import.meta.url), "utf8");
@@ -42,9 +42,9 @@ describe("what the pages say about the network and the explorer", () => {
     expect(layout).not.toMatch(/data-testid="network-banner"/);
   });
 
-  it("renders neither the server's notice nor the operator line, nor an audit footer", () => {
+  it("renders neither the server's notice nor the operator line, nor a pre-launch footer", () => {
     expect(layout).not.toMatch(/trust\.notice|trust\.operator|Run by|operator is not named/);
-    expect(layout).not.toMatch(/audited/i);
+    expect(layout).not.toMatch(/pre-launch/i);
   });
 });
 

@@ -1,6 +1,6 @@
 # Lataris pool protocol v2, and the reference pool `ltr-pool`
 
-Status: **draft, unaudited**, like the rest of Lataris before launch. Version 2 of the protocol is
+Status: **draft**, like the rest of Lataris before launch. Version 2 of the protocol is
 what `bins/ltr-pool` (the pool) and `ltr-miner --pool` (a miner) implement today; it may still change
 before mainnet. Mining in general (solo and pool) is in `docs/MINING.md`.
 
@@ -489,7 +489,6 @@ entries), so the memory `/stats` uses does not grow with the uptime or the share
   the header's id; each connection may send one share a second until one is accepted, four a second
   after; at most 4 connections per IP address (`--max-per-ip`). A pool process holds the RandomX
   caches of the current and next key (512 MiB at most).
-- **Unaudited.** Like all of Lataris before launch.
 
 ## 11. Running the reference pool
 

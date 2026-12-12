@@ -14,8 +14,7 @@
 //! single-key address and from each other, so no key serves two kinds of lock.
 //!
 //! These outputs mean something only where the network has activated them (`slh_dsa_activation`,
-//! regtest only today). The SLH-DSA backend (`slh-dsa` 0.2.0) is new and has never been
-//! independently audited (ADR 0016).
+//! regtest only today). The SLH-DSA backend (`slh-dsa` 0.2.0) is new (ADR 0016).
 
 use std::fmt;
 

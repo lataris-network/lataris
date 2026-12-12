@@ -24,7 +24,7 @@ export const ko: Readonly<Record<string, string>> = {
   "route.security.h1": "보안",
   "route.security.title": "보안",
   "route.security.label": "보안",
-  "route.security.description": "메인 네트워크 이전의 독립 감사, 암호학이 보호하는 것, 취약점 신고 방법.",
+  "route.security.description": "암호학이 보호하는 것과 보호하지 않는 것, 취약점 신고 방법.",
   "route.download.h1": "Lataris 다운로드",
   "route.download.title": "다운로드",
   "route.download.label": "다운로드",
@@ -90,7 +90,7 @@ export const ko: Readonly<Record<string, string>> = {
   "doc.docs": "문서",
   "doc.spec": "명세",
   "doc.threatModel": "위협 모델",
-  "doc.audit": "감사 자료",
+  "doc.cryptography": "암호학 참고 문서",
   "doc.security": "보안 정책",
   "doc.benchmarks": "벤치마크",
   "doc.economics": "경제 논문",
@@ -518,7 +518,7 @@ export const ko: Readonly<Record<string, string>> = {
 
   // The rescue rule: ξ (xi) is the 32-byte key-generation seed; keep the symbol as it is
   "crypto.rescue.title": "해시 원상 구제 규칙",
-  "crypto.rescue.warn": "구제 규칙은 초안이며 **합의의 일부가 아닙니다**. 외부 암호학자의 검토를 거쳐, 깨졌다는 공개 증거가 있을 때 Lataris 개선 제안을 통해서만 활성화됩니다.",
+  "crypto.rescue.warn": "구제 규칙은 초안이며 **합의의 일부가 아닙니다**. 깨졌다는 공개 증거가 있을 때 Lataris 개선 제안을 통해서만 활성화됩니다.",
   "crypto.rescue.p1": "표준 지갑이 만드는 모든 키는 `ML-DSA-65.KeyGen(ξ)`이며, ξ는 24개 복구 단어에서 파생된 32바이트 시드입니다. 키 생성은 격자 연산 이전에 ξ를 SHAKE-256으로 확장하므로, ML-DSA 서명을 위조하거나 공개 키에서 비밀 키를 복구할 수 있는 공격자도 ξ는 알 수 없습니다. 따라서 ξ를 아는 것은 이미 드러난 키에 대해서도 두 번째의 해시 기반 소유 증명입니다.",
   "crypto.rescue.steps": "초안 규칙은 세 단계로 이루어집니다.",
   "crypto.rescue.commit": "**커밋.** 소유자가 데이터 캐리어 출력에 `TaggedHash(\"LTR/rescue\", ξ ‖ outpoint ‖ txid)`를 게시합니다.",
@@ -566,10 +566,6 @@ export const ko: Readonly<Record<string, string>> = {
   "security.terms.disclosure": "공개",
   "security.terms.disclosure.value": "수정 후, 보통 90일 이내",
 
-  "security.audit.title": "감사",
-  "security.audit.p1": "메인 네트워크는 독립적인 보안 감사 이후에 출시되며, 그 결과는 수정되거나 공개됩니다.",
-  "security.audit.p2": "감사는 우선순위 순서대로 합의, 암호학과 그 사용, 지갑, 피어 간 서비스 거부, 로컬 인터페이스를 다룹니다.",
-  "security.audit.more": "감사 자료",
 
   "security.protects.title": "암호학이 보호하는 것",
   "security.protects.spending": "**사용.** 모든 사용은 서명에 대한 알려진 양자 공격에 견디도록 설계된 ML-DSA-65로 서명됩니다.",
@@ -964,7 +960,7 @@ export const ko: Readonly<Record<string, string>> = {
   "faq.get.q": "어떻게 얻을 수 있습니까?",
   "faq.get.a": "Windows, macOS 또는 Linux용 [데스크톱 앱](/download)을 다운로드하십시오. 이 앱은 컴퓨터에서 노드와 지갑을 실행하고, 파우셋에서 테스트 코인을 받을 수 있는 공개 테스트넷에 연결합니다. 프로젝트는 LTR을 판매하지 않습니다. 모든 코인은 채굴됩니다.",
   "faq.live.q": "메인 네트워크가 가동 중입니까?",
-  "faq.live.a": "아니요. 현재 공개 [테스트넷](/testnet)이 실행 중입니다. 메인 네트워크는 독립적인 보안 감사와 공개 제네시스 행사가 끝난 뒤 출시됩니다.",
+  "faq.live.a": "아니요. 현재 공개 [테스트넷](/testnet)이 실행 중입니다. 메인 네트워크는 공개 제네시스 행사와 함께 출시됩니다.",
   "faq.quantum.q": "포스트퀀텀 방식은 어떻게 적용됩니까?",
   "faq.quantum.a": "모든 지출은 서명에 대한 알려진 양자 공격에 저항하도록 설계된 ML-DSA-65(FIPS 204)로 서명됩니다. 코인을 사용할 때까지 공개 키의 해시만 체인에 기록되며, 피어 연결은 포스트퀀텀 키 교환으로 암호화됩니다. [Lataris를 선택한 이유](/why)를 참조하십시오.",
   "faq.mine.q": "어떻게 채굴합니까?",

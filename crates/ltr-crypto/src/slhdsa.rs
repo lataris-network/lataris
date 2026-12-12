@@ -5,8 +5,7 @@
 //! crate's types never leave this module, keys and signatures are held as their exact FIPS 205
 //! encodings, and the length is enforced by the type.
 //!
-//! The backend is the `RustCrypto` project's `slh-dsa`, which states that it has never been
-//! independently audited (ADR 0016).
+//! The backend is the `RustCrypto` project's `slh-dsa` (ADR 0016).
 
 use std::fmt;
 

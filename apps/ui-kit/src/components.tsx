@@ -494,7 +494,7 @@ export function Ledger({ rows, total, label }: { rows: LedgerRow[]; total?: Ledg
 /**
  * The page's one dated notice, on a small lighter plate with a full seam:
  * `<Notice reviewed="7 December 2026" dateTime="2026-12-07" link={{ href: "/security", text: "What is
- * not done yet" }}>Pre-launch software. Not audited.</Notice>`. Never repeat it in the header and footer
+ * not done yet" }}>Pre-launch software.</Notice>`. Never repeat it in the header and footer
  * of the same page. In a single-page app give `renderLink` (as <Pager> takes it) so the link goes
  * through the router: `renderLink={(to, text) => <Link to={to}>{text}</Link>}`. `reviewedLabel` is the
  * word before the date, from the app's catalogue (English default "Reviewed").

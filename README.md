@@ -1,175 +1,204 @@
-# Lataris
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
+    <img src="docs/assets/banner.svg" alt="Lataris. Money that outlasts the machine." width="100%">
+  </picture>
+</p>
 
-Lataris is a proof-of-work cryptocurrency whose signatures are post-quantum from the first block. Every spend
-is signed with ML-DSA-65 (NIST FIPS 204), a lattice-based signature scheme designed to stay secure against
-quantum computers, and connections between nodes are encrypted with a hybrid ML-KEM-768 and X25519 key
-exchange. Coins are unspent transaction outputs, blocks are secured by SHA-256 proof of work with per-block
-ASERT difficulty, and nodes follow the chain with the most work. The supply is fixed at just under 21 million
-LTR, every coin is mined (no premine, no founder reward), and the rules are written down in a numbered
-specification with test vectors and an independent second implementation.
+<p align="center">
+  <a href="https://github.com/lataris-network/lataris/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/lataris-network/lataris/check.yml?branch=main&amp;label=CI&amp;style=flat-square&amp;labelColor=41454A" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/lataris-network/lataris?style=flat-square&amp;labelColor=41454A&amp;color=111315" alt="MIT license"></a>
+  <a href="https://github.com/lataris-network/lataris/releases/latest"><img src="https://img.shields.io/github/v/release/lataris-network/lataris?style=flat-square&amp;labelColor=41454A&amp;color=111315" alt="Latest release"></a>
+  <a href="docs/TRANSLATING.md"><img src="https://img.shields.io/badge/languages-13-111315?style=flat-square&amp;labelColor=41454A" alt="13 languages"></a>
+</p>
 
-This repository holds the reference implementation: the full node `latarisd`, the wallet service, the block
-explorer, the testnet faucet, the mining pool and miner, the web and desktop apps, and SDKs.
+<p align="center">
+  <a href="#-download"><b>Download</b></a> &nbsp;·&nbsp;
+  <a href="https://wallet.lataris.com">Web wallet</a> &nbsp;·&nbsp;
+  <a href="https://explorer.lataris.com">Explorer</a> &nbsp;·&nbsp;
+  <a href="#documentation">Documentation</a> &nbsp;·&nbsp;
+  <a href="docs/CRYPTOGRAPHY.md">Cryptography</a> &nbsp;·&nbsp;
+  <a href="https://lataris.com">lataris.com</a>
+</p>
 
-> **Pre-launch software.** The main network has not launched and the code has not had an independent audit.
-> Do not use it to secure real value. Known limitations are listed in [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
+**Lataris** (ticker **LTR**) is a proof-of-work currency built to last. Every spend is signed with a
+post-quantum signature from the first block, blocks come every minute and are mined on ordinary processors, and
+the supply is fixed at just under 21 million coins, every one of them mined: no premine, no founder reward, no
+token sale. The rules are written down in a numbered specification with test vectors and an independent second
+implementation.
 
-## Networks
+This repository is the reference implementation: the full node, the wallets for desktop, browser and Android, the
+block explorer, the miner and pool, the SDKs and the specification.
 
-| Network | Status | Addresses | Ports (P2P / RPC) |
-|---|---|---|---|
-| **main** | Not launched. It launches after an independent security audit and a public genesis ceremony ([docs/LAUNCH.md](docs/LAUNCH.md), [docs/GENESIS.md](docs/GENESIS.md)) | `lt1…` | 47333 / 47332 |
-| **Testnet** (network id `devnet`) | Public test network with 30-second blocks. Its coins have no value and it may be reset | `tlt1…` | 47433 / 47432 |
-| **regtest** | Local testing: blocks on demand, no peers needed | `rlt1…` | 47533 / 47532 |
+<p align="center">
+  <a href="docs/assets/screens/wallet-light.png">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screens/wallet-dark.png">
+      <img src="docs/assets/screens/wallet-light.png" alt="The Lataris wallet: balance, send and receive, recent activity" width="100%">
+    </picture>
+  </a>
+</p>
 
-To join the testnet, build the node and start it with one command; [docs/TESTNET.md](docs/TESTNET.md) covers
-peers, test coins from the faucet, the public explorer and running services of your own:
+## ✨ Features
 
-```sh
-scripts/join-testnet.sh --build                           # finds peers through the testnet's DNS seeds
-scripts/join-testnet.sh --build --addnode <host>:47433    # or start from a peer you know
-```
+<table>
+  <tr>
+    <td width="50%" valign="top"><b>Post-quantum from block one</b><br>ML-DSA-65 (NIST FIPS 204) signs every spend. Connections between nodes are encrypted with a hybrid ML-KEM-768 and X25519 key exchange.</td>
+    <td width="50%" valign="top"><b>Mined on ordinary processors</b><br>RandomX proof of work runs best on general-purpose CPUs: about 2 GB of memory for fast mining, 256 MB in light mode. Difficulty adjusts every block (ASERT).</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><b>One-minute blocks</b><br>A 60-second target, with compact block relay keeping propagation fast. The block with the most work wins.</td>
+    <td width="50%" valign="top"><b>A fixed supply</b><br>Just under 21 million LTR in total. The coinbase rule allows only the subsidy and the fees: nothing is held back for anyone.</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><b>Wallets on every device</b><br>A desktop app for Windows, macOS and Linux, a wallet in the browser, and an Android app. Keys are made and kept on your device and restored from 24 recovery words.</td>
+    <td width="50%" valign="top"><b>Swaps without a middleman</b><br>Trade LTR for Bitcoin directly from the desktop app. Both sides are locked to one hash; if anything stops, each side gets its own coins back after a timeout.</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><b>Custody that fits</b><br>Watch-only wallets, an offline signer, multisignature custody and partially signed transactions (PSLT) for people who keep larger balances apart.</td>
+    <td width="50%" valign="top"><b>Private networking</b><br>Run a node over Tor or I2P, prune old blocks, or use the low-memory profile on a small machine. No account, no sign-up.</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><b>Specified in the open</b><br>One specification, numbered rules, a test vector for every rule, and a second implementation written from the text alone. Changes go through public proposals (LIPs).</td>
+    <td width="50%" valign="top"><b>Everything in one repository</b><br>The node <code>latarisd</code>, the wallet service, the explorer, the faucet, the pool and miner, and SDKs for TypeScript, Python and Rust.</td>
+  </tr>
+</table>
 
-## Download
+### A look
 
-Releases are published on [GitHub Releases](https://github.com/lataris-network/lataris/releases):
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/assets/screens/desktop-light.png"><picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screens/desktop-dark.png">
+        <img src="docs/assets/screens/desktop-light.png" alt="The desktop app: node and wallet status, payments, mining and peers">
+      </picture></a>
+      <br><b>Desktop app</b><br>A node and a wallet in one window, for Windows, macOS and Linux.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/assets/screens/swap-light.png"><picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screens/swap-dark.png">
+        <img src="docs/assets/screens/swap-light.png" alt="The swap screen: a quote with fees and the three steps of the swap">
+      </picture></a>
+      <br><b>Swaps</b><br>Every fee in the quote before you start, and the three steps in plain words.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/assets/screens/explorer-light.png"><picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screens/explorer-dark.png">
+        <img src="docs/assets/screens/explorer-light.png" alt="The block explorer: tip height, network figures and the latest blocks">
+      </picture></a>
+      <br><b>Explorer</b><br>Blocks, transactions, supply and mining, readable at a glance.
+    </td>
+    <td width="50%" valign="top" align="center">
+      <a href="docs/assets/screens/android-light.png"><img src="docs/assets/screens/android-light.png" alt="The Android app: balance with send and receive" width="230"></a>
+      <br><b>Android</b><br>The wallet follows the chain itself and runs no server.
+    </td>
+  </tr>
+</table>
 
-- **Desktop app for Linux** (x86-64): `Lataris_<version>_amd64.deb` for Debian 12, Ubuntu and derivatives, and
-  `Lataris_<version>_amd64.AppImage` for other distributions with glibc 2.35 or newer. It runs a node and the
-  wallet service and opens the wallet ([docs/DESKTOP.md](docs/DESKTOP.md)). macOS and Windows builds will follow.
-- **Server programs** (x86-64 Linux): `lataris-<version>-x86_64-unknown-linux-gnu.tar.gz` with `latarisd`,
-  `lataris-cli`, `ltr-walletd`, `ltr-wallet-cli`, `ltr-miner`, `ltr-explorer`, `ltr-faucet`, `ltr-pool` and the
-  web apps they serve.
+One design runs through every app, in light and dark to match your system.
 
-Every release is built reproducibly in a pinned build image. Its `SHA256SUMS` lists every file and is signed with
-the maintainers' SSH keys listed in `contrib/release-signers`. How to verify a download, or rebuild it and compare:
-[docs/RELEASE.md](docs/RELEASE.md).
+## 📥 Download
 
-## Build from source
+Releases are on [GitHub Releases](https://github.com/lataris-network/lataris/releases) and on
+[lataris.com/download](https://lataris.com/download).
 
-You need Rust (the toolchain pinned in `rust-toolchain.toml`, installed by rustup), a C compiler, and for the
-web apps Node.js 22 or newer with pnpm. Step-by-step guides:
+| Platform | What you get |
+|---|---|
+| **Windows** | `Lataris_<version>_x64-setup.exe`, installed per user, no administrator needed |
+| **macOS** | `Lataris_<version>_aarch64.dmg` (Apple silicon) and `Lataris_<version>_x64.dmg` (Intel) |
+| **Linux** | `Lataris_<version>_amd64.deb`, `Lataris_<version>_amd64.AppImage`, and the server programs as `lataris-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+| **Android** | Android 8 and newer ([docs/ANDROID.md](docs/ANDROID.md)) |
+| **Browser** | [wallet.lataris.com](https://wallet.lataris.com), with nothing to install |
+
+Lataris runs a public Testnet today, with its own [explorer](https://explorer.lataris.com) and
+[faucet](https://faucet.lataris.com); its coins have no value. How the main network starts is in
+[docs/LAUNCH.md](docs/LAUNCH.md) and [docs/GENESIS.md](docs/GENESIS.md).
+
+Every release is built reproducibly in a pinned image. Its `SHA256SUMS` lists every file and is signed with the
+maintainers' SSH keys in [`contrib/release-signers`](contrib/release-signers). How to verify a download, or
+rebuild it and compare: [docs/RELEASE.md](docs/RELEASE.md).
+
+## 🔐 Security
+
+- **Post-quantum signatures.** ML-DSA-65 (FIPS 204) authorises every spend. Node connections use a hybrid
+  ML-KEM-768 and X25519 key exchange, then ChaCha20-Poly1305.
+  [docs/CRYPTOGRAPHY.md](docs/CRYPTOGRAPHY.md) lists every primitive, its parameters and where it is used.
+- **Your keys stay with you.** The wallet is encrypted with your password and restored from 24 words. The browser
+  wallet runs as WebAssembly in your browser; no server ever sees a key.
+- **Nobody can change the rules remotely.** There is no admin key, alert key or kill switch in the protocol.
+  A node runs the rules its operator installed ([GOVERNANCE.md](GOVERNANCE.md)).
+- **Reproducible, signed releases**, verifiable by anyone ([docs/RELEASE.md](docs/RELEASE.md)).
+- **Report privately.** Use [GitHub's private vulnerability reporting](https://github.com/lataris-network/lataris/security/advisories/new)
+  and read the [security policy](SECURITY.md). Please do not open a public issue for a vulnerability.
+
+The threat model, in full: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
+
+## 🌍 Languages
+
+The website, the wallets, the explorer, the desktop app and the point of sale speak thirteen languages, and
+they always ship together:
+
+English · Español · Português (Brasil) · Français · Deutsch · 简体中文 · 日本語 · Italiano · Türkçe · 한국어 · Русский · العربية · Shqip
+
+Arabic is laid out right to left. Numbers, dates and amounts follow each language's own conventions. To improve
+a translation, see [docs/TRANSLATING.md](docs/TRANSLATING.md).
+
+## 🛠️ Build from source
+
+You need Rust (the toolchain pinned in `rust-toolchain.toml`, installed by rustup), a C compiler, and for the web
+apps Node.js 22 or newer with pnpm. Step by step:
 [Linux](docs/build-linux.md) · [macOS](docs/build-macos.md) · [Windows](docs/build-windows.md).
 
 ```sh
 git clone https://github.com/lataris-network/lataris.git && cd lataris
 scripts/heavy.sh cargo build --release --locked      # every program, in target/release
 pnpm install --frozen-lockfile && pnpm build          # the web apps, each in apps/<app>/dist
+scripts/join-testnet.sh --build                       # run a node on the public Testnet
 ```
 
-`scripts/heavy.sh` runs heavy jobs one at a time, so parallel builds and test suites do not compete for memory.
-
-## Run a node
-
-```sh
-target/release/latarisd --network devnet                       # the testnet; data in ~/.lataris/devnet
-target/release/lataris-cli --network devnet getblockchaininfo
-target/release/lataris-cli --network devnet gethealth          # chain, peers, disk, clock, warnings
-target/release/lataris-cli --network devnet stop
-```
-
-[docs/NODE.md](docs/NODE.md) goes further: a local network on regtest, peers and pinned peers, pruning and
-indexes, UTXO snapshots, Tor and I2P, the low-memory profile for small machines, the configuration file, and
-quick starts for the wallet, the web wallet, the explorer and the devnet. The API is in [docs/RPC.md](docs/RPC.md).
-Operators of public services use the deployment kit in [contrib/deploy](contrib/deploy/README.md) (Docker
-Compose or hardened systemd units).
-
-## Wallets
-
-- **Desktop app**: the simplest way to start; it runs everything locally ([docs/DESKTOP.md](docs/DESKTOP.md)).
-- **Wallet service and CLI**: `ltr-walletd` keeps an encrypted wallet from 24 recovery words and serves a
-  JSON-RPC API and the web wallet; `ltr-wallet-cli` talks to it ([docs/WALLET.md](docs/WALLET.md)):
-
-```sh
-target/release/ltr-walletd --network devnet --web-dir apps/wallet-web/dist &
-target/release/ltr-wallet-cli --network devnet call createwallet -    # type a password, Enter, Ctrl-D
-target/release/ltr-wallet-cli --network devnet call getnewaddress
-target/release/ltr-wallet-cli --network devnet weburl                 # a sign-in link to the web wallet
-```
-
-Watch-only wallets, an offline signer, multisig custody and PSLT (partially signed transactions) are covered in
-[docs/WALLET.md](docs/WALLET.md), [docs/CUSTODY.md](docs/CUSTODY.md) and [docs/SIGNER.md](docs/SIGNER.md).
-
-## Mining
-
-Lataris uses RandomX-LTR proof of work, which runs best on general-purpose CPUs; fast mining needs about 2 GB
-of memory (`--mode light` mines in 256 MB, more slowly). `ltr-miner` mines solo against your node or in a pool
-speaking the Lataris pool protocol ([docs/MINING.md](docs/MINING.md), [docs/POOL.md](docs/POOL.md)):
-
-```sh
-target/release/ltr-miner --bench 20                                               # hash rate, no node needed
-target/release/ltr-miner --network devnet --threads 4 --address <a tlt1… address>  # solo, against your node
-```
-
-## Development process
-
-- `main` is the development branch and is always expected to pass CI. Work happens on branches and reaches
-  `main` through pull requests.
-- Every pull request is reviewed and approved by a maintainer before it is merged; changes to consensus,
-  cryptography or the P2P protocol need two approving reviews.
-- Changes to consensus rules, the P2P protocol or wallet formats start as a Lataris Improvement Proposal
-  ([docs/LIP.md](docs/LIP.md)); the specification changes first, then the code.
-- GitHub Actions runs the checks below on every push and pull request, all but the chaos test and the fuzz
-  corpus replay, which run on contributors' machines and, for fuzzing, every night.
-
-How to contribute, commit style and review expectations: [CONTRIBUTING.md](CONTRIBUTING.md). Coding rules and
-conventions: [docs/developer-notes.md](docs/developer-notes.md). Decision making: [GOVERNANCE.md](GOVERNANCE.md).
-
-## Testing
-
-```sh
-scripts/check.sh --quick     # rustfmt and clippy -D warnings
-scripts/check.sh             # the full gate
-```
-
-The full gate runs the unit and integration tests; the consensus test vectors against an independent Python
-implementation written from the specification; rule traceability (every SPEC rule has a test); a differential
-walk over random chains; a chaos test of a local network under faults; the web apps' unit and Playwright tests;
-the desktop app's tests; the fuzz corpus replay; and cargo-deny, cargo-audit and pnpm audit. Fuzzing, formal
-methods, mutation testing, coverage and reproducible builds have scripts of their own. What each check covers
-and how to run it: [docs/TESTING.md](docs/TESTING.md).
+`scripts/heavy.sh` runs heavy jobs one at a time, so builds and test suites never compete for memory.
+`scripts/check.sh` runs the full set of checks; what each one covers is in [docs/TESTING.md](docs/TESTING.md).
+Running a node, mining, the wallet service and the RPC are in [docs/NODE.md](docs/NODE.md),
+[docs/MINING.md](docs/MINING.md), [docs/WALLET.md](docs/WALLET.md) and [docs/RPC.md](docs/RPC.md).
 
 ## Documentation
 
 **Specification**
-- [SPEC.md](docs/SPEC.md): the protocol specification (normative), with [TRACEABILITY.md](docs/TRACEABILITY.md)
+- [SPEC.md](docs/SPEC.md): the protocol specification, with [TRACEABILITY.md](docs/TRACEABILITY.md) tying every rule to its tests
+- [CRYPTOGRAPHY.md](docs/CRYPTOGRAPHY.md): every primitive, parameter and use
 - [LIP.md](docs/LIP.md) and [lips/](docs/lips/): how rules change, and the proposals
-- [ECONOMICS.md](docs/ECONOMICS.md): issuance, fees, capacity and confirmation security, computed
-- [THREAT_MODEL.md](docs/THREAT_MODEL.md): what is defended, how, and the known gaps
+- [ECONOMICS.md](docs/ECONOMICS.md): issuance, fees, capacity and confirmation security
+- [THREAT_MODEL.md](docs/THREAT_MODEL.md) and [adr/](docs/adr/): what is defended, and the architecture decisions behind it
 
-**Design decisions**
-- [adr/](docs/adr/): architecture decision records, from the signature scheme to block time
-- [ARCHITECTURE.md](docs/ARCHITECTURE.md): how the code is organised
-- [LAUNCH.md](docs/LAUNCH.md) and [GENESIS.md](docs/GENESIS.md): launch principles and the genesis ceremony
-
-**Operating**
-- [NODE.md](docs/NODE.md): running a node, from regtest to Tor-only, and quick starts for every program
-- [TESTNET.md](docs/TESTNET.md), [DEVNET.md](docs/DEVNET.md): the public testnet and a local multi-node network
-- [RPC.md](docs/RPC.md): the node's JSON-RPC, REST and event API
-- [WALLET.md](docs/WALLET.md), [DESKTOP.md](docs/DESKTOP.md): the wallet service, the web wallet and the desktop app
-- [EXPLORER.md](docs/EXPLORER.md), [POS.md](docs/POS.md), [STATUS.md](docs/STATUS.md): explorer, point of sale, service status
-- [MINING.md](docs/MINING.md), [POOL.md](docs/POOL.md): mining and the pool protocol
-- [EXCHANGES.md](docs/EXCHANGES.md), [CUSTODY.md](docs/CUSTODY.md), [SIGNER.md](docs/SIGNER.md): integration and custody
+**Running it**
+- [NODE.md](docs/NODE.md), [TESTNET.md](docs/TESTNET.md), [DEVNET.md](docs/DEVNET.md), [RPC.md](docs/RPC.md)
+- [WALLET.md](docs/WALLET.md), [DESKTOP.md](docs/DESKTOP.md), [ANDROID.md](docs/ANDROID.md), [SWAPS.md](docs/SWAPS.md), [CUSTODY.md](docs/CUSTODY.md), [SIGNER.md](docs/SIGNER.md)
+- [MINING.md](docs/MINING.md), [POOL.md](docs/POOL.md), [EXPLORER.md](docs/EXPLORER.md), [POS.md](docs/POS.md), [EXCHANGES.md](docs/EXCHANGES.md)
 - [contrib/deploy](contrib/deploy/README.md): the deployment kit for public services
-- [INCIDENT_RESPONSE.md](docs/INCIDENT_RESPONSE.md), [KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md), [RELEASE.md](docs/RELEASE.md)
 
 **Developing**
-- [CONTRIBUTING.md](CONTRIBUTING.md), [developer-notes.md](docs/developer-notes.md), [STABILITY.md](docs/STABILITY.md)
+- [CONTRIBUTING.md](CONTRIBUTING.md), [developer-notes.md](docs/developer-notes.md), [ARCHITECTURE.md](docs/ARCHITECTURE.md), [STABILITY.md](docs/STABILITY.md)
 - Build guides: [Linux](docs/build-linux.md), [macOS](docs/build-macos.md), [Windows](docs/build-windows.md)
 - [TESTING.md](docs/TESTING.md), [FUZZING.md](docs/FUZZING.md), [FORMAL.md](docs/FORMAL.md),
   [BENCHMARKS.md](docs/BENCHMARKS.md), [SIDE_CHANNELS.md](docs/SIDE_CHANNELS.md)
 - [SDK.md](docs/SDK.md): the TypeScript SDK; the [Python](packages/sdk-python/README.md) and
   [Rust](packages/sdk-rust/README.md) SDKs
-- [AUDIT.md](docs/AUDIT.md): the package for independent auditors
+- [SECURITY_MAP.md](docs/SECURITY_MAP.md): where to look for security problems, and what untrusted input reaches
+- [CRYPTOGRAPHY.md](docs/CRYPTOGRAPHY.md): the cryptography Lataris uses, with the standards and the libraries
 - [Release notes](docs/release-notes/)
 
-## Security
+## 🤝 Community
 
-Report vulnerabilities privately, never in a public issue: through
-[GitHub private vulnerability reporting](https://github.com/lataris-network/lataris/security/advisories/new).
-See [SECURITY.md](SECURITY.md).
+- **Ask and share** in [Discussions](https://github.com/lataris-network/lataris/discussions): questions about nodes, wallets, mining and the Testnet, and ideas that are not yet a proposal.
+- **Report a bug or request a feature** in [Issues](https://github.com/lataris-network/lataris/issues/new/choose).
+- **Contribute** with [CONTRIBUTING.md](CONTRIBUTING.md); changes to consensus, the network protocol or wallet formats start as a [LIP](docs/LIP.md).
+- **Be kind.** Everyone here follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+- **Report a vulnerability** privately: see the [security policy](SECURITY.md).
+- **How decisions are made:** [GOVERNANCE.md](GOVERNANCE.md).
 
 ## Licence
 
-Lataris is released under the MIT License: see [LICENSE](LICENSE). The bundled fonts keep their own SIL Open
-Font License files.
+Lataris is released under the [MIT License](LICENSE). The bundled fonts keep their own SIL Open Font License files.

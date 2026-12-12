@@ -67,7 +67,7 @@ because the message is shared. Nothing that holds value exists on any of them.
    ```
    Then the full gate, `scripts/check.sh`.
 6. **Publish** the three hashes with the source, the headline's source and the result file, as
-   `docs/LAUNCH.md` (Before mainnet, 4) asks. Anyone can then repeat step 4.
+   `docs/LAUNCH.md` ("Launch checklist", step 4) asks. Anyone can then repeat step 4.
 
 ## What `--verify` checks
 The checks are Python inside the script, written from SPEC §1–§3 and §6, sharing no code with the node. For
@@ -91,5 +91,5 @@ today. It passes on the placeholder blocks (nonce 0 on every network).
   appeared, so no chain on top of it can be older. It says nothing about who mines after that moment; the
   launch rules handle that (`docs/LAUNCH.md`, ADR 0013).
 - It does not choose or check the headline's source; people do.
-- It is not an audit. The block builder, the Python checks and this procedure are reviewed as part of
-  ticket T-1 like everything else.
+- It does not check the code that builds the block: the block builder and the Python checks are in the
+  repository, and anyone can read and rerun them.

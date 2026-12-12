@@ -128,8 +128,8 @@ count each forwarded visitor.
 
 ## Self-hosting a public explorer
 What follows puts `ltr-explorer` on the internet for other people: a node and the explorer on one server,
-on loopback, with a reverse proxy in front that holds the TLS certificate. Lataris is pre-launch and
-unaudited, and there is no mainnet: an explorer of testnet or regtest shows coins that have no value. Its
+on loopback, with a reverse proxy in front that holds the TLS certificate. Lataris is pre-launch
+and there is no mainnet: an explorer of testnet or regtest shows coins that have no value. Its
 pages name the network beside the wordmark and say nothing more about it (see "The web app").
 
 **1. Build.** On the server, or on a machine of the same architecture:

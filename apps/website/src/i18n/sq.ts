@@ -24,7 +24,7 @@ export const sq: Readonly<Record<string, string>> = {
   "route.security.h1": "Siguria",
   "route.security.title": "Siguria",
   "route.security.label": "Siguria",
-  "route.security.description": "Auditimi i pavarur përpara rrjetit kryesor, çfarë mbron kriptografia dhe si të raportosh një cenueshmëri.",
+  "route.security.description": "Çfarë mbron kriptografia, çfarë jo, dhe si të raportosh një cenueshmëri.",
   "route.download.h1": "Shkarko Lataris",
   "route.download.title": "Shkarkimi",
   "route.download.label": "Shkarkimi",
@@ -90,7 +90,7 @@ export const sq: Readonly<Record<string, string>> = {
   "doc.docs": "Dokumentacioni",
   "doc.spec": "Specifikimi",
   "doc.threatModel": "Modeli i kërcënimeve",
-  "doc.audit": "Paketa e auditimit",
+  "doc.cryptography": "Referenca e kriptografisë",
   "doc.security": "Politika e sigurisë",
   "doc.benchmarks": "Matjet e performancës",
   "doc.economics": "Punimi mbi ekonominë",
@@ -518,7 +518,7 @@ export const sq: Readonly<Record<string, string>> = {
 
   // The rescue rule: ξ (xi) is the 32-byte key-generation seed; keep the symbol as it is
   "crypto.rescue.title": "Rregulli i shpëtimit me paraimazh hashi",
-  "crypto.rescue.warn": "Rregulli i shpëtimit është një draft dhe **nuk është pjesë e konsensusit**. Aktivizohet vetëm përmes një Propozimi Përmirësimi të Lataris, pas shqyrtimit nga një kriptograf i jashtëm, me prova publike të një thyerjeje.",
+  "crypto.rescue.warn": "Rregulli i shpëtimit është një draft dhe **nuk është pjesë e konsensusit**. Aktivizohet vetëm përmes një Propozimi Përmirësimi të Lataris, me prova publike të një thyerjeje.",
   "crypto.rescue.p1": "Çdo çelës që krijon një portofol standard është `ML-DSA-65.KeyGen(ξ)`, ku ξ është një farë 32-bajtëshe e derivuar nga 24 fjalët e rikuperimit. Gjenerimi i çelësave e zgjeron ξ përmes SHAKE-256 para çdo aritmetike rrjetash, kështu që edhe një sulmues që mund të falsifikonte nënshkrime ML-DSA, ose të rikuperonte një çelës sekret nga ai publik, nuk do ta mësonte ξ. Njohja e ξ është pra një provë e dytë pronësie, e bazuar te hashet, edhe për çelësa të zbuluar tashmë.",
   "crypto.rescue.steps": "Rregulli në draft ka tri hapa.",
   "crypto.rescue.commit": "**Angazhimi.** Pronari publikon `TaggedHash(\"LTR/rescue\", ξ ‖ outpoint ‖ txid)` në një dalje bartëse të dhënash.",
@@ -566,10 +566,6 @@ export const sq: Readonly<Record<string, string>> = {
   "security.terms.disclosure": "Zbulimi",
   "security.terms.disclosure.value": "Pas një korrigjimi, zakonisht brenda 90 ditëve",
 
-  "security.audit.title": "Auditimi",
-  "security.audit.p1": "Rrjeti kryesor nis pas një auditimi të pavarur sigurie, me gjetjet e tij të korrigjuara ose të publikuara.",
-  "security.audit.p2": "Auditimi mbulon, sipas përparësisë, konsensusin, kriptografinë dhe përdorimin e saj, portofolin, mohimin e shërbimit mes peer-eve dhe ndërfaqet lokale.",
-  "security.audit.more": "Paketa e auditimit",
 
   "security.protects.title": "Çfarë mbron kriptografia",
   "security.protects.spending": "**Shpenzimi.** Çdo shpenzim nënshkruhet me ML-DSA-65, të projektuar t’u rezistojë sulmeve kuantike të njohura ndaj nënshkrimeve.",
@@ -974,7 +970,7 @@ export const sq: Readonly<Record<string, string>> = {
   "faq.get.q": "Si mund ta marr?",
   "faq.get.a": "Shkarkoni [aplikacionin për desktop](/download) për Windows, macOS ose Linux: ai ekzekuton një nyje dhe një portofol në kompjuterin tuaj dhe lidhet me testnet-in publik, ku faucet-i jep monedha provë. Projekti nuk shet LTR: çdo monedhë minohet.",
   "faq.live.q": "A është aktiv rrjeti kryesor?",
-  "faq.live.a": "Jo. [Testnet-i](/testnet) publik është aktiv sot. Rrjeti kryesor nis pas një auditimi të pavarur të sigurisë dhe një ceremonie publike të gjenezës.",
+  "faq.live.a": "Jo. [Testnet-i](/testnet) publik është aktiv sot. Rrjeti kryesor nis me një ceremoni publike të gjenezës.",
   "faq.quantum.q": "Si është post-kuantik?",
   "faq.quantum.a": "Çdo shpenzim nënshkruhet me ML-DSA-65 (FIPS 204), i projektuar për t'u rezistuar sulmeve kuantike të njohura ndaj nënshkrimeve. Derisa një monedhë të shpenzohet, në zinxhir ndodhet vetëm një hash i çelësit të saj publik, dhe lidhjet peer enkriptohen me një shkëmbim çelësash post-kuantik. Shihni [Pse Lataris](/why).",
   "faq.mine.q": "Si mund të bëj mining?",

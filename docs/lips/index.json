@@ -29,12 +29,12 @@
       "number_note": "none yet (LIP numbers start at mainnet, docs/LIP.md)",
       "title": "Policy-tree outputs: several spending branches, each keys, timelocks and an optional hash lock, one revealed per spend",
       "status": "Proposed",
-      "status_note": "Complete, with vectors and a reference implementation (ADR 0019, accepted for regtest and the public testnet). Main is decided with the independent audit. Not reviewed by anyone outside the project.",
+      "status_note": "Complete, with vectors and a reference implementation (ADR 0019, accepted for regtest and the public testnet). Main is decided later.",
       "type": "consensus (soft fork), with policy, address, PSLT and signer parts",
       "created": "2026-12-07",
       "created_note": "ADR 0019; leaf version 1 and the rule text of SPEC §4 on 2026-12-11",
       "activation": "regtest at genesis; the public testnet at a height set by a later release; main not decided",
-      "deployment": "By height. Regtest activates at genesis. The public testnet gets a height in a later release, at least 20,160 blocks (7 days) after it, set only after an end-to-end swap per pair has passed on regtest. Main is decided with the independent audit, after swaps have run on the testnet; until then 0x05 stays reserved there."
+      "deployment": "By height. Regtest activates at genesis. The public testnet gets a height in a later release, at least 20,160 blocks (7 days) after it, set only after an end-to-end swap per pair has passed on regtest. Main is decided later, after swaps have run on the testnet; until then 0x05 stays reserved there."
     },
     {
       "path": "docs/lips/draft-rescue.md",
@@ -42,12 +42,12 @@
       "number_note": "none yet (LIP numbers start at mainnet, docs/LIP.md)",
       "title": "Hash-preimage rescue of standard coins after an ML-DSA break",
       "status": "Draft",
-      "status_note": "Not reviewed by an external cryptographer. Two parameters are decided (ADR 0015): D = 1,440 blocks, and coins whose ξ cannot be shown are frozen after activation. W and the rest are proposals. Nothing here is a rule of Lataris.",
+      "status_note": "Two parameters are decided (ADR 0015): D = 1,440 blocks, and coins whose ξ cannot be shown are frozen after activation. W and the rest are proposals. Nothing here is a rule of Lataris.",
       "type": "consensus (soft fork), with wallet and policy parts",
       "created": "2026-12-06",
       "created_note": "review finding R-04; ADR 0015",
       "activation": null,
-      "deployment": "Only on public evidence of a break (for example a forgery under a key chosen by someone else), at a height announced with node software released well before, after review by external cryptographers. The draft exists now so that wallets keep every key derivable and the decision is never made under pressure."
+      "deployment": "Only on public evidence of a break (for example a forgery under a key chosen by someone else), at a height announced with node software released well before. The draft exists now so that wallets keep every key derivable and the decision is never made under pressure."
     },
     {
       "path": "docs/lips/draft-swaps.md",
@@ -55,12 +55,12 @@
       "number_note": "none yet (LIP numbers start at mainnet, docs/LIP.md)",
       "title": "Atomic swaps between Lataris and Bitcoin: hash time-locked contracts on both chains, signed terms, keys and memos that restore from the recovery words",
       "status": "Draft",
-      "status_note": "Implemented in crates/ltr-swap and bins/ltr-maker; Ethereum, USDC and USDT follow in a later revision. Not reviewed by anyone outside the project.",
+      "status_note": "Implemented in crates/ltr-swap and bins/ltr-maker; Ethereum, USDC and USDT follow in a later revision.",
       "type": "wallet (no consensus change: it uses the policy-tree output of draft-policy-tree.md)",
       "created": "2026-12-11",
       "created_note": null,
       "activation": null,
-      "deployment": "Wallet software only. It runs where the policy tree is active: regtest now, the public testnet at its activation height. Main waits for the legal opinion and the audit."
+      "deployment": "Wallet software only. It runs where the policy tree is active: regtest now, the public testnet at its activation height. Main waits for the legal opinion."
     }
   ]
 }

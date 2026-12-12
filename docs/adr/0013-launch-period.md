@@ -51,7 +51,7 @@ the two-day half-life, which is acceptable for a launch month.
   doubling, in the first era). That is ASERT's general behaviour on any small chain, and part of review finding
   R-02 (borrowable hash rate, ADR 0014), not a launch effect.
 - The simulation is a model: hash rate in steps, no pools, no hash-rate rental market. The public testnet
-  tests the rule with real hash-rate shocks (`docs/LAUNCH.md`, "Before mainnet").
+  tests the rule with real hash-rate shocks (`docs/LAUNCH.md`).
 
 **Alternatives.** A launch at an estimated real difficulty: if the guess is too high, the chain stalls,
 because ASERT only moves when a block is found. A linear subsidy ramp (a slow start, the subsidy rising block by block): the same

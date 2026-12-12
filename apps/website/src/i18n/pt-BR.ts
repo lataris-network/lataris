@@ -24,7 +24,7 @@ export const ptBR: Readonly<Record<string, string>> = {
   "route.security.h1": "Segurança",
   "route.security.title": "Segurança",
   "route.security.label": "Segurança",
-  "route.security.description": "A auditoria independente antes da rede principal, o que a criptografia protege e como relatar uma vulnerabilidade.",
+  "route.security.description": "O que a criptografia protege, o que não protege e como relatar uma vulnerabilidade.",
   "route.download.h1": "Baixe a Lataris",
   "route.download.title": "Download",
   "route.download.label": "Download",
@@ -90,7 +90,7 @@ export const ptBR: Readonly<Record<string, string>> = {
   "doc.docs": "Documentação",
   "doc.spec": "Especificação",
   "doc.threatModel": "Modelo de ameaças",
-  "doc.audit": "O pacote de auditoria",
+  "doc.cryptography": "A referência de criptografia",
   "doc.security": "A política de segurança",
   "doc.benchmarks": "Benchmarks",
   "doc.economics": "O documento de economia",
@@ -518,7 +518,7 @@ export const ptBR: Readonly<Record<string, string>> = {
 
   // The rescue rule: ξ (xi) is the 32-byte key-generation seed; keep the symbol as it is
   "crypto.rescue.title": "A regra de resgate por pré-imagem de hash",
-  "crypto.rescue.warn": "A regra de resgate é um rascunho e **não faz parte do consenso**. Ela só é ativada por uma Proposta de Melhoria da Lataris, após a revisão de um criptógrafo externo, com evidência pública de uma quebra.",
+  "crypto.rescue.warn": "A regra de resgate é um rascunho e **não faz parte do consenso**. Ela só é ativada por uma Proposta de Melhoria da Lataris, com evidência pública de uma quebra.",
   "crypto.rescue.p1": "Toda chave que uma carteira padrão cria é `ML-DSA-65.KeyGen(ξ)`, em que ξ é uma semente de 32 bytes derivada das 24 palavras de recuperação. A geração de chaves expande ξ com SHAKE-256 antes de qualquer aritmética de reticulados, então nem mesmo um atacante capaz de forjar assinaturas ML-DSA, ou de recuperar uma chave secreta a partir da pública, descobriria ξ. Conhecer ξ é, portanto, uma segunda prova de propriedade baseada em hash, mesmo para chaves já reveladas.",
   "crypto.rescue.steps": "A regra em rascunho tem três passos.",
   "crypto.rescue.commit": "**Compromisso.** O dono publica `TaggedHash(\"LTR/rescue\", ξ ‖ outpoint ‖ txid)` em uma saída portadora de dados.",
@@ -566,10 +566,6 @@ export const ptBR: Readonly<Record<string, string>> = {
   "security.terms.disclosure": "Divulgação",
   "security.terms.disclosure.value": "Depois de uma correção, normalmente em até 90 dias",
 
-  "security.audit.title": "Auditoria",
-  "security.audit.p1": "A rede principal é lançada após uma auditoria de segurança independente, com seus achados corrigidos ou publicados.",
-  "security.audit.p2": "A auditoria cobre, por ordem de prioridade, o consenso, a criptografia e seu uso, a carteira, a negação de serviço entre pares e as interfaces locais.",
-  "security.audit.more": "O pacote de auditoria",
 
   "security.protects.title": "O que a criptografia protege",
   "security.protects.spending": "**Gastar.** Cada gasto é assinado com ML-DSA-65, projetado para resistir aos ataques quânticos conhecidos contra assinaturas.",
@@ -974,7 +970,7 @@ export const ptBR: Readonly<Record<string, string>> = {
   "faq.get.q": "Como faço para obter Lataris?",
   "faq.get.a": "Baixe o [aplicativo para desktop](/download) para Windows, macOS ou Linux: ele executa um nó e uma carteira no seu computador e se conecta à testnet pública, onde o faucet fornece moedas de teste. O projeto não vende LTR: todas as moedas são mineradas.",
   "faq.live.q": "A rede principal está ativa?",
-  "faq.live.a": "Não. A [testnet](/testnet) pública funciona hoje. A rede principal será lançada após uma auditoria de segurança independente e uma cerimônia pública de gênese.",
+  "faq.live.a": "Não. A [testnet](/testnet) pública funciona hoje. A rede principal será lançada com uma cerimônia pública de gênese.",
   "faq.quantum.q": "Como Lataris é pós-quântico?",
   "faq.quantum.a": "Cada gasto é assinado com ML-DSA-65 (FIPS 204), projetado para resistir a ataques quânticos conhecidos contra assinaturas. Até que uma moeda seja gasta, somente um hash da chave pública fica na cadeia, e as conexões entre pares são criptografadas com uma troca de chaves pós-quântica. Veja [Por que Lataris](/why).",
   "faq.mine.q": "Como faço mineração?",

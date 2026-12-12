@@ -89,7 +89,7 @@ class TheCommittedIndex(unittest.TestCase):
         self.assertIsNone(rescue["number"])
         self.assertTrue(rescue["number_note"].startswith("none yet"))
         self.assertEqual(rescue["created"], "2026-12-06")
-        self.assertIn("Not reviewed by an external cryptographer.", rescue["status_note"])
+        self.assertIn("Nothing here is a rule of Lataris.", rescue["status_note"])
         self.assertIsNone(rescue["activation"])
         self.assertTrue(rescue["deployment"].startswith("Only on public evidence of a break"))
 

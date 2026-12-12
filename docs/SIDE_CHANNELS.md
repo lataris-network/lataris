@@ -2,8 +2,7 @@
 
 **Partial.** This is a statistical timing test of the secret-key operations, run on one machine. It is not an
 assessment of power or electromagnetic leakage, which needs a lab, an oscilloscope and specialist analysis, and
-it does not prove that the code runs in constant time. An independent audit (`docs/AUDIT.md`) should
-repeat and extend it.
+it does not prove that the code runs in constant time.
 
 ## What is tested
 `benches/examples/dudect.rs` follows dudect (Reparaz, Balasch and Verbauwhede, "Dude, is my code constant
@@ -65,5 +64,5 @@ value at scale 1 (3.13, fixed ciphertext) fell to 1.83 with five times the sampl
 
 ## Open
 Power and electromagnetic analysis of ML-DSA signing and ML-KEM decapsulation has not been done. It needs a
-lab, measurement equipment and specialist analysis, and belongs with the independent audit (`docs/AUDIT.md`).
+lab, measurement equipment and specialist analysis.
 It matters most for devices that sign offline (`docs/SIGNER.md`), where an attacker may hold the hardware.

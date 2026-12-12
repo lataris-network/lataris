@@ -74,7 +74,7 @@ pub struct Params {
     /// The first height at which version 0x05 outputs with a 32-byte program are policy trees
     /// ([PT-TREE], ADR 0019); `None`: never, they stay reserved ([LOCK-5]). Regtest activates them
     /// at genesis; devnet gets a height in a later release, after end-to-end swaps pass; main is
-    /// decided with the audit.
+    /// decided later.
     pub policy_tree_activation: Option<u32>,
     /// Light clients check the RandomX proof of work of every header among the last this many
     /// of each batch they receive (docs/LIGHT.md, not consensus).
@@ -212,7 +212,7 @@ const fn def(network: Network) -> NetDef {
             launch_until: 43_200,
             // ADR 0016: activation at genesis or by a later soft fork is not decided; not active.
             slh_dsa_activation: None,
-            // ADR 0019: decided with the audit, after swaps have run on the testnet ([LOCK-5]).
+            // ADR 0019: decided later, after swaps have run on the testnet ([LOCK-5]).
             policy_tree_activation: None,
             // An hour of blocks (docs/LIGHT.md).
             light_window: 60,
@@ -652,7 +652,7 @@ mod tests {
     #[test]
     fn policy_tree_is_active_on_regtest_only() {
         // covers: [PT-TREE] [LOCK-5] (ADR 0019: devnet gets a height in a later release, main
-        // with the audit)
+        // later)
         assert_eq!(params(Network::Main).policy_tree_activation, None);
         assert_eq!(params(Network::Devnet).policy_tree_activation, None);
         assert_eq!(params(Network::Regtest).policy_tree_activation, Some(0));

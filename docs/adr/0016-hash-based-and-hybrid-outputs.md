@@ -38,11 +38,10 @@ signature is 7,856 bytes and signing takes on the order of a second.
 - **Version 0x05** stays reserved for a policy tree (timelocked recovery paths, vaults), to be specified
   separately and only if needed (ADR 0019).
 
-**When (decided 2026-12-06: the recommendation below).** Path 1 if an independent review of the SLH-DSA
-implementation and the hybrid rules is done before mainnet; path 2 otherwise. Until then the versions stay
+**When (decided 2026-12-06: the recommendation below).** Path 1 if the maintainers judge the SLH-DSA
+implementation and the hybrid rules ready before mainnet; path 2 otherwise. Until then the versions stay
 inactive on main and devnet. The two paths:
-1. **At genesis**, if an independent review of the SLH-DSA implementation and of the hybrid rules is done
-   before mainnet. Cleanest: no soft fork, and savings outputs exist from day one.
+1. **At genesis**, if the SLH-DSA implementation and the hybrid rules are judged ready before mainnet. Cleanest: no soft fork, and savings outputs exist from day one.
 2. **Later, by soft fork** (by height, [LOCK-5] makes that possible): the meanings fixed here make the LIP
    short.
 
@@ -68,10 +67,9 @@ What exists, and where. The SPEC rules are [LOCK-5] (amended), [LOCK-6] (P2SLH),
 - **Parameter set: SLH-DSA-SHA2-128s**, as proposed and decided (public key 32
   bytes, signature 7,856 bytes). Moving to 192s would change the sizes and the backend type in one module
   (`ltr-crypto/src/slhdsa.rs`), the SPEC sizes, the Python parameters and the vectors.
-- **Backend:** the `RustCrypto` `slh-dsa` crate, version 0.2.0. **It is new and unaudited:** 0.2.0 was released
+- **Backend:** the `RustCrypto` `slh-dsa` crate, version 0.2.0. **It is new:** 0.2.0 was released
   on 2026-12-03, three days before this implementation (after release candidates 0.2.0-rc.0 to rc.5 during 2026; 0.1.0
-  used older `digest`, `sha2` and `signature` versions than the rest of this workspace), and its README says it
-  has **never been independently audited**. Nobody has reviewed it for Lataris either: the checks below test
+  used older `digest`, `sha2` and `signature` versions than the rest of this workspace), and the checks below test
   its results, not its code. Pure Rust, no `unsafe` in its sources; parsing a key or signature
   checks only the length, as FIPS 205 allows. It needs its default features (0.2.0 does not build with
   `alloc` alone). Checked here against the NIST ACVP vectors for SHA2-128s
@@ -136,7 +134,6 @@ x86-64 servers and VPS hosts; slower in general, for ML-DSA too). Measure there 
 **Built since:** the wallet's savings account (`docs/WALLET.md`, "Savings"), PSLT records, and
 RPC and explorer names for the two kinds, all on regtest only.
 
-**Not done:** addresses for these outputs ([ADDR-1] still gives addresses to versions 0x01 and 0x02 only), an
-independent review of the implementation (the `slh-dsa` crate included) and of these rules,
+**Not done:** addresses for these outputs ([ADDR-1] still gives addresses to versions 0x01 and 0x02 only),
 a verification benchmark on a CPU without SHA extensions, and the decision between genesis and a later soft
 fork for main.

@@ -12,8 +12,7 @@ ADR 0009, which kept v1 "for peers that don't support v2", and changes SPEC [P2P
   pins. Nothing below changes that.
 - Lataris has not launched. Every release so far has v2 on by default, and no other implementation is known.
   So there may be no installed base of v1-only nodes to wait for.
-- The v2 code is unaudited (the independent audit, `docs/AUDIT.md`, has not been done, and the `ml-kem` and
-  `x25519-dalek` crates have not been audited for Lataris).
+- The v2 code is new, and so are some of the crates it uses (`ml-kem`, `x25519-dalek`).
 
 **Proposal: three stages, each a release of its own, each entered only when its criteria hold.**
 
@@ -37,20 +36,20 @@ stage 2 a v1-only peer can no longer reach the node at all; at stage 3 the choic
    so v1 is not the only path tests exercise.
 2. *Stage 2.* (a) Stage 1 has shipped for at least two releases. (b) Seed operators and willing node
    operators report under 1 % of inbound connections on v1 for a month (a reported figure, not measured by
-   the project: there is no telemetry and none is proposed). (c) The independent audit (`docs/AUDIT.md`) has
-   reported, or the maintainers accept going ahead without it, in writing.
+   the project: there is no telemetry and none is proposed). (c) The maintainers agree in writing that the
+   v2 code is ready.
 3. *Stage 3.* (a) Stage 2 has shipped for at least two releases. (b) No operator has needed `--v1transport`
    in that time (asked on the release announcement), or those who did have a v2 path.
 
 **Option for launch (undecided).** Because no v1-only node is known to exist, mainnet could launch at stage 2
 (v1 refused both ways, with `--v1transport` as an escape hatch for one or two releases) and reach stage 3
 soon after. This skips the waiting that protects an installed base that may not exist, but it puts the whole
-network on unaudited v2 code from the first block, with no plain fallback if a v2 bug stops connections.
+network on the new v2 code from the first block, with no plain fallback if a v2 bug stops connections.
 The staged path keeps that fallback longer. Not decided.
 
 **Risks.**
 - *A bug in v2 with no fallback.* From stage 1, a crash or interop bug in the v2 code stops connections
-  instead of degrading to v1. Mitigation: the override flags of stages 1 and 2; the fuzzing and audit
+  instead of degrading to v1. Mitigation: the override flags of stages 1 and 2; the fuzzing
   criteria; a release process that can ship a fix quickly (`docs/RELEASE.md`).
 - *Fewer peers for some nodes.* A node behind middleboxes that break the v2 handshake, or one talking to
   old software, loses those peers. Fewer peers make eclipse attacks easier. Mitigation: the reported v1

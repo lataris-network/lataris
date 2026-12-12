@@ -72,5 +72,4 @@ preimage through SHAKE-256 (KeyGen) and SHA-256. A forger who can make ML-DSA si
 
 **Consequences.** No consensus code changes now. The derivation rule gains a MUST. A future rescue soft fork
 needs no new wallet backups: the 24 words already hold every ξ. The rescue rule is documented as a proposal
-only; the project must not describe Lataris coins as "rescuable" until the LIP is reviewed by an external
-cryptographer and activated.
+only; the project must not describe Lataris coins as "rescuable" until the LIP is activated.

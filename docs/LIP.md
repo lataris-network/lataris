@@ -30,7 +30,7 @@ only once node operators run software that enforces it.
 Also `Rejected`, `Withdrawn` and `Replaced`.
 
 Every LIP that reaches `Final` gets a page at `lataris.com/upgrades/<number>`. The page shows its status,
-activation height, audit links and vectors.
+activation height, links and vectors.
 
 ## Activation of consensus changes
 - **Soft forks** use the reserved output versions ([LOCK-5]). They activate by height, after node software

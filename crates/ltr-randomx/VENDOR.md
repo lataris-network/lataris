@@ -26,7 +26,7 @@ Visual Studio project files, `doc/` and `README.md`.
 
 Upstream asks every network to choose its own salt of at least 8 bytes; this one is 13. The salt enters only Argon2d,
 so the cache and dataset of a key differ from every other network's while the programs, the virtual machine and the
-JIT compilers stay as reviewed. Every other parameter keeps its upstream value. Version 2 of the algorithm is chosen at
+JIT compilers stay as upstream's. Every other parameter keeps its upstream value. Version 2 of the algorithm is chosen at
 run time with `RANDOMX_FLAG_V2`, which the Rust side sets on every virtual machine.
 
 ## Checking it

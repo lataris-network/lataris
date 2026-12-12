@@ -48,7 +48,7 @@ export const DOCS = {
   docs: { path: "docs", title: "Documentation", dir: true },
   spec: { path: "docs/SPEC.md", title: "Specification" },
   threatModel: { path: "docs/THREAT_MODEL.md", title: "Threat model" },
-  audit: { path: "docs/AUDIT.md", title: "The audit package" },
+  cryptography: { path: "docs/CRYPTOGRAPHY.md", title: "The cryptography reference" },
   security: { path: "SECURITY.md", title: "The security policy" },
   benchmarks: { path: "docs/BENCHMARKS.md", title: "Benchmarks" },
   economics: { path: "docs/ECONOMICS.md", title: "The economics paper" },

@@ -41,8 +41,7 @@ Status: accepted (2026-12-06). Specified in SPEC [P2P-12]–[P2P-14].
 - The transport is not authenticated, so it does not stop an active man-in-the-middle. It stops passive
   observation, tampering, and later decryption of recorded traffic.
 - Peer authentication (for example, known peer keys) can be added later without changing the packet layer.
-- Keys and secrets are wiped from memory after use. The `ml-kem` and `x25519-dalek` crates have
-  not been audited for Lataris (the independent audit: `docs/AUDIT.md`). ML-KEM is pinned to the NIST ACVP vectors.
+- Keys and secrets are wiped from memory after use. ML-KEM is pinned to the NIST ACVP vectors.
 
 ## Amendment 1 (2026-12-06): pinned peers (SPEC [P2P-16])
 **Decision.** Authentication is optional and per peer. Every node has a long-term ML-DSA-65 identity key

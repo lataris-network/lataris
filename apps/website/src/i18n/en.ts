@@ -27,7 +27,7 @@ export const en = {
   "route.security.h1": "Security",
   "route.security.title": "Security",
   "route.security.label": "Security",
-  "route.security.description": "The independent audit before the main network, what the cryptography protects, and how to report a vulnerability.",
+  "route.security.description": "What the cryptography protects, what it does not, and how to report a vulnerability.",
   "route.download.h1": "Download Lataris",
   "route.download.title": "Download",
   "route.download.label": "Download",
@@ -93,7 +93,7 @@ export const en = {
   "doc.docs": "Documentation",
   "doc.spec": "Specification",
   "doc.threatModel": "Threat model",
-  "doc.audit": "The audit package",
+  "doc.cryptography": "The cryptography reference",
   "doc.security": "The security policy",
   "doc.benchmarks": "Benchmarks",
   "doc.economics": "The economics paper",
@@ -531,7 +531,7 @@ export const en = {
 
   // The rescue rule: ξ (xi) is the 32-byte key-generation seed; keep the symbol as it is
   "crypto.rescue.title": "The hash-preimage rescue rule",
-  "crypto.rescue.warn": "The rescue rule is a draft, and **not part of consensus**. It activates only through a Lataris Improvement Proposal, after an external cryptographer’s review, on public evidence of a break.",
+  "crypto.rescue.warn": "The rescue rule is a draft, and **not part of consensus**. It activates only through a Lataris Improvement Proposal, on public evidence of a break.",
   "crypto.rescue.p1": "Every key a standard wallet makes is `ML-DSA-65.KeyGen(ξ)`, where ξ is a 32-byte seed derived from the 24 recovery words. Key generation expands ξ through SHAKE-256 before any lattice arithmetic, so even an attacker who could forge ML-DSA signatures, or recover a secret key from a public key, would not learn ξ. Knowing ξ is therefore a second, hash-based proof of ownership, even for keys already revealed.",
   "crypto.rescue.steps": "The draft rule has three steps.",
   "crypto.rescue.commit": "**Commit.** The owner publishes `TaggedHash(\"LTR/rescue\", ξ ‖ outpoint ‖ txid)` in a data-carrier output.",
@@ -581,10 +581,6 @@ export const en = {
   "security.terms.disclosure": "Disclosure",
   "security.terms.disclosure.value": "After a fix, normally within 90 days",
 
-  "security.audit.title": "Audit",
-  "security.audit.p1": "The main network launches after an independent security audit, with its findings fixed or published.",
-  "security.audit.p2": "The audit covers, in order of priority, consensus, the cryptography and its use, the wallet, denial of service between peers, and the local interfaces.",
-  "security.audit.more": "The audit package",
 
   "security.protects.title": "What the cryptography protects",
   "security.protects.spending": "**Spending.** Every spend is signed with ML-DSA-65, designed to resist known quantum attacks on signatures.",
@@ -1039,7 +1035,7 @@ export const en = {
   "faq.get.a": "Download the [desktop app](/download) for Windows, macOS or Linux: it runs a node and a wallet on your computer and joins the public testnet, where the faucet gives test coins. The project sells no LTR: every coin is mined.",
 
   "faq.live.q": "Is the main network live?",
-  "faq.live.a": "No. The public [testnet](/testnet) runs today. The main network launches after an independent security audit and a public genesis ceremony.",
+  "faq.live.a": "No. The public [testnet](/testnet) runs today. The main network launches with a public genesis ceremony.",
 
   "faq.quantum.q": "How is it post-quantum?",
   "faq.quantum.a": "Every spend is signed with ML-DSA-65 (FIPS 204), designed to resist known quantum attacks on signatures. Until a coin is spent, only a hash of its public key is on the chain, and peer connections are encrypted with a post-quantum key exchange. See [Why Lataris](/why).",

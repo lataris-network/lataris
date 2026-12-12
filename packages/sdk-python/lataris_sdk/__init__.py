@@ -1,7 +1,7 @@
 """Lataris SDK for Python: addresses, ``lataris:`` payment links, exact amounts, and a JSON-RPC client
 for ``latarisd`` and ``ltr-walletd``. Pure Python 3, standard library only.
 
-Lataris is pre-launch and unaudited; so is this SDK. Do not secure real value with it.
+Lataris is pre-launch; so is this SDK. Do not secure real value with it.
 """
 
 from .address import ParsedAddress, encode_address, is_valid_address, parse_address

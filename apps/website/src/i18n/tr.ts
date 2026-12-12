@@ -24,7 +24,7 @@ export const tr: Readonly<Record<string, string>> = {
   "route.security.h1": "Güvenlik",
   "route.security.title": "Güvenlik",
   "route.security.label": "Güvenlik",
-  "route.security.description": "Ana ağdan önceki bağımsız denetim, kriptografinin neyi koruduğu ve bir güvenlik açığının nasıl bildirileceği.",
+  "route.security.description": "Kriptografinin neyi koruduğu, neyi korumadığı ve bir güvenlik açığının nasıl bildirileceği.",
   "route.download.h1": "Lataris uygulamasını indirin",
   "route.download.title": "İndir",
   "route.download.label": "İndir",
@@ -90,7 +90,7 @@ export const tr: Readonly<Record<string, string>> = {
   "doc.docs": "Belgeler",
   "doc.spec": "Belirtim",
   "doc.threatModel": "Tehdit modeli",
-  "doc.audit": "Denetim paketi",
+  "doc.cryptography": "Kriptografi başvurusu",
   "doc.security": "Güvenlik politikası",
   "doc.benchmarks": "Kıyaslamalar",
   "doc.economics": "Ekonomi makalesi",
@@ -518,7 +518,7 @@ export const tr: Readonly<Record<string, string>> = {
 
   // The rescue rule: ξ (xi) is the 32-byte key-generation seed; keep the symbol as it is
   "crypto.rescue.title": "Hash ön görüntüsü kurtarma kuralı",
-  "crypto.rescue.warn": "Kurtarma kuralı bir taslaktır ve **uzlaşmanın parçası değildir**. Yalnızca bir Lataris İyileştirme Önerisi ile, harici bir kriptografın incelemesinden sonra, bir kırılmaya dair açık kanıt üzerine etkinleşir.",
+  "crypto.rescue.warn": "Kurtarma kuralı bir taslaktır ve **uzlaşmanın parçası değildir**. Yalnızca bir Lataris İyileştirme Önerisi ile, bir kırılmaya dair açık kanıt üzerine etkinleşir.",
   "crypto.rescue.p1": "Standart bir cüzdanın ürettiği her anahtar `ML-DSA-65.KeyGen(ξ)`’dir; burada ξ, 24 kurtarma kelimesinden türetilen 32 baytlık bir tohumdur. Anahtar üretimi, herhangi bir kafes aritmetiğinden önce ξ’yi SHAKE-256 ile genişletir; bu yüzden ML-DSA imzalarını taklit edebilen ya da bir açık anahtardan gizli anahtarı kurtarabilen bir saldırgan bile ξ’yi öğrenemez. Dolayısıyla ξ’yi bilmek, zaten açığa çıkmış anahtarlar için bile ikinci, hash tabanlı bir sahiplik kanıtıdır.",
   "crypto.rescue.steps": "Taslak kural üç adımdan oluşur.",
   "crypto.rescue.commit": "**Taahhüt.** Sahibi, bir veri taşıyıcı çıktıda `TaggedHash(\"LTR/rescue\", ξ ‖ outpoint ‖ txid)` yayımlar.",
@@ -566,10 +566,6 @@ export const tr: Readonly<Record<string, string>> = {
   "security.terms.disclosure": "Açıklama",
   "security.terms.disclosure.value": "Bir düzeltmeden sonra, normalde 90 gün içinde",
 
-  "security.audit.title": "Denetim",
-  "security.audit.p1": "Ana ağ, bulguları düzeltilmiş veya yayımlanmış bağımsız bir güvenlik denetiminden sonra başlar.",
-  "security.audit.p2": "Denetim, öncelik sırasına göre uzlaşmayı, kriptografiyi ve kullanımını, cüzdanı, eşler arasındaki hizmet reddini ve yerel arayüzleri kapsar.",
-  "security.audit.more": "Denetim paketi",
 
   "security.protects.title": "Kriptografinin neyi koruduğu",
   "security.protects.spending": "**Harcama.** Her harcama, imzalara yönelik bilinen kuantum saldırılarına dayanacak şekilde tasarlanmış ML-DSA-65 ile imzalanır.",
@@ -974,7 +970,7 @@ export const tr: Readonly<Record<string, string>> = {
   "faq.get.q": "Nasıl edinebilirim?",
   "faq.get.a": "Windows, macOS veya Linux için [masaüstü uygulamasını](/download) indirin: bilgisayarınızda bir node ve cüzdan çalıştırır ve faucet’in test coinleri verdiği herkese açık test ağına katılır. Proje LTR satmaz: her coin madencilikle üretilir.",
   "faq.live.q": "Ana ağ çalışır durumda mı?",
-  "faq.live.a": "Hayır. Herkese açık [test ağı](/testnet) bugün çalışıyor. Ana ağ, bağımsız bir güvenlik denetimi ve herkese açık bir genesis töreninden sonra başlatılacak.",
+  "faq.live.a": "Hayır. Herkese açık [test ağı](/testnet) bugün çalışıyor. Ana ağ, herkese açık bir genesis töreniyle başlatılacak.",
   "faq.quantum.q": "Kuantum sonrası olması nasıl sağlanıyor?",
   "faq.quantum.a": "Her harcama, bilinen imza kuantum saldırılarına direnmek üzere tasarlanmış ML-DSA-65 (FIPS 204) ile imzalanır. Bir coin harcanana kadar zincirde yalnızca açık anahtarının hash’i bulunur ve eş bağlantıları kuantum sonrası anahtar değişimiyle şifrelenir. [Lataris neden?](/why) sayfasına bakın.",
   "faq.mine.q": "Nasıl madencilik yapabilirim?",

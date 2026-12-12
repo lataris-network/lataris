@@ -118,11 +118,10 @@ describe("honest words", () => {
   it("carries no banner, and no pre-launch, demo or no-value wording, on any page", () => {
     const layout = texts.find((t) => t.file.endsWith("/layout.tsx"))?.text ?? "";
     expect(layout).not.toContain("status-banner");
-    expect(layout).not.toMatch(/Reviewed|Pre-launch|Not audited/i);
+    expect(layout).not.toMatch(/Reviewed|Pre-launch/i);
     const bad = shown.flatMap((t) =>
       [
         /pre-launch/i,
-        /\bnot audited\b|\bunaudited\b/i,
         /hold real value/i,
         /(coins?|it) (has|have) no value/i,
         /worthless/i,
@@ -141,14 +140,10 @@ describe("honest words", () => {
     expect(bad).toEqual([]);
   });
 
-  it("states the audit once, plainly, on Security and in the FAQ only", () => {
-    const sentence = "The main network launches after an independent security audit";
+  it("states the main network's launch once, plainly, in the FAQ only", () => {
+    const sentence = "The main network launches with a public genesis ceremony";
     const rendered = allPageTexts();
-    expect(rendered.filter((p) => p.text.includes(sentence)).map((p) => p.path).sort()).toEqual(["/faq", "/security"]);
-    for (const p of rendered) {
-      if (p.path === "/faq" || p.path === "/security") continue;
-      expect(p.text, p.path).not.toMatch(/\b(no|not had an|before an?|after an?) independent (security )?audit\b|\baudit (is|has) not\b/i);
-    }
+    expect(rendered.filter((p) => p.text.includes(sentence)).map((p) => p.path).sort()).toEqual(["/faq"]);
   });
 
   it("calls the public test network Testnet in its words (devnet is only an identifier in commands and paths)", () => {

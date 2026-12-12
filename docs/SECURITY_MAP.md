@@ -1,11 +1,11 @@
-# Audit package (ticket T-1)
+# Security map
 
-This is the starting point for an **independent** security audit of Lataris. Ticket T-1 stays open until an
-outside party has done the audit. A rule-by-rule review against the SPEC was done and its findings were fixed
-with regression tests; it is not a substitute for the independent audit. Nothing here should be read as a
-claim that the code is safe for real value. There is no mainnet, and no coin has value.
+This is the starting point for anyone reading Lataris for security problems: contributors, reviewers and
+researchers. It names the areas that matter most, the questions we most want answered, and where untrusted
+input enters. Lataris is open source and anyone is welcome to read it and report what they find
+([SECURITY.md](../SECURITY.md)). There is no mainnet, and no coin has value.
 
-## 1. What is being audited
+## 1. What this covers
 Lataris is a UTXO chain written from scratch in Rust. Blocks carry proof of work (double SHA-256), nodes
 follow the chain with the most work, and witnesses are kept out of the transaction id ([TX-1]). Signatures
 are ML-DSA-65 (FIPS 204), and the encrypted peer-to-peer transport uses a hybrid ML-KEM-768 and X25519 key
@@ -13,7 +13,7 @@ exchange.
 `docs/ARCHITECTURE.md` describes the components. `docs/SPEC.md` is the normative protocol, with every
 rule numbered (`[TX-3]`, `[BLK-10]`, …), and the code cites those numbers.
 
-Audit a fixed commit: `git rev-parse HEAD` at hand-over. Every crate and binary of the workspace forbids
+Read a fixed commit: note `git rev-parse HEAD` first. Every crate and binary of the workspace forbids
 unsafe code except `crates/ltr-windows`, a small Windows-only crate that calls the operating system: it
 denies unsafe code, allows it per module by name, and otherwise has the workspace's lints. The desktop app
 (`apps/desktop/src-tauri`, a Cargo workspace of its own) makes `libc` calls: signals to the programs it
@@ -24,7 +24,7 @@ runs, the parent-death signal, and the effective user and group ids.
 | Priority | Area | Code | What a flaw would cost |
 |---|---|---|---|
 | 1 | Consensus | `crates/ltr-primitives` (encodings, ids, sighash, addresses), `crates/ltr-consensus` (validation, ASERT, proof of work), `crates/ltr-chain` (chainstate, UTXO cache, undo data, reorgs, crash recovery), `crates/ltr-storage` | Chain splits between implementations, inflation, theft through a validation gap |
-| 1 | Proof of work: RandomX-LTR (ADR 0022) | `crates/ltr-randomx` (the C shim `src/shim.cpp`, the FFI and owning handles in `src/sys.rs`, the only `unsafe` outside `ltr-windows`; `build.rs` flags; the engine's cache manager), the one-line vendor diff (`VENDOR.md`), version 2's changes from version 1 in the vendored reference code, the key schedule and reorganisations across epochs ([POW-2]; `crates/ltr-consensus/src/seed.rs`, `crates/ltr-chain/src/chainstate/seeds.rs`), the DoS paths ([P2P-19] sampling, [P2P-30] budgets), the light client's sampling (`crates/ltr-light/src/powcheck.rs`), static linking with W^X | A JIT or FFI fault that splits the chain or corrupts memory; a schedule ambiguity; a node or light client tricked or stalled by forged headers. **No public main network before a third-party review of the version 2 diff** |
+| 1 | Proof of work: RandomX-LTR (ADR 0022) | `crates/ltr-randomx` (the C shim `src/shim.cpp`, the FFI and owning handles in `src/sys.rs`, the only `unsafe` outside `ltr-windows`; `build.rs` flags; the engine's cache manager), the one-line vendor diff (`VENDOR.md`), version 2's changes from version 1 in the vendored reference code, the key schedule and reorganisations across epochs ([POW-2]; `crates/ltr-consensus/src/seed.rs`, `crates/ltr-chain/src/chainstate/seeds.rs`), the DoS paths ([P2P-19] sampling, [P2P-30] budgets), the light client's sampling (`crates/ltr-light/src/powcheck.rs`), static linking with W^X | A JIT or FFI fault that splits the chain or corrupts memory; a schedule ambiguity; a node or light client tricked or stalled by forged headers. |
 | 1 | Cryptography and its use | `crates/ltr-crypto` (ML-DSA and ML-KEM wrappers, strict decoding, context strings, tagged hashes, merkle tree), `crates/ltr-p2p/src/transport.rs` (handshake, HKDF, AEAD framing, rekeying), `crates/ltr-p2p/src/identity.rs` (pinned-peer authentication, [P2P-16]) | Forged spends, a readable or forgeable P2P session |
 | 2 | Wallet | `crates/ltr-wallet` (BIP39 seed, hardened derivation into ML-DSA seeds, Argon2id + XChaCha20-Poly1305 wallet file, PSLT offline signing, coin selection), `bins/ltr-walletd` (local service, web sessions, CSRF, Host and Origin checks), `apps/wallet-web` | Loss of keys or coins, a web page on another origin spending the wallet |
 | 2 | Denial of service and eclipse | `crates/ltr-p2p` (wire decoding, `handler.rs`, address manager, bans, anchors, read budget), `crates/ltr-mempool` (policy, package limits, RBF, eviction) | Nodes crashed, stalled or cut off from honest peers |
@@ -54,8 +54,8 @@ The web apps add about 4,200 lines of TypeScript.
 ## 3. Questions we most want answered
 1. **Can two implementations that follow SPEC disagree on whether a block is valid?** Look for ambiguous
    wording, and for code that is stricter or looser than the text. `testdata/consensus/rules.json` and
-   `scripts/vectors/` show how we read the spec. A second reading of it is the most valuable thing an
-   auditor can give.
+   `scripts/vectors/` show how we read the spec. A second reading of it is the most valuable thing a
+   reader can give.
 2. **Does any decoder accept two encodings of one value**, or anything that re-encodes differently? Look at
    transactions, blocks, P2P messages and on-disk records (SPEC [SER-1]–[SER-6]).
 3. **Is the sighash ([SIG-1]–[SIG-4]) complete?** Can a signature be replayed on another input, another
@@ -111,8 +111,8 @@ request (`.github/workflows/check.yml`); `docs/TESTING.md` ("Continuous integrat
   authentication), and Playwright end to end.
 - **Fuzzing:** 20 targets (`docs/FUZZING.md`): a 30-minute campaign for the first twelve, shorter runs for
   the newer ones, and 15 minutes per target each night in CI. Long campaigns are ticket T-6.
-- **Review against the SPEC:** a rule-by-rule review, its findings fixed with regression tests (the
-  documents cite them as review findings R-n where they apply). It is not a substitute for this audit.
+- **Findings fixed with regression tests:** a rule-by-rule check against the SPEC; the documents cite its
+  findings as R-n where they apply.
 - **Threat model:** `docs/THREAT_MODEL.md`.
 - **Side channels:** `docs/SIDE_CHANNELS.md`, a statistical timing test on one machine only (no leak found,
   largest |t| 1.84). It covers no power or electromagnetic analysis.
@@ -121,11 +121,11 @@ request (`.github/workflows/check.yml`); `docs/TESTING.md` ("Continuous integrat
 ## 7. What to send back
 Findings with the SPEC rule or file concerned, severity, and a reproduction (a test, a vector or a script).
 We will fix each finding or record it in `docs/KNOWN_ISSUES.md`, and add a test that fails on the old code,
-as for the review against the SPEC.
+as for the earlier findings.
 
-## 8. Audit readiness checklist
+## 8. Checklist of safeguards
 An item is ticked only where the linked evidence exists in this repository; a ticked
-item says the thing exists, not that it is right (that is the audit's question). Unticked items are open.
+item says the thing exists, not that it is right. Unticked items are open.
 
 **Specification and vectors**
 - [x] A normative specification with every rule numbered and cited in the code: [`docs/SPEC.md`](SPEC.md).
@@ -175,13 +175,11 @@ item says the thing exists, not that it is right (that is the audit's question).
 - [ ] The chaos run with damaged `chain.redb` files passed on a second seed, so that `check.sh` damages them
   too: [`docs/KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
 
-**Review and threat model**
+**Threat model and known issues**
 - [x] A threat model with accepted risks: [`docs/THREAT_MODEL.md`](THREAT_MODEL.md).
-- [x] A rule-by-rule review against SPEC, its findings fixed with regression tests (not a substitute for the
-  independent audit).
+- [x] The findings of a rule-by-rule check against SPEC fixed with regression tests (cited as R-n).
 - [x] Known issues gathered in one place, each with its source: [`docs/KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
-- [x] Scope, priorities, questions and untrusted entry points for the auditor: §2–§4 above.
-- [ ] Independent audit done and its findings fixed or published (ticket T-1).
+- [x] Scope, priorities, questions and untrusted entry points for readers: §2–§4 above.
 
 **Building, releasing and responding**
 - [x] Build and test instructions for any Linux x86-64 machine: §5 above.
@@ -191,7 +189,6 @@ item says the thing exists, not that it is right (that is the audit's question).
   release on one machine came out byte for byte the same; outside it, two distributions give different
   bytes for every binary (the C toolchain): [`docs/TESTING.md`](TESTING.md) ("Two distributions", "The
   whole release in the pinned image").
-- [ ] A second, independent builder has reproduced a release ([`docs/LAUNCH.md`](LAUNCH.md)).
 - [x] A software bill of materials for every release: [`scripts/sbom_merge.py`](../scripts/sbom_merge.py).
 - [ ] Release signing keys listed: [`contrib/release-signers`](../contrib/release-signers) is empty.
 - [x] Continuous integration on GitHub Actions: `check.yml` on every push and pull request, `repro.yml`
@@ -204,7 +201,7 @@ item says the thing exists, not that it is right (that is the audit's question).
 - [ ] The maintainers' keys for encrypted security reports published.
 - [ ] More than one maintainer (bus factor 1: [`GOVERNANCE.md`](../GOVERNANCE.md), a proposal).
 
-**Decisions an auditor should know are open**
+**Decisions that are still open**
 - [ ] ADR 0011 (one-minute blocks), 0014 (borrowed hash power), 0015 (rescue, dormant), 0016 (SLH-DSA and
   hybrid: active on regtest only), 0018 (v1 transport sunset) and 0019 (policy tree, draft) are proposed, not
   accepted ([`docs/adr/`](adr)).

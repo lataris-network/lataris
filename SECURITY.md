@@ -1,7 +1,7 @@
 # Security policy
 
-Lataris is pre-launch software. The main network has not launched and the code has not had an independent
-audit, so it must not be used to secure real value. Reports are still taken seriously: finding problems now is
+Lataris is pre-launch software. The main network has not launched, so it must not be used to secure real
+value. Reports are still taken seriously: finding problems now is
 what keeps them out of the main network.
 
 ## Reporting a vulnerability
@@ -63,4 +63,5 @@ Out of scope: reports that need physical access to an unlocked machine or root o
 engineering, denial of service by sheer traffic volume against the public testnet services, and findings in
 third-party dependencies that do not affect Lataris (report those upstream; tell us if Lataris is affected).
 
-The priorities for review and the entry points of untrusted input are listed in [docs/AUDIT.md](docs/AUDIT.md).
+The priorities for review and the entry points of untrusted input are listed in [docs/SECURITY_MAP.md](docs/SECURITY_MAP.md).
+The cryptography Lataris uses, with the standards and libraries, is in [docs/CRYPTOGRAPHY.md](docs/CRYPTOGRAPHY.md).

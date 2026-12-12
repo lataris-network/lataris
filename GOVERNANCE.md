@@ -20,8 +20,8 @@ Maintainers review and merge pull requests, triage issues, answer security repor
 a maintainer gives no power over the rules a node enforces.
 
 **Becoming a maintainer.** A contributor is invited when they have:
-1. a record of reviewed contributions over at least six months (code, review, tests or audits), including at
-   least one change to a consensus or cryptography area of `docs/AUDIT.md`, or a substantive review of one;
+1. a record of reviewed contributions over at least six months (code, review or tests), including at
+   least one change to a consensus or cryptography area of `docs/SECURITY_MAP.md`, or a substantive review of one;
 2. built a release reproducibly from source and compared its `SHA256SUMS` (`docs/RELEASE.md`);
 3. a real identity known to the other maintainers (it need not be public) and a published key for signing
    commits and receiving security reports;
@@ -79,7 +79,7 @@ The main network launches only when the conditions of `docs/LAUNCH.md` hold, and
 - the incident response of `docs/INCIDENT_RESPONSE.md` has been rehearsed on the public testnet.
 
 ## Funding transparency
-Any money the project receives (a grant, a donation, a sponsored audit) is handled as follows:
+Any money the project receives (a grant or a donation) is handled as follows:
 - **Every source is published** within 30 days in a file in this repository: who, how much, for what, and any
   condition attached. Anonymous donations are listed as anonymous, with the amount.
 - **Funding buys no protocol change.** A funder's proposal goes through a LIP like anyone else's, and maintainers
@@ -88,8 +88,6 @@ Any money the project receives (a grant, a donation, a sponsored audit) is handl
   privacy) and for what deliverable.
 - **Keys holding project funds** are multisig with independent holders (at least 2-of-3, as in
   `docs/CUSTODY.md`), so no single maintainer can spend them, and their addresses are published.
-- **Audits name their funder**, and the audit report is published in full with the status of each finding
-  (`docs/AUDIT.md`).
 - A foundation, if one is set up, funds and does not rule: it has no special power in the protocol, and its
   people are maintainers on the same terms as everyone else.
 

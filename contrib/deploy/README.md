@@ -4,7 +4,7 @@ This guide is for the operator of a Lataris public testnet: the devnet network (
 public, with seed nodes, an explorer, a faucet, a mining pool, the website and a status page. The public
 testnet at lataris.com is deployed with it, and so can anyone's: every name and address is a setting.
 Everything it uses is in `contrib/deploy/`. The main network is not deployed from this kit: it waits for
-docs/LAUNCH.md (an independent audit, the ADR 0011 measurement, the genesis ceremony and the release keys).
+docs/LAUNCH.md (the ADR 0011 measurement, the genesis ceremony and the release keys).
 
 The project's documentation is not served by this kit: it lives in the public repository,
 https://github.com/lataris-network/lataris, where the website's documentation links point.

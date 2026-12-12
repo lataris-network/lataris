@@ -27,8 +27,7 @@ use crate::wallet::SEQUENCE_ENABLE_LOCKTIME;
 
 /// What every savings view says: where these outputs work and what they rest on.
 pub const SAVINGS_NOTICE: &str = "P2SLH and hybrid outputs are active on regtest only. Their \
-     SLH-DSA half uses the slh-dsa 0.2.0 crate, which is new and has never been independently \
-     audited; neither have these rules (ADR 0016). Not for real funds.";
+     SLH-DSA half uses the slh-dsa 0.2.0 crate, which is new (ADR 0016). Not for real funds.";
 /// What a migration plan says about privacy: spending coins together links them on chain.
 pub const MIGRATION_PRIVACY_NOTICE: &str = "Privacy: each batch spends its coins together, so \
      anyone watching the chain can tell that the addresses those coins were paid to belong to one \

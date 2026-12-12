@@ -13,8 +13,7 @@ match what general-purpose CPUs do well.
   its default except the Argon2 salt `LTR/RandomX/1` ([POW-4]). The salt makes the cache and dataset Lataris-only, so
   software and rented capacity tuned for other RandomX networks need a change to mine here; it enters only Argon2d
   and costs no security. Version 2 because it is the current release (programs of 384 instructions, fewer rounding
-  changes, AES mixing, deeper prefetch); its changes from version 1 have no third-party review yet, so the main
-  network does not open before one (docs/LAUNCH.md, docs/AUDIT.md).
+  changes, AES mixing, deeper prefetch); the reports the upstream project publishes cover version 1 (docs/CRYPTOGRAPHY.md).
 - **What is hashed.** `pow_hash = RandomX-LTR(K(h), 120 header bytes)` ([POW-3]); the block id stays
   `SHA256d(header)` ([HASH-3]), so links, locators, proofs, filters and the explorer are unchanged and an id costs a
   microsecond, not milliseconds.
