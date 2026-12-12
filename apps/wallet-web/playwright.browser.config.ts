@@ -6,7 +6,7 @@ import { defineConfig, devices } from "@playwright/test";
 // project: the spec sets each viewport and colour scheme itself).
 //
 //   scripts/heavy.sh bash -c 'cd apps/wallet-web \
-//     && LTR_WALLET_WASM_DIR=../../target/wallet-wasm-test/pkg VITE_WALLET_BACKEND=browser pnpm build \
+//     && LTR_WALLET_TEST_CORE=1 LTR_WALLET_WASM_DIR=../../target/wallet-wasm-test/pkg VITE_WALLET_BACKEND=browser pnpm build \
 //     && pnpm exec playwright test -c playwright.browser.config.ts'
 // The regtest core (scripts/build-wallet-wasm.sh --test-net) and the binaries (cargo build -p latarisd
 // -p ltr-walletd -p ltr-explorer) come first. Chromium only: Firefox and WebKit are not installed here.

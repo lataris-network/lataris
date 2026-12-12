@@ -4,7 +4,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
+const fixture = (name: string) => readFileSync(new URL(`./fixtures/wallet/${name}`, import.meta.url));
+/** The build number in fixtures/wallet/current.json. */
+const BUILD = 1795392000;
 const ORIGIN = "https://wallet.test";
 const b64sha384 = (s: string) => createHash("sha384").update(s).digest("base64");
 
@@ -13,6 +15,7 @@ const APP = "console.log('app')";
 const PIN = {
   files: { "/index.html": b64sha384(INDEX), "/assets/app.js": b64sha384(APP) },
   build: "b1",
+  number: BUILD,
   signers: [
     { name: "k1", key: fixture("k1.pub").toString().trim() },
     { name: "k2", key: fixture("k2.pub").toString().trim() },
@@ -101,7 +104,7 @@ function serveBuild(): void {
 
 function serveRelease(): void {
   server["/sw.js"] = { body: new Uint8Array(fixture("sw.js")) };
-  server["/release/current.json"] = { body: JSON.stringify({ version: "0.2.0" }) };
+  server["/release/current.json"] = { body: new Uint8Array(fixture("current.json")) };
   server["/release/SHA256SUMS"] = { body: new Uint8Array(fixture("SHA256SUMS")) };
   server["/release/SHA256SUMS.k1.sig"] = { body: fixture("SHA256SUMS.k1.sig").toString() };
   server["/release/SHA256SUMS.k2.sig"] = { body: fixture("SHA256SUMS.k2.sig").toString() };
@@ -242,10 +245,31 @@ describe("messages", () => {
     expect(await message({ type: "check" })).toEqual([{ type: "release", status: "unsigned" }]);
   });
 
-  it("leaves out a version that is not a plain token", async () => {
+  it("answers unsigned for a notice that is not the signed one, so its version and build are not believed", async () => {
     serveRelease();
-    server["/release/current.json"] = { body: JSON.stringify({ version: "0.2.0 <b>" }) };
-    expect(await message({ type: "check" })).toEqual([{ type: "release", status: "signed" }]);
+    server["/release/current.json"] = { body: JSON.stringify({ version: "9.9.9", build: BUILD + 1 }) };
+    expect(await message({ type: "check" })).toEqual([{ type: "release", status: "unsigned" }]);
+  });
+
+  it("refuses a signed release older than the running build, and takes an equal or newer one", async () => {
+    serveRelease();
+    try {
+      PIN.number = BUILD + 1;
+      expect(await message({ type: "check" })).toEqual([{ type: "release", status: "unsigned" }]);
+      expect(scope.registration.update).not.toHaveBeenCalled();
+      PIN.number = BUILD - 1;
+      expect(await message({ type: "check" })).toEqual([{ type: "release", status: "signed", version: "0.2.0" }]);
+    } finally {
+      PIN.number = BUILD;
+    }
+  });
+
+  it("answers unsigned for a release whose sw.js is listed under another site's folder", async () => {
+    serveRelease();
+    server["/release/SHA256SUMS"] = { body: new Uint8Array(fixture("SHA256SUMS.website")) };
+    server["/release/SHA256SUMS.k1.sig"] = { body: fixture("SHA256SUMS.website.k1.sig").toString() };
+    server["/release/SHA256SUMS.k2.sig"] = { body: fixture("SHA256SUMS.website.k2.sig").toString() };
+    expect(await message({ type: "check" })).toEqual([{ type: "release", status: "unsigned" }]);
   });
 
   it("ignores other messages", async () => {

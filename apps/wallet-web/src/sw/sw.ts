@@ -16,9 +16,11 @@
 //   {type:"build"}    -> {type:"build", hash}
 //   {type:"release"}  -> {type:"release", status, version?}: is the /sw.js the site serves now a signed
 //                        release? (manifest.ts). It fetches, never cached:
-//                          /release/current.json            {"version": "…"}, unsigned: shown only with
-//                                                           "signed", and only when a plain token
-//                          /release/SHA256SUMS              sha256sum lines; the release's sw.js among them
+//                          /release/current.json            {"version": "…", "build": N}: listed in SHA256SUMS,
+//                                                           so signed with it; N must not be below this
+//                                                           worker's own number (manifest.ts)
+//                          /release/SHA256SUMS              sha256sum lines; wallet/sw.js and
+//                                                           wallet/release/current.json among them
 //                          /release/SHA256SUMS.<name>.sig   one per embedded signer, <name> from
 //                                                           contrib/release-signers (docs/RELEASE.md)
 //                          /sw.js                           hashed with SHA-256
@@ -26,7 +28,7 @@
 //                        (registration.update()), so a signed update waits for the user's tap.
 //   {type:"activate"} -> skipWaiting(), on the waiting worker the page posts it to.
 
-import { checkRelease, type ReleaseStatus } from "./manifest";
+import { checkRelease, parseCurrent, type ReleaseStatus } from "./manifest";
 
 /** What the build embeds (vite/pinned-sw.ts, `PinData`). */
 interface Pin {
@@ -34,6 +36,8 @@ interface Pin {
   files: Record<string, string>;
   /** SHA-384 (hex) of the sorted "path hash" lines: the build's name. */
   build: string;
+  /** The build's number, the commit's time in seconds (0 for a build that is not a release): the oldest signed release this worker accepts as an update. */
+  number: number;
   /** The release keys: name (the .sig file's) and key line `ssh-ed25519 AAAA… name`. */
   signers: { name: string; key: string }[];
 }
@@ -78,7 +82,6 @@ const CACHE = "build-" + PIN.build;
 const INDEX = "/index.html";
 /** Headers not kept with a cached copy: the body is stored decoded and whole. */
 const DROPPED = new Set(["content-encoding", "content-length", "transfer-encoding"]);
-const VERSION = /^[0-9A-Za-z.+-]{1,40}$/;
 
 function base64(buf: ArrayBuffer): string {
   return btoa(String.fromCharCode(...new Uint8Array(buf)));
@@ -148,33 +151,30 @@ async function textOf(path: string): Promise<string | null> {
   return res === null ? null : res.text();
 }
 
-async function versionOf(): Promise<string | undefined> {
-  try {
-    const v: unknown = JSON.parse((await textOf("/release/current.json")) ?? "null")?.version;
-    return typeof v === "string" && VERSION.test(v) ? v : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 async function release(): Promise<ReleaseAnswer> {
   const keys = PIN.signers.map((s) => s.key);
   if (keys.length === 0) return { type: "release", status: "no-keys" };
-  const [sums, sw, version, ...sigs] = await Promise.all([
+  const [sums, sw, current, ...sigs] = await Promise.all([
     bytesOf("/release/SHA256SUMS"),
     // The header the browser sends when it fetches a worker's script, so the server answers as it would
     // the browser's own update check.
     bytesOf("/sw.js", { headers: { "Service-Worker": "script" } }),
-    versionOf(),
+    bytesOf("/release/current.json"),
     ...PIN.signers.map((s) => textOf(`/release/SHA256SUMS.${s.name}.sig`)),
   ]);
+  const notice = current === null ? null : parseCurrent(current);
   const status = await checkRelease({
     sums: sums ?? new Uint8Array(0),
     sigs: sigs.filter((s): s is string => typeof s === "string"),
     keys,
     swHash: sw === null ? "" : hex(await crypto.subtle.digest("SHA-256", sw)),
+    currentHash: current === null ? "" : hex(await crypto.subtle.digest("SHA-256", current)),
+    build: notice?.build ?? null,
+    minBuild: PIN.number,
   });
-  return status === "signed" && version !== undefined ? { type: "release", status, version } : { type: "release", status };
+  return status === "signed" && notice?.version !== undefined
+    ? { type: "release", status, version: notice.version }
+    : { type: "release", status };
 }
 
 /** One check at a time: messages that arrive during a check share its answer. */

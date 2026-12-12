@@ -362,7 +362,7 @@ release_browser_wallet_wanted "$tmp/bw" && ok "a wallet-web that knows VITE_WALL
   bad "release_browser_wallet_wanted misses VITE_WALLET_BACKEND in src/"
 [ "${RELEASE_BROWSER_WALLET:-}" = "wallet:apps/wallet-web/dist-browser" ] && ok "web/wallet comes from apps/wallet-web/dist-browser" ||
   bad "RELEASE_BROWSER_WALLET: ${RELEASE_BROWSER_WALLET:-}"
-grep -qF 'VITE_WALLET_BACKEND=browser pnpm run build' "$ROOT/scripts/release.sh" &&
+grep -qF 'VITE_WALLET_BACKEND=browser LTR_WALLET_WASM_DIR=' "$ROOT/scripts/release.sh" &&
   grep -qF "the web wallet's browser build is missing" "$ROOT/scripts/release.sh" &&
   grep -qF "is released without web/" "$ROOT/scripts/release.sh" &&
   ok "release.sh builds the browser wallet, fails when it is missing, and warns while wallet-web has none" ||
@@ -675,6 +675,193 @@ SOURCE_DATE_EPOCH=1795392000 LTR_LINUXDEPLOY="" bash "$ROOT/apps/desktop/scripts
   --from-release "$tmp/lataris-0.1.0-x86_64-unknown-linux-gnu.tar.gz" --out "$tmp/bundle-out" >"$tmp/out" 2>&1 || st=$?
 [ "$st" = 1 ] && grep -q "LTR_LINUXDEPLOY is not set" "$tmp/out" && ok "bundle-linux.sh refuses to run without the image's tools" ||
   bad "bundle-linux.sh without tools: exit $st, $(cat "$tmp/out")"
+
+# ---- the browser wallet's release files (release_wallet_files, SHA256SUMS.wallet; nothing is built) --------------
+# The wallet's service worker (apps/wallet-web/src/sw) checks a new build against /release/current.json,
+# /release/SHA256SUMS (which lists its /sw.js) and /release/SHA256SUMS.<name>.sig, namespace lataris-release.
+# release.sh sources release-env.sh and defines release_wallet_check only when it runs, so take both here.
+# BUILD: the number build.json holds (SOURCE_DATE_EPOCH of the build), which current.json repeats.
+BUILD=1795392000
+eval "$(sed -n '/^release_wallet_check() {/,/^}/p' "$ROOT/scripts/release.sh")"
+wallet_tree() {   # wallet_tree DIR: what apps/wallet-web's browser build writes, the pinned service worker included
+  rm -rf "$1" && mkdir -p "$1/assets" "$1/vault"
+  printf '<!doctype html><title>wallet</title>\n' >"$1/index.html"
+  printf 'service worker\n' >"$1/sw.js"
+  printf '{"hash":"abc","number":%s}\n' "$BUILD" >"$1/build.json"
+  printf 'console.log(1)\n' >"$1/assets/index-0a1b2c3d.js"
+  printf 'body{}\n' >"$1/assets/index-4e5f6a7b.css"
+  printf 'worker\n' >"$1/vault/worker-0123456789ab.js"
+  printf '\0asm\1\0\0\0' >"$1/vault/core-0123456789ab.wasm"
+}
+wallet_tree "$tmp/wt1"
+release_wallet_files "$tmp/wt1" 0.1.0
+want="$(printf 'wallet/assets/index-0a1b2c3d.js\nwallet/assets/index-4e5f6a7b.css\nwallet/build.json\nwallet/index.html\nwallet/release/current.json\nwallet/sw.js\nwallet/vault/core-0123456789ab.wasm\nwallet/vault/worker-0123456789ab.js')"
+got="$(sed -E 's/^[0-9a-f]{64}  //' "$tmp/wt1/release/SHA256SUMS")"
+[ "$got" = "$want" ] && ok "release/SHA256SUMS lists every served file once, sorted, by its path in web/ (wallet/sw.js, wallet/release/current.json, the app's files)" ||
+  bad "release/SHA256SUMS lists: $got"
+(mkdir -p "$tmp/wt1p" && ln -sfn "$tmp/wt1" "$tmp/wt1p/wallet" && cd "$tmp/wt1p" && sha256sum --strict -c wallet/release/SHA256SUMS >/dev/null) &&
+  ok "the listed hashes are the files' SHA-256 (checked from web/, as the names say)" || bad "the hashes of release/SHA256SUMS do not match the files"
+# What the service worker asks (manifest.ts): a line whose file name is sw.js, with the SHA-256 of the sw.js it serves.
+grep -qxF "$(sha256sum <"$tmp/wt1/sw.js" | cut -d' ' -f1)  wallet/sw.js" "$tmp/wt1/release/SHA256SUMS" &&
+  ok "the line for wallet/sw.js carries the SHA-256 of the served /sw.js" || bad "no line of wallet/sw.js with its SHA-256"
+grep -qxF "$(sha256sum <"$tmp/wt1/release/current.json" | cut -d' ' -f1)  wallet/release/current.json" "$tmp/wt1/release/SHA256SUMS" &&
+  ok "the notice is signed with the sums: wallet/release/current.json is listed with its SHA-256" || bad "current.json is not in the sums"
+[ "$(cat "$tmp/wt1/release/current.json")" = "$(printf '{\n  "build": %s,\n  "version": "0.1.0"\n}' "$BUILD")" ] &&
+  ok "release/current.json holds the build number of build.json and the version" || bad "current.json: $(cat "$tmp/wt1/release/current.json")"
+# A function of the contents only: other dates, modes and the directory change nothing.
+wallet_tree "$tmp/wt2"
+touch -d @1000000000 "$tmp/wt2/sw.js" "$tmp/wt2/assets/index-0a1b2c3d.js"
+chmod 0600 "$tmp/wt2/index.html"
+release_wallet_files "$tmp/wt2" 0.1.0
+cmp -s "$tmp/wt1/release/SHA256SUMS" "$tmp/wt2/release/SHA256SUMS" && cmp -s "$tmp/wt1/release/current.json" "$tmp/wt2/release/current.json" &&
+  ok "the release files are the same from another directory, with other dates and modes" || bad "release_wallet_files depends on dates, modes or the directory"
+release_wallet_check "$tmp/wt1" 0.1.0 && ok "release_wallet_check passes a good tree" || bad "release_wallet_check refuses a good tree"
+# The tree is refused when it is not a browser build, has a release/ already, a link, an odd name or version.
+wallet_tree "$tmp/wt3"
+rm "$tmp/wt3/sw.js"
+st=0; release_wallet_files "$tmp/wt3" 0.1.0 >/dev/null 2>"$tmp/err" || st=$?
+[ "$st" != 0 ] && grep -q "not a browser build" "$tmp/err" && [ ! -e "$tmp/wt3/release" ] && ok "a build without sw.js is refused, nothing written" || bad "no sw.js: exit $st"
+st=0; release_wallet_files "$tmp/wt1" 0.1.0 >/dev/null 2>"$tmp/err" || st=$?
+[ "$st" != 0 ] && grep -q "already has a release/" "$tmp/err" && ok "a build that has a release/ already is refused" || bad "existing release/: exit $st"
+wallet_tree "$tmp/wt3"
+printf '{"hash":"abc"}\n' >"$tmp/wt3/build.json"
+st=0; release_wallet_files "$tmp/wt3" 0.1.0 >/dev/null 2>"$tmp/err" || st=$?
+[ "$st" != 0 ] && grep -q "no usable build number" "$tmp/err" && [ ! -e "$tmp/wt3/release" ] && ok "a build without a build number (no SOURCE_DATE_EPOCH) is refused" || bad "no build number: exit $st"
+wallet_tree "$tmp/wt3"
+printf '"ltr_wallet_new", "ltr_test_net_build"' >"$tmp/wt3/vault/core-0123456789ab.wasm"
+st=0; release_wallet_files "$tmp/wt3" 0.1.0 >/dev/null 2>"$tmp/err" || st=$?
+[ "$st" != 0 ] && grep -q "regtest wallet core" "$tmp/err" && [ ! -e "$tmp/wt3/release" ] && ok "a build with the regtest core (ltr_test_net_build) is refused" || bad "regtest core: exit $st"
+wallet_tree "$tmp/wt3"
+ln -s index.html "$tmp/wt3/link.html"
+st=0; release_wallet_files "$tmp/wt3" 0.1.0 >/dev/null 2>"$tmp/err" || st=$?
+[ "$st" != 0 ] && grep -q "not a plain file" "$tmp/err" && ok "a symbolic link in the build is refused" || bad "link: exit $st"
+wallet_tree "$tmp/wt3"
+printf 'x\n' >"$tmp/wt3/two words.js"
+st=0; release_wallet_files "$tmp/wt3" 0.1.0 >/dev/null 2>"$tmp/err" || st=$?
+[ "$st" != 0 ] && ok "a file name with a space is refused (sha256sum could not write it back)" || bad "odd name: exit $st"
+wallet_tree "$tmp/wt3"
+st=0; release_wallet_files "$tmp/wt3" '1.0 "x' >/dev/null 2>"$tmp/err" || st=$?
+[ "$st" != 0 ] && grep -q "not a version" "$tmp/err" && ok "a version the service worker would not show is refused" || bad "bad version: exit $st"
+# release_wallet_check catches what the signature would otherwise vouch for.
+wallet_check_fails() {   # wallet_check_fails DESCRIPTION PATTERN DIR [VERSION]
+  local what="$1" pattern="$2" st=0
+  shift 2
+  release_wallet_check "$@" >/dev/null 2>"$tmp/err" || st=$?
+  if [ "$st" != 0 ] && grep -qE "$pattern" "$tmp/err"; then ok "$what"; else bad "$what: exit $st: $(cat "$tmp/err")"; fi
+}
+cp -R "$tmp/wt1" "$tmp/wc1" && printf 'tampered\n' >>"$tmp/wc1/assets/index-0a1b2c3d.js"
+wallet_check_fails "a changed file fails the wallet's sums" "do not match" "$tmp/wc1"
+cp -R "$tmp/wt1" "$tmp/wc2" && printf 'x\n' >"$tmp/wc2/assets/extra.js"
+wallet_check_fails "a file the wallet's sums do not list fails" "does not name exactly" "$tmp/wc2"
+cp -R "$tmp/wt1" "$tmp/wc3" && grep -v ' wallet/sw.js$' "$tmp/wt1/release/SHA256SUMS" >"$tmp/wc3/release/SHA256SUMS"
+rm "$tmp/wc3/sw.js"
+wallet_check_fails "sums without wallet/sw.js fail" "does not (list|name exactly)|lack" "$tmp/wc3"
+cp -R "$tmp/wt1" "$tmp/wc6" && sed -E 's# wallet/sw.js$# sw.js#' "$tmp/wt1/release/SHA256SUMS" >"$tmp/wc6/release/SHA256SUMS"
+wallet_check_fails "a sw.js named without wallet/ (a sw.js of any folder) fails" "outside wallet/" "$tmp/wc6"
+cp -R "$tmp/wt1" "$tmp/wc7" && sed -E 's# wallet/sw.js$# website/sw.js#' "$tmp/wt1/release/SHA256SUMS" >"$tmp/wc7/release/SHA256SUMS"
+wallet_check_fails "a sw.js listed under another folder fails" "outside wallet/" "$tmp/wc7"
+cp -R "$tmp/wt1" "$tmp/wc8" && printf '{"build": %s, "version": "0.1.0"}\n' "$((BUILD - 1))" >"$tmp/wc8/release/current.json"
+(cd "$tmp/wc8" && { grep -v ' wallet/release/current.json$' release/SHA256SUMS; echo "$(sha256sum <release/current.json | cut -d' ' -f1)  wallet/release/current.json"; } >s && mv s release/SHA256SUMS)
+wallet_check_fails "a current.json whose build is not the build's own number fails" "service worker's own number" "$tmp/wc8"
+cp -R "$tmp/wt1" "$tmp/wc9" && printf '"ltr_test_net_build"' >"$tmp/wc9/vault/core-0123456789ab.wasm"
+(cd "$tmp/wc9" && { grep -v ' wallet/vault/core-' release/SHA256SUMS; echo "$(sha256sum <vault/core-0123456789ab.wasm | cut -d' ' -f1)  wallet/vault/core-0123456789ab.wasm"; } | LC_ALL=C sort -k2 >s && mv s release/SHA256SUMS)
+wallet_check_fails "a regtest core in the tarball's web/wallet fails" "regtest wallet core" "$tmp/wc9"
+cp -R "$tmp/wt1" "$tmp/wc4"
+wallet_check_fails "current.json of another version fails" "says 0.1.0, the release is 0.2.0" "$tmp/wc4" 0.2.0
+printf '{"build": %s, "version": 1}\n' "$BUILD" >"$tmp/wc4/release/current.json"
+(cd "$tmp/wc4" && { grep -v ' wallet/release/current.json$' release/SHA256SUMS; echo "$(sha256sum <release/current.json | cut -d' ' -f1)  wallet/release/current.json"; } >s && mv s release/SHA256SUMS)
+wallet_check_fails "a current.json without a version string fails" "not a version" "$tmp/wc4"
+cp -R "$tmp/wt1" "$tmp/wc5" && printf 'x\n' >"$tmp/wc5/release/install.sh"
+wallet_check_fails "an extra file in release/ fails" "does not name exactly|holds more than" "$tmp/wc5"
+
+# The release's file list holds SHA256SUMS.wallet exactly when wallet-web has a browser build.
+got="$(release_artifacts "$tmp/bw" 0.1.0 x86_64-unknown-linux-gnu 0 0 | tr '\n' ' ')"
+[ "$got" = "SHA256SUMS.wallet lataris-0.1.0-x86_64-unknown-linux-gnu.tar.gz lataris-0.1.0.cdx.json lataris-pos-0.1.0.tar.gz latest.json " ] &&
+  ok "with a browser build the release holds SHA256SUMS.wallet" || bad "release_artifacts with a browser build: $got"
+grep -q 'SHA256SUMS.wallet' <<<"$(release_artifacts "$tmp/conf" 0.1.0 x86_64-unknown-linux-gnu 0 0)" &&
+  bad "SHA256SUMS.wallet without a browser build" || ok "without a browser build there is no SHA256SUMS.wallet"
+# shellcheck disable=SC2016 # the lines of release.sh, as written
+if grep -qF "release_build_wasm '\$src' '\$work/target-wasm' '\$wasm_pkg'" "$ROOT/scripts/release.sh" &&
+  grep -qF 'LTR_WALLET_WASM_DIR='"'"'$wasm_pkg'"'"' pnpm run build' "$ROOT/scripts/release.sh" &&
+  grep -qF 'wallet_stage "$stage/$name/web/${RELEASE_BROWSER_WALLET%%:*}" "$version" "$dist/SHA256SUMS.wallet"' "$ROOT/scripts/release.sh"; then
+  ok "release.sh builds the wallet core, builds the browser wallet from it, writes its release files and SHA256SUMS.wallet"
+else
+  bad "release.sh does not build the browser wallet's core and release files as it should"
+fi
+grep -qF -- '--remap-path-prefix=$src=/lataris' <<<"$(declare -f release_build_wasm)" && grep -qF -- '-ffile-prefix-map=$src=/lataris' <<<"$(declare -f release_build_wasm)" &&
+  ok "the wallet core is built with the source and cargo paths remapped, as the binaries are" || bad "release_build_wasm does not remap paths"
+expect 2 "may not be called wallet" "a signer named wallet is refused (SHA256SUMS.wallet.<name>.sig would be ambiguous)" -- \
+  --sign "$tmp/alice" --signer wallet
+expect 2 "nothing to sign" "--wallet-only with --sign is refused" -- --wallet-only --sign "$tmp/alice" --signer alice
+
+# A release with a browser wallet verifies only if SHA256SUMS.wallet is signed by two keys, is the tarball's
+# web/wallet/release/SHA256SUMS, and the tarball's wallet matches it.
+wallet_release() {   # wallet_release DIR: tarball with web/wallet, SHA256SUMS.wallet, SHA256SUMS signed by alice and bob
+  local top=lataris-0.1.0-x86_64-unknown-linux-gnu k
+  rm -rf "$1" "$tmp/wr-stage" && mkdir -p "$1" "$tmp/wr-stage/$top/web" "$tmp/wr-stage/$top/bin"
+  wallet_tree "$tmp/wr-stage/$top/web/wallet"
+  release_wallet_files "$tmp/wr-stage/$top/web/wallet" 0.1.0
+  printf 'program\n' >"$tmp/wr-stage/$top/bin/latarisd"
+  release_tar "$tmp/wr-stage" "$top" "$1/$top.tar.gz" 1795392000
+  cp "$tmp/wr-stage/$top/web/wallet/release/SHA256SUMS" "$1/SHA256SUMS.wallet"
+  printf '{"bomFormat":"CycloneDX"}\n' >"$1/lataris-0.1.0.cdx.json"
+  (cd "$1" && sha256sum "$top.tar.gz" SHA256SUMS.wallet lataris-0.1.0.cdx.json >SHA256SUMS)
+  for k in alice bob; do
+    sign_file "$1" SHA256SUMS "$k" "$k" lataris-release
+    sign_file "$1" SHA256SUMS.wallet "$k" "$k" lataris-release
+  done
+}
+wallet_release "$tmp/w1"
+expect 0 "OK: .*SHA256SUMS.wallet.*2 distinct keys.*web/wallet matches" "a release with SHA256SUMS.wallet signed by two keys, matching its tarball's web/wallet, verifies" -- \
+  --verify "$tmp/w1" --signers "$tmp/signers-both"
+# The signatures are the ones the service worker checks: provision.sh serves SHA256SUMS.wallet.<name>.sig as
+# release/SHA256SUMS.<name>.sig, beside release/SHA256SUMS, and the page verifies them in namespace lataris-release.
+mkdir -p "$tmp/w1x" && tar -xzf "$tmp/w1/lataris-0.1.0-x86_64-unknown-linux-gnu.tar.gz" -C "$tmp/w1x"
+served="$tmp/w1x/lataris-0.1.0-x86_64-unknown-linux-gnu/web/wallet/release"
+for k in alice bob; do cp "$tmp/w1/SHA256SUMS.wallet.$k.sig" "$served/SHA256SUMS.$k.sig"; done
+good=0
+for k in alice bob; do
+  ssh-keygen -Y verify -f "$tmp/signers-both" -I "$k" -n lataris-release -s "$served/SHA256SUMS.$k.sig" <"$served/SHA256SUMS" >/dev/null 2>&1 && good=$((good + 1))
+done
+[ "$good" = 2 ] && ok "served as release/SHA256SUMS.<name>.sig, both signatures verify against release/SHA256SUMS (namespace lataris-release)" ||
+  bad "the served signatures verify for $good of 2 keys"
+release_wallet_check "$tmp/w1x/lataris-0.1.0-x86_64-unknown-linux-gnu/web/wallet" 0.1.0 &&
+  ok "with the signatures beside them, the served release/ is still what release_wallet_check accepts" || bad "release/ with signatures is refused"
+wallet_release "$tmp/w2"
+rm "$tmp/w2/SHA256SUMS.wallet.bob.sig"
+expect 1 "SHA256SUMS.wallet: valid signatures from 1 distinct key" "SHA256SUMS.wallet signed by one key fails" -- --verify "$tmp/w2" --signers "$tmp/signers-both"
+wallet_release "$tmp/w3"
+rm "$tmp/w3/SHA256SUMS.wallet.alice.sig" "$tmp/w3/SHA256SUMS.wallet.bob.sig"
+expect 1 "SHA256SUMS.wallet: valid signatures from 0 distinct key" "SHA256SUMS.wallet unsigned fails" -- --verify "$tmp/w3" --signers "$tmp/signers-both"
+wallet_release "$tmp/w4"
+for k in alice bob; do cp "$tmp/w4/SHA256SUMS.$k.sig" "$tmp/w4/SHA256SUMS.wallet.$k.sig"; done
+expect 1 "SHA256SUMS.wallet.alice.sig: NOT a valid signature" "the signatures of SHA256SUMS do not pass for SHA256SUMS.wallet" -- --verify "$tmp/w4" --signers "$tmp/signers-both"
+# SHA256SUMS.wallet that is not the tarball's (signed, listed in SHA256SUMS, but not what the site would serve).
+wallet_release "$tmp/w5"
+printf '%s  index.html\n' "$(printf 'evil\n' | sha256sum | cut -d' ' -f1)" >"$tmp/w5/SHA256SUMS.wallet"
+(cd "$tmp/w5" && sha256sum lataris-0.1.0-x86_64-unknown-linux-gnu.tar.gz SHA256SUMS.wallet lataris-0.1.0.cdx.json >SHA256SUMS)
+for k in alice bob; do
+  rm "$tmp/w5/SHA256SUMS.$k.sig" "$tmp/w5/SHA256SUMS.wallet.$k.sig"
+  sign_file "$tmp/w5" SHA256SUMS "$k" "$k" lataris-release
+  sign_file "$tmp/w5" SHA256SUMS.wallet "$k" "$k" lataris-release
+done
+expect 1 "is not the tarball's web/wallet/release/SHA256SUMS" "a signed SHA256SUMS.wallet that is not the tarball's fails" -- --verify "$tmp/w5" --signers "$tmp/signers-both"
+# A tarball whose web/wallet has a file its release/SHA256SUMS does not list (an injected script).
+rm -rf "$tmp/w6" "$tmp/wr-stage"
+wallet_release "$tmp/w6"
+top=lataris-0.1.0-x86_64-unknown-linux-gnu
+mkdir -p "$tmp/w6t" && tar -xzf "$tmp/w6/$top.tar.gz" -C "$tmp/w6t"
+printf 'steal()\n' >"$tmp/w6t/$top/web/wallet/assets/inject.js"
+release_tar "$tmp/w6t" "$top" "$tmp/w6/$top.tar.gz" 1795392000
+(cd "$tmp/w6" && sha256sum "$top.tar.gz" SHA256SUMS.wallet lataris-0.1.0.cdx.json >SHA256SUMS)
+for k in alice bob; do rm "$tmp/w6/SHA256SUMS.$k.sig"; sign_file "$tmp/w6" SHA256SUMS "$k" "$k" lataris-release; done
+expect 1 "web/wallet" "a tarball whose web/wallet holds a file the wallet's sums do not list fails" -- --verify "$tmp/w6" --signers "$tmp/signers-both"
+# Wallet signatures with no SHA256SUMS.wallet.
+mac_release "$tmp/w7"
+for k in alice bob; do cp "$tmp/w7/SHA256SUMS.$k.sig" "$tmp/w7/SHA256SUMS.wallet.$k.sig"; done
+expect 1 "SHA256SUMS.wallet signatures without a SHA256SUMS.wallet" "wallet signatures without their sums file fail" -- --verify "$tmp/w7" --signers "$tmp/signers-both"
+# The release without a browser wallet (no SHA256SUMS.wallet) still verifies as before.
+expect 0 "OK" "a release without SHA256SUMS.wallet verifies as before" -- --verify "$tmp/m1" --signers "$tmp/signers-both"
 
 if [ "$fails" -gt 0 ]; then
   echo "release_test.sh: $fails FAILED" >&2

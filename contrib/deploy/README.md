@@ -211,6 +211,10 @@ the explorer's wallet service on the same origin, so there is no CORS. **Nothing
 Caddy has no access log, and the explorer logs no key, txid or address on `/api/wallet/` or `/api/region`.
 The wallet service (docs/EXPLORER.md, "The wallet service") sees the addresses a web wallet asks about,
 and never its words or password; the FAQ says so.
+`/release/*` on that site holds what the page's service worker checks a new build against
+(`current.json`, `SHA256SUMS`, `SHA256SUMS.<name>.sig`; docs/RELEASE.md, "The browser wallet"): served with
+`Cache-Control: no-cache`, a missing file is a 404. The release carries the first two inside `web/wallet`;
+`provision.sh` adds the maintainers' signatures from the release directory (`SHA256SUMS.wallet.<name>.sig`).
 
 The explorer broadcasts for web wallets with a credential of its own, the RPC user `explorer-wallet`
 (role `wallet`: `read` and `sendrawtransaction`, nothing else), loaded by its unit beside the `read` one it

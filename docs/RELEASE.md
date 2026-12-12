@@ -12,6 +12,7 @@ directory is: the Linux and Windows files are built in one pinned image (`contri
 scripts/release.sh --in-image [COMMIT]                       # the release, in the pinned image (default HEAD)
 scripts/release.sh --in-image --sign ~/.ssh/id_ed25519 --signer <name> [COMMIT]
 scripts/repro_release.sh [COMMIT]                            # the whole release twice, compared byte for byte
+scripts/release.sh --wallet-only [--in-image] [COMMIT]       # the browser wallet alone (below, "The browser wallet")
 scripts/publish_release.sh [--create] [VERSION]              # a draft GitHub Release of dist/ (below, "Publishing")
 ```
 `--no-desktop` leaves out the desktop installers and `--no-windows` the Windows files.
@@ -40,7 +41,7 @@ enters the container. A maintainer whose key lives on an offline machine signs t
 
 | File | What |
 |---|---|
-| `lataris-VERSION-x86_64-unknown-linux-gnu.tar.gz` | The server release, which `contrib/deploy/provision.sh` installs. `bin/`: latarisd, lataris-cli, ltr-miner, ltr-walletd, ltr-wallet-cli, ltr-explorer, ltr-faucet, ltr-pool (`RELEASE_BINS`, every binary of the workspace; `release_test.sh` checks that). `web/walletd`, `web/explorer`, `web/faucet`: the pages `ltr-walletd`, `ltr-explorer` and `ltr-faucet` serve with `--web-dir` (`web/walletd` is also what the desktop installers carry). `web/wallet`: the web wallet's browser build (`apps/wallet-web` built with `VITE_WALLET_BACKEND=browser` into `dist-browser/`), which `provision.sh` serves as `wallet.<domain>`; once `apps/wallet-web` reads that variable the build fails without it, and until then the release leaves it out and its log says so. `web/website`: the website's static build (`apps/website`, served at `/`, one HTML file per page), its addresses from `contrib/deploy/site.env` (below, "The addresses"); its documentation links point into the public repository. README.md, SECURITY.md, and LICENSE files when the commit has them |
+| `lataris-VERSION-x86_64-unknown-linux-gnu.tar.gz` | The server release, which `contrib/deploy/provision.sh` installs. `bin/`: latarisd, lataris-cli, ltr-miner, ltr-walletd, ltr-wallet-cli, ltr-explorer, ltr-faucet, ltr-pool (`RELEASE_BINS`, every binary of the workspace; `release_test.sh` checks that). `web/walletd`, `web/explorer`, `web/faucet`: the pages `ltr-walletd`, `ltr-explorer` and `ltr-faucet` serve with `--web-dir` (`web/walletd` is also what the desktop installers carry). `web/wallet`: the web wallet's browser build (`apps/wallet-web` built with `VITE_WALLET_BACKEND=browser` into `dist-browser/`, from the wallet core `scripts/build-wallet-wasm.sh` builds in the same run), with `release/current.json` and `release/SHA256SUMS` added (below, "The browser wallet"); `provision.sh` serves it as `wallet.<domain>`; once `apps/wallet-web` reads that variable the build fails without it, and until then the release leaves it out and its log says so. `web/website`: the website's static build (`apps/website`, served at `/`, one HTML file per page), its addresses from `contrib/deploy/site.env` (below, "The addresses"); its documentation links point into the public repository. README.md, SECURITY.md, and LICENSE files when the commit has them |
 | `lataris-VERSION-x86_64-pc-windows-gnu.zip` | The Windows programs: `bin/` latarisd.exe, lataris-cli.exe, ltr-walletd.exe, ltr-wallet-cli.exe (`RELEASE_WINDOWS_BINS`); `web/walletd` (served by `ltr-walletd --web-dir`); README.md, SECURITY.md and LICENSE files. No miner (below, "Windows") |
 | `lataris-pos-VERSION.tar.gz` | The point-of-sale server and its page: `server/dist/` (the server), `dist/` (the page it serves), `node_modules/@ltr/sdk/` (its one run-time dependency, dependency-free itself), a `package.json` with `"start": "node server/dist/main.js"`, and `POS.md`. Node.js 22 or newer runs it: `node server/dist/main.js --network …` (docs/POS.md). The build fails if the server imports any other package |
 | `Lataris_DVERSION_amd64.deb` | The desktop app for Debian and Ubuntu (DVERSION: the desktop app's own version, `apps/desktop/src-tauri/tauri.conf.json`), with latarisd, ltr-walletd, ltr-wallet-cli and the CPU miner ltr-miner; it registers `lataris:` links (the `.desktop` file's `MimeType`). docs/DESKTOP.md, "Installers" |
@@ -48,8 +49,10 @@ enters the container. A maintainer whose key lives on an offline machine signs t
 | `Lataris_DVERSION_x64-setup.exe` | The desktop app's Windows installer: per user, no administrator, no miner; it registers `lataris:` links for the user (below, "Windows") |
 | `lataris-VERSION.cdx.json` | Software bill of materials (CycloneDX 1.5): every Rust crate of the workspace and of the desktop app, and the JS apps with their npm packages (below) |
 | `latest.json` | The desktop app's update notice: the version and the date (below, "The update notice") |
+| `SHA256SUMS.wallet` | The browser wallet's own sums: the SHA-256 of every file of the tarball's `web/wallet`, `sw.js` among them, byte for byte the tarball's `web/wallet/release/SHA256SUMS` (below, "The browser wallet"). Present whenever the release has `web/wallet` |
 | `SHA256SUMS` | SHA-256 of every file above |
 | `SHA256SUMS.<name>.sig` | One SSH signature of `SHA256SUMS` per maintainer, namespace `lataris-release` |
+| `SHA256SUMS.wallet.<name>.sig` | One SSH signature of `SHA256SUMS.wallet` per maintainer, namespace `lataris-release` |
 | `latest.json.<name>.sig` | One SSH signature of `latest.json` per maintainer, namespace `lataris-update` |
 
 The build stops if `dist/` does not end up holding exactly these files. Added from the macOS build
@@ -78,6 +81,37 @@ those seven names count, quotes around the value are allowed, and a host name or
 it (a path in a host name, a space, a quote) stops the build. The build log says which addresses it used. A
 release is built for one set of addresses: to deploy under other names, change `site.env` in a commit and
 build again. A release builds no documentation site: the documentation is the repository itself.
+
+## The browser wallet
+`wallet.<domain>` runs a service worker that pins the build it installed (docs/WALLET.md, "Pinned builds"). It
+offers a newer build only when the release files of the site vouch for it, so a release ships them:
+
+| URL | What | Where it comes from |
+|---|---|---|
+| `/release/current.json` | `{"build": 1795392000, "version": "0.1.0"}`: the build's number (the commit's time in seconds, which the build embeds in its worker: `SOURCE_DATE_EPOCH`, `build.json`'s `number`) and the version the page shows. It is listed in `SHA256SUMS`, so both are signed | `release.sh` (`release_wallet_files`), from the build's own number and the workspace version |
+| `/release/SHA256SUMS` | `sha256sum` lines (`<hex>  <name>`, sorted) for every file of the site except itself and the signatures: `wallet/index.html`, `wallet/sw.js`, `wallet/release/current.json`, `wallet/assets/…`, `wallet/vault/…`, `wallet/build.json`; each name is the file's path in the release's `web/` folder. The worker accepts exactly `wallet/sw.js` (the SHA-256 of the `/sw.js` the site serves now: not a `sw.js` of another folder, site or older release) and `wallet/release/current.json` (the SHA-256 of the notice served now), and a notice whose `build` is below the worker's own number is refused: a signed older release is not an update. The worker holds the SHA-384 of every other file of its build, so the signature over these lines covers the build | `release.sh` (`release_wallet_files` in `scripts/release-env.sh`), written into `web/wallet/release/` of the tarball; also a file of the release, `SHA256SUMS.wallet` (identical bytes), so `SHA256SUMS` carries its hash and the maintainers have one file to sign |
+| `/release/SHA256SUMS.<name>.sig` | One SSH signature of `/release/SHA256SUMS` per maintainer, namespace `lataris-release`; `<name>` is the name in `contrib/release-signers`, which the build embeds with the keys (`vite/pinned-sw.ts`). The worker needs valid ones from two distinct embedded keys | the maintainers, offline (below, "Signing"): `SHA256SUMS.wallet.<name>.sig` in the release, which `provision.sh` installs as `release/SHA256SUMS.<name>.sig` beside the sums |
+
+The wallet's sums are not the release's `SHA256SUMS` (which lists the tarballs): the worker is given no way to
+take a signed release of anything else for its own. The build refuses the regtest core, whose export
+`ltr_test_net_build` the end-to-end tests' build has (`vite/vault-integrity.ts` stops unless
+`LTR_WALLET_TEST_CORE=1`, which only those tests set; `release.sh` unsets it, and `release_wallet_files` and
+`--verify` look for the export in every file of `web/wallet`).
+
+Everything but the signatures is a function of the commit: the wallet core is built in the same pinned image
+with the source and cargo paths remapped (`release_build_wasm`, as the binaries), `apps/wallet-web` is built
+from it with `LTR_WALLET_WASM_DIR`, and the sums depend on the files' contents only. `--verify` checks the
+wallet like the macOS files: `SHA256SUMS.wallet` needs two valid signatures (`SHA256SUMS.wallet.<name>.sig`;
+no signer may be called `wallet`), must be the tarball's `web/wallet/release/SHA256SUMS`, and every file of
+the tarball's `web/wallet` must match it, with no other file there, a `current.json` whose build is the
+worker's own number, and no regtest core. The build runs the same check on what it
+stages (`release_wallet_check`).
+
+Until the release keys exist the build embeds none, and the worker answers "no keys" to every check: every new
+build counts as unsigned, as designed, and `--verify` fails for want of keys. The site serves `/release/*`
+from the wallet's root with `Cache-Control: no-cache`; a file that is not there is a 404, never the page
+(`templates/caddy/sites/wallet.caddy`). `scripts/release.sh --wallet-only [--in-image]` builds only this part
+(`dist/wallet/` and `dist/SHA256SUMS.wallet`), which is the quick way to build it twice and compare.
 
 ## Windows
 The Windows files are cross-built on Linux in the pinned image, which carries the `x86_64-pc-windows-gnu`
@@ -160,7 +194,8 @@ releases stay drafts.
   `--in-image` checks against the image's.
 - **Paths**: the source directory and the cargo home are remapped to `/lataris` and `/cargo` for rustc
   (`RUSTFLAGS`) and for the C that build scripts compile (`CFLAGS`, `-ffile-prefix-map`), for the release
-  binaries and for the desktop app, Linux and Windows. Neither path may contain white space.
+  binaries, the browser wallet's wasm core and the desktop app, Linux and Windows. Neither path may contain
+  white space.
 - **Windows**: no link time stamp in any PE header (`--no-insert-timestamp`), no file dates in the
   installer (`SetDateSave off`); the zip is packed by `release_zip`. For a crate that links a DLL with
   `kind = "raw-dylib"` (windows-sys and windows through windows-link, getrandom) rustc makes an import
@@ -188,6 +223,10 @@ the zip, the .deb, the AppImage, or the Windows installer, which 7-Zip unpacks).
 release in the pinned image", describes the check and what it shows. It checks one machine. Independent
 builders check each other by comparing `SHA256SUMS` (below).
 
+`scripts/release.sh --wallet-only --in-image` does the same for the browser wallet alone (the wasm core, the
+page, its worker and `release/`): run it from two work directories mounted at different paths
+(`RELEASE_CONTAINER_DIR`) and compare `dist/wallet/` and `dist/SHA256SUMS.wallet`.
+
 The older checks still run on their own: `scripts/repro.sh` (the release binaries, two directories, the
 host's compiler), `scripts/repro_containers.sh` (two distributions; expected to differ) and
 `scripts/repro_containers.sh --pinned` (the binaries twice in the pinned image).
@@ -200,9 +239,12 @@ scripts/release.sh --verify <dir>                  # [--signers FILE] [--min-sig
 in `<dir>` with that hash, `<dir>` holds no other file (besides the sums files and the `.sig` files: an
 unnamed file is covered by no signature), **and** the `SHA256SUMS.<name>.sig` files hold valid signatures
 (`ssh-keygen -Y verify`, namespace `lataris-release`) from **at least two distinct keys** listed in
-`contrib/release-signers`, as do the `SHA256SUMS.macos.<name>.sig` files for `SHA256SUMS.macos`. When
+`contrib/release-signers`, as do the `SHA256SUMS.macos.<name>.sig` files for `SHA256SUMS.macos`. `SHA256SUMS.wallet`, when
+there (every release with a browser wallet), needs two such signatures too (`SHA256SUMS.wallet.<name>.sig`), is
+compared with the tarball's `web/wallet/release/SHA256SUMS`, and the tarball's `web/wallet` must match it
+(above, "The browser wallet"). When
 `latest.json.<name>.sig` files are there, they must hold two such signatures of `latest.json`, namespace
-`lataris-update`. No signer may be called `macos`. Each signature is checked against each
+`lataris-update`. No signer may be called `macos` or `wallet`. Each signature is checked against each
 listed key on its own, so a key listed under two names, or one key signing twice under two file names,
 counts once; a key whose line allows another namespace only does not count. It fails, saying why, while
 `contrib/release-signers` lists no key, which is the case today: no release can be verified yet, and none
@@ -215,6 +257,8 @@ ssh-keygen -Y verify -f contrib/release-signers -I <name> -n lataris-release \
 sha256sum -c SHA256SUMS.macos                    # macOS: shasum -a 256 -c SHA256SUMS.macos
 ssh-keygen -Y verify -f contrib/release-signers -I <name> -n lataris-release \
   -s SHA256SUMS.macos.<name>.sig < SHA256SUMS.macos
+ssh-keygen -Y verify -f contrib/release-signers -I <name> -n lataris-release \
+  -s SHA256SUMS.wallet.<name>.sig < SHA256SUMS.wallet
 ```
 On Windows, without these tools, compare the SHA-256 that PowerShell prints with the line in the signed
 `SHA256SUMS`: `Get-FileHash .\Lataris_<version>_x64-setup.exe` (SHA256 is its default).
@@ -224,7 +268,12 @@ file must match byte for byte. Only the signatures differ between builders. Comp
 `target/release-build/logs/image.txt` holds the SHA-256 of the image's `packages.txt`, `toolchain.txt` and
 `tools.txt`, which must match (the image ID need not; contrib/build-image/README.md).
 
-`scripts/release_test.sh` also checks, without building anything: that `RELEASE_BINS` is every binary of
+`scripts/release_test.sh` also checks, without building anything: the browser wallet's release files (the
+sums list every served file once with its hash and `sw.js` with the SHA-256 of the served script; the same
+from another directory; refused for a build without `sw.js`, a link, a changed or unlisted file; the
+signatures made with throwaway keys verify against the served `release/SHA256SUMS`, and `--verify` refuses
+one signature, the signatures of `SHA256SUMS`, a `SHA256SUMS.wallet` that is not the tarball's and a tarball
+with a file the sums do not list); that `RELEASE_BINS` is every binary of
 the workspace (`cargo metadata`); the website's link settings (defaults, values from a `site.env`, and
 host names and values that are refused and never run); that no documentation site is built; the file list a build is held to; that
 `release_tar` gives the same bytes for files with other dates, modes and umask; that `release.sh` refuses
@@ -279,17 +328,21 @@ second offline medium: a lost key cannot be recovered, only replaced (`contrib/r
 
 ## Signing
 The keys never meet the build machine. After `release.sh --in-image` (and the macOS artifact added), copy
-three files to the signing machine, on a USB stick for an offline one: `SHA256SUMS`, `SHA256SUMS.macos` and
-`latest.json`. There, check that `SHA256SUMS` is the one you built or compared (its SHA-256, read aloud or
-side by side), then sign each (bash or zsh):
+four files to the signing machine, on a USB stick for an offline one: `SHA256SUMS`, `SHA256SUMS.macos`,
+`SHA256SUMS.wallet` and `latest.json`. There, check that `SHA256SUMS` is the one you built or compared (its
+SHA-256, read aloud or side by side; `SHA256SUMS.wallet` is named in it, so `sha256sum -c` of the two together
+with the others settles it), then sign each (bash or zsh):
 ```sh
 name=<name>; key=~/.ssh/lataris-release
 ssh-keygen -Y sign -f "$key" -n lataris-release SHA256SUMS       && mv SHA256SUMS.sig "SHA256SUMS.$name.sig"
 ssh-keygen -Y sign -f "$key" -n lataris-release SHA256SUMS.macos && mv SHA256SUMS.macos.sig "SHA256SUMS.macos.$name.sig"
+ssh-keygen -Y sign -f "$key" -n lataris-release SHA256SUMS.wallet && mv SHA256SUMS.wallet.sig "SHA256SUMS.wallet.$name.sig"
 ssh-keygen -Y sign -f "$key" -n lataris-update latest.json      && mv latest.json.sig "latest.json.$name.sig"
 ```
-Copy the three `.sig` files back into the release directory; once two maintainers have,
-`scripts/release.sh --verify dist` passes. The website gets `latest.json` and its two `latest.json.<name>.sig`
+Copy the four `.sig` files back into the release directory; once two maintainers have,
+`scripts/release.sh --verify dist` passes. `provision.sh --release dist` then serves the wallet's
+signatures as `https://wallet.<domain>/release/SHA256SUMS.<name>.sig` (it takes them from the release
+directory, beside the installed `release/SHA256SUMS`). The website gets `latest.json` and its two `latest.json.<name>.sig`
 files at its root, published with the release (the desktop app reads `https://lataris.com/latest.json`).
 
 ## Publishing

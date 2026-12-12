@@ -1194,7 +1194,15 @@ wallet. Swaps open the desktop app.
 
 **Pinned builds.** A service worker serves only the files of the build it installed, each checked against the
 SHA-384 built into it. A new build is offered only when it is listed in the release's signed manifest (two
-release keys); before the release keys exist every new build counts as unsigned. A new or changed service worker
+release keys); before the release keys exist every new build counts as unsigned. The manifest is three files
+the site serves fresh (`Cache-Control: no-cache`): `/release/current.json` (`{"build": N, "version": "…"}`),
+`/release/SHA256SUMS` (the SHA-256 of every file of the site, named by its path in the release's `web/`
+folder: the worker takes the lines `wallet/sw.js` and `wallet/release/current.json` only, compares them with
+the script and the notice it is served, and refuses a notice whose build number N, the commit's time, is below
+its own: a signed older release is no update) and `/release/SHA256SUMS.<name>.sig`, one SSH signature (namespace `lataris-release`) per
+maintainer of the embedded keys. `scripts/release.sh` writes the first two into `web/wallet/release/` and the
+release carries a copy of the sums as `SHA256SUMS.wallet`, which the maintainers sign offline with the rest
+of the release; `provision.sh` serves their signatures beside it (docs/RELEASE.md, "The browser wallet"). A new or changed service worker
 nobody asked for makes the open page warn "Don't enter your password; use the desktop app." and close the vault.
 The desktop app verifies its own downloads. The web wallet runs the code this site serves.
 

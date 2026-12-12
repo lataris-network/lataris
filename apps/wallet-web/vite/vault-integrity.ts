@@ -20,6 +20,19 @@ const RESOLVED = `\0${VIRTUAL}`;
 const GLUE = "ltr_wallet_web.js";
 const WASM = "ltr_wallet_web_bg.wasm";
 
+/** The export only the regtest core (`build-wallet-wasm.sh --test-net`) has: its test hooks must never ship. */
+export const TEST_CORE_MARKER = "ltr_test_net_build";
+/** Set to 1 to build with the regtest core on purpose: the end-to-end tests (playwright.browser.config.ts). */
+const ALLOW_TEST_CORE = "LTR_WALLET_TEST_CORE";
+
+/** Throws when `wasm` is the regtest core and the build did not ask for it. */
+export function refuseTestCore(wasm: Uint8Array, env: Record<string, string | undefined> = process.env): void {
+  if (env[ALLOW_TEST_CORE] === "1") return;
+  if (Buffer.from(wasm).includes(TEST_CORE_MARKER)) {
+    throw new Error(`the wallet core is the regtest core (it exports ${TEST_CORE_MARKER}): build the release core with scripts/build-wallet-wasm.sh, or set ${ALLOW_TEST_CORE}=1 for the end-to-end tests`);
+  }
+}
+
 const sha384 = (b: Uint8Array | string) => createHash("sha384").update(b).digest("base64");
 const short = (b: Uint8Array | string) => createHash("sha256").update(b).digest("hex").slice(0, 12);
 
@@ -42,6 +55,11 @@ export function vaultWorker(opts: VaultWorkerOptions): Plugin {
         this.error(`the wallet core is not built in ${opts.wasmDir}: run scripts/build-wallet-wasm.sh first`);
       }
       const wasm = readFileSync(wasmPath);
+      try {
+        refuseTestCore(wasm);
+      } catch (e) {
+        this.error((e as Error).message);
+      }
       const wasmFile = `vault/core-${short(wasm)}.wasm`;
       const out = (await build({
         configFile: false,

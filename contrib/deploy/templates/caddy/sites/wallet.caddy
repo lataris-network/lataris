@@ -5,7 +5,8 @@
 # Nothing here is logged: there is no `log` directive, and the explorer logs no key, txid or address on
 # these paths. The page's own policy is stricter than the other sites' (docs: the browser wallet design):
 # scripts only from itself (wasm allowed), no inline script or style, Trusted Types, no framing; the camera
-# is allowed for this origin alone, to scan an address's QR code.
+# is allowed for this origin alone, to scan an address's QR code. /release/ holds the files that tell the
+# page whether the build it runs is a signed release (provision.sh puts the signatures there).
 ${WALLET_HOST} {
 	import security_headers
 	# The snippet's Permissions-Policy only fills a header that is not there yet ("?"); this plain one is
@@ -45,6 +46,16 @@ ${WALLET_HOST} {
 	}
 	handle /api/* {
 		respond "not found" 404
+	}
+	# The release files the service worker checks a new build against: /release/current.json, SHA256SUMS and
+	# SHA256SUMS.<name>.sig (docs/RELEASE.md, "The browser wallet"). Checked with the server on every use,
+	# so a new release is seen at once, and a file that is not there is a 404, never the page.
+	handle /release/* {
+		root * ${WALLET_ROOT}
+		header Cache-Control "no-cache"
+		@release_text not path *.json
+		header @release_text Content-Type "text/plain; charset=utf-8"
+		file_server
 	}
 	handle {
 		import static_cache

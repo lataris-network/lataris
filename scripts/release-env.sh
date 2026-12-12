@@ -52,7 +52,9 @@ RELEASE_WEB=(walletd:apps/wallet-web explorer:apps/explorer-web faucet:apps/fauc
 
 # web/wallet of the same tarball (NAME:DIR): the web wallet's browser build, apps/wallet-web built with
 # VITE_WALLET_BACKEND=browser into dist-browser/, which provision.sh serves as wallet.<domain>
-# (/srv/lataris/wallet). It is built once apps/wallet-web knows that variable (release_browser_wallet_wanted).
+# (/srv/lataris/wallet). It is built once apps/wallet-web knows that variable (release_browser_wallet_wanted),
+# from the wallet core release_build_wasm builds, and carries release/current.json and release/SHA256SUMS
+# (release_wallet_files), which the build's pinned service worker reads (docs/RELEASE.md, "The browser wallet").
 RELEASE_BROWSER_WALLET=wallet:apps/wallet-web/dist-browser
 
 # The public addresses the website is built with, when contrib/deploy/site.env does not give them
@@ -102,6 +104,92 @@ release_browser_wallet_wanted() {
   for f in "$app"/vite.config.*; do [ -f "$f" ] && configs+=("$f"); done
   grep -rqs -E 'VITE_WALLET_BACKEND' --include='*.ts' --include='*.tsx' --include='*.mts' --include='*.js' \
     --include='*.mjs' "$app/src" ${configs[@]+"${configs[@]}"}
+}
+
+# release_build_wasm SRC TARGET_DIR OUT_DIR: the browser wallet's core (crates/ltr-wallet-web for wasm32, with
+# its wasm-bindgen glue) of the tree in SRC, built by scripts/build-wallet-wasm.sh into OUT_DIR, with the paths
+# remapped as for the binaries (the wasm names the source files of its panic messages). apps/wallet-web reads
+# OUT_DIR as LTR_WALLET_WASM_DIR.
+release_build_wasm() {
+  local src target out cargo_home
+  src="$(cd "$1" && pwd -P)"
+  target="$2"
+  out="$3"
+  cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+  release_remap_check "$src" "$cargo_home" || return 2
+  (
+    cd "$src"
+    CARGO_TARGET_DIR="$target" \
+      RUSTFLAGS="--remap-path-prefix=$src=/lataris --remap-path-prefix=$cargo_home=/cargo" \
+      CFLAGS="${CFLAGS:+$CFLAGS }-ffile-prefix-map=$src=/lataris -ffile-prefix-map=$cargo_home=/cargo" \
+      scripts/build-wallet-wasm.sh --out "$out"
+  )
+}
+
+# release_wallet_files DIR VERSION: the files the browser wallet's service worker checks a new build against
+# (apps/wallet-web/src/sw/sw.ts, manifest.ts), written to DIR/release/ of the browser build in DIR:
+#   current.json   {"build": N, "version": VERSION}: N is the build's number (build.json's "number": the
+#                  commit's time, which the worker embeds and refuses to go below), VERSION what the page shows
+#   SHA256SUMS     the SHA-256 of every file of DIR, current.json and sw.js among them (sha256sum format, sorted),
+#                  each name the file's path in the release's web/ folder: wallet/sw.js, wallet/release/current.json,
+#                  wallet/assets/… The worker accepts exactly wallet/sw.js and wallet/release/current.json, and
+#                  the service worker holds the SHA-384 of the rest of its build, so signing these lines signs the
+#                  build and its number. Two maintainers sign it offline as SHA256SUMS.wallet (a copy of it is a
+#                  file of the release), namespace lataris-release; provision.sh serves each signature as
+#                  release/SHA256SUMS.<name>.sig.
+# Refuses a DIR that has no sw.js or index.html, one whose build.json has no number (the build ran without
+# SOURCE_DATE_EPOCH), one that holds the regtest core (the marker release_wallet_marker names), one that already
+# has a release/, a file that is not a plain file, and a name that sha256sum could not write back as it is.
+release_wallet_files() {
+  local dir="$1" version="$2" names number
+  [ -f "$dir/index.html" ] && [ -f "$dir/sw.js" ] || {
+    echo "release_wallet_files: $dir is not a browser build (no index.html and sw.js: the pinned service worker, apps/wallet-web/vite/pinned-sw.ts)" >&2
+    return 1
+  }
+  [ ! -e "$dir/release" ] || { echo "release_wallet_files: $dir already has a release/" >&2; return 1; }
+  [[ "$version" =~ ^[0-9A-Za-z.+-]{1,40}$ ]] || { echo "release_wallet_files: '$version' is not a version the service worker shows" >&2; return 1; }
+  number="$(release_wallet_number "$dir")" || return 1
+  release_wallet_marker "$dir" || return 1
+  if [ -n "$(find "$dir" ! -type d ! -type f -print -quit)" ]; then
+    echo "release_wallet_files: $dir holds a file that is not a plain file" >&2
+    return 1
+  fi
+  mkdir "$dir/release"
+  printf '{\n  "build": %s,\n  "version": "%s"\n}\n' "$number" "$version" >"$dir/release/current.json"
+  names="$(cd "$dir" && find . -type f -printf '%P\n' | LC_ALL=C sort)"
+  if grep -qvE '^[A-Za-z0-9._@+/-]+$' <<<"$names"; then
+    echo "release_wallet_files: a file name in $dir holds more than letters, digits and . _ @ + - /" >&2
+    rm -r "$dir/release"
+    return 1
+  fi
+  (cd "$dir" && xargs -d '\n' sha256sum -- <<<"$names" | sed -E 's/^([0-9a-f]{64})  /\1  wallet\//') >"$dir/release/SHA256SUMS"
+}
+
+# release_wallet_number DIR: the build number of the browser build in DIR (build.json, written by
+# vite/pinned-sw.ts from SOURCE_DATE_EPOCH): a whole number above 0, else an error.
+release_wallet_number() {
+  python3 -I - "$1/build.json" <<'EOF' || {
+import json, sys
+try:
+    n = json.load(open(sys.argv[1]))["number"]
+except Exception as e:
+    sys.exit(f"{sys.argv[1]}: {e}")
+if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+    sys.exit(f"{sys.argv[1]}: no build number (the build ran without SOURCE_DATE_EPOCH)")
+print(n)
+EOF
+    echo "release_wallet_number: the browser build has no usable build number" >&2
+    return 1
+  }
+}
+
+# release_wallet_marker DIR: fails when a file of the browser build in DIR names the export only the regtest
+# core has (scripts/build-wallet-wasm.sh --test-net, its test hooks): a release must never carry it.
+release_wallet_marker() {
+  if grep -rqF -- ltr_test_net_build "$1"; then
+    echo "release_wallet_marker: $1 holds the regtest wallet core (it names ltr_test_net_build): a release carries the release core only" >&2
+    return 1
+  fi
 }
 
 # release_build_windows SRC TARGET_DIR: build RELEASE_WINDOWS_BINS of the tree in SRC for
@@ -368,6 +456,8 @@ release_artifacts() {
     echo "lataris-pos-$version.tar.gz"
     echo "lataris-$version.cdx.json"
     echo "latest.json"
+    # The browser wallet's sums (release_wallet_files), which the maintainers sign for its service worker.
+    if release_browser_wallet_wanted "$src"; then echo "SHA256SUMS.wallet"; fi
     if [ "$desktop" = 1 ]; then
       app="$(release_desktop_name "$src")"
       echo "${app}_amd64.deb"

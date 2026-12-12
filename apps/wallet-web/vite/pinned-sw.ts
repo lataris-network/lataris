@@ -11,7 +11,11 @@
 //   outDir with SHA-384, except /sw.js, /build.json and dot files (.vite/…), and names the build by the
 //   SHA-384 (hex) of the lines "<url path> <sha384 base64>\n" sorted by path.
 // - It bundles src/sw/sw.ts into <outDir>/sw.js, a classic script (IIFE), with __LTR_PIN__ replaced by
-//   {files, build, signers}, and writes <outDir>/build.json {hash, files} for tools and tests.
+//   {files, build, number, signers}, and writes <outDir>/build.json {hash, number, files} for tools and tests.
+// - `number` is the build's number: SOURCE_DATE_EPOCH (the commit's time, scripts/release.sh sets it), else 0
+//   for a build that is not a release. The release's signed current.json names the same number
+//   (scripts/release-env.sh, release_wallet_files), and the worker accepts no signed release below it
+//   (src/sw/manifest.ts): an older signed release is not an update.
 // - The page's own bundle cannot hold the hash of the build it belongs to: the page asks the active worker
 //   ({type:"build"}, src/sw/tripwire.ts buildHash()).
 // - Paths are URL paths as a browser writes them (`new URL(path, origin).pathname`), so the worker
@@ -34,14 +38,15 @@ export interface Signer {
 export interface PinData {
   files: Record<string, string>;
   build: string;
+  number: number;
   signers: Signer[];
 }
 
 const SW_ENTRY = fileURLToPath(new URL("../src/sw/sw.ts", import.meta.url));
 const NAMESPACE = "lataris-release";
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-/** docs/RELEASE.md: no signer may be called macos (SHA256SUMS.macos is another file). */
-const RESERVED_NAMES = new Set(["macos"]);
+/** docs/RELEASE.md: no signer may be called macos or wallet (SHA256SUMS.macos and SHA256SUMS.wallet are other files). */
+const RESERVED_NAMES = new Set(["macos", "wallet"]);
 /** Written by this plugin, never pinned. */
 const OWN_FILES = new Set(["sw.js", "build.json"]);
 
@@ -73,6 +78,13 @@ export function readSigners(text: string): Signer[] {
     out.push({ name, key: `ssh-ed25519 ${b64} ${name}` });
   });
   return out;
+}
+
+/** The build's number: SOURCE_DATE_EPOCH as whole seconds, 0 when it is not set. Anything else is an error. */
+export function buildNumber(epoch: string | undefined): number {
+  if (epoch === undefined || epoch === "") return 0;
+  if (!/^[1-9][0-9]{0,14}$/.test(epoch)) throw new Error(`pinned service worker: SOURCE_DATE_EPOCH '${epoch}' is not a number of seconds`);
+  return Number(epoch);
 }
 
 /** The SHA-384 of each file by URL path, sorted, and the build's hash. */
@@ -127,7 +139,7 @@ export async function bundleServiceWorker(pin: PinData): Promise<string> {
   throw new Error("pinned service worker: the build of src/sw/sw.ts gave no script");
 }
 
-export function pinnedServiceWorker(opts: { signersFile: string }): Plugin {
+export function pinnedServiceWorker(opts: { signersFile: string; number?: number }): Plugin {
   let root = "";
   let outDir = "";
   return {
@@ -144,10 +156,11 @@ export function pinnedServiceWorker(opts: { signersFile: string }): Plugin {
         const signers = readSigners(readFileSync(resolve(root, opts.signersFile), "utf8"));
         const { files, hash } = pinFiles(buildFiles(outDir));
         if (!Object.hasOwn(files, "/index.html")) throw new Error(`pinned service worker: no index.html in ${outDir}`);
-        const code = await bundleServiceWorker({ files, build: hash, signers });
+        const number = opts.number ?? buildNumber(process.env.SOURCE_DATE_EPOCH);
+        const code = await bundleServiceWorker({ files, build: hash, number, signers });
         if (code.includes("__LTR_PIN__")) throw new Error("pinned service worker: __LTR_PIN__ was not replaced");
         writeFileSync(join(outDir, "sw.js"), code);
-        writeFileSync(join(outDir, "build.json"), `${JSON.stringify({ hash, files }, null, 2)}\n`);
+        writeFileSync(join(outDir, "build.json"), `${JSON.stringify({ hash, number, files }, null, 2)}\n`);
       },
     },
   };

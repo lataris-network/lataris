@@ -366,6 +366,23 @@ install -d -m 0755 /usr/local/share/lataris /srv/lataris
 has explorer && ln -sfn "$(web_dir web/explorer explorer-web)" /usr/local/share/lataris/explorer-web
 # The web wallet's browser build (apps/wallet-web, VITE_WALLET_BACKEND=browser), served by wallet.<domain>.
 has explorer && ln -sfn "$(web_dir web/wallet wallet-web-browser)" /srv/lataris/wallet
+# The browser wallet's service worker checks a new build against /release/SHA256SUMS and one signature of it per
+# maintainer, SHA256SUMS.<name>.sig (docs/RELEASE.md, "The browser wallet"). The release holds the signatures as
+# SHA256SUMS.wallet.<name>.sig, which --verify checked against SHA256SUMS.wallet, the very bytes of
+# web/wallet/release/SHA256SUMS: they go beside it, in the installed release (nothing else of it changes).
+if has explorer && [ "$skip_release" != 1 ] && [ -f "$release/SHA256SUMS.wallet" ]; then
+  wallet_root="$(web_dir web/wallet wallet-web-browser)"
+  cmp -s "$release/SHA256SUMS.wallet" "$wallet_root/release/SHA256SUMS" ||
+    die "$release/SHA256SUMS.wallet is not $wallet_root/release/SHA256SUMS"
+  rm -f "$wallet_root"/release/SHA256SUMS.*.sig
+  for sig in "$release"/SHA256SUMS.wallet.*.sig; do
+    [ -e "$sig" ] || continue
+    signer="${sig##*/SHA256SUMS.wallet.}"
+    signer="${signer%.sig}"
+    [[ "$signer" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "a signer's name with other characters: ${sig##*/}"
+    install -m 0644 "$sig" "$wallet_root/release/SHA256SUMS.$signer.sig"
+  done
+fi
 has faucet && ln -sfn "$(web_dir web/faucet faucet-web)" /usr/local/share/lataris/faucet-web
 has website && ln -sfn "$(web_dir web/website website site)" /srv/lataris/website
 if has status; then

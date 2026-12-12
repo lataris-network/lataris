@@ -201,7 +201,8 @@ sshd_effective() {
   local d="$work/sshd" eff want
   mkdir -p "$d"
   ssh-keygen -q -t ed25519 -N '' -f "$d/host_key" || return 1
-  printf 'HostKey %s\nInclude %s\nPasswordAuthentication yes\nPermitRootLogin yes\nX11Forwarding yes\nMaxAuthTries 6\n' \
+  # Quoted: a checkout path with a space would otherwise be split into two globs that match nothing.
+  printf 'HostKey "%s"\nInclude "%s"\nPasswordAuthentication yes\nPermitRootLogin yes\nX11Forwarding yes\nMaxAuthTries 6\n' \
     "$d/host_key" "$kit/ssh/10-lataris.conf" > "$d/sshd_config"
   eff="$(sshd -T -f "$d/sshd_config" -C user=root,host=localhost,addr=127.0.0.1 2>&1)" || { echo "$eff"; return 1; }
   for want in 'passwordauthentication no' 'kbdinteractiveauthentication no' 'permitrootlogin (without|prohibit)-password' \
@@ -1145,6 +1146,58 @@ PY
   ! grep -q 'wallet\.lataris\.com' "$work/native/website/etc/caddy/Caddyfile" || { echo "the website machine serves the wallet"; return 1; }
 }
 check "wallet. site: its own CSP and Trusted Types, camera=(self) on it alone, the service proxied same-origin, no log" wallet_site
+# /release/ of the wallet's site: the files its service worker checks a new build against (docs/RELEASE.md, "The
+# browser wallet"): served fresh (no-cache), from the wallet's root, a missing one a 404 and never the page; and
+# provision.sh puts the maintainers' signatures beside the release's own SHA256SUMS, the very bytes they signed.
+# shellcheck disable=SC2016,SC2015 # provision.sh's own lines, "$" and all
+wallet_release() {
+  local f site block rel k tab=$'\t'
+  for f in "$work/native/explorer/etc/caddy/Caddyfile" "$work/staging/website/etc/caddy/Caddyfile"; do
+    site="$(awk '/^wallet\.lataris\.(com|test) \{/,/^}/' "$f")"
+    block="$(awk '/^\thandle \/release\/\* \{/,/^\t\}/' <<< "$site")"
+    [ -n "$block" ] || { echo "$f: the wallet site has no handle /release/*"; return 1; }
+    for want in 'Cache-Control "no-cache"' 'file_server'; do
+      grep -qF -- "$want" <<< "$block" || { echo "$f: handle /release/* lacks: $want"; return 1; }
+    done
+    grep -qE 'root \* /srv/(lataris/)?wallet$' <<< "$block" || { echo "$f: handle /release/* is not rooted at the wallet's files"; return 1; }
+    ! grep -q try_files <<< "$block" || { echo "$f: a missing release file would be answered with the page (try_files)"; return 1; }
+    [ "$(grep -n "^${tab}handle /release/" <<< "$site" | cut -d: -f1)" -lt "$(grep -n "^${tab}handle {" <<< "$site" | cut -d: -f1)" ] \
+      || { echo "$f: handle /release/* comes after the page's handle"; return 1; }
+  done
+  # provision.sh: the signatures, only when the release's SHA256SUMS.wallet is the installed release/SHA256SUMS.
+  rel="$(sed -n '/^if has explorer && \[ "\$skip_release" != 1 \] && \[ -f "\$release\/SHA256SUMS.wallet" \]; then$/,/^fi$/p' "$kit/provision.sh")"
+  [ -n "$rel" ] || { echo "provision.sh does not install the browser wallet's signatures"; return 1; }
+  # Run that block here, with stand-ins for its helpers: signatures arrive under their names, a stale one goes,
+  # a SHA256SUMS.wallet that is not the installed sums stops it, and a bad name is refused.
+  k="$work/wr"
+  rm -rf "$k"
+  mkdir -p "$k/rel" "$k/wallet/release"
+  printf 'sums\n' > "$k/rel/SHA256SUMS.wallet"
+  printf 'sums\n' > "$k/wallet/release/SHA256SUMS"
+  printf 'sig a\n' > "$k/rel/SHA256SUMS.wallet.alice.sig"
+  printf 'sig b\n' > "$k/rel/SHA256SUMS.wallet.bob.sig"
+  printf 'sig main\n' > "$k/rel/SHA256SUMS.carol.sig"
+  printf 'stale\n' > "$k/wallet/release/SHA256SUMS.old.sig"
+  k="$k" bash -c '
+    has() { return 0; }
+    die() { echo "$*" >&2; exit 1; }
+    web_dir() { echo "$k/wallet"; }
+    skip_release=0 release="$k/rel"
+    '"$rel"'
+  ' || { echo "the signature block failed on a good release"; return 1; }
+  [ "$(find "$k/wallet/release" -type f -printf '%f\n' | LC_ALL=C sort)" = "$(printf 'SHA256SUMS\nSHA256SUMS.alice.sig\nSHA256SUMS.bob.sig')" ] \
+    || { echo "the installed release/ holds: $(find "$k/wallet/release" -type f -printf '%f ')"; return 1; }
+  cmp -s "$k/rel/SHA256SUMS.wallet.bob.sig" "$k/wallet/release/SHA256SUMS.bob.sig" || { echo "a signature changed on the way"; return 1; }
+  printf 'other\n' > "$k/rel/SHA256SUMS.wallet"
+  ! k="$k" bash -c '
+    has() { return 0; }
+    die() { echo "$*" >&2; exit 1; }
+    web_dir() { echo "$k/wallet"; }
+    skip_release=0 release="$k/rel"
+    '"$rel"'
+  ' 2>/dev/null || { echo "signatures were installed for sums that are not the release's"; return 1; }
+}
+check "wallet. site: /release/* fresh, not the page; provision.sh installs the browser wallet's signatures beside its sums" wallet_release
 network_settings() {
   local seed="$work/native/seed1/etc/lataris/lataris.toml" node="$work/native/explorer/etc/lataris/lataris.toml"
   python3 -I - "$seed" "$node" "$work/docker/seed1/etc/lataris/seed.toml" "$work/docker/faucet/etc/lataris/lataris.toml" \

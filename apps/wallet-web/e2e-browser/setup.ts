@@ -4,7 +4,7 @@
 //   ltr-explorer --wallet-api --wallet-node-cookie, behind
 //   server.mjs: dist-browser with wallet.caddy's headers, /api/wallet/v1/* and /api/region proxied.
 // Build dist-browser first, with the regtest core:
-//   LTR_WALLET_WASM_DIR=../../target/wallet-wasm-test/pkg VITE_WALLET_BACKEND=browser pnpm build
+//   LTR_WALLET_TEST_CORE=1 LTR_WALLET_WASM_DIR=../../target/wallet-wasm-test/pkg VITE_WALLET_BACKEND=browser pnpm build
 // Only these PIDs are ever stopped (teardown.ts).
 
 import { execFileSync, spawn } from "node:child_process";
@@ -39,12 +39,12 @@ export default async function setup() {
   }
   const dist = path.join(REPO, "apps", "wallet-web", "dist-browser");
   if (!existsSync(path.join(dist, "index.html"))) {
-    throw new Error("build the browser wallet first: LTR_WALLET_WASM_DIR=../../target/wallet-wasm-test/pkg VITE_WALLET_BACKEND=browser pnpm build");
+    throw new Error("build the browser wallet first: LTR_WALLET_TEST_CORE=1 LTR_WALLET_WASM_DIR=../../target/wallet-wasm-test/pkg VITE_WALLET_BACKEND=browser pnpm build");
   }
   // The regtest core exports `ltr_test_net_build`; the release (devnet) core must not (and refuses regtest).
   const cores = readdirSync(path.join(dist, "vault")).filter((f) => f.endsWith(".wasm"));
   if (!cores.length || !cores.some((f) => readFileSync(path.join(dist, "vault", f)).includes("ltr_test_net_build"))) {
-    throw new Error("dist-browser holds the release core: rebuild it with LTR_WALLET_WASM_DIR=../../target/wallet-wasm-test/pkg");
+    throw new Error("dist-browser holds the release core: rebuild it with LTR_WALLET_TEST_CORE=1 LTR_WALLET_WASM_DIR=../../target/wallet-wasm-test/pkg");
   }
 
   const dir = mkdtempSync(path.join(tmpdir(), "ltr-browser-e2e-"));
