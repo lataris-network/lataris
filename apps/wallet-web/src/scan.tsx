@@ -28,6 +28,21 @@ export function cameraAvailable(): boolean {
   return typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
 }
 
+/** Why the camera did not open: the person or the system refused it, or there is none to use just now. */
+export type CameraFault = "refused" | "unavailable";
+
+/**
+ * Sort a getUserMedia failure. `NotAllowedError` and `SecurityError` are a refusal (by the person, by a
+ * permission switched off in the settings, or by an app that may not use the camera); everything else
+ * (no camera, one in use by another app, one that cannot give a picture) is "unavailable".
+ */
+export function cameraFault(error: unknown): CameraFault {
+  const name = (error as { name?: unknown } | null)?.name;
+  return name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError"
+    ? "refused"
+    : "unavailable";
+}
+
 /** Stop every track of a camera stream. */
 export function stopStream(stream: Pick<MediaStream, "getTracks"> | null): void {
   for (const t of stream?.getTracks() ?? []) t.stop();
@@ -54,6 +69,8 @@ export async function openCamera<S extends Pick<MediaStream, "getTracks">>(
 export function QrScanner({ onText, label }: { onText: (text: string) => void; label: string }) {
   const video = useRef<HTMLVideoElement>(null);
   const [error, setError] = useState<string | null>(null);
+  // Counts the tries: "Try again" asks for the camera once more.
+  const [attempt, setAttempt] = useState(0);
   const report = useRef(onText);
   report.current = onText;
 
@@ -72,8 +89,11 @@ export function QrScanner({ onText, label }: { onText: (text: string) => void; l
           () => navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false }),
           () => stopped,
         );
-      } catch {
-        setError(tr("scan.the_camera_could_not_be_opened"));
+      } catch (e) {
+        if (stopped) return;
+        setError(
+          cameraFault(e) === "refused" ? tr("scan.camera_access_was_refused") : tr("scan.no_camera_could_be_used"),
+        );
         return;
       }
       if (!stream) return;
@@ -129,12 +149,24 @@ export function QrScanner({ onText, label }: { onText: (text: string) => void; l
       window.clearTimeout(timer);
       stop();
     };
-  }, []);
+  }, [attempt]);
 
   return (
     <div className="scanner">
       {error ? (
-        <p role="alert">{error}</p>
+        <div role="alert">
+          <p>{error}</p>
+          <button
+            type="button"
+            className="button-secondary"
+            onClick={() => {
+              setError(null);
+              setAttempt((n) => n + 1);
+            }}
+          >
+            {tr("scan.try_again")}
+          </button>
+        </div>
       ) : (
         // A live picture of what the camera sees; it carries no information of its own.
         <video ref={video} className="scanner-video" muted playsInline aria-label={label} />

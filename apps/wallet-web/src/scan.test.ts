@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { openCamera, stopStream } from "./scan";
+import { cameraFault, openCamera, stopStream } from "./scan";
 
 // A stand-in for a MediaStream: tracks that record whether they were stopped.
 function fakeStream() {
@@ -39,5 +39,20 @@ describe("the camera", () => {
     stopStream(opened);
     expect(stream.tracks.every((t) => t.stopped)).toBe(true);
     stopStream(null);
+  });
+});
+
+describe("why the camera did not open", () => {
+  it("counts a refusal by the person, the settings or the app's rights as refused", () => {
+    for (const name of ["NotAllowedError", "SecurityError", "PermissionDeniedError"]) {
+      expect(cameraFault(Object.assign(new Error("x"), { name }))).toBe("refused");
+    }
+  });
+  it("counts a missing or busy camera, and anything unknown, as unavailable", () => {
+    for (const name of ["NotFoundError", "NotReadableError", "OverconstrainedError", "AbortError"]) {
+      expect(cameraFault(Object.assign(new Error("x"), { name }))).toBe("unavailable");
+    }
+    expect(cameraFault(null)).toBe("unavailable");
+    expect(cameraFault("no")).toBe("unavailable");
   });
 });

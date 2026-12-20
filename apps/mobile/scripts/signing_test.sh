@@ -81,9 +81,13 @@ biometric="android.permission.INTERNET android.permission.USE_BIOMETRIC android.
 out="$(FAKE_PERMS="$biometric" ANDROID_HOME="$sdk2" "$here/check-apk.sh" "$tmp/app.apk" 2>&1)" || true
 grep -q "unexpected permission" <<<"$out" && fail "check-apk refused biometric unlock's normal permissions: $out"
 grep -q "== native libraries" <<<"$out" || fail "check-apk stopped before the native libraries: $out"
-out="$(FAKE_PERMS="android.permission.INTERNET android.permission.CAMERA" ANDROID_HOME="$sdk2" "$here/check-apk.sh" "$tmp/app.apk" 2>&1)" &&
+out="$(FAKE_PERMS="android.permission.INTERNET android.permission.ACCESS_FINE_LOCATION" ANDROID_HOME="$sdk2" "$here/check-apk.sh" "$tmp/app.apk" 2>&1)" &&
   fail "check-apk passed a dangerous permission"
-grep -q "unexpected permission android.permission.CAMERA" <<<"$out" || fail "check-apk did not name the dangerous permission: $out"
+grep -q "unexpected permission android.permission.ACCESS_FINE_LOCATION" <<<"$out" || fail "check-apk did not name the dangerous permission: $out"
+# The camera is the wallet's (its QR scanner) and nobody else's.
+out="$(FAKE_PERMS="android.permission.INTERNET android.permission.CAMERA" ANDROID_HOME="$sdk2" "$here/check-apk.sh" "$tmp/app.apk" 2>&1)" || true
+grep -q "unexpected permission\|only the wallet scans" <<<"$out" && fail "check-apk refused the wallet its camera: $out"
+grep -q "== native libraries" <<<"$out" || fail "check-apk stopped before the native libraries with the camera: $out"
 
 # Lataris Miner (org.lataris.miner) has its own permissions: the foreground service, the wake lock, the notification,
 # the boot and the question about battery optimisation, no biometrics; the wallet has none of them.
@@ -92,6 +96,8 @@ out="$(FAKE_PKG=org.lataris.miner FAKE_PERMS="$miner" ANDROID_HOME="$sdk2" "$her
 grep -q "== native libraries" <<<"$out" || fail "check-apk refused the miner's own permissions: $out"
 out="$(FAKE_PERMS="$miner" ANDROID_HOME="$sdk2" "$here/check-apk.sh" "$tmp/app.apk" 2>&1)" && fail "check-apk let the wallet have a foreground service"
 grep -q "only Lataris Miner runs a foreground service" <<<"$out" || fail "check-apk did not say why: $out"
+out="$(FAKE_PKG=org.lataris.miner FAKE_PERMS="$miner android.permission.CAMERA" ANDROID_HOME="$sdk2" "$here/check-apk.sh" "$tmp/app.apk" 2>&1)" && fail "check-apk let the miner have the camera"
+grep -q "only the wallet scans QR codes" <<<"$out" || fail "check-apk did not say why the miner has no camera: $out"
 out="$(FAKE_PKG=org.lataris.miner FAKE_PERMS="$miner android.permission.USE_BIOMETRIC" ANDROID_HOME="$sdk2" "$here/check-apk.sh" "$tmp/app.apk" 2>&1)" && fail "check-apk let the miner unlock by biometrics"
 for p in android.permission.RECEIVE_BOOT_COMPLETED android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS; do
   out="$(FAKE_PERMS="android.permission.INTERNET $p" ANDROID_HOME="$sdk2" "$here/check-apk.sh" "$tmp/app.apk" 2>&1)" && fail "check-apk let the wallet have $p"

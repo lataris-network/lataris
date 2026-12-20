@@ -47,6 +47,9 @@ for p in $perms; do
     # USE_FINGERPRINT is the one Android 8 and 8.1 use.
     android.permission.USE_BIOMETRIC|android.permission.USE_FINGERPRINT)
       [ "$pkg" = org.lataris.wallet ] || fail "$pkg asks for $p: only the wallet unlocks by biometrics" ;;
+    # The wallet's QR scanner (Send, Transfer): asked for when the scanner is first opened.
+    android.permission.CAMERA)
+      [ "$pkg" = org.lataris.wallet ] || fail "$pkg asks for $p: only the wallet scans QR codes" ;;
     # Lataris Miner's foreground service (docs/ANDROID.md, "Lataris Miner"): the service and its type, the wake lock held
     # only while mining, and the notification; the boot, so mining the person left on goes on after a reboot; and
     # Android's question about battery optimisation ("Allow background use", offered, never required).

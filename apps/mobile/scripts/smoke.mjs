@@ -302,7 +302,9 @@ async function startEmulator() {
   let t = fs.readFileSync(cfg, "utf8");
   // The simulated fingerprint sensor, so the biometric plugin has a sensor to report (no print is enrolled: this
   // image restarts its framework during enrolment, docs/ANDROID.md "Biometric unlock").
-  for (const [k, v] of [["hw.ramSize", EMU_MEMORY], ["disk.dataPartition.size", "8G"], ["hw.fingerprint", "yes"]]) {
+  for (const [k, v] of [["hw.ramSize", EMU_MEMORY], ["disk.dataPartition.size", "8G"], ["hw.fingerprint", "yes"],
+    // A back camera that needs no 3D scene: the emulator's own moving picture, for the QR scanner's permission step.
+    ["hw.camera.back", "emulated"]]) {
     const re = new RegExp(`^${k.replace(".", "\\.")}=.*$`, "m");
     t = re.test(t) ? t.replace(re, `${k}=${v}`) : `${t.trimEnd()}\n${k}=${v}\n`;
   }
@@ -637,6 +639,38 @@ async function main() {
   return receiveAndSend(otherAddress);
 }
 
+/**
+ * The QR scanner on Send: opening it makes Android ask for the camera (the app declares CAMERA; without that the
+ * system refuses without asking, which is the fault people met). "Don't allow" must be told with a way to try again,
+ * and "While using the app" must give a live picture. Reading a code out of the picture is not done here (the
+ * emulated camera shows no code); the decoder has its own tests (apps/wallet-web/src/qrdecode.test.ts).
+ */
+async function cameraScanner() {
+  const tapOn = async (what, re) => {
+    const at = await until(what, () => onScreen(re), { timeout: 45_000, every: 1000 });
+    shell(`input tap ${at.x} ${at.y}`);
+  };
+  await click(/Scan a QR code/i);
+  await tapOn("Android's question about the camera", /^Don.t allow\s*$/i);
+  check("Android asks for the camera when the scanner opens", true);
+  await waitText(/Camera access was refused/i, 30_000);
+  check("a refused camera is told, and the app goes on", /Try again/.test(await pageText()));
+  screenshot("09a-camera-refused");
+  await click(/^Try again$/i);
+  await tapOn("Android's question again", /While using the app/i);
+  const live = await until("a live camera picture", () =>
+    ev(`(() => { const v = document.querySelector('video.scanner-video');
+      return !!v && v.videoWidth > 0 && v.srcObject?.getVideoTracks()[0]?.readyState === 'live'; })()`),
+    { timeout: 45_000, every: 1000 }).catch(() => false);
+  check("the scanner shows a live picture once the camera is allowed", live === true);
+  screenshot("09b-camera-live");
+  check("Android records the camera as granted", /android\.permission\.CAMERA: granted=true/.test(shell(`dumpsys package ${PKG}`)));
+  await click(/Stop the camera/i);
+  await sleep(500);
+  check("stopping the scanner ends the picture", !(await ev("!!document.querySelector('video.scanner-video')")));
+  notChecked("reading a QR code from the camera picture", "the emulated camera shows no code; the decoder is tested in qrdecode.test.ts");
+}
+
 async function receiveAndSend(otherAddress) {
   let tip;
   // Receive: one coinbase to the app's address, then 100 blocks to the other wallet to mature it.
@@ -674,6 +708,7 @@ async function receiveAndSend(otherAddress) {
   // Send back 1 LTR to the other wallet.
   await go("/send");
   await waitText(/Pay to|Review payment/i);
+  await cameraScanner();
   await fill("#to", otherAddress);
   await fill("#amount", "1");
   await sleep(500);
