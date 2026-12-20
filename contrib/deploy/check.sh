@@ -508,6 +508,11 @@ printf '%s\n' '[Unit]' 'Description=Caddy' 'After=network.target network-online.
 mkdir -p "$root/etc/systemd/system/caddy.service.d"
 cp "$kit/systemd/caddy-lataris.conf" "$root/etc/systemd/system/caddy.service.d/lataris.conf"
 check "systemd-analyze verify" bash -c "cd '$root/etc/systemd/system' && systemd-analyze verify --root='$root' --man=no *.service *.timer"
+# Main's seed has no faucet, pool or maker, and its identity key is in the weekly snapshot only: the timer must be
+# enabled on every machine, not only where a wallet runs.
+check "provision.sh enables the snapshot timer on every machine" bash -c "
+  grep -qxF 'systemctl enable --now lataris\$sfx-snapshot.timer' '$kit/provision.sh' &&
+  grep -qxF 'units+=(lataris\$sfx-snapshot.service lataris\$sfx-snapshot.timer)' '$kit/provision.sh'"
 check "the snapshot unit: sandboxed root (read others' state, write the backups only)" bash -c "
   u='$kit/systemd/lataris-snapshot.service'
   grep -qx 'CapabilityBoundingSet=CAP_DAC_READ_SEARCH' \"\$u\" && grep -qx 'ProtectSystem=strict' \"\$u\" \

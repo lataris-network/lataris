@@ -582,11 +582,11 @@ has status && units+=(lataris-status-probe.service lataris-status-probe.timer)
 if has status && [ -n "$heartbeat_file" ]; then units+=(lataris-status-heartbeat.service lataris-status-heartbeat.timer); fi
 if has faucet && [ "${M[MINER_THREADS]:-0}" != 0 ]; then units+=(lataris$sfx-miner.service); fi
 has maker && units+=(lataris$sfx-bitcoind.service lataris$sfx-maker.service)
-if has faucet || has pool || has maker; then
-  units+=(lataris$sfx-snapshot.service lataris$sfx-snapshot.timer)
-  # The snapshot service may write here and nowhere else (ReadWritePaths): it must exist.
-  install -d -m 0700 "/var/backups/lataris$sfx"
-fi
+# Every machine runs the weekly snapshot: the node's identity keys are archived on each (docs/LIGHT.md, "Pinned
+# seeds": a lost key means every app treats this seed as unverified), and the wallets' data where there is any.
+units+=(lataris$sfx-snapshot.service lataris$sfx-snapshot.timer)
+# The snapshot service may write here and nowhere else (ReadWritePaths): it must exist.
+install -d -m 0700 "/var/backups/lataris$sfx"
 for u in "${units[@]}"; do install -m 0644 "$rendered/etc/systemd/system/$u" "/etc/systemd/system/$u"; done
 systemctl daemon-reload
 
@@ -725,7 +725,7 @@ if has status && [ "$base" = 1 ]; then
   systemctl enable prometheus.service prometheus-alertmanager.service
   systemctl restart prometheus.service prometheus-alertmanager.service
 fi
-if has faucet || has pool || has maker; then systemctl enable --now lataris$sfx-snapshot.timer; fi
+systemctl enable --now lataris$sfx-snapshot.timer
 if [ "$base" = 1 ]; then
   systemctl enable prometheus-node-exporter.service; systemctl restart prometheus-node-exporter.service
   systemctl enable caddy.service; systemctl restart caddy.service
