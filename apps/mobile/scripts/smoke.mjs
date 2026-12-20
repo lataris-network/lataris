@@ -980,6 +980,23 @@ function appSockets(uid) {
     .map((f) => `${socketAddress(f[1])} -> ${socketAddress(f[2])} state ${f[3]}`);
 }
 
+/**
+ * What the device can say about a connection of the app that should not be there (log only, never a check): the
+ * names the app's uid asked the resolver for (a debug image's `dumpsys dnsresolver` keeps them with the uid)
+ * and the log's lines about the web view's own services.
+ */
+function whoConnects(uid) {
+  const say = (title, text) => log(`    ${title}:\n${(text ?? "(no answer)").split("\n").slice(0, 80).join("\n")}`);
+  const dns = tryShell("dumpsys dnsresolver 2>/dev/null", 60_000) ?? "";
+  const lines = dns.split("\n");
+  const byUid = lines.filter((l) => new RegExp(`\\b${uid}\\b`).test(l));
+  say(`resolver lines naming uid ${uid}`, byUid.length > 0 ? byUid.join("\n") : "(none)");
+  const at = lines.findIndex((l) => /DnsQueryLog/i.test(l));
+  say("resolver query log", at >= 0 ? lines.slice(at, at + 60).join("\n") : "(no query log in the dump)");
+  say("log lines (autofill, safe browsing, web view services, network)",
+    tryShell("logcat -d -t 3000 2>/dev/null | grep -iE 'autofill|safebrowsing|safe_browsing|variations|cr_|chromium|googleapis|gstatic|NetworkSecurity' | tail -n 80"));
+}
+
 /** Run one step of the phase; a failure inside it says which. */
 async function signerStep(name, fn) {
   log(`--- offline signer: ${name}`);
@@ -1130,7 +1147,10 @@ async function offlineSignerPhase() {
     }
     const open = appSockets(uid);
     sockets.push({ at, n: open.length });
-    if (open.length > 0) check(`the offline signer holds no socket (${at})`, false, open.join("; "));
+    if (open.length > 0) {
+      whoConnects(uid);
+      check(`the offline signer holds no socket (${at})`, false, open.join("; "));
+    }
   };
   // A stretch of the phase in which nothing may connect, watched once a second.
   const observe = async (seconds, at) => {

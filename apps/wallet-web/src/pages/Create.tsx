@@ -6,6 +6,7 @@ import { createWalletWith, type WalletInfo, wallet } from "../api";
 import { created, creationFailed, type CreateStep, getFlow, setFlow, startCreating, useCreateFlow, wordsChecked, wordsUnchecked } from "../backup";
 import { usePageTitle } from "../layout";
 import { SecretScreen, useSecretScreen } from "../screen";
+import { useMode } from "../signer";
 import { useWalletInfo } from "../wallet";
 import { checkNewPassword, errorText, NewPassword, Steps } from "./common";
 import { t } from "../i18n/t";
@@ -28,6 +29,8 @@ export function CreatePage() {
   const words = flow?.words ?? [];
   // A recovery passphrase was set: the words alone will not restore this wallet.
   const withPassphrase = flow?.passphrase ?? false;
+  // The Android app as an offline signer (signer.ts): the ready step leads to its export, not to Receive.
+  const signer = useMode() === "signer";
   const heading = useRef<HTMLHeadingElement>(null);
   const go = (s: CreateStep) => {
     const f = getFlow();
@@ -101,9 +104,16 @@ export function CreatePage() {
             </span>
           </p>
           <div className="actions">
-            <Link className="button key-tag" to="/receive">
-              {t("create.receive_coins")}
-            </Link>
+            {signer ? (
+              // An offline signer has no Receive page: its next step is the export a computer reads.
+              <Link className="button key-tag" to="/signer/export">
+                {t("signer.show_the_export")}
+              </Link>
+            ) : (
+              <Link className="button key-tag" to="/receive">
+                {t("create.receive_coins")}
+              </Link>
+            )}
             <Link className="button button-quiet" to="/">
               {t("create.go_to_the_overview")}
             </Link>
