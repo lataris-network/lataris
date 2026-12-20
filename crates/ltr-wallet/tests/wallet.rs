@@ -2352,6 +2352,7 @@ fn a_mempool_answer_older_than_a_payments_broadcast_does_not_drop_it() {
     assert_eq!(status(&w, &tx), TxStatus::Pending, "sent after the answer");
     sync_ok(&w, &n);
     assert_eq!(status(&w, &tx), TxStatus::Pending);
+    let first = tx.clone();
 
     // Recorded before the read began; its broadcast reached the node only after the answer.
     let tx = built(&w);
@@ -2368,6 +2369,7 @@ fn a_mempool_answer_older_than_a_payments_broadcast_does_not_drop_it() {
         TxStatus::Pending,
         "recorded before, sent after"
     );
+    let second = tx.clone();
 
     // Its broadcast still under way when the read is used: no verdict yet either.
     let tx = built(&w);
@@ -2395,23 +2397,34 @@ fn a_mempool_answer_older_than_a_payments_broadcast_does_not_drop_it() {
         "record_sent after the answer"
     );
 
-    // Two reads under way at once, the older answer used last: it is not used.
+    // Two reads under way at once, the older answer used last: it is not used. The newer answer is
+    // the node's mempool as it is, the older one is from before any of these payments.
     sync_ok(&w, &n);
     let (older, newer) = {
         let mut g = w.lock().unwrap();
         (g.begin_mempool_read(), g.begin_mempool_read())
     };
-    let has_it = std::collections::HashSet::from([tx.txid()]);
+    let held: std::collections::HashSet<Txid> =
+        Src(&n).mempool_txids().unwrap().into_iter().collect();
+    for sent in [&first, &second, &tx] {
+        assert!(held.contains(&sent.txid()), "the node holds the payment");
+    }
     let empty = std::collections::HashSet::new();
     w.lock()
         .unwrap()
-        .update_mempool(newer, &has_it, Vec::new())
+        .update_mempool(newer, &held, Vec::new())
         .unwrap();
     w.lock()
         .unwrap()
         .update_mempool(older, &empty, Vec::new())
         .unwrap();
-    assert_eq!(status(&w, &tx), TxStatus::Pending, "an older answer last");
+    for (sent, which) in [(&first, "first"), (&second, "second"), (&tx, "last")] {
+        assert_eq!(
+            status(&w, sent),
+            TxStatus::Pending,
+            "an older answer last: the {which} payment"
+        );
+    }
 
     // A payment the node had and lost is still seen as dropped by the next read, as before.
     let tx = built(&w);
