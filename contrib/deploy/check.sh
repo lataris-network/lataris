@@ -1110,6 +1110,25 @@ identity_backup() {
   ln -s "$nd" "$d/l3"
   ! place_key "$d/l3" main "$new" "$me" "$gid" T6 >/dev/null 2>&1 || { echo "place_key followed a linked node directory"; return 1; }
   [ -z "$(ls -A "$out")" ] || { echo "place_key wrote outside the node directory: $(ls -A "$out")"; return 1; }
+  # The same key left 0644 is set to 0600 (through its descriptor); a FIFO at the key's place is refused at once
+  # (opened without blocking, checked by fstat); a failure after the temporary file was made leaves none behind.
+  chmod 0644 "$nd/main/p2pidentity.key"
+  place_key "$nd" main "$new" "$me" "$gid" T8 >/dev/null && [ "$(stat -c %a "$nd/main/p2pidentity.key")" = 600 ] \
+    || { echo "place_key left the same key with mode $(stat -c %a "$nd/main/p2pidentity.key")"; return 1; }
+  mkdir -p "$d/f/main" && mkfifo "$d/f/main/p2pidentity.key"
+  local rc=0
+  timeout 10 bash -c "$(declare -f place_key); place_key '$d/f' main '$new' '$me' '$gid' T9" >/dev/null 2>&1 || rc=$?
+  [ "$rc" != 0 ] && [ "$rc" != 124 ] || { echo "place_key took or hung on a FIFO (exit $rc)"; return 1; }
+  if [ "$me" != 0 ]; then
+    # Owned by root: a user cannot give a file to root, so the write fails after the temporary file was made.
+    mkdir -p "$d/e/main"
+    ! place_key "$d/e" main "$new" 0 0 T10 >/dev/null 2>&1 || { echo "place_key gave a file to root without being root"; return 1; }
+    [ -z "$(ls -A "$d/e/main")" ] || { echo "place_key left behind: $(ls -A "$d/e/main")"; return 1; }
+  fi
+  # The services it stopped are started again if it fails or is interrupted.
+  grep -qxF "trap 'restart_services' EXIT" "$kit/backup/restore.sh" && grep -qxF "trap 'exit 1' INT TERM" "$kit/backup/restore.sh" \
+    && [ "$(grep -c '^ *restart_services$' "$kit/backup/restore.sh")" = 2 ] \
+    || { echo "restore.sh does not start the services again on failure or interruption"; return 1; }
   ! place_key "$nd" main "$d/long/main/p2pidentity.key" "$me" "$gid" T7 >/dev/null 2>&1 || { echo "place_key took a key of 33 bytes"; return 1; }
   grep -qF 'place_key "$node_dir" "$net" "$key"' "$kit/backup/restore.sh" || { echo "restore.sh does not use place_key"; return 1; }
   grep -qF '/var/lib/lataris/*/p2pidentity.key' "$kit/backup/secrets.sh" || { echo "secrets.sh does not archive the identity keys"; return 1; }

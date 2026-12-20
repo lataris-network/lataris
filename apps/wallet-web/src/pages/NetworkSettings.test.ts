@@ -131,6 +131,35 @@ describe("in the Android app, an answer that is missing or failed", () => {
     expect(text(out)).toContain(unverified);
   });
 
+  /** StatusBadge for a payment at 100 with the connection query in `state`. */
+  function withState(state: Record<string, unknown>): string {
+    // No fetch on mount, so the state set here is the one rendered.
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    holder.__LATARIS_NETWORK__ = { connection: () => Promise.resolve(conn()) };
+    client.getQueryCache().build(client, { queryKey: CONNECTION_QUERY }).setState({
+      data: conn(),
+      dataUpdatedAt: Date.now(),
+      status: "success",
+      fetchStatus: "idle",
+      ...state,
+    });
+    return text(
+      renderToStaticMarkup(
+        createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, createElement(StatusBadge, { tx: tx(100) }))),
+      ),
+    );
+  }
+
+  it("reads as not yet verified when the answer is older than 20 s", () => {
+    expect(withState({})).not.toContain(unverified);
+    expect(withState({ dataUpdatedAt: Date.now() - 15_000 })).not.toContain(unverified);
+    expect(withState({ dataUpdatedAt: Date.now() - 25_000 })).toContain(unverified);
+  });
+
+  it("reads as not yet verified while a failed ask is being retried", () => {
+    expect(withState({ fetchStatus: "fetching", fetchFailureCount: 1 })).toContain(unverified);
+  });
+
   it("changes nothing outside the app (desktop, browser wallet)", () => {
     expect(text(render(createElement(StatusBadge, { tx: tx(100) })))).not.toContain(unverified);
   });

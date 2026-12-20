@@ -3,7 +3,7 @@
 // seed node that proved its identity backs the chain). Outside the app both render nothing.
 import { Ledger, Status, useAnnounce, VisuallyHidden } from "@ltr/ui-kit";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { t } from "../i18n/t";
 import {
   answerText,
@@ -25,24 +25,40 @@ export const NETWORK_QUERY = ["network"] as const;
 export const CONNECTION_QUERY = ["network", "connection"] as const;
 /** How often the connection is asked again while a page shows it. */
 const CONNECTION_REFRESH_MS = 10_000;
+/** An answer older than this is not gone by (the light client may take up to 30 s to answer an ask). */
+const CONNECTION_MAX_AGE_MS = 20_000;
+/** How often a page that uses the answer looks at its age again, with nothing else changing. */
+const CONNECTION_AGE_CHECK_MS = 5_000;
 
 /**
  * The app's light client connection: `null` outside the Android app (the desktop app and the browser wallet, whose
  * node is the user's own or the wallet service), `undefined` in the app while there is no answer to go by: none yet,
- * no call to ask (it must not read as verified), or the last one failed (an earlier answer is not kept).
+ * no call to ask (it must not read as verified), the last one failed or is being retried, or the answer is older
+ * than 20 s (an earlier answer is not kept: it fails closed).
  */
 export function useConnection(): Connection | null | undefined {
   const bridge = networkBridge();
   const ask = bridge?.connection?.bind(bridge) ?? null;
+  const app = inAndroidApp();
   const query = useQuery({
     queryKey: CONNECTION_QUERY,
     queryFn: async () => (ask === null ? null : await ask()),
     enabled: ask !== null,
     refetchInterval: CONNECTION_REFRESH_MS,
+    // A failed ask reads as no answer at once; the next one comes with the interval.
+    retry: false,
   });
-  if (!inAndroidApp()) return null;
-  if (ask === null || query.isError) return undefined;
-  return query.data ?? undefined;
+  // The answer's age is looked at again every few seconds, so an ask that hangs cannot keep an old answer shown.
+  const [, setNow] = useState(0);
+  useEffect(() => {
+    if (!app) return undefined;
+    const timer = setInterval(() => setNow((n) => n + 1), CONNECTION_AGE_CHECK_MS);
+    return () => clearInterval(timer);
+  }, [app]);
+  if (!app) return null;
+  if (ask === null || query.isError || query.failureCount > 0) return undefined;
+  if (query.data == null || Date.now() - query.dataUpdatedAt > CONNECTION_MAX_AGE_MS) return undefined;
+  return query.data;
 }
 
 /**

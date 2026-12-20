@@ -3461,3 +3461,154 @@ fn the_pinned_dial_is_not_starved_by_the_peer_limit() {
     assert!(!sim.peers.contains_key(&1), "the duplicate is closed");
     assert_eq!(sim.engine.peer_info().len(), 2, "back at the limit");
 }
+
+/// Tick `sim` for `secs` seconds, failing every dial (nothing answers).
+fn tick_failing(sim: &mut Sim, secs: u64) {
+    for _ in 0..secs {
+        let from = sim.dialled.len();
+        sim.tick(1);
+        fail_dials_since(sim, from);
+    }
+}
+
+/// The first dial without the pin (the fallback) to `seed`, after ticking with every dial failing.
+fn until_fallback(sim: &mut Sim, seed: SocketAddr) {
+    for _ in 0..300 {
+        let from = sim.dialled.len();
+        sim.tick(1);
+        if sim.dialled[from..].contains(&(seed, None)) {
+            return;
+        }
+        fail_dials_since(sim, from);
+    }
+    panic!("no dial without the pin: {:?}", sim.dialled);
+}
+
+#[test]
+fn a_fallback_connection_that_misbehaves_is_not_dialled_again_and_the_pinned_dial_goes_on() {
+    // covers: [P2P-16]
+    // connect -> misbehave -> drop at the seed's address must not loop: the fallback (unpinned) dial to that
+    // address is held back, the pinned dial is not.
+    let c = chain(10, &Spec::default());
+    let seed = routable(169, 58, 90);
+    let mut sim = Sim::new(|cfg| {
+        cfg.pinned = vec![crate::pins::PinnedSeed::new(seed.to_string(), SEED_FP)];
+    });
+    until_fallback(&mut sim, seed);
+    // It connects; the pinned dial made beside it fails.
+    let from = sim.dialled.len();
+    connect_at(&mut sim, 1, seed, SimPeer::honest(&c), false);
+    sim.settle();
+    fail_dials_since(&mut sim, from);
+    sim.feed(Input::Message {
+        id: 1,
+        msg: Message::Headers(vec![invalid_header(&c)]),
+    });
+    assert!(!sim.peers.contains_key(&1));
+    let from = sim.dialled.len();
+    tick_failing(&mut sim, 1_200);
+    let after = &sim.dialled[from..];
+    assert!(
+        !after.contains(&(seed, None)),
+        "dialled without the pin again: {after:?}"
+    );
+    assert!(
+        after.contains(&(seed, Some(SEED_FP))),
+        "the pinned dial stopped: {after:?}"
+    );
+    // Its wait grows as its own attempts fail: a handful in twenty minutes, not one every few seconds.
+    assert!(after.len() <= 8, "{after:?}");
+}
+
+#[test]
+fn only_a_pinned_dial_takes_the_slot_above_the_limit() {
+    // covers: [P2P-16]
+    let seed = routable(169, 58, 90);
+    let other = routable(40, 1, 1);
+    let mut sim = Sim::new(|cfg| {
+        cfg.max_peers = 1;
+        cfg.addnode = vec![other];
+        cfg.pinned = vec![crate::pins::PinnedSeed::new(seed.to_string(), SEED_FP)];
+    });
+    // The seed's dials fail; the other address's dial never ends, so it holds the one slot.
+    let mut seen = 0;
+    for _ in 0..400 {
+        sim.tick(1);
+        let failing: Vec<SocketAddr> = sim.dialled[seen..]
+            .iter()
+            .map(|(a, _)| *a)
+            .filter(|a| *a == seed)
+            .collect();
+        seen = sim.dialled.len();
+        for addr in failing {
+            sim.feed(Input::DialFailed { addr });
+        }
+    }
+    assert!(sim.dialled.contains(&(other, None)));
+    let to_seed: Vec<_> = sim.dialled.iter().filter(|(a, _)| *a == seed).collect();
+    assert!(to_seed.len() > 2, "{to_seed:?}");
+    assert!(
+        to_seed.iter().all(|d| d.1 == Some(SEED_FP)),
+        "a dial without the pin took the slot above the limit: {to_seed:?}"
+    );
+}
+
+#[test]
+fn no_fallback_dial_to_a_seed_whose_ip_is_banned() {
+    // covers: [P2P-16]
+    // An unauthenticated connection would be refused at a banned IP: the fallback is not dialled there, while
+    // the pinned dial goes on.
+    let c = chain(10, &Spec::default());
+    let seed = routable(169, 58, 90);
+    let mut sim = Sim::new(|cfg| {
+        cfg.pinned = vec![crate::pins::PinnedSeed::new(seed.to_string(), SEED_FP)];
+    });
+    let other_port = SocketAddr::new(seed.ip(), seed.port() + 1);
+    connect_at(&mut sim, 1, other_port, SimPeer::honest(&c), false);
+    sim.feed(Input::Message {
+        id: 1,
+        msg: Message::Headers(vec![invalid_header(&c)]),
+    });
+    assert!(sim.engine.is_banned(&seed));
+    // The pinned dial made when it connected fails.
+    fail_dials_since(&mut sim, 0);
+    let from = sim.dialled.len();
+    tick_failing(&mut sim, 600);
+    let after = &sim.dialled[from..];
+    assert!(!after.contains(&(seed, None)), "{after:?}");
+    assert!(after.contains(&(seed, Some(SEED_FP))), "{after:?}");
+}
+
+#[test]
+fn an_addnode_address_at_the_limit_does_not_keep_the_pinned_dial_back() {
+    // covers: [P2P-16]
+    let c = chain(10, &Spec::default());
+    let seed = routable(169, 58, 90);
+    let named = routable(40, 1, 1);
+    let mut sim = Sim::new(|cfg| {
+        cfg.max_peers = 1;
+        cfg.addnode = vec![named];
+        cfg.pinned = vec![crate::pins::PinnedSeed::new(seed.to_string(), SEED_FP)];
+    });
+    sim.tick(1);
+    // The seed's first dial fails; the named peer connects and fills the limit.
+    let seed_dials: Vec<SocketAddr> = sim
+        .dialled
+        .iter()
+        .map(|(a, _)| *a)
+        .filter(|a| *a == seed)
+        .collect();
+    for addr in seed_dials {
+        sim.feed(Input::DialFailed { addr });
+    }
+    connect_at(&mut sim, 1, named, SimPeer::honest(&c), false);
+    let from = sim.dialled.len();
+    for _ in 0..60 {
+        sim.tick(1);
+    }
+    assert!(
+        sim.dialled[from..].contains(&(seed, Some(SEED_FP))),
+        "{:?}",
+        &sim.dialled[from..]
+    );
+}

@@ -1045,7 +1045,9 @@ cannot read them back): `rsync root@faucet.lataris.com:/var/backups/lataris/ ./b
    one owned by the node's user with mode 0600, and starts them; the node then proves the identity the
    apps pin again (check: `getnetworkinfo`'s `p2p_fingerprint` is the one in `crates/ltr-light/src/pins.rs`).
    It refuses a link at the node directory, the network's folder or the key (the node's user owns that
-   directory), and writes nothing outside it. The testnet's: `lataris-testnet-restore`; its key is also in the
+   directory), and anything at the key's place that is not a plain file, and writes nothing outside it; a key
+   that is already the archive's is given the node's user and mode 0600. The services it stopped are started
+   again however it ends (done, failed or interrupted), on either kind of restore. The testnet's: `lataris-testnet-restore`; its key is also in the
    testnet's secrets archive (put it back with the testnet node stopped, owned by `lataris-testnet`, mode 0600).
    After any restore, delete the decrypted archive from the server (`shred -u <archive>.tar.zst`): only the
    encrypted copies stay.

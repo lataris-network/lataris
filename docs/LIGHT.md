@@ -177,7 +177,9 @@ before).
   is `Verified` again and the unauthenticated duplicate is closed. Whoever answers such an
   unauthenticated connection (perhaps a man in the middle) and misbehaves is dropped, never allowed to
   get the seed's address banned: a pinned dial is held back only by a ban the authenticated seed
-  earned itself.
+  earned itself. The fallback to that address then waits a day, it is never made to an IP that is
+  banned, and only a pinned dial takes the slot above the limit; a connection there that proved
+  nothing leaves the pinned dial's wait as it is.
 
   `Status::trust` is `Verified` while a connected, authenticated pinned seed's newest block is on the
   header chain the client follows, and `Status::verified_height` is the highest such block; otherwise

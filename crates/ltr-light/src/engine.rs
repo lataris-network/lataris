@@ -577,6 +577,9 @@ pub struct Engine {
     /// Pinned addresses whose authenticated seed earned a ban, and until when: only these stop a pinned
     /// dial (a ban an unauthenticated connection earned at the seed's IP never does).
     seed_bans: BTreeMap<SocketAddr, u64>,
+    /// Pinned addresses where an unauthenticated connection misbehaved, and until when: these hold back only
+    /// the fallback dial without the pin, never the pinned dial.
+    fallback_bans: BTreeMap<SocketAddr, u64>,
     round: Round,
     round_wait_until: u64,
     /// Since when enough filter peers, though not all, could take part in the next round.
@@ -677,6 +680,7 @@ impl Engine {
             retry: BTreeMap::new(),
             banned: BTreeMap::new(),
             seed_bans: BTreeMap::new(),
+            fallback_bans: BTreeMap::new(),
             round: Round::Idle,
             round_wait_until: 0,
             ready_since: None,
@@ -721,7 +725,9 @@ impl Engine {
                 if let Some(p) = self.peers.remove(&id) {
                     tracing::debug!(peer = id, addr = %p.addr, "disconnected");
                     self.forget(id);
-                    self.schedule_retry(p.addr);
+                    if !self.unproved_at_pin(&p) {
+                        self.schedule_retry(p.addr);
+                    }
                 }
             }
             Input::DialFailed { addr } => {
@@ -812,9 +818,25 @@ impl Engine {
             return;
         };
         let pinned = self.pins.contains_key(&canonical(&p.addr));
-        // An unauthenticated connection at a pinned address may be anyone (a man in the middle): it is
-        // dropped, never allowed to get the seed's address banned.
-        let ban = ban && (!pinned || p.authenticated);
+        let unproved = self.unproved_at_pin(&p);
+        // An unauthenticated connection at a pinned address may be anyone (a man in the middle): it never gets
+        // the seed's address banned, and it leaves the pinned dial's wait alone; misbehaving, it holds back the
+        // fallback dial without the pin to that address for a day.
+        if unproved {
+            if ban {
+                tracing::info!(peer = id, addr = %p.addr, reason, "unauthenticated connection at a pinned seed's address misbehaved: no fallback there for a day");
+                self.fallback_bans
+                    .insert(canonical(&p.addr), self.now.unix.saturating_add(BAN_SECS));
+            } else {
+                tracing::debug!(peer = id, addr = %p.addr, reason, "peer dropped");
+            }
+            self.out.push(Output::Disconnect {
+                id,
+                reason: reason.to_owned(),
+            });
+            self.forget(id);
+            return;
+        }
         if ban && pinned {
             self.seed_bans
                 .insert(canonical(&p.addr), self.now.unix.saturating_add(BAN_SECS));
@@ -906,15 +928,25 @@ impl Engine {
         self.dialing.remove(&addr);
         self.unpinned_dialing.remove(&addr);
         // A seed that proved its identity is refused only for a ban it earned itself.
-        let proved = authenticated && self.pins.contains_key(&canonical(&addr));
-        if (proved && self.seed_banned(&addr)) || (!proved && self.is_banned(&addr)) {
+        let pinned = self.pins.contains_key(&canonical(&addr));
+        let proved = authenticated && pinned;
+        let refused = if proved {
+            self.seed_banned(&addr)
+        } else {
+            self.is_banned(&addr) || (pinned && self.fallback_banned(&addr))
+        };
+        if refused {
             self.out.push(Output::Disconnect {
                 id,
                 reason: "banned".into(),
             });
             return;
         }
-        self.retry.remove(&addr);
+        // The retry entry of a pinned address is its pinned dial's: a connection there that proved nothing does
+        // not reset its wait.
+        if proved || !pinned {
+            self.retry.remove(&addr);
+        }
         self.addrs.connected(&addr);
         let filters = version.services & SERVICE_FILTERS != 0;
         let clock = i64::try_from(i128::from(version.time) - i128::from(self.now.unix)).unwrap_or(
@@ -2420,10 +2452,10 @@ impl Engine {
             .without_peers_since
             .is_some_and(|t| self.now.ms.saturating_sub(t) >= FIXED_SEEDS_AFTER_MS);
         let candidates: Vec<SocketAddr> = if self.cfg.connect.is_empty() {
-            // The addresses the user named, then the pinned seeds, which the client stays
-            // connected to as it does to `addnode`.
-            let mut c = self.cfg.addnode.clone();
-            c.extend(self.pins.keys().copied());
+            // The pinned seeds, which the client stays connected to as it does to `addnode`, then the
+            // addresses the user named: pinned dials first, so that a full count stops only the others.
+            let mut c: Vec<SocketAddr> = self.pins.keys().copied().collect();
+            c.extend(self.cfg.addnode.iter().copied());
             c.extend(self.addrs.dial_order());
             if lonely || c.is_empty() {
                 c.extend(self.cfg.fixed_seeds.iter().copied());
@@ -2465,20 +2497,32 @@ impl Engine {
             // `[::ffff:a.b.c.d]:port` is the pinned `a.b.c.d:port`.
             let pinned = self.pins.contains_key(&canonical(&a));
             let a = if pinned { canonical(&a) } else { a };
+            let count = self.peers.len().saturating_add(self.dialing.len());
+            // With no peer at all for a while, a pinned address is dialled without its pin every other
+            // time, as an ordinary unauthenticated peer: a seed that cannot prove its identity (its key
+            // lost, the encrypted transport broken on the path) then still serves the chain, and the
+            // client stays unverified. Not where such a connection would be refused or misbehaved
+            // (the IP banned, a fallback ban) and not above the limit: that turn is a pinned dial.
+            let unpinned = pinned
+                && lonely
+                && !self.unpinned_last.contains(&a)
+                && !self.is_banned(&a)
+                && !self.fallback_banned(&a)
+                && count < limit;
             // A pinned dial may take one slot above the limit: it replaces its unauthenticated
             // duplicate, or else nothing more is dialled until the count is back under the limit.
-            let room = if pinned {
+            let room = if pinned && !unpinned {
                 limit.saturating_add(1)
             } else {
                 limit
             };
-            if self.peers.len().saturating_add(self.dialing.len()) >= room {
+            if count >= room {
                 if pinned {
                     continue;
                 }
                 break;
             }
-            // A pinned address is held back only by a ban its authenticated seed earned.
+            // A pinned dial is held back only by a ban its authenticated seed earned.
             let banned = if pinned {
                 self.seed_banned(&a)
             } else {
@@ -2501,18 +2545,12 @@ impl Engine {
             if !named(&a) && !replaces && !groups.insert(netgroup(&a)) {
                 continue;
             }
-            if pinned {
-                // With no peer at all for a while, a pinned address is dialled without its pin
-                // every other time, as an ordinary unauthenticated peer: a seed that cannot prove
-                // its identity (its key lost, the encrypted transport broken on the path) then
-                // still serves the chain, and the client stays unverified. Otherwise it is
-                // dialled with its pin.
-                if lonely && self.unpinned_last.insert(a) {
-                    self.unpinned_dialing.insert(a);
-                    tracing::warn!(addr = %a, "no peer for a minute: dialling a pinned seed without its pin, unverified");
-                } else {
-                    self.unpinned_last.remove(&a);
-                }
+            if unpinned {
+                self.unpinned_last.insert(a);
+                self.unpinned_dialing.insert(a);
+                tracing::warn!(addr = %a, "no peer for a minute: dialling a pinned seed without its pin, unverified");
+            } else if pinned {
+                self.unpinned_last.remove(&a);
             }
             self.dialing.insert(a);
             self.out.push(Output::Dial(a));
@@ -2592,6 +2630,7 @@ impl Engine {
         let unix = self.now.unix;
         self.banned.retain(|_, until| *until > unix);
         self.seed_bans.retain(|_, until| *until > unix);
+        self.fallback_bans.retain(|_, until| *until > unix);
         let due: Vec<PeerId> = self
             .peers
             .iter_mut()
@@ -2854,6 +2893,18 @@ impl Engine {
     /// Whether a re-check of grown locks is pending.
     pub fn rechecking(&self) -> bool {
         self.scan.rechecking()
+    }
+
+    /// Whether `p` is a connection at a pinned address that did not prove the pinned identity.
+    fn unproved_at_pin(&self, p: &Peer) -> bool {
+        !p.authenticated && self.pins.contains_key(&canonical(&p.addr))
+    }
+
+    /// Whether an unauthenticated connection at the pinned `addr` misbehaved: no fallback dial there.
+    fn fallback_banned(&self, addr: &SocketAddr) -> bool {
+        self.fallback_bans
+            .get(&canonical(addr))
+            .is_some_and(|until| *until > self.now.unix)
     }
 
     /// Whether the seed pinned at `addr` earned a ban while authenticated.

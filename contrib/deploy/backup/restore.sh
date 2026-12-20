@@ -26,7 +26,9 @@ die() { echo "lataris-restore: $*" >&2; exit 1; }
 # UID:GID, mode 0600, a different key there kept as p2pidentity.key.before-restore-STAMP. NODE_DIR belongs to the
 # node's user, who could have put links in it: every step goes through descriptors opened without following a link
 # (O_NOFOLLOW, each name relative to its directory's descriptor), so a link at NODE_DIR, at NETWORK or at the key is
-# refused and nothing outside NODE_DIR is written; a NETWORK folder that exists is used as it is.
+# refused and nothing outside NODE_DIR is written; a NETWORK folder that exists is used as it is. An existing key is
+# opened without blocking and checked by fstat (a FIFO or anything but a plain file is refused); the same key is
+# given its owner and mode 0600 through its descriptor; a failure after the temporary file was made removes it.
 place_key() {
   python3 -I - "$@" <<'PY'
 import os, stat, sys
@@ -60,30 +62,51 @@ try:
         if st is not None:
             if not stat.S_ISREG(st.st_mode):
                 sys.exit("lataris-restore: %s is a link or not a plain file: nothing was changed" % where)
-            with os.fdopen(os.open(NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=d), "rb") as f:
-                if f.read() == data:
-                    print("lataris-restore: %s is already this key" % where)
+            try:
+                old = os.open(NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=d)
+            except OSError as e:
+                sys.exit("lataris-restore: %s could not be opened as a plain file (%s): nothing was changed" % (where, e.strerror))
+            try:
+                if not stat.S_ISREG(os.fstat(old).st_mode):
+                    sys.exit("lataris-restore: %s is not a plain file: nothing was changed" % where)
+                if os.read(old, 33) == data:
+                    os.fchown(old, uid, gid)
+                    os.fchmod(old, 0o600)
+                    print("lataris-restore: %s is already this key (owner and mode 0600 set)" % where)
                     sys.exit(0)
+            finally:
+                os.close(old)
         try:
             os.unlink(TMP, dir_fd=d)
         except FileNotFoundError:
             pass
         fd = os.open(TMP, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=d)
+        placed = False
         try:
-            view = memoryview(data)
-            while view:
-                view = view[os.write(fd, view):]
-            os.fchown(fd, uid, gid)
-            os.fchmod(fd, 0o600)
-            os.fsync(fd)
+            try:
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view):]
+                os.fchown(fd, uid, gid)
+                os.fchmod(fd, 0o600)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            if st is not None:
+                os.rename(NAME, NAME + ".before-restore-" + stamp, src_dir_fd=d, dst_dir_fd=d)
+                print("lataris-restore: the current %s is now %s.before-restore-%s" % (where, where, stamp))
+            os.rename(TMP, NAME, src_dir_fd=d, dst_dir_fd=d)
+            placed = True
+            os.fsync(d)
+            print("lataris-restore: restored %s" % where)
+        except OSError as e:
+            sys.exit("lataris-restore: %s was not restored (%s)" % (where, e.strerror))
         finally:
-            os.close(fd)
-        if st is not None:
-            os.rename(NAME, NAME + ".before-restore-" + stamp, src_dir_fd=d, dst_dir_fd=d)
-            print("lataris-restore: the current %s is now %s.before-restore-%s" % (where, where, stamp))
-        os.rename(TMP, NAME, src_dir_fd=d, dst_dir_fd=d)
-        os.fsync(d)
-        print("lataris-restore: restored %s" % where)
+            if not placed:
+                try:
+                    os.unlink(TMP, dir_fd=d)
+                except FileNotFoundError:
+                    pass
     finally:
         os.close(d)
 finally:
@@ -165,7 +188,19 @@ fi
 # Unpacked once, into a directory only root can enter on the same file system as the state directories,
 # and checked there: what is checked is what is unpacked.
 stage="$(mktemp -d /var/lib/.lataris-restore.XXXXXX)"
-trap 'rm -rf "$stage"' EXIT
+# The services stopped for the restore (was) are started again however the script ends: done, failed or
+# interrupted (INT and TERM end it, and the EXIT trap runs).
+was=()
+restarted=0
+restart_services() {
+  if [ "$restarted" = 0 ] && [ ${#was[@]} -gt 0 ]; then
+    restarted=1
+    systemctl start "${was[@]}" || echo "lataris-restore: could not start ${was[*]} again: start them by hand" >&2
+  fi
+  rm -rf "$stage"
+}
+trap 'restart_services' EXIT
+trap 'exit 1' INT TERM
 chmod 0700 "$stage"
 zstd -q -dc "$archive" > "$stage/archive.tar" || die "$archive is not a zstd archive"
 top="$(tar_top "$stage/archive.tar" "$stage/list")" || die "$archive refused: nothing was changed"
@@ -189,7 +224,6 @@ if [ "$top" = lataris-identity ]; then
   done
   [ ${#keys[@]} -gt 0 ] || die "$archive holds no identity key: nothing was changed"
   units=(lataris-explorer.service lataris-faucet.service lataris-miner.service lataris-walletd.service lataris-pool.service lataris-node.service)
-  was=()
   for u in "${units[@]}"; do systemctl is-active --quiet "$u" && was+=("$u"); done
   [ ${#was[@]} -eq 0 ] || systemctl stop "${was[@]}"
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -199,7 +233,7 @@ if [ "$top" = lataris-identity ]; then
     place_key "$node_dir" "$net" "$key" "$uid" "$gid" "$stamp" || failed=1
   done
   # The services start again either way; a key that was refused was left as it was.
-  [ ${#was[@]} -eq 0 ] || systemctl start "${was[@]}"
+  restart_services
   [ "$failed" = 0 ] || die "a key was not restored (above)"
   exit 0
 fi
@@ -222,7 +256,6 @@ chown -R "$owner:$owner" "$stage/x/$top"
 chmod 0700 "$stage/x/$top"
 
 dir="/var/lib/$top"
-was=()
 for u in "${units[@]}"; do systemctl is-active --quiet "$u" && was+=("$u"); done
 [ ${#was[@]} -eq 0 ] || systemctl stop "${was[@]}"
 if [ -e "$dir" ]; then
@@ -232,4 +265,4 @@ if [ -e "$dir" ]; then
 fi
 mv "$stage/x/$top" "$dir"
 echo "lataris-restore: restored $dir from $archive"
-[ ${#was[@]} -eq 0 ] || systemctl start "${was[@]}"
+restart_services
