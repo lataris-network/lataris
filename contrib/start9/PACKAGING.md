@@ -7,9 +7,9 @@ This is the StartOS package of the Lataris node. It lives in `contrib/start9/` o
 ## Mechanics
 
 - The image is built for x86-64 only, so `ARCHES` in the `Makefile` is `x86` and `arch` in the manifest is `x86_64`.
-- `images.lataris.source.dockerTag` in `startos/manifest/index.ts` holds a placeholder digest (all zeros) until the image
-  is published. `contrib/docker/pin-image.sh <tag> <digest>` sets it; `contrib/docker/pin-image.sh --check` fails while it
-  is not set. Do not build a package for publishing with the placeholder.
+- `images.lataris.source.dockerTag` in `startos/manifest/index.ts` names the published image by tag and digest.
+  `contrib/docker/pin-image.sh <tag> <digest>` writes them after an image is published; `contrib/docker/pin-image.sh --check`
+  fails on a placeholder digest of zeros. Do not build a package for publishing with a placeholder.
 - There is no `package-lock.json`. `npm install` was not possible where this package was written (nothing may be
   downloaded there). Run it on a machine with network access, commit the lock file, then `make`.
 - The node and the block explorer run in one container: the image's entrypoint starts both when `LTR_EXPLORER=1`

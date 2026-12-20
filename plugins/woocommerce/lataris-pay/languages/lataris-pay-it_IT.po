@@ -522,21 +522,21 @@ msgstr "Lo stato dell’ordine è stato lasciato com’è, perché è stato modi
 msgid "Overpaid by %s LTR. Refund the difference by hand from your wallet if needed: this plugin never sends coins."
 msgstr "Pagato in eccesso di %s LTR. Rimborsa la differenza a mano dal tuo portafoglio se serve: questo plugin non invia mai monete."
 
-#: src/WP/Orders.php:108 src/WP/Orders.php:111
+#: src/WP/Orders.php:111 src/WP/Orders.php:114
 msgid "This order cannot be paid in LTR. Please choose another payment method."
 msgstr "Questo ordine non può essere pagato in LTR. Scegli un altro metodo di pagamento."
 
-#: src/WP/Orders.php:116 src/WP/Orders.php:137
+#: src/WP/Orders.php:119 src/WP/Orders.php:140
 msgid "Payment in LTR is not available right now. Please try again later or choose another payment method."
 msgstr "Il pagamento in LTR al momento non è disponibile. Riprova più tardi o scegli un altro metodo di pagamento."
 
 #. translators: 1: order number, 2: the shop's name. Shown in the customer's wallet as what the payment is for.
-#: src/WP/Orders.php:131
+#: src/WP/Orders.php:134
 #, php-format
 msgid "Order %1$s at %2$s"
 msgstr "Ordine %1$s presso %2$s"
 
-#: src/WP/Orders.php:187
+#: src/WP/Orders.php:190
 msgid "This order already has a payment request. Please open your order page to see it."
 msgstr "Questo ordine ha già una richiesta di pagamento. Apri la pagina del tuo ordine per vederla."
 
@@ -603,19 +603,19 @@ msgid "To pay, send exactly %1$s LTR to %2$s before %3$s. Your order page shows 
 msgstr "Per pagare, invia esattamente %1$s LTR a %2$s prima di %3$s. La pagina del tuo ordine mostra il pagamento man mano che arriva."
 
 #. translators: %s: a WooCommerce version number.
-#: src/WP/Plugin.php:62
+#: src/WP/Plugin.php:63
 #, php-format
 msgid "Lataris Pay for WooCommerce needs WooCommerce %s or later and is not running. Update WooCommerce to take LTR payments."
 msgstr "Lataris Pay for WooCommerce richiede WooCommerce %s o successivo e non è in esecuzione. Aggiorna WooCommerce per accettare pagamenti in LTR."
 
-#: src/WP/Plugin.php:90
+#: src/WP/Plugin.php:91
 msgid "Lataris (LTR)"
 msgstr "Lataris (LTR)"
 
-#: src/WP/Plugin.php:125
+#: src/WP/Plugin.php:126
 msgid "Settings"
 msgstr "Impostazioni"
 
-#: src/WP/Plugin.php:126
+#: src/WP/Plugin.php:127
 msgid "Connection"
 msgstr "Connessione"

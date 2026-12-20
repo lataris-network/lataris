@@ -51,6 +51,9 @@ final class Orders {
 	public const META_PAID_ONCE  = '_ltrpay_paid_once';
 	public const META_NET_NOTED  = '_ltrpay_network_noted';
 
+	/** The order query variable that carries query()'s meta clauses to the posts-table storage. */
+	private const QUERY_VAR = 'lataris_pay_meta';
+
 	/** Consecutive answers that the wallet holds another invoice (or none) under the number, before the order is closed. */
 	public const MISSING_LIMIT = 6;
 
@@ -523,25 +526,23 @@ final class Orders {
 	 * @return int[]
 	 */
 	public static function find_all( int $invoice_id, string $address, int $limit ): array {
-		$ids = wc_get_orders(
+		return self::query(
 			array(
-				'limit'          => $limit,
-				'return'         => 'ids',
-				'payment_method' => Settings::GATEWAY_ID,
-				'status'         => array_keys( wc_get_order_statuses() ),
-				'meta_query'     => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- one indexed lookup per webhook.
-					array(
-						'key'   => self::META_INVOICE,
-						'value' => (string) $invoice_id,
-					),
-					array(
-						'key'   => self::META_ADDRESS,
-						'value' => $address,
-					),
+				array(
+					'key'   => self::META_INVOICE,
+					'value' => (string) $invoice_id,
 				),
-			)
+				array(
+					'key'   => self::META_ADDRESS,
+					'value' => $address,
+				),
+			),
+			$limit,
+			array(),
+			static function ( WC_Order $order ) use ( $invoice_id, $address ): bool {
+				return (string) $invoice_id === (string) $order->get_meta( self::META_INVOICE ) && $address === (string) $order->get_meta( self::META_ADDRESS );
+			}
 		);
-		return is_array( $ids ) ? array_map( 'intval', $ids ) : array();
 	}
 
 	/**
@@ -551,21 +552,19 @@ final class Orders {
 	 * @return int[]
 	 */
 	public static function open_ids( int $limit ): array {
-		$ids = wc_get_orders(
+		return self::query(
 			array(
-				'limit'          => $limit,
-				'return'         => 'ids',
-				'payment_method' => Settings::GATEWAY_ID,
-				'status'         => array_keys( wc_get_order_statuses() ),
-				'meta_query'     => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- only when the network is changed.
-					array(
-						'key'   => self::META_OPEN,
-						'value' => '1',
-					),
+				array(
+					'key'   => self::META_OPEN,
+					'value' => '1',
 				),
-			)
+			),
+			$limit,
+			array(),
+			static function ( WC_Order $order ): bool {
+				return '1' === (string) $order->get_meta( self::META_OPEN );
+			}
 		);
-		return is_array( $ids ) ? array_map( 'intval', $ids ) : array();
 	}
 
 	/**
@@ -575,28 +574,93 @@ final class Orders {
 	 * @return int[]
 	 */
 	public static function due( int $limit ): array {
+		$now = time();
+		return self::query(
+			array(
+				array(
+					'key'   => self::META_OPEN,
+					'value' => '1',
+				),
+				'next_check' => array(
+					'key'     => self::META_NEXT,
+					'value'   => (string) $now,
+					'compare' => '<=',
+					'type'    => 'NUMERIC',
+				),
+			),
+			$limit,
+			// The longest waiting first, so every due order is reached in turn.
+			array( 'orderby' => array( 'next_check' => 'ASC' ) ),
+			static function ( WC_Order $order ) use ( $now ): bool {
+				$next = (string) $order->get_meta( self::META_NEXT );
+				return '1' === (string) $order->get_meta( self::META_OPEN ) && '' !== $next && (int) $next <= $now;
+			}
+		);
+	}
+
+	/**
+	 * The posts-table storage's part of query(): WooCommerce drops a caller's `meta_query` there
+	 * and asks only what this filter puts into the WP_Query arguments.
+	 */
+	public static function register(): void {
+		add_filter( 'woocommerce_order_data_store_cpt_get_orders_query', array( self::class, 'posts_query' ), 10, 2 );
+	}
+
+	/**
+	 * Adds query()'s meta clauses to the posts-table storage's WP_Query arguments.
+	 *
+	 * @param mixed $args WP_Query arguments.
+	 * @param mixed $vars The order query's variables.
+	 * @return mixed
+	 */
+	public static function posts_query( $args, $vars ) {
+		if ( ! is_array( $args ) || ! is_array( $vars ) || ! is_array( $vars[ self::QUERY_VAR ] ?? null ) ) {
+			return $args;
+		}
+		$have = is_array( $args['meta_query'] ?? null ) ? $args['meta_query'] : array();
+		foreach ( $vars[ self::QUERY_VAR ] as $name => $clause ) {
+			if ( is_string( $name ) ) {
+				$have[ $name ] = $clause;
+			} elseif ( ! in_array( $clause, $have, true ) ) {
+				$have[] = $clause;
+			}
+		}
+		$args['meta_query'] = $have; // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- the clauses of query().
+		unset( $args[ self::QUERY_VAR ] );
+		return $args;
+	}
+
+	/**
+	 * LTR orders by their meta, in either order storage. The clauses go in twice: as `meta_query`,
+	 * which WooCommerce's order tables (HPOS) take, and under this plugin's own query variable, from
+	 * which posts_query() gives them to the posts table. Every order found is then read and kept only
+	 * if its meta really matches, so a storage that ignored the clauses can never tie a payment
+	 * request to another order.
+	 *
+	 * @param array<int|string,array<string,string>> $meta  Meta clauses.
+	 * @param int                                    $limit Most orders.
+	 * @param array<string,mixed>                    $more  More query variables.
+	 * @param callable                               $is    Whether an order read matches: fn( WC_Order ): bool.
+	 * @return int[]
+	 */
+	private static function query( array $meta, int $limit, array $more, callable $is ): array {
 		$ids = wc_get_orders(
 			array(
 				'limit'          => $limit,
 				'return'         => 'ids',
 				'payment_method' => Settings::GATEWAY_ID,
 				'status'         => array_keys( wc_get_order_statuses() ),
-				// The longest waiting first, so every due order is reached in turn.
-				'orderby'        => array( 'next_check' => 'ASC' ),
-				'meta_query'     => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- the scheduled check, once a minute.
-					array(
-						'key'   => self::META_OPEN,
-						'value' => '1',
-					),
-					'next_check' => array(
-						'key'     => self::META_NEXT,
-						'value'   => (string) time(),
-						'compare' => '<=',
-						'type'    => 'NUMERIC',
-					),
-				),
-			)
+				'meta_query'     => $meta, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- one lookup per webhook, per minute, or per network change.
+				self::QUERY_VAR  => $meta,
+			) + $more
 		);
-		return is_array( $ids ) ? array_map( 'intval', $ids ) : array();
+		$out = array();
+		foreach ( is_array( $ids ) ? $ids : array() as $id ) {
+			$order = wc_get_order( $id );
+			if ( $order instanceof WC_Order && $is( $order ) ) {
+				$out[] = (int) $id;
+			}
+		}
+		return $out;
 	}
 }

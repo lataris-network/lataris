@@ -2284,3 +2284,142 @@ fn temporary_wallet_files_of_an_interrupted_creation_are_removed_on_open_and_pas
     drop(Wallet::open(&dir, NET, opts()).unwrap());
     assert!(stale(4).exists(), "a creation under way keeps its file");
 }
+
+/// A source that answers for its mempool and then, before the answer reaches the wallet, lets
+/// something else happen once (a payment the wallet sends meanwhile).
+struct Meanwhile<'a, F: Fn()>(&'a Node, F, std::cell::Cell<bool>);
+
+impl<F: Fn()> ChainSource for Meanwhile<'_, F> {
+    fn tip_height(&self) -> Result<u32, String> {
+        Src(self.0).tip_height()
+    }
+    fn block_hash(&self, height: u32) -> Result<Option<BlockHash>, String> {
+        Src(self.0).block_hash(height)
+    }
+    fn block(&self, hash: &BlockHash) -> Result<ltr_primitives::Block, String> {
+        Src(self.0).block(hash)
+    }
+    fn mempool_txids(&self) -> Result<Vec<Txid>, String> {
+        let answer = Src(self.0).mempool_txids()?;
+        if !self.2.replace(true) {
+            (self.1)();
+        }
+        Ok(answer)
+    }
+    fn mempool_tx(&self, txid: &Txid) -> Result<Option<Transaction>, String> {
+        Src(self.0).mempool_tx(txid)
+    }
+}
+
+/// A signed payment of one coin from `w`, neither recorded nor sent.
+fn built(w: &Mutex<Wallet>) -> Transaction {
+    let mut g = w.lock().unwrap();
+    let to = Address::from_lock(&other(), NET).unwrap();
+    let mut f = g.create_pslt(&[(to, Amount::from_units(COIN))], 2).unwrap();
+    assert_eq!(g.sign_pslt(&mut f).unwrap(), f.tx.inputs.len());
+    f.finalize().unwrap()
+}
+
+fn status(w: &Mutex<Wallet>, tx: &Transaction) -> TxStatus {
+    w.lock().unwrap().transaction(&tx.txid()).unwrap().status
+}
+
+fn sync_meanwhile(w: &Mutex<Wallet>, n: &Node, then: impl Fn()) {
+    sync(w, &Meanwhile(n, then, std::cell::Cell::new(false))).unwrap();
+}
+
+/// The wallet service reads the node's mempool without holding the wallet, so a payment can be
+/// recorded and sent between the node's answer and its use. Such an answer does not show the
+/// payment and proves nothing about it: only a mempool read begun after the wallet's own broadcast
+/// ended may mark it dropped.
+#[test]
+fn a_mempool_answer_older_than_a_payments_broadcast_does_not_drop_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let n = node(dir.path());
+    let w = funded(dir.path(), &n, "w", 31, 6);
+    let request = |tx: &Transaction| ltr_wallet::SentRequest::new(b"params", tx.txid());
+
+    // Recorded under a request id and sent, all after the node answered.
+    let tx = built(&w);
+    sync_meanwhile(&w, &n, || {
+        w.lock()
+            .unwrap()
+            .record_sent_for_request(&tx, "one", request(&tx))
+            .unwrap();
+        n.submit_tx(tx.clone()).unwrap();
+        w.lock().unwrap().broadcast_ended(&tx.txid());
+    });
+    assert_eq!(status(&w, &tx), TxStatus::Pending, "sent after the answer");
+    sync_ok(&w, &n);
+    assert_eq!(status(&w, &tx), TxStatus::Pending);
+
+    // Recorded before the read began; its broadcast reached the node only after the answer.
+    let tx = built(&w);
+    w.lock()
+        .unwrap()
+        .record_sent_for_request(&tx, "two", request(&tx))
+        .unwrap();
+    sync_meanwhile(&w, &n, || {
+        n.submit_tx(tx.clone()).unwrap();
+        w.lock().unwrap().broadcast_ended(&tx.txid());
+    });
+    assert_eq!(
+        status(&w, &tx),
+        TxStatus::Pending,
+        "recorded before, sent after"
+    );
+
+    // Its broadcast still under way when the read is used: no verdict yet either.
+    let tx = built(&w);
+    w.lock()
+        .unwrap()
+        .record_sent_for_request(&tx, "three", request(&tx))
+        .unwrap();
+    sync_ok(&w, &n);
+    assert_eq!(status(&w, &tx), TxStatus::Pending, "broadcast under way");
+    // The broadcast ended and the node does not have the payment (it refused it): the next read
+    // says so.
+    w.lock().unwrap().broadcast_ended(&tx.txid());
+    sync_ok(&w, &n);
+    assert_eq!(status(&w, &tx), TxStatus::Dropped, "refused by the node");
+
+    // A payment recorded once sent (no request id), sent after the answer.
+    let tx = built(&w);
+    sync_meanwhile(&w, &n, || {
+        n.submit_tx(tx.clone()).unwrap();
+        w.lock().unwrap().record_sent(&tx).unwrap();
+    });
+    assert_eq!(
+        status(&w, &tx),
+        TxStatus::Pending,
+        "record_sent after the answer"
+    );
+
+    // Two reads under way at once, the older answer used last: it is not used.
+    sync_ok(&w, &n);
+    let (older, newer) = {
+        let mut g = w.lock().unwrap();
+        (g.begin_mempool_read(), g.begin_mempool_read())
+    };
+    let has_it = std::collections::HashSet::from([tx.txid()]);
+    let empty = std::collections::HashSet::new();
+    w.lock()
+        .unwrap()
+        .update_mempool(newer, &has_it, Vec::new())
+        .unwrap();
+    w.lock()
+        .unwrap()
+        .update_mempool(older, &empty, Vec::new())
+        .unwrap();
+    assert_eq!(status(&w, &tx), TxStatus::Pending, "an older answer last");
+
+    // A payment the node had and lost is still seen as dropped by the next read, as before.
+    let tx = built(&w);
+    n.submit_tx(tx.clone()).unwrap();
+    w.lock().unwrap().record_sent(&tx).unwrap();
+    sync_ok(&w, &n);
+    assert_eq!(status(&w, &tx), TxStatus::Pending);
+    n.state().mempool.remove_with_descendants(tx.txid());
+    sync_ok(&w, &n);
+    assert_eq!(status(&w, &tx), TxStatus::Dropped, "really gone");
+}

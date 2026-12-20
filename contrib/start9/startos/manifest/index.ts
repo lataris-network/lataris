@@ -16,7 +16,7 @@ export const manifest = setupManifest({
       source: {
         // Tag and digest of the image's manifest: contrib/docker/pin-image.sh sets both from the pushed image.
         dockerTag:
-          'ghcr.io/lataris-network/lataris:0.1.1-p5@sha256:0000000000000000000000000000000000000000000000000000000000000000',
+          'ghcr.io/lataris-network/lataris:0.1.1-p5@sha256:912150e21ce939751cc663a8c8a6d6e50b6c594c53b225d1b0e60b805c920d3e',
       },
       // The image is built for x86-64 only (docs/DOCKER.md).
       arch: ['x86_64'],

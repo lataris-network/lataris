@@ -522,21 +522,21 @@ msgstr "Der Bestellstatus wurde unverändert gelassen, weil er von Hand geänder
 msgid "Overpaid by %s LTR. Refund the difference by hand from your wallet if needed: this plugin never sends coins."
 msgstr "Um %s LTR zu viel bezahlt. Erstatten Sie die Differenz bei Bedarf von Hand aus Ihrer Wallet zurück: Dieses Plugin sendet niemals Coins."
 
-#: src/WP/Orders.php:108 src/WP/Orders.php:111
+#: src/WP/Orders.php:111 src/WP/Orders.php:114
 msgid "This order cannot be paid in LTR. Please choose another payment method."
 msgstr "Diese Bestellung kann nicht in LTR bezahlt werden. Bitte wählen Sie eine andere Zahlungsart."
 
-#: src/WP/Orders.php:116 src/WP/Orders.php:137
+#: src/WP/Orders.php:119 src/WP/Orders.php:140
 msgid "Payment in LTR is not available right now. Please try again later or choose another payment method."
 msgstr "Die Zahlung in LTR ist derzeit nicht verfügbar. Bitte versuchen Sie es später erneut oder wählen Sie eine andere Zahlungsart."
 
 #. translators: 1: order number, 2: the shop's name. Shown in the customer's wallet as what the payment is for.
-#: src/WP/Orders.php:131
+#: src/WP/Orders.php:134
 #, php-format
 msgid "Order %1$s at %2$s"
 msgstr "Bestellung %1$s bei %2$s"
 
-#: src/WP/Orders.php:187
+#: src/WP/Orders.php:190
 msgid "This order already has a payment request. Please open your order page to see it."
 msgstr "Für diese Bestellung gibt es bereits eine Zahlungsanforderung. Bitte öffnen Sie Ihre Bestellseite, um sie zu sehen."
 
@@ -603,19 +603,19 @@ msgid "To pay, send exactly %1$s LTR to %2$s before %3$s. Your order page shows 
 msgstr "Zum Bezahlen senden Sie genau %1$s LTR vor %3$s an %2$s. Ihre Bestellseite zeigt die Zahlung, sobald sie eintrifft."
 
 #. translators: %s: a WooCommerce version number.
-#: src/WP/Plugin.php:62
+#: src/WP/Plugin.php:63
 #, php-format
 msgid "Lataris Pay for WooCommerce needs WooCommerce %s or later and is not running. Update WooCommerce to take LTR payments."
 msgstr "Lataris Pay for WooCommerce benötigt WooCommerce %s oder neuer und läuft nicht. Aktualisieren Sie WooCommerce, um Zahlungen in LTR anzunehmen."
 
-#: src/WP/Plugin.php:90
+#: src/WP/Plugin.php:91
 msgid "Lataris (LTR)"
 msgstr "Lataris (LTR)"
 
-#: src/WP/Plugin.php:125
+#: src/WP/Plugin.php:126
 msgid "Settings"
 msgstr "Einstellungen"
 
-#: src/WP/Plugin.php:126
+#: src/WP/Plugin.php:127
 msgid "Connection"
 msgstr "Verbindung"

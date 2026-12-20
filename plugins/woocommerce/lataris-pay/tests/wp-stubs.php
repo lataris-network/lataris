@@ -64,6 +64,8 @@ final class WPS {
 	public static $deleted = array();
 	/** @var bool Whether WP_PROXY_HOST is set. */
 	public static $proxy_configured = false;
+	/** @var bool Orders in the posts table (true) or in WooCommerce's order tables (false): see wc_get_orders() below. */
+	public static $posts_storage = false;
 
 	/** Clear everything. */
 	public static function reset(): void {
@@ -79,6 +81,7 @@ final class WPS {
 		self::$filters      = array();
 		self::$proxy        = array();
 		self::$proxy_configured = false;
+		self::$posts_storage    = false;
 		self::$multisite        = false;
 		self::$blog             = 1;
 		self::$sites            = array( 1 );
@@ -96,7 +99,7 @@ function esc_attr( $t ) { return htmlspecialchars( (string) $t, ENT_QUOTES ); }
 function esc_url( $u, $protocols = null ) { return htmlspecialchars( (string) $u, ENT_QUOTES ); }
 function add_action( ...$a ) {}
 function add_filter( $hook, $cb, $prio = 10, $args = 1 ) {
-	if ( 0 === strpos( $hook, 'pre_http_' ) ) {
+	if ( 0 === strpos( $hook, 'pre_http_' ) || 'woocommerce_order_data_store_cpt_get_orders_query' === $hook ) {
 		WPS::$filters[ $hook ][] = $cb;
 	}
 	return true;
@@ -170,6 +173,13 @@ function wp_remote_post( $url, $args ) {
 }
 
 function wc_get_orders( $q ) {
+	// WooCommerce's posts-table storage drops a caller's meta_query: only what a filter on
+	// woocommerce_order_data_store_cpt_get_orders_query puts into the WP_Query arguments is asked.
+	// Its order tables take meta_query as given.
+	if ( WPS::$posts_storage ) {
+		$args            = apply_filters( 'woocommerce_order_data_store_cpt_get_orders_query', array( 'meta_query' => array() ), $q, null );
+		$q['meta_query'] = $args['meta_query'];
+	}
 	$out = array();
 	foreach ( WPS::$orders as $id => $o ) {
 		if ( isset( $q['payment_method'] ) && $o->get_payment_method() !== $q['payment_method'] ) {

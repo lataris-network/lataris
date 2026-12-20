@@ -146,6 +146,9 @@ pub fn sync(wallet: &Mutex<Wallet>, src: &(impl ChainSource + ?Sized)) -> Result
         }
     }
 
+    // The wallet is not held while the node answers: a payment sent meanwhile is not in the
+    // answer, and the wallet is told when the read began so it is not taken for dropped.
+    let read = lock(wallet).begin_mempool_read();
     let present: HashSet<Txid> = node(src.mempool_txids())?.into_iter().collect();
     let unseen = lock(wallet).unseen_mempool(&present);
     let mut fetched = Vec::with_capacity(unseen.len());
@@ -156,7 +159,7 @@ pub fn sync(wallet: &Mutex<Wallet>, src: &(impl ChainSource + ?Sized)) -> Result
     }
     let scanning = {
         let mut w = lock(wallet);
-        w.update_mempool(&present, fetched)?;
+        w.update_mempool(read, &present, fetched)?;
         w.restore_scanning() || w.rescanning()
     };
     // At the node's tip, with its mempool, and the node at the network's tip: a restored

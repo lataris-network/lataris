@@ -45,7 +45,20 @@ mkdir -p "$E2E_DIR"
 trap 'while read -r p; do kill "$p" 2>/dev/null || true; done < "$E2E_DIR/pids"' EXIT
 
 say() { printf '\n== %s\n' "$*"; }
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+# fail <why>: once the shop is up, also says what the orders, the webhook route and the wallet service show.
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  if [ -n "${SHOP_UP:-}" ] && [ -z "${IN_FAIL:-}" ]; then IN_FAIL=1; diagnose >&2 || true; fi
+  exit 1
+}
+diagnose() {
+  echo "-- orders: id, status, the plugin's state, watched, payment request; then their notes"
+  wp eval 'foreach ( wc_get_orders( array( "limit" => 30, "orderby" => "id", "order" => "ASC", "status" => array_keys( wc_get_order_statuses() ) ) ) as $o ) { echo $o->get_id(), " ", $o->get_status(), " state=", $o->get_meta( "_ltrpay_state" ), " open=", $o->get_meta( "_ltrpay_open" ), " request=", $o->get_meta( "_ltrpay_invoice_id" ), "\n"; foreach ( wc_get_order_notes( array( "order_id" => $o->get_id() ) ) as $n ) { echo "    note: ", wp_strip_all_tags( $n->content ), "\n"; } }' || true
+  echo "-- the webhook route's last requests"
+  docker logs ltrpay-wp 2>&1 | grep -F 'lataris-pay/v1/' | tail -8 || true
+  echo "-- the shop wallet's last lines"
+  tail -6 "$E2E_DIR/shop.log" || true
+}
 
 # JSON-RPC to the node or a wallet service: rpc <port> <cookie file> <method> [params JSON]
 rpc() {
@@ -66,7 +79,8 @@ customer() { rpc "$CUSTOMER" "$E2E_DIR/customer/.cookie" "$@"; }
 WP_ENV=(-e WORDPRESS_DB_HOST=127.0.0.1:3306 -e WORDPRESS_DB_USER=wp -e WORDPRESS_DB_PASSWORD=wp -e WORDPRESS_DB_NAME=wp)
 wp() {
   docker run --rm --network host --user 33:33 "${WP_ENV[@]}" -v ltrpay-wp:/var/www/html \
-    -v "$ROOT/plugins/woocommerce/dist:/dist:ro" "$CLI_IMAGE" wp --path=/var/www/html "$@"
+    -v "$ROOT/plugins/woocommerce/dist:/dist:ro" "$CLI_IMAGE" \
+    php -d memory_limit=512M /usr/local/bin/wp --path=/var/www/html "$@"
 }
 weval() { wp eval "$1"; }
 
@@ -136,10 +150,24 @@ docker run -d --name ltrpay-db --network host -e MARIADB_DATABASE=wp -e MARIADB_
 docker run -d --name ltrpay-wp --network host "${WP_ENV[@]}" -v ltrpay-wp:/var/www/html "$WP_IMAGE" >/dev/null
 wait_for "WordPress files" 120 docker exec ltrpay-wp test -f /var/www/html/wp-config.php
 wait_for "the database" 120 wp db check
+# WooCommerce's setup needs more than PHP's 128 MB: WP-CLI runs with 512 MB (above), the site's pages with the same.
+wp config set WP_MEMORY_LIMIT 512M >/dev/null
+wp config set WP_MAX_MEMORY_LIMIT 512M >/dev/null
 wp core install --url="$SITE" --title="Test Shop" --admin_user=admin --admin_password=admin --admin_email=admin@example.invalid --skip-email
 wp plugin install woocommerce --version="$WC_VERSION" --activate
 ZIP="$(ls "$ROOT"/plugins/woocommerce/dist/lataris-pay-*.zip)"
+# WooCommerce, once activated, sends the next admin request to its setup wizard; under WP-CLI that redirect
+# ends the next plugin command at once, with no message and exit 0. The wizard's flag is cleared first.
+wp transient delete _wc_activation_redirect || true
+# A new WooCommerce shop shows visitors a "coming soon" page in place of its own pages: this one is open.
+wp option update woocommerce_coming_soon no
 wp plugin install "/dist/$(basename "$ZIP")" --activate
+# The plugin's folder name comes from the zip: say what is there if it is not the one expected.
+wp plugin is-active lataris-pay || {
+  wp plugin list || true
+  docker run --rm --user 33:33 -v "$ROOT/plugins/woocommerce/dist:/dist:ro" --entrypoint ls "$CLI_IMAGE" -la /dist || true
+  fail "the plugin is not active after its install"
+}
 # WooCommerce's order storage: the order tables (HPOS, a fresh install's default) or the posts table.
 if [ "$HPOS" = no ]; then
   wp wc hpos disable >/dev/null 2>&1 || wp option update woocommerce_custom_orders_table_enabled no
@@ -157,7 +185,7 @@ DEAR="$(wp wc product create --name='Large item' --regular_price=3.00 --virtual=
 # a guest's order page shown with its key alone (WooCommerce otherwise asks for the order's email
 # address first); every email written to a file, named after the WooCommerce email it is, instead of
 # being sent.
-docker exec ltrpay-wp sh -c 'mkdir -p /var/www/html/wp-content/mu-plugins && cat > /var/www/html/wp-content/mu-plugins/ltrpay-ci.php' <<'PHP'
+docker exec -i ltrpay-wp sh -c 'mkdir -p /var/www/html/wp-content/mu-plugins && cat > /var/www/html/wp-content/mu-plugins/ltrpay-ci.php' <<'PHP'
 <?php
 add_filter( 'lataris_pay_invoice_expiry', static function ( $s ) { return (int) get_option( 'ltrpay_ci_expiry', $s ); } );
 add_filter( 'woocommerce_order_email_verification_required', '__return_false' );
@@ -177,6 +205,7 @@ add_filter(
 );
 PHP
 docker exec ltrpay-wp chown -R www-data:www-data /var/www/html/wp-content/mu-plugins
+[ "$(weval 'echo has_filter( "pre_wp_mail" ) ? "yes" : "no";')" = yes ] || fail "the test helpers (wp-content/mu-plugins/ltrpay-ci.php) are not loaded"
 # A proxy for WordPress's outgoing requests, set only now that the plugins are installed: nothing
 # listens on port 9, so any request that goes through it fails.
 wp config set WP_PROXY_HOST 127.0.0.1
@@ -194,6 +223,7 @@ weval '$c = LatarisPay\WP\Settings::connection(); $c["webhook_secret"] = Lataris
 [ "$(weval 'echo LatarisPay\WP\Settings::client()->wallet_info()["kind"];')" = "watchonly" ] || fail "the plugin does not see a watch-only wallet"
 [ "$(weval 'echo LatarisPay\WP\Settings::webhook_ready() ? "yes" : "no";')" = "yes" ] || fail "no webhook secret"
 SECRET="$(shop getwebhooksecret | jq -r '.secret')"
+SHOP_UP=1
 [ "$(wp action-scheduler action list --hook=lataris_pay_sweep --status=pending --format=count)" -ge 1 ] || fail "the scheduled check is not scheduled"
 echo "ok   connected (direct, past the proxy), watch-only, webhook secret stored, scheduled check registered"
 
@@ -235,6 +265,12 @@ expect_meta "$O1" _ltrpay_amount_units 150000000
 A1="$(meta_of "$O1" _ltrpay_address)"
 I1="$(meta_of "$O1" _ltrpay_invoice_id)"
 [ "$(shop getinvoice "{\"id\":$I1}" | jq -r '.address')" = "$A1" ] || fail "the order's address is not the invoice's"
+# The order is found by its payment request, and only it: the order of the failed checkout above is
+# an LTR order too, and the two order storages take a meta query differently.
+FOUND="$(weval "echo implode( ',', LatarisPay\\WP\\Orders::find_all( $I1, '$A1', 5 ) );")"
+[ "$FOUND" = "$O1" ] || fail "the payment request of order $O1 is tied to: $FOUND"
+[ "$(weval "echo implode( ',', LatarisPay\\WP\\Orders::open_ids( 20 ) );")" = "$O1" ] || fail "the watched orders are not just order $O1"
+echo "ok   order $O1 alone is found by its payment request, and alone is watched"
 TX1="$(pay "$A1" 1.5)"
 wait_for "the payment seen" 30 is_state "$O1" seen
 expect_status "$O1" on-hold "a payment in the mempool never counts"

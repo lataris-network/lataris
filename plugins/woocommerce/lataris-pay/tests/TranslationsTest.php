@@ -249,8 +249,8 @@ test(
 		$po  = (string) file_get_contents( $ltrpay_test_dir . '/lataris-pay-de_DE.po' );
 		same( array(), ltrpay_test_problems( $pot, $po, 'de_DE' ), 'the German file is clean to begin with' );
 		$cases = array(
-			'a msgid the .pot has is missing' => array( "#: src/WP/Plugin.php:125\nmsgid \"Settings\"\nmsgstr \"Einstellungen\"\n\n", '' ),
-			'a msgid the .pot lacks'          => array( "\n#: src/WP/Plugin.php:126\nmsgid \"Connection\"", "\n#: x.php\nmsgid \"Not in the pot\"\nmsgstr \"Nicht im pot\"\n\n#: src/WP/Plugin.php:126\nmsgid \"Connection\"" ),
+			'a msgid the .pot has is missing' => array( "#: src/WP/Plugin.php:126\nmsgid \"Settings\"\nmsgstr \"Einstellungen\"\n\n", '' ),
+			'a msgid the .pot lacks'          => array( "\n#: src/WP/Plugin.php:127\nmsgid \"Connection\"", "\n#: x.php\nmsgid \"Not in the pot\"\nmsgstr \"Nicht im pot\"\n\n#: src/WP/Plugin.php:127\nmsgid \"Connection\"" ),
 			'an empty msgstr'                 => array( 'msgstr "Verbindung"', 'msgstr ""' ),
 			'a fuzzy entry'                   => array( "#: src/WP/Plugin.php:126\n", "#: src/WP/Plugin.php:126\n#, fuzzy\n" ),
 			'the English sentence'            => array( 'msgstr "Ihre Zahlung ist bestätigt. Vielen Dank."', 'msgstr "Your payment is confirmed. Thank you."' ),

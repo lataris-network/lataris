@@ -10,7 +10,7 @@ services:
 
   node:
     # Pinned by tag and digest of the image's manifest (contrib/docker/pin-image.sh sets both). amd64 only.
-    image: ghcr.io/lataris-network/lataris:0.1.1-p5@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    image: ghcr.io/lataris-network/lataris:0.1.1-p5@sha256:912150e21ce939751cc663a8c8a6d6e50b6c594c53b225d1b0e60b805c920d3e
     # The user Umbrel owns the app's data folder with; the image works as any user id.
     user: "1000:1000"
     init: true

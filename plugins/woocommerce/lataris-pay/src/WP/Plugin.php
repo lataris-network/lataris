@@ -32,6 +32,7 @@ final class Plugin {
 		add_action( 'woocommerce_blocks_payment_method_type_registration', array( self::class, 'blocks' ) );
 		add_filter( 'plugin_action_links_' . plugin_basename( LATARIS_PAY_FILE ), array( self::class, 'links' ) );
 
+		Orders::register();
 		Rest::register();
 		Scheduler::register();
 		PaymentBox::register();

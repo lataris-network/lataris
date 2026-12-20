@@ -522,21 +522,21 @@ msgstr "Статус заказа оставлен как есть, потому
 msgid "Overpaid by %s LTR. Refund the difference by hand from your wallet if needed: this plugin never sends coins."
 msgstr "Переплата на %s LTR. При необходимости верните разницу вручную из своего кошелька: этот плагин никогда не отправляет монеты."
 
-#: src/WP/Orders.php:108 src/WP/Orders.php:111
+#: src/WP/Orders.php:111 src/WP/Orders.php:114
 msgid "This order cannot be paid in LTR. Please choose another payment method."
 msgstr "Этот заказ нельзя оплатить в LTR. Выберите другой способ оплаты."
 
-#: src/WP/Orders.php:116 src/WP/Orders.php:137
+#: src/WP/Orders.php:119 src/WP/Orders.php:140
 msgid "Payment in LTR is not available right now. Please try again later or choose another payment method."
 msgstr "Оплата в LTR сейчас недоступна. Повторите попытку позже или выберите другой способ оплаты."
 
 #. translators: 1: order number, 2: the shop's name. Shown in the customer's wallet as what the payment is for.
-#: src/WP/Orders.php:131
+#: src/WP/Orders.php:134
 #, php-format
 msgid "Order %1$s at %2$s"
 msgstr "Заказ %1$s в %2$s"
 
-#: src/WP/Orders.php:187
+#: src/WP/Orders.php:190
 msgid "This order already has a payment request. Please open your order page to see it."
 msgstr "Для этого заказа уже есть запрос на оплату. Откройте страницу своего заказа, чтобы увидеть его."
 
@@ -603,19 +603,19 @@ msgid "To pay, send exactly %1$s LTR to %2$s before %3$s. Your order page shows 
 msgstr "Чтобы оплатить, отправьте ровно %1$s LTR на %2$s до %3$s. Страница вашего заказа показывает платёж по мере его поступления."
 
 #. translators: %s: a WooCommerce version number.
-#: src/WP/Plugin.php:62
+#: src/WP/Plugin.php:63
 #, php-format
 msgid "Lataris Pay for WooCommerce needs WooCommerce %s or later and is not running. Update WooCommerce to take LTR payments."
 msgstr "Lataris Pay for WooCommerce требует WooCommerce %s или новее и не работает. Обновите WooCommerce, чтобы принимать платежи в LTR."
 
-#: src/WP/Plugin.php:90
+#: src/WP/Plugin.php:91
 msgid "Lataris (LTR)"
 msgstr "Lataris (LTR)"
 
-#: src/WP/Plugin.php:125
+#: src/WP/Plugin.php:126
 msgid "Settings"
 msgstr "Настройки"
 
-#: src/WP/Plugin.php:126
+#: src/WP/Plugin.php:127
 msgid "Connection"
 msgstr "Подключение"

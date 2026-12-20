@@ -522,21 +522,21 @@ msgstr "Sipariş durumu elle değiştirildiği için olduğu gibi bırakıldı."
 msgid "Overpaid by %s LTR. Refund the difference by hand from your wallet if needed: this plugin never sends coins."
 msgstr "%s LTR fazla ödendi. Gerekirse farkı cüzdanınızdan elle iade edin: bu eklenti hiçbir zaman coin göndermez."
 
-#: src/WP/Orders.php:108 src/WP/Orders.php:111
+#: src/WP/Orders.php:111 src/WP/Orders.php:114
 msgid "This order cannot be paid in LTR. Please choose another payment method."
 msgstr "Bu sipariş LTR ile ödenemez. Lütfen başka bir ödeme yöntemi seçin."
 
-#: src/WP/Orders.php:116 src/WP/Orders.php:137
+#: src/WP/Orders.php:119 src/WP/Orders.php:140
 msgid "Payment in LTR is not available right now. Please try again later or choose another payment method."
 msgstr "LTR ile ödeme şu anda kullanılamıyor. Lütfen daha sonra yeniden deneyin veya başka bir ödeme yöntemi seçin."
 
 #. translators: 1: order number, 2: the shop's name. Shown in the customer's wallet as what the payment is for.
-#: src/WP/Orders.php:131
+#: src/WP/Orders.php:134
 #, php-format
 msgid "Order %1$s at %2$s"
 msgstr "%2$s mağazasında %1$s numaralı sipariş"
 
-#: src/WP/Orders.php:187
+#: src/WP/Orders.php:190
 msgid "This order already has a payment request. Please open your order page to see it."
 msgstr "Bu siparişin zaten bir ödeme talebi var. Görmek için lütfen sipariş sayfanızı açın."
 
@@ -603,19 +603,19 @@ msgid "To pay, send exactly %1$s LTR to %2$s before %3$s. Your order page shows 
 msgstr "Ödemek için %3$s tarihinden önce %2$s adresine tam olarak %1$s LTR gönderin. Sipariş sayfanız ödemeyi geldikçe gösterir."
 
 #. translators: %s: a WooCommerce version number.
-#: src/WP/Plugin.php:62
+#: src/WP/Plugin.php:63
 #, php-format
 msgid "Lataris Pay for WooCommerce needs WooCommerce %s or later and is not running. Update WooCommerce to take LTR payments."
 msgstr "Lataris Pay for WooCommerce için WooCommerce %s veya daha yenisi gerekir ve eklenti çalışmıyor. LTR ödemelerini almak için WooCommerce sürümünü güncelleyin."
 
-#: src/WP/Plugin.php:90
+#: src/WP/Plugin.php:91
 msgid "Lataris (LTR)"
 msgstr "Lataris (LTR)"
 
-#: src/WP/Plugin.php:125
+#: src/WP/Plugin.php:126
 msgid "Settings"
 msgstr "Ayarlar"
 
-#: src/WP/Plugin.php:126
+#: src/WP/Plugin.php:127
 msgid "Connection"
 msgstr "Bağlantı"

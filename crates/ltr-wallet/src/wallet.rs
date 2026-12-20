@@ -464,6 +464,14 @@ pub struct Wallet {
     unlocked: Option<Unlocked>,
     gap_exceeded: bool,
     mempool_seen: HashSet<Txid>,
+    /// Reads of the node's mempool begun so far ([`Wallet::begin_mempool_read`]), and the newest
+    /// one whose answer was used ([`Wallet::update_mempool`]).
+    mempool_reads: u64,
+    mempool_applied: u64,
+    /// Transactions this wallet broadcast itself, by when the broadcast ended: `None` while it is
+    /// under way, else how many mempool reads had begun by then. A read begun no later says
+    /// nothing about such a transaction ([`Wallet::update_mempool`]). In memory only.
+    own_broadcasts: HashMap<Txid, Option<u64>>,
     /// A multisig wallet's setup ([WAL-7]).
     multisig: Option<Arc<MultisigSetup>>,
     /// Which cosigner this wallet is, when it holds that cosigner's key.
@@ -523,6 +531,11 @@ pub struct Wallet {
     /// Vaults ([WAL-15], [`treevaults`]).
     tree_vaults: treevaults::TreeVaults,
 }
+
+/// One read of the node's mempool ([`Wallet::begin_mempool_read`]): its number among the reads
+/// begun, which travels with the node's answer to [`Wallet::update_mempool`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MempoolRead(u64);
 
 /// A payment sent under a caller's request id (finding X-1): what it was asked with and what it
 /// sent. Kept in the database (meta `request/<id>`) in the same commit as the transaction.
@@ -978,6 +991,9 @@ impl Wallet {
             unlocked: None,
             gap_exceeded: false,
             mempool_seen: HashSet::new(),
+            mempool_reads: 0,
+            mempool_applied: 0,
+            own_broadcasts: HashMap::new(),
             multisig: None,
             own_slot: None,
             invoices: BTreeMap::new(),
@@ -3095,13 +3111,40 @@ impl Wallet {
             .collect()
     }
 
-    /// Update unconfirmed state from the node's mempool: `present` is every txid in it,
-    /// `fetched` the transactions from [`Wallet::unseen_mempool`].
+    /// Say that the node is about to be asked for its mempool, and get the read's number for
+    /// [`Wallet::update_mempool`]. The wallet is not held while the node answers, so a payment
+    /// can be recorded and broadcast meanwhile: the answer does not show it, and must not be
+    /// taken as proof that the node dropped it.
+    pub fn begin_mempool_read(&mut self) -> MempoolRead {
+        self.mempool_reads += 1;
+        MempoolRead(self.mempool_reads)
+    }
+
+    /// Say that this wallet's own broadcast of `txid` has ended, whether the node took the
+    /// transaction or refused it: a mempool read begun from now on shows whether the node has it.
+    /// For a payment recorded before it is sent ([`Wallet::record_sent_for_request`]) and for a
+    /// transaction sent again; [`Wallet::record_sent`] says it by itself.
+    pub fn broadcast_ended(&mut self, txid: &Txid) {
+        self.own_broadcasts.insert(*txid, Some(self.mempool_reads));
+    }
+
+    /// Update unconfirmed state from the node's mempool as read `read` found it: `present` is
+    /// every txid in it, `fetched` the transactions from [`Wallet::unseen_mempool`].
+    ///
+    /// A pending transaction the node does not have becomes dropped, except one this wallet
+    /// broadcast itself whose broadcast had not ended when the read began: a later read decides
+    /// about it. An answer older than one already used is not used.
     pub fn update_mempool(
         &mut self,
+        read: MempoolRead,
         present: &HashSet<Txid>,
         fetched: Vec<Transaction>,
     ) -> Result<()> {
+        let read = read.0;
+        if read <= self.mempool_applied {
+            return Ok(());
+        }
+        self.mempool_applied = read;
         let mut batch = Batch::default();
         let mut pending = fetched;
         // Repeat so a child is recognised after its parent was added.
@@ -3135,9 +3178,15 @@ impl Wallet {
             }
         }
         for r in self.txs.values_mut() {
-            let inside = present.contains(&r.tx.txid());
+            let txid = r.tx.txid();
+            let inside = present.contains(&txid);
+            // Asked for before this wallet's own broadcast of the payment ended: no proof.
+            let too_early = self
+                .own_broadcasts
+                .get(&txid)
+                .is_some_and(|ended| ended.is_none_or(|by| by >= read));
             let new = match r.status {
-                TxStatus::Pending if !inside => TxStatus::Dropped,
+                TxStatus::Pending if !inside && !too_early => TxStatus::Dropped,
                 TxStatus::Dropped if inside => TxStatus::Pending,
                 other => other,
             };
@@ -3146,6 +3195,9 @@ impl Wallet {
                 batch.txs.push(r.clone());
             }
         }
+        // What this read could decide is decided: later reads need no note of those payments.
+        self.own_broadcasts
+            .retain(|_, ended| ended.is_none_or(|by| by >= read));
         self.mempool_seen = present
             .iter()
             .filter(|t| !self.txs.contains_key(t))
@@ -3157,6 +3209,7 @@ impl Wallet {
     /// Record a transaction the wallet just broadcast.
     pub fn record_sent(&mut self, tx: &Transaction) -> Result<()> {
         let txid = tx.txid();
+        self.broadcast_ended(&txid);
         if self.txs.contains_key(&txid) {
             return Ok(());
         }
@@ -3182,7 +3235,8 @@ impl Wallet {
     /// [`Wallet::record_sent`] for a payment made under the caller's request id `id`: the
     /// transaction and `request` are written in one commit, before the transaction is broadcast,
     /// so a repeat of the request (after a timeout, a restart or a rescan) finds it and sends
-    /// nothing new (finding X-1). Refused if `id` was already used.
+    /// nothing new (finding X-1). Refused if `id` was already used. The caller broadcasts it next
+    /// and then calls [`Wallet::broadcast_ended`], whatever the node answered.
     pub fn record_sent_for_request(
         &mut self,
         tx: &Transaction,
@@ -3212,6 +3266,8 @@ impl Wallet {
             .push((format!("{REQUEST_META}{id}"), request.encode()));
         self.store.commit(&batch)?;
         if let Some(rec) = rec {
+            // Its broadcast comes next: under way until [`Wallet::broadcast_ended`].
+            self.own_broadcasts.insert(txid, None);
             self.addr_sync.own.insert(txid, rec.time);
             self.txs.insert(txid, rec);
         }

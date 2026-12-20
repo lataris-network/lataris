@@ -267,7 +267,7 @@ twice and compares it, and runs `plugins/woocommerce/tools/ci-e2e.sh`: real Word
 WP-CLI images against regtest `latarisd` and `ltr-walletd` built from this repository, once with WooCommerce's
 order tables (HPOS) and once with the posts table, with a proxy set in wp-config.php throughout; it fetches
 the customer's order page with the order key and the admin pages after a real login, and captures the
-emails. **That workflow has not run yet.** It does not cover the classic checkout form, the pay-for-order
+emails. It does not cover the classic checkout form, the pay-for-order
 page, a browser opening the payment box, or the main network's seconds-of-work rule (on regtest the seconds
 are not required). One text domain,
 `lataris-pay`, with English source strings, a `.pot` file and a `.po` and `.mo` for each language.

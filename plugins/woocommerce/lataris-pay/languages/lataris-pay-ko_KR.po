@@ -522,21 +522,21 @@ msgstr "주문 상태가 직접 변경되었으므로 그대로 두었습니다.
 msgid "Overpaid by %s LTR. Refund the difference by hand from your wallet if needed: this plugin never sends coins."
 msgstr "%s LTR 만큼 초과 결제되었습니다. 필요하면 차액을 지갑에서 직접 환불하세요. 이 플러그인은 코인을 절대 보내지 않습니다."
 
-#: src/WP/Orders.php:108 src/WP/Orders.php:111
+#: src/WP/Orders.php:111 src/WP/Orders.php:114
 msgid "This order cannot be paid in LTR. Please choose another payment method."
 msgstr "이 주문은 LTR 로 결제할 수 없습니다. 다른 결제 수단을 선택해 주세요."
 
-#: src/WP/Orders.php:116 src/WP/Orders.php:137
+#: src/WP/Orders.php:119 src/WP/Orders.php:140
 msgid "Payment in LTR is not available right now. Please try again later or choose another payment method."
 msgstr "지금은 LTR 결제를 이용할 수 없습니다. 나중에 다시 시도하거나 다른 결제 수단을 선택해 주세요."
 
 #. translators: 1: order number, 2: the shop's name. Shown in the customer's wallet as what the payment is for.
-#: src/WP/Orders.php:131
+#: src/WP/Orders.php:134
 #, php-format
 msgid "Order %1$s at %2$s"
 msgstr "%2$s 의 주문 %1$s"
 
-#: src/WP/Orders.php:187
+#: src/WP/Orders.php:190
 msgid "This order already has a payment request. Please open your order page to see it."
 msgstr "이 주문에는 이미 결제 요청이 있습니다. 주문 페이지를 열어 확인해 주세요."
 
@@ -603,19 +603,19 @@ msgid "To pay, send exactly %1$s LTR to %2$s before %3$s. Your order page shows 
 msgstr "결제하려면 %3$s 전에 %2$s 로 정확히 %1$s LTR 을 보내세요. 주문 페이지에는 결제가 도착하는 대로 표시됩니다."
 
 #. translators: %s: a WooCommerce version number.
-#: src/WP/Plugin.php:62
+#: src/WP/Plugin.php:63
 #, php-format
 msgid "Lataris Pay for WooCommerce needs WooCommerce %s or later and is not running. Update WooCommerce to take LTR payments."
 msgstr "Lataris Pay for WooCommerce 는 WooCommerce %s 이상이 필요하며 실행되지 않고 있습니다. LTR 결제를 받으려면 WooCommerce 를 업데이트하세요."
 
-#: src/WP/Plugin.php:90
+#: src/WP/Plugin.php:91
 msgid "Lataris (LTR)"
 msgstr "Lataris (LTR)"
 
-#: src/WP/Plugin.php:125
+#: src/WP/Plugin.php:126
 msgid "Settings"
 msgstr "설정"
 
-#: src/WP/Plugin.php:126
+#: src/WP/Plugin.php:127
 msgid "Connection"
 msgstr "연결"

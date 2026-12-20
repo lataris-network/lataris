@@ -1301,7 +1301,11 @@ fn get_transaction(svc: &dyn Host, p: &Params<'_>) -> R {
 
 /// Broadcast `tx` and record it in the wallet.
 fn broadcast(svc: &dyn Host, w: &Mutex<Wallet>, tx: &Transaction) -> Result<Txid, RpcError> {
-    let txid = svc.node().broadcast(tx).map_err(node_err)?;
+    let sent = svc.node().broadcast(tx);
+    // Taken or refused, the broadcast of a payment recorded beforehand has ended: the wallet's
+    // next mempool read decides whether the node has it.
+    lock(w).broadcast_ended(&tx.txid());
+    let txid = sent.map_err(node_err)?;
     let mut g = lock(w);
     if g.is_relevant(tx) {
         g.record_sent(tx).map_err(|e| wallet_err(&e))?;
@@ -1413,7 +1417,10 @@ impl PaymentRequest {
                 .cloned()
                 .unwrap_or(Value::Null);
             if !matches!(rec.status, TxStatus::Confirmed { .. }) {
-                match svc.node().broadcast(&rec.tx) {
+                let sent = svc.node().broadcast(&rec.tx);
+                // Sent again: only a mempool read begun from now on shows whether the node has it.
+                lock(w).broadcast_ended(&txid);
+                match sent {
                     Ok(_) => {
                         svc.wake();
                         status = json!("pending");

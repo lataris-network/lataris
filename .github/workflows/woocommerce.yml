@@ -3,13 +3,10 @@
 # run plugins/woocommerce/tools/ci-e2e.sh on a local test network (regtest) with latarisd and ltr-walletd built
 # from this repository, once with WooCommerce's order tables (HPOS) and once with the posts table. By hand only.
 #
-# This workflow has not run yet: it was written without a runner to try it on. Its first runs may need
-# corrections to the end-to-end script; what it checks is listed at the top of ci-e2e.sh.
+# What the end-to-end run checks is listed at the top of ci-e2e.sh.
 #
 # Actions are pinned by commit SHA (the comment beside each names the release). Images are pinned by version
-# tag only, not by digest: a tag can be moved, a digest cannot, but the digests could not be looked up
-# where this was written without fetching from the registry. After the first run, pin each image as
-# name@sha256:<digest> with the digests that run pulled (docker pull prints them).
+# tag and digest (the digests a run pulled; docker pull prints them): a tag can be moved, a digest cannot.
 name: woocommerce
 
 on:
@@ -21,9 +18,9 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   HEAVY_NO_MEMGUARD: "1"
-  WP_IMAGE: wordpress:7.2.0-php8.3-apache
-  CLI_IMAGE: wordpress:cli-3.0.1-php8.3
-  DB_IMAGE: mariadb:11.8
+  WP_IMAGE: wordpress:7.2.0-php8.3-apache@sha256:8d801e7fb2d029f6c8c98c64e342bd20aff3e35eb0f7a6bb9b7cb303d126bfa4
+  CLI_IMAGE: wordpress:cli-3.0.1-php8.3@sha256:763ed3990dea52127095dd77d94affa910569eb1840992887dcd9bc0e7145d0e
+  DB_IMAGE: mariadb:11.8@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8
   WC_VERSION: 11.4.1
 
 jobs:

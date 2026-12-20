@@ -522,21 +522,21 @@ msgstr "تُركت حالة الطلب كما هي، لأنها غُيّرت ي�
 msgid "Overpaid by %s LTR. Refund the difference by hand from your wallet if needed: this plugin never sends coins."
 msgstr "دُفع %s LTR أكثر من المطلوب. استردّ الفرق يدويًا من محفظتك إذا لزم الأمر: هذه الإضافة لا ترسل العملات أبدًا."
 
-#: src/WP/Orders.php:108 src/WP/Orders.php:111
+#: src/WP/Orders.php:111 src/WP/Orders.php:114
 msgid "This order cannot be paid in LTR. Please choose another payment method."
 msgstr "لا يمكن دفع هذا الطلب بعملة LTR. يرجى اختيار طريقة دفع أخرى."
 
-#: src/WP/Orders.php:116 src/WP/Orders.php:137
+#: src/WP/Orders.php:119 src/WP/Orders.php:140
 msgid "Payment in LTR is not available right now. Please try again later or choose another payment method."
 msgstr "الدفع بعملة LTR غير متاح الآن. يرجى المحاولة لاحقًا أو اختيار طريقة دفع أخرى."
 
 #. translators: 1: order number, 2: the shop's name. Shown in the customer's wallet as what the payment is for.
-#: src/WP/Orders.php:131
+#: src/WP/Orders.php:134
 #, php-format
 msgid "Order %1$s at %2$s"
 msgstr "الطلب %1$s في %2$s"
 
-#: src/WP/Orders.php:187
+#: src/WP/Orders.php:190
 msgid "This order already has a payment request. Please open your order page to see it."
 msgstr "لهذا الطلب طلب دفع بالفعل. يرجى فتح صفحة طلبك لرؤيته."
 
@@ -603,19 +603,19 @@ msgid "To pay, send exactly %1$s LTR to %2$s before %3$s. Your order page shows 
 msgstr "للدفع، أرسل %1$s LTR بالضبط إلى %2$s قبل %3$s. تعرض صفحة طلبك الدفعة عند وصولها."
 
 #. translators: %s: a WooCommerce version number.
-#: src/WP/Plugin.php:62
+#: src/WP/Plugin.php:63
 #, php-format
 msgid "Lataris Pay for WooCommerce needs WooCommerce %s or later and is not running. Update WooCommerce to take LTR payments."
 msgstr "تحتاج Lataris Pay for WooCommerce إلى WooCommerce %s أو أحدث ولا تعمل. حدّث WooCommerce لقبول الدفع بعملة LTR."
 
-#: src/WP/Plugin.php:90
+#: src/WP/Plugin.php:91
 msgid "Lataris (LTR)"
 msgstr "Lataris (LTR)"
 
-#: src/WP/Plugin.php:125
+#: src/WP/Plugin.php:126
 msgid "Settings"
 msgstr "الإعدادات"
 
-#: src/WP/Plugin.php:126
+#: src/WP/Plugin.php:127
 msgid "Connection"
 msgstr "الاتصال"

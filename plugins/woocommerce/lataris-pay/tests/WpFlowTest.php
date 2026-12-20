@@ -841,6 +841,36 @@ test(
 );
 
 test(
+	'orders are found by their payment request in either order storage: the posts table drops a meta_query, so the plugin adds its own there',
+	static function (): void {
+		foreach ( array( false, true ) as $posts ) {
+			$w     = shop();
+			$order = place( $w, cur() );
+			WPS::$posts_storage = $posts;
+			Orders::register();
+			$where = $posts ? 'posts table' : 'order tables';
+			// Another LTR order with no payment request (its checkout failed), and one no longer watched.
+			$other                   = new WC_Order( 11 );
+			$other->method           = Settings::GATEWAY_ID;
+			$closed                  = new WC_Order( 14 );
+			$closed->method          = Settings::GATEWAY_ID;
+			$closed->update_meta_data( Orders::META_OPEN, '0' );
+			$closed->update_meta_data( Orders::META_NEXT, '0' );
+			$invoice = (int) $order->get_meta( Orders::META_INVOICE );
+			$address = (string) $order->get_meta( Orders::META_ADDRESS );
+			same( array( 12 ), Orders::find_all( $invoice, $address, 5 ), "$where: only the order of this payment request" );
+			same( 12, Orders::find( $invoice, $address ), "$where: found" );
+			same( 0, Orders::find( $invoice + 1, $address ), "$where: another request number finds nothing" );
+			same( array( 12 ), Orders::open_ids( 20 ), "$where: only the watched order is open" );
+			$order->update_meta_data( Orders::META_NEXT, '0' );
+			same( array( 12 ), Orders::due( 20 ), "$where: only the watched order is due" );
+			Orders::check( 12, 'test' );
+			check( false === strpos( (string) end( $order->notes ), 'another order' ), "$where: a lone order is not taken for a copy" );
+		}
+	}
+);
+
+test(
 	'two orders tied to one payment request (a copied order) are both held, never both paid',
 	static function (): void {
 		$w     = shop();
