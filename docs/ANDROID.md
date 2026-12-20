@@ -87,7 +87,7 @@ lists the exchange end to end.
 |---|---|
 | Choosing it | On the first screen, before a wallet is created or restored: "Keep the keys on an offline phone", then "Set up the offline signer". The phone then creates a new wallet or restores one from its 24 words. Later, in Settings, "Mode". |
 | What it starts | The wallet service over a node that answers every chain question with an error (`ltr_walletd::offline::OfflineNode`: no height, no fee rate, broadcast refused), and of the service's threads only the unlock timer. **No light client, no proof-of-work engine, no swaps, no fee-rate request.** Settings' "Connection" says that the light client is not running and that the app makes no connection. The page offers three screens: the home page, "Show this wallet to your computer" and "Sign a payment", with Settings (recovery words, password, biometric unlock, mode, network, appearance) and the recovery card. |
-| Tested | `apps/mobile/src-tauri/tests/offline_mode.rs` starts the app's own production starter in this mode on main and counts the process's sockets (`/proc/self/fd`, checked to see a socket it opens itself first) after each step: none is left by starting, creating a wallet, exporting, unlocking, reviewing a payment (`decodepslt`), signing it (`signpslt`) or locking; no proof-of-work engine is installed and no light-client, sync or proof-of-work thread exists. The count is a snapshot after each step, so a socket opened and closed within one would not be seen: the guarantee is the mode's structure (the offline node holds no client, the light client is never built), which the test checks from the outside. `tests/offline_signer.rs` runs the whole exchange against a regtest node: the export read by a computer's watch-only wallet, a PSLT built there, reviewed and signed on the phone, finalized and accepted by the node, and the refusals of a forged change label and of a fee rate above the limit. `lib.rs`'s tests: the mode changes only when confirmed, an offline signer with a wallet goes online only with its password, also after a switch to a network without a wallet, when its service did not start, or with a second wallet made on another network, an online wallet becomes an offline signer only with its password, a mode that cannot start leaves the one running, and only a signer exports, within its keys. |
+| Tested | `apps/mobile/src-tauri/tests/offline_mode.rs` starts the app's own production starter in this mode on main and counts the process's sockets (`/proc/self/fd`, checked to see a socket it opens itself first) after each step: none is left by starting, creating a wallet, exporting, unlocking, reviewing a payment (`decodepslt`), signing it (`signpslt`) or locking; no proof-of-work engine is installed and no light-client, sync or proof-of-work thread exists. The count is a snapshot after each step, so a socket opened and closed within one would not be seen: the guarantee is the mode's structure (the offline node holds no client, the light client is never built), which the test checks from the outside. `tests/offline_signer.rs` runs the whole exchange against a regtest node: the export read by a computer's watch-only wallet, a PSLT built there, reviewed and signed on the phone, finalized and accepted by the node, and the refusals of a forged change label and of a fee rate above the limit. `lib.rs`'s tests: the mode changes only when confirmed, an offline signer with a wallet goes online only with its password, also after a switch to a network without a wallet, when its service did not start, or with a second wallet made on another network, an online wallet becomes an offline signer only with its password, a mode that cannot start leaves the one running, and only a signer exports, within its keys. The emulator's smoke test (`apps/mobile/scripts/smoke.mjs`, "Smoke test on an emulator") ends with an **offline signer phase** on a fresh install of the smoke build, against the regtest nodes and a second wallet service on the host: from the choice of the mode on, no peer of the nodes and no socket of the app; Settings' Connection says the light client is not running; the export, taken off the screen frame by frame, makes the host's watch-only wallet, which builds a payment the phone reviews, refuses to sign with a wrong password and signs with the right one, the signed code taken off the screen the same way, sent by the host, mined and received; going online refused without the password and with a wrong one, and allowed with the right one, after which the light client connects and the balance is the host's. It reads no camera (it reads the page's drawing of each frame), and it has not run yet. |
 | What it does not do | **The app still declares Android's `INTERNET` permission**, because the same app is also an ordinary wallet: the mode stops the app from using the network, it does not take the permission away, and Android does not stop the app from connecting. The mode does not protect against other apps, malware or the operating system on the phone, and it does not make the phone a hardware wallet: the keys are in the app's private storage, encrypted with the wallet password, as in the ordinary mode. A new install starts as an ordinary wallet until the mode is chosen (no wallet exists yet then, but its light client starts). |
 | Flight mode | **Recommended.** Turn on flight mode before the app is first opened, and keep Wi-Fi and Bluetooth off while the phone is an offline signer; the app says so when the mode is chosen and on the signer's home page. The camera works in flight mode. |
 | The keys it knows | 1,000 on each chain (receive and change), from index 0: the wallet's key pool in this mode (`node::SIGNER_KEYS`). It exports no key past them, so every change output a watch-only wallet made from its exports builds pays a key it recognises. A wallet made in the ordinary mode keeps 100 ahead; it derives the rest when it is unlocked, and an export past its keys asks for the unlock. |
@@ -343,7 +343,48 @@ node binaries in `target/debug`, and an AVD it creates itself):
    the next block's header is checked with a new one (on this image a framework restart makes it "not checked", below) -> restart of the
    app (the wallet is still there) -> the release build (no debugging port: read and tapped through uiautomator):
    `FLAG_SECURE` off on its first screen (Welcome), on once the restore screen, where recovery words are typed, is
-   drawn, and off again after back -> uninstall.
+   drawn, and off again after back -> the offline signer phase (below) -> uninstall.
+
+   **The offline signer phase** (`offlineSignerPhase()`; in the two-node run only: `--one-node` and `--no-signer` leave it out,
+   `--only-signer` runs it alone, after the nodes and the emulator). It starts from a fresh install of the smoke build, and
+   a failure names the step it is in:
+   - A new install is an ordinary wallet until the mode is chosen ([Offline signer](#offline-signer)), so its light client
+     connects first: the run looks for it in both nodes' peer lists (`getpeerinfo`, user agent `/lataris-light`) and in the
+     app's sockets, then chooses the offline signer on the first screen (no password asked while there is no wallet) and
+     waits for those connections to end.
+   - From then on, until the way back online, both nodes' peers are polled once a second: a light client, or a peer that
+     was not there and is not a node, fails the phase; and the app's own sockets (TCP and UDP, IPv4 and IPv6, from
+     `/proc/net/*` by the app's uid) must be none at the end of each step and for eight seconds after the refused changes of mode. A
+     reading of none counts only because both ways of looking are seen to work once the app is online (its light client
+     at a node; its sockets). Settings' Connection must say "Not running", and its Mode "Offline signer".
+   - A wallet is created in the mode, and "Show the export" asks the password. The page's own Pause and "Next frame" buttons
+     step through the animated code, and each frame's drawing (the SVG's path of dark modules, `qr.tsx`) is drawn as pixels
+     with a quiet zone and read by the page's own decoder (`qrdecode.ts`, ZXing) in `qrframes.mjs` (tested by
+     `qrframes.test.mjs` on frames of the export's size). No hook was added to the app or the page for this. If the decoder
+     cannot be loaded or reads no frame, the phase says so, goes on to the change of mode and reports the exchange as not
+     checked.
+   - A second `ltr-walletd` on the host (the computer) reads the frames (`decodewatchframes`: regtest, the keys and ranges
+     the phone shows, the same first address), makes the watch-only wallet (`createwatchonly`), gets a coinbase at the
+     phone's first address from the regtest miner, 101 blocks to mature it, and builds an unsigned payment of 1.5 LTR to a
+     new address of the other side (`createpslt`, `encodepsltframes`).
+   - The payment's frames go to the phone through the page's paste field, from the middle and the first twice, as a camera
+     might read them. The review must show the destination address, the amount, the fee as the host reads it and the change
+     as the wallet's own; a wrong password is refused with nothing signed and the wallet locked; the right one signs and
+     locks the wallet again. The signed code is taken off the screen the same way (`LTRP/` frames), the host finalises and
+     sends it (`decodepsltframes`, `finalizepslt`), the node takes it into its mempool, a block is mined, the host's
+     watch-only wallet shows it confirmed and the other side's wallet has received the 1.5 LTR.
+   - In Settings, going online: the page's button stays off without a password; the app's own command
+     (`__LATARIS_SIGNER__.choose` with the confirmation and no password, as a script in the page could send it) answers
+     `password_refused`; a wrong password typed in the page is refused and the app stays a signer. With the right password
+     the app goes online, its light client connects to the regtest node (the node's peer list, Settings' Connection), and
+     once the wallet has caught up its balance is that of the host's watch-only wallet of the same keys.
+
+   The phase ends with what it did not check, printed as `NOT CHECKED`: the camera reading the animated code (the host reads
+   the page's drawing, not a picture of a screen, and the emulated camera shows no code), biometric unlock before a
+   signature (no print is enrolled), flight mode (the emulator's network stays up; the phase counts peers and sockets
+   instead), a real device, the refusals of a forged change label and of a fee over the limit on the phone, and going online
+   with a wallet on the other network too (those two are tested on the host only). The phase was written without a run: its
+   first is the rehearsal's (`only=wallet-smoke`).
 
 Screenshots come from the emulator console (`adb emu screenrecord screenshot`), not `adb screencap`: on the android-37.0
 image (r7) the guest's buffer mapper aborts on a CPU read of the screen (`hasReadColorBufferDma`). The same abort takes
@@ -447,8 +488,8 @@ by `sdkmanager` against Google's index), the debug builds of `latarisd` and `ltr
 debug-signed and the smoke x86_64 APKs (`LATARIS_ONLY_X86_64=1`), `check-apk.sh` runs on both, and `smoke.mjs` runs as
 it does locally, with 4 GB for the emulator (`LATARIS_EMU_MEMORY=4096`; the runner has 16 GB). A run that fails is
 tried once more, from a fresh emulator, with a warning on the job; the logs and screenshots of both attempts are kept
-as the `android-smoke` artifact when the job fails, and also when only the first attempt did (60 minutes at most for
-the job). On hosted runners the image's
+as the `android-smoke` artifact when the job fails, and also when only the first attempt did (120 minutes at most for
+the job, since the offline signer phase). On hosted runners the image's
 framework restarted right after the boot, before the three-button bar was chosen (it was chosen after
 `sys.boot_completed` then); one run in three ended with the app gone 10 s after its start. Locally it is still one
 heavy job and needs about 7 GB free (the memory watchdog stopped it at 1.4 GB free on a 13 GB desktop that also ran a
@@ -679,8 +720,9 @@ wallet's when they are in the directory.
   and pass `check-apk.sh`, but the prompt and the Keystore key have not run on a device: no phone with a sensor was at
   hand, and the emulator image cannot enrol a fingerprint (see "Biometric unlock").
 - **Offline signer on a device**: the mode, its absence of sockets and the whole exchange with a computer are tested on
-  the host (see "Offline signer"); the camera reading the frames, biometric unlock before a signature and flight mode
-  have not run on a phone or the emulator. The app keeps the `INTERNET` permission in this mode; a build without it
+  the host (see "Offline signer"), and the emulator's smoke test has a phase for the page's side of it (written, not yet
+  run); the camera reading the frames, biometric unlock before a signature and flight mode have not run on a phone or
+  the emulator. The app keeps the `INTERNET` permission in this mode; a build without it
   would be a separate app.
 - **Swaps on a device**: run on the host against regtest (see "Swaps"), not yet on a phone or the emulator against the
   testnet's servers.

@@ -327,14 +327,19 @@ jobs:
   # regtest ltr-walletd (debug builds of this workspace), the x86_64 emulator on the 16 KB-page image under KVM, the
   # smoke build of the app, and smoke.mjs driving the page: a wallet created, coins mined, seen at 1 and 3
   # confirmations, spent, the RandomX cache given back, a restart, FLAG_SECURE on the release build (the debug-signed
-  # x86_64 APK). It runs on the regtest the build names, so it does not touch main or the testnet. The same script
-  # as on a developer's machine, one job on its own runner, where the 16 GB the emulator and the nodes want exist.
+  # x86_64 APK), then the offline signer phase (a fresh install made an offline signer, its watch-only export read off
+  # the screen, a payment built by a second wallet service on the runner and signed on the phone, the way back
+  # online; the first, two-node run only). It runs on the regtest the build names, so it does not touch main or the
+  # testnet. The same script as on a developer's machine, one job on its own runner, where the 16 GB the emulator
+  # and the nodes want exist.
   android-smoke:
     # By hand with only=miner-smoke, the other jobs are skipped.
     if: ${{ inputs.only != 'miner-smoke' }}
     name: Android app - emulator smoke test (x86_64, 16 KB pages, KVM)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # The two runs, each tried once more when it fails, and the offline signer phase (a second wallet creation, 200
+    # frames read, a mode change that starts the light client and scans the chain again) in the first of them.
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash

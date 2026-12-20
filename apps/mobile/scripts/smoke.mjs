@@ -2,6 +2,7 @@
 // The emulator smoke test of the Android app (docs/ANDROID.md, "Smoke test on an emulator").
 //
 //   scripts/heavy.sh node apps/mobile/scripts/smoke.mjs --apk <smoke apk> [--out <dir>] [--bin <dir>] [--one-node]
+//                                                        [--no-signer | --only-signer]
 //
 // One heavy job: it starts two regtest `latarisd` (with --blockfilterindex) and a regtest `ltr-walletd` (the
 // other side), a headless x86_64 emulator (android-37, 16 KB pages, 2.25 GB or LATARIS_EMU_MEMORY), installs the SMOKE build of the
@@ -11,7 +12,18 @@
 //   create a wallet (words, quiz) -> coins mined to it on regtest -> seen at 1 confirmation -> confirmed at 3
 //   -> mature -> sent back to the other wallet, which receives them -> the app in the background gives its RandomX
 //   cache back and checks the next block's header after it returns -> restart -> screenshots -> the release build:
-//   FLAG_SECURE off on an ordinary screen, on while recovery words are typed -> uninstall.
+//   FLAG_SECURE off on an ordinary screen, on while recovery words are typed -> the offline signer phase (below) ->
+//   uninstall.
+//
+// The offline signer phase (docs/ANDROID.md, "Offline signer"; offlineSignerPhase() below): a fresh install of the smoke
+// build, the offline signer chosen on the first screen, a wallet made in it, and from then on no peer of the regtest
+// nodes and no socket of the app; the watch-only export read off the screen (the page's SVG drawing of each frame, read
+// by the page's own decoder, qrframes.mjs), made a watch-only wallet by a second ltr-walletd on the host, which gets a
+// coinbase, builds a payment and hands it to the phone by the page's paste field; the phone's review, a wrong and the
+// right password, the signed payment read off the screen the same way, finalised and sent by the host, mined, received;
+// then, in Settings, the way back online refused without a password and with a wrong one, and allowed with the right
+// one: the light client connects and the wallet's balance is the host's. It runs in the two-node run only (--one-node
+// skips it); --no-signer skips it, --only-signer runs it alone (nodes, emulator, the phase, uninstall).
 //
 // The light client's scan (docs/LIGHT.md): with both nodes up it has two filter peers in two network groups (one
 // address, two ports), so it scans from cross-checked filters (filter mode); the log says which mode it ended in, and
@@ -25,6 +37,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { pageDecoder, readSvg } from "./qrframes.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
@@ -39,10 +52,15 @@ const BIN = path.resolve(arg("bin", path.join(repo, "target/debug")));
 const PKG = "org.lataris.wallet";
 /** --one-node: node 0 only, so the light client runs block mode (see the top of the file). */
 const ONE_NODE = process.argv.includes("--one-node");
+/** The offline signer phase (see the top of the file): in the two-node run, not in --one-node, not with --no-signer. */
+const ONLY_SIGNER = process.argv.includes("--only-signer");
+const SIGNER_PHASE = ONLY_SIGNER || (!ONE_NODE && !process.argv.includes("--no-signer"));
 const NODES = ONE_NODE ? [0] : [0, 1];
 const P2P = [38601, 38602];
 const RPC = [38611, 38612];
 const WALLETD_RPC = 38621;
+/** The host's watch-only wallet service of the offline signer phase. */
+const WATCH_RPC = 38622;
 const CDP_PORT = 39222;
 const AVD = "lataris-smoke";
 /** The navigation bar the test runs with (see startEmulator). */
@@ -114,6 +132,18 @@ const startApp = () =>
       return false;
     }
   }, { timeout: 60_000, every: 3000 });
+
+/** Install `apk` over whatever is there, granting what it declares (the smoke build's local network needs it). */
+const installApk = (apk) =>
+  until("the APK to install", () => {
+    try {
+      adb("install", "-r", "-g", apk);
+      return true;
+    } catch (e) {
+      log("install failed, retrying:", String(e.message).split("\n")[0].slice(0, 120));
+      return false;
+    }
+  }, { timeout: 120_000, every: 5000 });
 
 // ---------------------------------------------------------------------------------------- the nodes
 
@@ -197,6 +227,37 @@ async function startOther() {
   const address = await other.call("getnewaddress");
   log("other wallet address", address);
   return address;
+}
+
+/**
+ * The offline signer phase's watch-only wallet: a second ltr-walletd over node 0, with a wallet folder of its own and
+ * no wallet in it until the phone's export makes one (`createwatchonly`). It stands for the computer of docs/SIGNER.md.
+ */
+const watch = {
+  dir: path.join(work, "watch-wallet"),
+  call(method, params = []) {
+    return jsonrpc(WATCH_RPC, cookieAuth(path.join(this.dir, ".cookie")), method, params);
+  },
+};
+
+async function startWatch() {
+  fs.mkdirSync(watch.dir, { recursive: true });
+  spawnLogged("walletd-watch", path.join(BIN, "ltr-walletd"), [
+    "--network", "regtest", "--datadir", node(0).dir, "--walletdir", watch.dir,
+    "--rpcport", String(WATCH_RPC), "--node-url", `http://127.0.0.1:${RPC[0]}/`, "--poll-ms", "300",
+  ]);
+  await until("watch-only walletd", async () => Boolean(await watch.call("getwalletinfo")), { timeout: 60_000 });
+}
+
+/** A new address of the other side's wallet (unlocking it first if its unlock has run out). */
+async function otherNewAddress() {
+  try {
+    return await other.call("getnewaddress");
+  } catch (e) {
+    if (!/locked/i.test(String(e.message))) throw e;
+    await other.call("unlock", [PASSWORD, 600]);
+    return other.call("getnewaddress");
+  }
 }
 
 // --------------------------------------------------------------------------------------- the emulator
@@ -467,12 +528,14 @@ const pageText = () => ev("document.body.innerText");
 const waitText = (re, timeout = 60_000) =>
   until(`page text ${re}`, async () => (re.test(await pageText()) ? true : null), { timeout });
 
-/** Click the first visible button or link whose text matches `re`. */
-async function click(re) {
-  await until(`a control "${re}"`, () =>
+/** Click the first visible button or link whose text matches `re` (within the element `within` names, if given). */
+async function click(re, within = null) {
+  await until(`a control "${re}"${within ? ` in ${within}` : ""}`, () =>
     ev(`(() => {
       const re = ${re.toString()};
-      const el = [...document.querySelectorAll('button, a, [role=button]')]
+      const root = ${within === null ? "document" : `document.querySelector(${JSON.stringify(within)})`};
+      if (!root) return false;
+      const el = [...root.querySelectorAll('button, a, [role=button]')]
         .find((e) => e.offsetParent !== null && !e.disabled && re.test(e.textContent.trim()));
       if (!el) return false;
       el.click();
@@ -492,6 +555,47 @@ async function fill(selector, value) {
       return true;
     })()`));
 }
+
+/** Set every React-controlled input that `selector` names (the two new-password fields of a creation) the way typing would. */
+async function fillEvery(selector, value) {
+  await until(`inputs ${selector}`, () =>
+    ev(`(() => {
+      const els = [...document.querySelectorAll(${JSON.stringify(selector)})];
+      if (els.length === 0) return false;
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      for (const el of els) {
+        set.call(el, ${JSON.stringify(value)});
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return true;
+    })()`));
+}
+
+/** Set a React-controlled text area (by CSS selector) the way pasting would. */
+async function fillArea(selector, value) {
+  await until(`text area ${selector}`, () =>
+    ev(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return false;
+      const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+      set.call(el, ${JSON.stringify(value)});
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`));
+}
+
+/** Tick the check box `selector` names (once it is there), and say it is ticked. */
+const tick = (selector) =>
+  until(`check box ${selector}`, () =>
+    ev(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return false;
+      if (!el.checked) el.click();
+      return el.checked;
+    })()`));
+
+/** Run `fn(...args)` in the page: a plain function, with nothing of this file's scope (its source is sent over). */
+const inPage = (fn, ...args) => ev(`(${fn.toString()})(...${JSON.stringify(args)})`);
 
 /** The wallet API as the page uses it: through the app's `api` command. */
 const walletRpc = (method, params = []) =>
@@ -538,6 +642,9 @@ function scanMode() {
 
 async function stopAll() {
   try {
+    signerWatcher?.stop();
+  } catch {}
+  try {
     if (ws) ws.close();
   } catch {}
   if (RESUME) return; // the held run owns the emulator and the nodes
@@ -573,17 +680,13 @@ async function main() {
   await startNodes();
   const otherAddress = await startOther();
   await startEmulator();
+  if (ONLY_SIGNER) {
+    await offlineSignerPhase();
+    return uninstall();
+  }
 
   // Install and start.
-  await until("the APK to install", () => {
-    try {
-      adb("install", "-r", "-g", APK);
-      return true;
-    } catch (e) {
-      log("install failed, retrying:", String(e.message).split("\n")[0].slice(0, 120));
-      return false;
-    }
-  }, { timeout: 120_000, every: 5000 });
+  await installApk(APK);
   // "install -g" grants every permission the app declares (the smoke build's local network needs it). The camera is
   // taken back before the app first starts, so that the scanner meets Android's question as on a person's phone.
   // Right after an install the package manager may not have settled: the revoke is repeated until it shows.
@@ -794,6 +897,553 @@ async function backgroundAndBack(otherAddress) {
     `tip ${tip}, synced ${info.synced_height}`);
 }
 
+// ------------------------------------------------------------------------ the offline signer phase
+
+/** The wallet password of the phase: its own, so that nothing can pass by the password of the earlier flow. */
+const SIGNER_PASSWORD = "offline signer smoke password 2";
+const WRONG_PASSWORD = "a password that is not the signer's";
+/** Settings' sections (a Card names its section by its heading's id). */
+const MODE_SECTION = 'section[aria-labelledby="signer-mode"]';
+const CONNECTION_SECTION = 'section[aria-labelledby="connection"]';
+
+/** The text of the first element `selector` names, white space made single, or null. */
+const textOf = (selector) =>
+  ev(`document.querySelector(${JSON.stringify(selector)})?.textContent.replace(/\\s+/g, ' ').trim() ?? null`);
+
+/** The app's own log lines (tag `lataris`) that match `pattern`. */
+const appLog = (pattern) => {
+  try {
+    return shell(`logcat -d -s lataris:I | grep "${pattern}"`).split("\n").map((l) => l.trim()).filter(Boolean);
+  } catch {
+    return [];
+  }
+};
+
+/** Every peer of every regtest node now: its key (node and id), address, user agent and handshake. */
+async function nodePeers() {
+  const out = [];
+  for (const i of NODES) {
+    for (const p of await node(i).call("getpeerinfo")) {
+      out.push({ key: `${i}:${p.id}`, node: i, addr: p.addr, subver: String(p.subver ?? ""), inbound: p.inbound === true, handshake: p.handshake === true });
+    }
+  }
+  return out;
+}
+
+/** A peer that is an app's light client (user agent `/lataris-light:<version>/`), not a node (`/lataris:<version>/`). */
+const isLightClient = (p) => p.subver.startsWith("/lataris-light");
+const lightPeers = async () => (await nodePeers()).filter(isLightClient);
+
+/** The phase's watch of the nodes' peers, while it runs (stopAll ends it). */
+let signerWatcher = null;
+
+/**
+ * Watch the nodes' peers once a second from now on: a peer that was not there at `baseline` and is not a node, or any
+ * light client, is a connection from the emulator. `stop()` ends the watch and says what it saw. A poll that fails is
+ * counted, not skipped silently.
+ */
+function watchPeers(baseline) {
+  const w = { polls: 0, failures: 0, violations: new Map(), busy: false, timer: null, stop: null };
+  w.timer = setInterval(async () => {
+    if (w.busy) return;
+    w.busy = true;
+    try {
+      for (const p of await nodePeers()) {
+        if (isLightClient(p) || (!baseline.has(p.key) && !p.subver.startsWith("/lataris:"))) w.violations.set(p.key, p);
+      }
+      w.polls++;
+    } catch {
+      w.failures++;
+    } finally {
+      w.busy = false;
+    }
+  }, 1000);
+  w.stop = () => {
+    clearInterval(w.timer);
+    return w;
+  };
+  return w;
+}
+
+/** `0100007F:1F90` as `127.0.0.1:8080` (IPv4); an IPv6 address is left as the kernel writes it. */
+function socketAddress(hex) {
+  const [host, port] = hex.split(":");
+  const ip = host.length === 8 ? host.match(/../g).reverse().map((b) => Number.parseInt(b, 16)).join(".") : host;
+  return `${ip}:${Number.parseInt(port, 16)}`;
+}
+
+/** The app's own sockets from the kernel's tables (TCP and UDP, IPv4 and IPv6, any state), as "local -> remote state". */
+function appSockets(uid) {
+  const tables = shell("cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 2>/dev/null; true");
+  return tables.split("\n").filter((l) => /^\s*\d+:\s/.test(l)).map((l) => l.trim().split(/\s+/))
+    .filter((f) => f[7] === uid)
+    .map((f) => `${socketAddress(f[1])} -> ${socketAddress(f[2])} state ${f[3]}`);
+}
+
+/** Run one step of the phase; a failure inside it says which. */
+async function signerStep(name, fn) {
+  log(`--- offline signer: ${name}`);
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof Error) e.message = `offline signer, step "${name}": ${e.message}`;
+    throw e;
+  }
+}
+
+/**
+ * In the page: step the animated code on the screen by hand, with the page's own Pause and "Next frame" buttons, and give
+ * back up to `limit` frames from the one shown: each frame's number, how many there are, and the drawing (the SVG's view box
+ * and path, qr.tsx). A plain function: it is sent to the page as text.
+ */
+async function stepThroughCode(limit) {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const root = () => document.querySelector(".animated-qr");
+  const button = (re) => [...(root()?.querySelectorAll("button") ?? [])].find((b) => re.test(b.textContent.trim()));
+  const look = () => {
+    const r = root();
+    const m = /(\d+) of (\d+)/.exec(r?.querySelector("p.hint")?.textContent ?? "");
+    const svg = r?.querySelector("svg.qr");
+    const d = svg?.querySelector("path")?.getAttribute("d");
+    return m && svg && d ? { at: Number(m[1]), n: Number(m[2]), view: svg.getAttribute("viewBox"), d } : null;
+  };
+  const first = look();
+  if (!first) throw new Error("no QR code is drawn where the animated code should be");
+  if (first.n > 1 && !button(/^Next frame$/)) {
+    button(/^Pause$/)?.click();
+    for (let i = 0; i < 100 && !button(/^Next frame$/); i++) await wait(50);
+    if (!button(/^Next frame$/)) throw new Error("the animated code can be neither paused nor stepped by hand");
+  }
+  const frames = [];
+  const seen = new Set();
+  for (let step = 0; step < limit; step++) {
+    const now = look();
+    if (!now) throw new Error("the drawing of the animated code went away");
+    if (!seen.has(now.at)) {
+      seen.add(now.at);
+      frames.push(now);
+    }
+    if (first.n === 1 || seen.size >= now.n) break;
+    button(/^Next frame$/).click();
+    for (let i = 0; i < 300; i++) {
+      await wait(10);
+      const after = look();
+      if (after && after.at !== now.at) break;
+    }
+  }
+  return { n: first.n, frames };
+}
+
+/** In the page: what the export screen's ledger says (Signer.tsx, WatchSummaryLedger). */
+function readExportLedger() {
+  const text = (el) => (el ? el.textContent.replace(/\s+/g, " ").trim() : null);
+  const rows = [...document.querySelectorAll("dl.ledger .ledger-row")];
+  const row = (label) => rows.find((r) => text(r.querySelector("dt")) === label)?.querySelector("dd") ?? null;
+  return {
+    network: text(row("Network")),
+    keys: text(row("Keys in this export")),
+    receive: text(row("Receive addresses")),
+    change: text(row("Change addresses")),
+    first: row("First receive address")?.querySelector("code")?.textContent.replace(/\s+/g, "") ?? null,
+  };
+}
+
+/** In the page: what the signer's review shows (Signer.tsx, SignerReview): the outputs by section, the totals, any refusal. */
+function readReview() {
+  const text = (el) => (el ? el.textContent.replace(/\s+/g, " ").trim() : null);
+  const rows = [...document.querySelectorAll("dl.ledger .ledger-row")];
+  const row = (label) => text(rows.find((r) => text(r.querySelector("dt")) === label)?.querySelector("dd"));
+  const outputs = (id) =>
+    [...document.querySelectorAll(`section[aria-labelledby="${id}"] .review-output`)].map((li) => ({
+      address: li.querySelector(".hash-full code")?.textContent.replace(/\s+/g, "") ?? null,
+      amount: text(li.querySelector(".amount-exact")),
+    }));
+  return {
+    leaving: outputs("signer-leaving"),
+    own: outputs("signer-own"),
+    leavesTotal: row("Amount that leaves the wallet"),
+    fee: row("Network fee"),
+    feeRate: row("Fee rate"),
+    refused: document.querySelector(".notice-warn[role=alert]") !== null,
+  };
+}
+
+/** The frames of an animated code cannot be read here (no decoder, or one the decoder will not read): not a fault of the app. */
+class Unreadable extends Error {}
+
+/**
+ * Every frame of the animated code on the page, as the text a camera would hand the wallet, in order: the page's own
+ * buttons step through it, and each frame's drawing is read by the page's own decoder (qrframes.mjs). Throws `Unreadable`
+ * when the decoder cannot be loaded or will not read a frame, and an ordinary error when the page does not draw the code
+ * as it should (no drawing, no way to step it, a frame never shown).
+ */
+async function readAnimatedCode() {
+  let decodeQr;
+  try {
+    decodeQr = await pageDecoder(repo);
+  } catch (e) {
+    throw new Unreadable(`the page's decoder cannot be loaded here (${e.message})`);
+  }
+  const found = new Map();
+  let total = null;
+  for (let round = 0; total === null || found.size < total; round++) {
+    if (total !== null && round > Math.ceil(total / 25) + 5) break;
+    const got = await inPage(stepThroughCode, 25);
+    total = got.n;
+    for (const f of got.frames) if (!found.has(f.at)) found.set(f.at, f);
+  }
+  if (found.size < total) throw new Error(`only ${found.size} of the ${total} frames of the animated code were seen`);
+  const texts = [];
+  for (let at = 1; at <= total; at++) {
+    const f = found.get(at);
+    const text = readSvg(decodeQr, f.view, f.d);
+    if (text === null) throw new Unreadable(`frame ${at} of ${total}, drawn as a QR code, is not read by the page's decoder`);
+    texts.push(text);
+  }
+  return texts;
+}
+
+/** The frames as a camera might hand them over: from the middle, and the first one twice (any order, copies allowed). */
+function asRead(frames) {
+  const mid = Math.floor(frames.length / 2);
+  return [...frames.slice(mid), ...frames.slice(0, mid), frames[0]];
+}
+
+/**
+ * The offline signer (docs/ANDROID.md, "Offline signer"), end to end on the emulator and the regtest nodes; see the top
+ * of this file for the order of it. Checks print as the others do; what this phase cannot check is reported at its end.
+ */
+async function offlineSignerPhase() {
+  log("=== the offline signer phase");
+  let uid = "";
+  let hostFunded = false;
+  const sockets = [];
+  let socketsBefore = [];
+  let lightBefore = false;
+
+  // The nodes' peers and the app's sockets, at a point of the phase where the app must be silent: a connection seen
+  // fails the phase there, naming the step. That none was seen is reported at the end, with the proof that the means
+  // of seeing it work.
+  const quiet = (at) => {
+    if (signerWatcher && signerWatcher.violations.size > 0) {
+      check(`no connection from the emulator reaches a node (${at})`, false, JSON.stringify([...signerWatcher.violations.values()]));
+    }
+    const open = appSockets(uid);
+    sockets.push({ at, n: open.length });
+    if (open.length > 0) check(`the offline signer holds no socket (${at})`, false, open.join("; "));
+  };
+  // A stretch of the phase in which nothing may connect, watched once a second.
+  const observe = async (seconds, at) => {
+    for (let i = 0; i < seconds; i++) {
+      await sleep(1000);
+      quiet(at);
+    }
+  };
+
+  await signerStep("a fresh install of the smoke build", async () => {
+    // What is installed (the release build, after the checks of FLAG_SECURE) goes with its data: the way this script
+    // starts a build from nothing. Its connections to the nodes end with it.
+    await killApp().catch(() => {});
+    try {
+      adb("uninstall", PKG);
+    } catch {}
+    await settle();
+    await installApk(APK);
+    uid = await until("the app's uid", () => shell(`pm list packages -U ${PKG}`).match(/uid:(\d+)/)?.[1] ?? null, { timeout: 30_000, every: 1000 });
+    await until("the earlier app's connections to the nodes to end", async () => (await lightPeers()).length === 0, { timeout: 90_000, every: 1000 });
+    shell("logcat -c");
+    await startApp();
+    await sleep(4000);
+    await attach();
+    await waitText(/Create a new wallet|Create a wallet/i, 120_000);
+    screenshot("20-signer-first-screen");
+  });
+
+  await signerStep("the first screen offers the offline signer", async () => {
+    const text = await pageText();
+    check("the first screen offers to keep the keys on an offline phone", /Keep the keys on an offline phone/.test(text) && /Make this phone an offline signer/.test(text));
+    // A new install is an ordinary wallet until the mode is chosen, and its light client starts at once (docs/ANDROID.md):
+    // it is what the nodes' peer lists and the app's socket table are first shown to see.
+    lightBefore = await until("the fresh install's light client at a node", async () => ((await lightPeers()).length > 0 ? true : null),
+      { timeout: 60_000, every: 1000 }).catch(() => false);
+    socketsBefore = appSockets(uid);
+    log(`before the mode is chosen: light client at a node ${lightBefore}; the app's sockets ${JSON.stringify(socketsBefore)}`);
+  });
+
+  await signerStep("choose the offline signer", async () => {
+    await click(/Make this phone an offline signer/i);
+    await waitText(/I understand that this phone will not connect to the network in this mode/i);
+    check("choosing the mode asks for no password while there is no wallet", !(await ev("!!document.querySelector('input[type=password]')")));
+    screenshot("21-signer-setup");
+    await tick("label.check input[type=checkbox]");
+    await click(/Make this phone an offline signer/i);
+    const state = await until("the app in the offline signer mode", async () => {
+      const st = await ev("window.__LATARIS_SIGNER__.status()");
+      return st.mode === "signer" ? st : null;
+    }, { timeout: 120_000, every: 1000 });
+    await waitText(/Set up the offline signer/i, 120_000);
+    check("the app is an offline signer", state.mode === "signer" && state.signer_keys > 0 && state.error === null, JSON.stringify(state));
+    log("the app's log:", appLog("the app.s mode").join(" | ") || "no line about its mode");
+    screenshot("22-signer-welcome");
+    // The light client stopped with the change: the nodes lose it, the app's socket table loses its connections.
+    if (lightBefore) {
+      const ended = await until("the app's connections to end once the mode is chosen",
+        async () => (await lightPeers()).length === 0 && appSockets(uid).length === 0, { timeout: 90_000, every: 1000 }).then(() => true, () => false);
+      check("choosing the offline signer ends the light client's connections (no peer at the nodes, no socket of the app)", ended,
+        `peers ${JSON.stringify(await lightPeers())}, sockets ${JSON.stringify(appSockets(uid))}`);
+    } else {
+      notChecked("choosing the offline signer ends the light client's connections", "the fresh install's light client was not seen at a node before the choice");
+    }
+    signerWatcher = watchPeers(new Set((await nodePeers()).map((p) => p.key)));
+    quiet("the mode is chosen");
+  });
+
+  await signerStep("create the signer's wallet", async () => {
+    await click(/Create a (new )?wallet/i);
+    await waitText(/Create the wallet/i);
+    await fillEvery("input[type=password][autocomplete=new-password]", SIGNER_PASSWORD);
+    screenshot("23-signer-password");
+    await click(/Create the wallet/i);
+    await until("the recovery words", () => ev("document.querySelectorAll('ol.words li').length === 24"), { timeout: 300_000 });
+    const words = await ev("[...document.querySelectorAll('ol.words li')].map((li) => li.textContent.trim().replace(/^\\d+\\s*/, ''))");
+    check("the offline signer's wallet shows 24 recovery words", words.length === 24 && words.every((w) => /^[a-z]+$/.test(w)));
+    await ev("document.querySelector('.check input[type=checkbox]').click()");
+    await click(/^Continue$/i);
+    await until("the quiz's fields", () => ev("document.querySelectorAll('input[id^=word-]').length === 3"), { timeout: 60_000 });
+    const asked = await ev("[...document.querySelectorAll('input[id^=word-]')].map((e) => Number(e.id.slice(5)))");
+    for (const n of asked) await fill(`#word-${n}`, words[n - 1]);
+    await click(/^Check$/i);
+    await waitText(/Your wallet is ready/i, 60_000);
+    await go("/");
+    await waitText(/Read a payment/i, 60_000);
+    const home = await pageText();
+    check("the signer's home offers the export and the signing", /Show this wallet to your computer/.test(home) && /Read a payment/.test(home));
+    screenshot("24-signer-home");
+    quiet("the wallet is made");
+  });
+
+  await signerStep("Settings: the connection and the mode", async () => {
+    await go("/settings");
+    const connection = await until("Settings' Connection section", async () => await textOf(CONNECTION_SECTION), { timeout: 60_000, every: 500 });
+    check("Settings' Connection says the light client is not running", /Not running/.test(connection) && /starts no light client/.test(connection), connection.slice(0, 200));
+    const mode = await textOf(MODE_SECTION);
+    check("Settings' Mode says offline signer", mode !== null && /Offline signer/.test(mode), (mode ?? "no Mode section").slice(0, 160));
+    screenshot("25-signer-settings");
+    quiet("Settings is open");
+  });
+
+  // The watch-only export, read off the screen.
+  let exported = null;
+  let frames = [];
+  await signerStep("the watch-only export on the phone", async () => {
+    await go("/signer/export");
+    await waitText(/Show the export/i, 60_000);
+    screenshot("26-signer-export-form");
+    if (await ev("!!document.querySelector('input[type=password]')")) await fill("input[type=password]", SIGNER_PASSWORD);
+    await click(/^Show the export$/i);
+    await until("the export's animated code", () => ev("!!document.querySelector('.animated-qr svg.qr')"), { timeout: 300_000, every: 1000 });
+    exported = await inPage(readExportLedger);
+    log("the export screen:", JSON.stringify(exported));
+    check("the export screen shows the keys, both ranges and the first receive address", /\d/.test(exported.keys ?? "") && /^0\D+49$/.test(exported.receive ?? "") && /^0\D+49$/.test(exported.change ?? "") && /^rlt/.test(exported.first ?? ""), JSON.stringify(exported));
+    check("the wallet is locked again once the export is shown", (await walletRpc("getwalletinfo")).locked === true);
+    screenshot("27-signer-export");
+    try {
+      frames = await readAnimatedCode();
+    } catch (e) {
+      if (!(e instanceof Unreadable)) throw e;
+      notChecked("reading the export, and everything that needs it (the watch-only wallet, the payment, the signature)", e.message);
+      return;
+    }
+    check("every frame of the export is read off the screen as an LTRW frame", frames.length > 1 && frames.every((f, i) => f.startsWith(`LTRW/${i + 1}/${frames.length}/`)), `${frames.length} frames`);
+    quiet("the export is shown");
+  });
+
+  // The computer: a watch-only wallet from the frames, coins, a payment.
+  let payee = null;
+  let minerAddr = null;
+  let created = null;
+  let expected = null;
+  if (frames.length > 0) {
+    await signerStep("the host's watch-only wallet", async () => {
+      await startWatch();
+      const seen = await watch.call("decodewatchframes", { frames: asRead(frames) });
+      check("the host reads the export: regtest, the keys and ranges the phone shows, the same first address",
+        seen.network === "regtest" && String(seen.keys) === (exported.keys ?? "").replace(/\D/g, "") && seen.receive.from === 0 && seen.receive.to === 49
+          && seen.change.from === 0 && seen.change.to === 49 && seen.first_address === exported.first,
+        `${seen.network}, ${seen.keys} keys, ${seen.first_address}`);
+      await watch.call("createwatchonly", { keys: asRead(frames) });
+      const info = await watch.call("getwalletinfo");
+      check("the host's wallet made from the frames is watch-only and hands out the phone's first address", info.kind === "watchonly" && (await watch.call("getreceiveaddress")) === exported.first, `${info.kind}`);
+      // A coinbase to the phone's first address, matured by 101 more blocks; the payment goes to a fresh address of the other side.
+      minerAddr = await otherNewAddress();
+      payee = await otherNewAddress();
+      await mine(1, exported.first);
+      await mine(101, minerAddr);
+      const coins = await until("the watch-only wallet's spendable coin", async () => {
+        const b = await watch.call("getbalances");
+        return b.confirmed_units > 0 ? b : null;
+      }, { timeout: 180_000, every: 1500 });
+      check("the host's watch-only wallet has a spendable coin at the phone's address", coins.confirmed_units > 0, JSON.stringify(coins).slice(0, 160));
+      hostFunded = true;
+      created = await watch.call("createpslt", { outputs: { [payee]: "1.5" }, fee_rate: 2 });
+      expected = await watch.call("decodepslt", { pslt: created.pslt });
+      check("the host builds an unsigned payment of 1.5 LTR to another address", typeof created.pslt === "string" && expected.fee_units > 0, `fee ${expected.fee}`);
+    });
+
+    await signerStep("the phone reviews and signs the payment", async () => {
+      const unsigned = (await watch.call("encodepsltframes", { pslt: created.pslt, frame_bytes: 1000 })).frames;
+      await go("/signer/sign");
+      await fillArea("textarea", asRead(unsigned).join("\n"));
+      await click(/^Read the payment$/i);
+      await waitText(/Check before you sign/i, 120_000);
+      const review = await inPage(readReview);
+      log("the review:", JSON.stringify(review));
+      screenshot("28-signer-review");
+      check("the review shows the destination address and the amount",
+        review.leaving.length === 1 && review.leaving[0].address === payee && review.leaving[0].amount === "1.50000000 LTR" && review.leavesTotal === "1.50000000 LTR",
+        JSON.stringify(review.leaving));
+      check("the review shows the fee", review.fee === `${expected.fee} LTR`, `${review.fee} (the host's reading: ${expected.fee}); fee rate ${review.feeRate}`);
+      check("the review shows the change as the wallet's own, and no refusal", review.own.length >= 1 && !review.refused, JSON.stringify(review.own));
+
+      // A wrong password: refused, nothing signed, the wallet still locked.
+      await fill("input[type=password]", WRONG_PASSWORD);
+      await click(/^Sign$/);
+      const message = await until("the refusal of the wrong password", () => textOf("p.field-error[role=alert]"), { timeout: 180_000, every: 1000 });
+      const afterWrong = await pageText();
+      check("a wrong password is refused and nothing is signed", !/The signed payment/.test(afterWrong) && (await walletRpc("getwalletinfo")).locked === true, message);
+      screenshot("29-signer-wrong-password");
+      quiet("after a wrong password");
+
+      // The right one signs, and the wallet is locked again.
+      await fill("input[type=password]", SIGNER_PASSWORD);
+      await click(/^Sign$/);
+      await until("the signed payment's animated code", () => ev("!!document.querySelector('.animated-qr svg.qr')"), { timeout: 300_000, every: 1000 });
+      await waitText(/Signed\. The wallet is locked again/i, 30_000);
+      check("the right password signs, and the wallet is locked again", (await walletRpc("getwalletinfo")).locked === true);
+      screenshot("30-signer-signed");
+      quiet("after the signature");
+
+      // The signed payment, off the screen, to the host: finalised, sent, mined, received.
+      let signedFrames = [];
+      try {
+        signedFrames = await readAnimatedCode();
+      } catch (e) {
+        if (!(e instanceof Unreadable)) throw e;
+        notChecked("the signed payment taken back to the host, sent, mined and received", e.message);
+        return;
+      }
+      check("every frame of the signed payment is read off the screen as an LTRP frame", signedFrames.length >= 1 && signedFrames.every((f, i) => f.startsWith(`LTRP/${i + 1}/${signedFrames.length}/`)), `${signedFrames.length} frames`);
+      const back = await watch.call("decodepsltframes", { frames: asRead(signedFrames) });
+      const sent = await watch.call("finalizepslt", { pslt: back.pslt, broadcast: true });
+      await until("the signed payment in the node's mempool", async () => (await node(0).call("getrawmempool")).includes(sent.txid), { timeout: 60_000 });
+      await mine(1, minerAddr);
+      const tx = await until("the node's block with the payment", async () => {
+        const t = await watch.call("gettransaction", [sent.txid]);
+        return t.confirmations >= 1 ? t : null;
+      }, { timeout: 120_000, every: 1000 });
+      check("the node confirmed the payment the phone signed", tx.confirmations >= 1 && !(await node(0).call("getrawmempool")).includes(sent.txid), `${sent.txid}, ${tx.confirmations} confirmation(s)`);
+      const got = await until("the other side receives 1.5 LTR", async () => {
+        const txs = await other.call("listtransactions");
+        return txs.find((t) => !t.coinbase && num(t.received) === 1.5 && t.confirmations >= 1) ?? null;
+      }, { timeout: 120_000, every: 1500 });
+      check("the destination received the amount the phone signed", num(got.received) === 1.5, JSON.stringify(got).slice(0, 200));
+    });
+  }
+
+  // The way back online.
+  await signerStep("Settings: going online is refused without the password", async () => {
+    await go("/settings");
+    await until("Settings' Mode section", async () => await textOf(MODE_SECTION), { timeout: 60_000, every: 500 });
+    await click(/^Use this phone as an ordinary wallet$/i, MODE_SECTION);
+    await waitText(/will connect to the network with the keys of this wallet/i);
+    await tick(`${MODE_SECTION} input[type=checkbox]`);
+    screenshot("31-signer-go-online");
+    const offered = await ev(`(() => {
+      const b = [...document.querySelectorAll(${JSON.stringify(`${MODE_SECTION} button`)})].find((x) => /ordinary wallet/.test(x.textContent));
+      return b ? !b.disabled : null;
+    })()`);
+    check("the page offers no way online without a password, though the change is confirmed", offered === false, `button enabled: ${offered}`);
+    // What a script in the page could do: send the tick without a password. The app itself refuses.
+    const without = await ev("window.__LATARIS_SIGNER__.choose('online', true)");
+    check("the app refuses to go online without the password, though the change is confirmed", without.outcome === "password_refused" && without.state.mode === "signer", JSON.stringify(without).slice(0, 200));
+    // A wrong password typed in the page.
+    await fill(`${MODE_SECTION} input[type=password]`, WRONG_PASSWORD);
+    await click(/^Use this phone as an ordinary wallet$/i, MODE_SECTION);
+    await waitText(/did not accept the password/i, 180_000);
+    const stillSigner = await ev("window.__LATARIS_SIGNER__.status()");
+    check("a wrong password is refused and the app stays an offline signer", stillSigner.mode === "signer", JSON.stringify(stillSigner).slice(0, 160));
+    screenshot("32-signer-refused");
+    await observe(8, "after the refused changes");
+    const connection = await textOf(CONNECTION_SECTION);
+    check("after the refusals Settings still says the light client is not running", connection !== null && /Not running/.test(connection), (connection ?? "").slice(0, 160));
+  });
+
+  const watched = signerWatcher.stop();
+  check("no connection from the emulator reached a node while the app was an offline signer", watched.violations.size === 0 && watched.polls >= 10,
+    `${watched.polls} polls of the nodes' peers (${watched.failures} failed), ${JSON.stringify([...watched.violations.values()])}`);
+
+  await signerStep("Settings: going online with the right password", async () => {
+    await fill(`${MODE_SECTION} input[type=password]`, SIGNER_PASSWORD);
+    await click(/^Use this phone as an ordinary wallet$/i, MODE_SECTION);
+    await until("the app in the ordinary mode", async () => {
+      const st = await ev("window.__LATARIS_SIGNER__.status()");
+      return st.mode === "online" ? st : null;
+    }, { timeout: 240_000, every: 1000 });
+    await waitText(/Ordinary wallet, connected to the network/i, 180_000);
+    log("the app's log:", appLog("the app.s mode").join(" | ") || "no line about its mode");
+    screenshot("33-signer-online");
+    const light = await until("the light client at a node", async () => {
+      const l = (await lightPeers()).filter((p) => p.handshake);
+      return l.length > 0 ? l : null;
+    }, { timeout: 180_000, every: 1000 });
+    check("the light client connects to the regtest node once the app is online", light.length > 0, light.map((p) => `${p.addr} ${p.subver}`).join(", "));
+    const online = appSockets(uid);
+    log("the app's sockets while online:", JSON.stringify(online));
+    await go("/settings");
+    const connection = await until("Settings' Connection lists the node", async () => {
+      const c = await textOf(CONNECTION_SECTION);
+      return c !== null && /10\.0\.2\.2:3860\d/.test(c) ? c : null;
+    }, { timeout: 120_000, every: 1000 });
+    check("Settings' Connection lists the regtest node and no longer says not running", !/Not running/.test(connection), connection.slice(0, 200));
+    screenshot("34-signer-online-settings");
+
+    // The socket tables saw nothing while the app was a signer: shown to see anything once it is online.
+    const quietSamples = sockets.length;
+    if (socketsBefore.length > 0 || online.length > 0) {
+      check("the app held no socket at any of the checks while it was an offline signer (the same tables showed its sockets online)", sockets.every((s) => s.n === 0),
+        `${quietSamples} readings; online: ${(online.length > 0 ? online : socketsBefore).slice(0, 3).join("; ")}`);
+    } else {
+      notChecked("the app held no socket while it was an offline signer", "the kernel's socket tables showed none of the app's sockets even while it was online, so a reading of none proves nothing");
+    }
+
+    // The wallet, scanned from the chain: the balance the host's watch-only wallet (the same keys) has.
+    const tip = await node(0).call("getblockcount");
+    await until("the app at the tip", async () => {
+      const i = await walletRpc("getwalletinfo");
+      return i.synced_height >= tip ? i : null;
+    }, { timeout: 300_000, every: 2000 });
+    if (hostFunded) {
+      const want = await watch.call("getbalances");
+      await until("the app's balance to be the host's", async () => (await walletRpc("getbalances")).confirmed_units === want.confirmed_units, { timeout: 180_000, every: 2000 }).catch(() => null);
+      const have = await walletRpc("getbalances");
+      check("the wallet's balance after going online is the chain's: the host's watch-only wallet of the same keys has it", have.confirmed_units === want.confirmed_units && want.confirmed_units > 0,
+        `app ${have.confirmed_units} units, host ${want.confirmed_units} units`);
+    } else {
+      notChecked("the wallet's balance after going online", "no coin was sent to the phone's keys in this run, so the host has nothing to compare with");
+    }
+    await go("/");
+    await sleep(1500);
+    screenshot("35-signer-online-overview");
+  });
+
+  notChecked("reading the animated QR code with a camera", "the host reads the drawing of each frame with the page's own decoder; the camera, the screen, the light and the speed of a loop are not in it, and the emulated camera shows no code");
+  notChecked("biometric unlock before a signature", "the image has the fingerprint sensor and no enrolled print (its framework restarts during enrolment, docs/ANDROID.md)");
+  notChecked("flight mode", "the emulator's network stays up: the phase counted the nodes' peers and the app's sockets instead, which is what flight mode would hide");
+  notChecked("a real device", "this is an x86_64 emulator: an arm64 phone, its Keystore, its camera and its memory limits are not tested");
+  notChecked("a forged change label and a fee above the limit refused on the phone", "tested on the host only (apps/mobile/src-tauri/tests/offline_signer.rs)");
+  notChecked("going online with a wallet on the other network too", "no wallet on another network here; tested on the host (lib.rs tests)");
+}
+
 async function finish() {
   // Restart the app: the wallet is still there, locked, and the session is renewed without the user.
   await killApp();
@@ -857,7 +1507,13 @@ async function finish() {
     }
   }
 
-  // Uninstall.
+  // The offline signer, from a fresh install of the smoke build (it leaves that build installed).
+  if (SIGNER_PHASE) await offlineSignerPhase();
+  else notChecked("the offline signer phase", ONE_NODE ? "it runs in the two-node run only" : "--no-signer");
+  return uninstall();
+}
+
+async function uninstall() {
   await killApp().catch(() => {});
   adb("uninstall", PKG);
   await settle();
