@@ -1074,6 +1074,7 @@ identity_backup() {
   local cmd="tar -C /var/lib/lataris --numeric-owner --transform 's,^,lataris-identity/,' -cf -"
   grep -qF "$cmd" "$kit/backup/snapshot.sh" || { echo "snapshot.sh does not archive the identity keys under lataris-identity/"; return 1; }
   grep -qF 'for k in /var/lib/lataris/*/p2pidentity.key' "$kit/backup/snapshot.sh" || { echo "snapshot.sh does not look for every network's key"; return 1; }
+  grep -qF 'not backed up' "$kit/backup/snapshot.sh" || { echo "snapshot.sh does not warn when the node's key is missing"; return 1; }
   ident() { tar -C "$1" --numeric-owner --transform 's,^,lataris-identity/,' -cf - "${@:3}" | zstd -q > "$d/$2.tar.zst"; }
   ident "$d/lataris" good main/p2pidentity.key devnet/p2pidentity.key
   ident "$d/lataris" good-main main/p2pidentity.key
@@ -1086,9 +1087,31 @@ identity_backup() {
   for f in "$d"/bad-*.tar.zst; do
     ! "$kit/backup/restore.sh" --check "$f" >/dev/null 2>&1 || { echo "accepted $(basename "$f")"; return 1; }
   done
-  # Put back owned by the node's user, mode 0600, the key it replaces kept, the node stopped meanwhile.
-  grep -qF 'install -m 0600 -o "$owner" -g "$group" "$key" "$dest"' "$kit/backup/restore.sh" \
-    && grep -qF '.before-restore-' "$kit/backup/restore.sh" || { echo "restore.sh does not put an identity key back"; return 1; }
+  # Put back by place_key: owned by the node's user, mode 0600, the key it replaces kept; never through a link the
+  # node's user could have put in its own directory (the node directory, the network's folder, the key itself).
+  eval "$(sed -n '/^place_key() {/,/^}/p' "$kit/backup/restore.sh")"
+  declare -F place_key >/dev/null || { echo "restore.sh has no place_key"; return 1; }
+  local nd="$d/node" out="$d/outside" me gid new="$d/lataris/main/p2pidentity.key"
+  me="$(id -u)"; gid="$(id -g)"
+  mkdir -p "$nd/main" "$out" && head -c 32 /dev/urandom > "$nd/main/p2pidentity.key" && chmod 0644 "$nd/main/p2pidentity.key"
+  cp "$nd/main/p2pidentity.key" "$d/old.key"
+  place_key "$nd" main "$new" "$me" "$gid" T1 >/dev/null || { echo "place_key refused a plain restore"; return 1; }
+  cmp -s "$new" "$nd/main/p2pidentity.key" && cmp -s "$d/old.key" "$nd/main/p2pidentity.key.before-restore-T1" \
+    && [ "$(stat -c %a "$nd/main/p2pidentity.key")" = 600 ] || { echo "place_key did not replace the key, keep the old one and set 0600"; return 1; }
+  place_key "$nd" main "$new" "$me" "$gid" T2 >/dev/null && [ ! -e "$nd/main/p2pidentity.key.before-restore-T2" ] \
+    || { echo "place_key replaced a key with itself"; return 1; }
+  place_key "$nd" devnet "$new" "$me" "$gid" T3 >/dev/null && [ "$(stat -c %a "$nd/devnet")" = 700 ] && cmp -s "$new" "$nd/devnet/p2pidentity.key" \
+    || { echo "place_key did not make a missing network folder 0700"; return 1; }
+  # Links: the network's folder, the key, the node directory itself. Each refused, nothing written outside.
+  mkdir -p "$d/l1" && ln -s "$out" "$d/l1/main"
+  ! place_key "$d/l1" main "$new" "$me" "$gid" T4 >/dev/null 2>&1 || { echo "place_key followed a linked network folder"; return 1; }
+  mkdir -p "$d/l2/main" && ln -s "$out/victim" "$d/l2/main/p2pidentity.key"
+  ! place_key "$d/l2" main "$new" "$me" "$gid" T5 >/dev/null 2>&1 || { echo "place_key followed a linked key"; return 1; }
+  ln -s "$nd" "$d/l3"
+  ! place_key "$d/l3" main "$new" "$me" "$gid" T6 >/dev/null 2>&1 || { echo "place_key followed a linked node directory"; return 1; }
+  [ -z "$(ls -A "$out")" ] || { echo "place_key wrote outside the node directory: $(ls -A "$out")"; return 1; }
+  ! place_key "$nd" main "$d/long/main/p2pidentity.key" "$me" "$gid" T7 >/dev/null 2>&1 || { echo "place_key took a key of 33 bytes"; return 1; }
+  grep -qF 'place_key "$node_dir" "$net" "$key"' "$kit/backup/restore.sh" || { echo "restore.sh does not use place_key"; return 1; }
   grep -qF '/var/lib/lataris/*/p2pidentity.key' "$kit/backup/secrets.sh" || { echo "secrets.sh does not archive the identity keys"; return 1; }
 }
 if command -v zstd >/dev/null; then

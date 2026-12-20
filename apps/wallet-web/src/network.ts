@@ -64,6 +64,15 @@ export interface NetworkBridge {
   connection?(): Promise<Connection>;
 }
 
+/**
+ * Whether the page runs in the Android app: its window script defines these calls, and nothing else does (the
+ * desktop app and the browser wallet define none).
+ */
+export function inAndroidApp(): boolean {
+  const g = globalThis as { __LATARIS_NETWORK__?: unknown; __LATARIS_SCREEN__?: unknown; __LATARIS_BIOMETRIC__?: unknown };
+  return g.__LATARIS_NETWORK__ != null || g.__LATARIS_SCREEN__ != null || g.__LATARIS_BIOMETRIC__ != null;
+}
+
 /** The app's calls, or null outside the Android app. */
 export function networkBridge(): NetworkBridge | null {
   return (globalThis as { __LATARIS_NETWORK__?: NetworkBridge }).__LATARIS_NETWORK__ ?? null;
@@ -124,8 +133,8 @@ export function stateDetail(c: Connection): string {
  * Whether a received payment in the block at `height` is verified: the app reports a seed node that proved its
  * identity, that seed has shown a block at or above it on the app's chain, and the wallet is on that chain (a payment
  * on a branch the chain has left, before the wallet rolls back, proves nothing by its height). Outside the Android app (`null`)
- * there is nothing to qualify: the wallet's node is the user's own or the wallet service. In the app, before its
- * first answer (`undefined`), nothing is verified yet.
+ * there is nothing to qualify: the wallet's node is the user's own or the wallet service. In the app, without an answer
+ * (`undefined`: none yet, no call to ask, or the last one failed), nothing is verified.
  */
 export function paymentVerified(c: Connection | null | undefined, height: number | undefined): boolean {
   if (c === null) return true;

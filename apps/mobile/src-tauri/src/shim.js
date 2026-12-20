@@ -51,9 +51,10 @@
   // light client and starts them on the other network) and answers {outcome, state, error}. The page reloads after
   // `done`: its session is the other network's.
   // `connection()` answers, read-only, the light client's {peers: [{address, authenticated, group}], scan, state,
-  // verified_height, tip, pinned_seeds, error}: `state` is "verified" while a seed that proved its identity backs the
-  // chain (docs/LIGHT.md, "Who it trusts"), else "unverified", and the page then shows received payments as not yet
-  // verified.
+  // verified_height, tip, pinned_seeds, wallet_on_chain, error}: `state` is "verified" while a seed that proved its
+  // identity backs the chain (docs/LIGHT.md, "Who it trusts"), "unverified" otherwise, "not_running" when the light
+  // client did not start; the page shows received payments as not yet verified unless verified (also when this call
+  // is missing or fails).
   window.__LATARIS_NETWORK__ = Object.freeze({
     status: () => invoke("network_status"),
     choose: (network) => invoke("network_choose", { network }),

@@ -22,6 +22,75 @@
 set -euo pipefail
 die() { echo "lataris-restore: $*" >&2; exit 1; }
 
+# place_key NODE_DIR NETWORK KEY UID GID STAMP: put the 32-byte KEY at NODE_DIR/NETWORK/p2pidentity.key, owned by
+# UID:GID, mode 0600, a different key there kept as p2pidentity.key.before-restore-STAMP. NODE_DIR belongs to the
+# node's user, who could have put links in it: every step goes through descriptors opened without following a link
+# (O_NOFOLLOW, each name relative to its directory's descriptor), so a link at NODE_DIR, at NETWORK or at the key is
+# refused and nothing outside NODE_DIR is written; a NETWORK folder that exists is used as it is.
+place_key() {
+  python3 -I - "$@" <<'PY'
+import os, stat, sys
+node_dir, net, key, uid, gid, stamp = sys.argv[1:7]
+uid, gid = int(uid), int(gid)
+NAME, TMP = "p2pidentity.key", ".p2pidentity.restore"
+where = "%s/%s/%s" % (node_dir, net, NAME)
+data = open(key, "rb").read()
+if len(data) != 32:
+    sys.exit("lataris-restore: %s is not 32 bytes: nothing was changed" % key)
+DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+try:
+    top = os.open(node_dir, DIR)
+except OSError as e:
+    sys.exit("lataris-restore: %s is a link or not a directory (%s): nothing was changed" % (node_dir, e.strerror))
+try:
+    try:
+        d = os.open(net, DIR, dir_fd=top)
+    except FileNotFoundError:
+        os.mkdir(net, 0o700, dir_fd=top)
+        d = os.open(net, DIR, dir_fd=top)
+        os.fchown(d, uid, gid)
+        os.fchmod(d, 0o700)
+    except OSError as e:
+        sys.exit("lataris-restore: %s/%s is a link or not a directory (%s): nothing was changed" % (node_dir, net, e.strerror))
+    try:
+        try:
+            st = os.stat(NAME, dir_fd=d, follow_symlinks=False)
+        except FileNotFoundError:
+            st = None
+        if st is not None:
+            if not stat.S_ISREG(st.st_mode):
+                sys.exit("lataris-restore: %s is a link or not a plain file: nothing was changed" % where)
+            with os.fdopen(os.open(NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=d), "rb") as f:
+                if f.read() == data:
+                    print("lataris-restore: %s is already this key" % where)
+                    sys.exit(0)
+        try:
+            os.unlink(TMP, dir_fd=d)
+        except FileNotFoundError:
+            pass
+        fd = os.open(TMP, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=d)
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fchown(fd, uid, gid)
+            os.fchmod(fd, 0o600)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        if st is not None:
+            os.rename(NAME, NAME + ".before-restore-" + stamp, src_dir_fd=d, dst_dir_fd=d)
+            print("lataris-restore: the current %s is now %s.before-restore-%s" % (where, where, stamp))
+        os.rename(TMP, NAME, src_dir_fd=d, dst_dir_fd=d)
+        os.fsync(d)
+        print("lataris-restore: restored %s" % where)
+    finally:
+        os.close(d)
+finally:
+    os.close(top)
+PY
+}
+
 check_only=0
 if [ "${1:-}" = --check ]; then check_only=1; shift; fi
 [ $# -eq 1 ] || { echo "usage: lataris-restore [--check] ARCHIVE.tar.zst" >&2; exit 2; }
@@ -102,9 +171,10 @@ zstd -q -dc "$archive" > "$stage/archive.tar" || die "$archive is not a zstd arc
 top="$(tar_top "$stage/archive.tar" "$stage/list")" || die "$archive refused: nothing was changed"
 if [ "$top" = lataris-identity ]; then
   node_dir=/var/lib/lataris
+  [ ! -L "$node_dir" ] || die "$node_dir is a link: nothing was changed"
   [ -d "$node_dir" ] || die "no $node_dir: the node does not run on this machine; nothing was changed"
-  owner="$(stat -c %U "$node_dir")"
-  group="$(stat -c %G "$node_dir")"
+  uid="$(stat -c %u "$node_dir")"
+  gid="$(stat -c %g "$node_dir")"
   mkdir "$stage/x"
   LC_ALL=C tar -C "$stage/x" --no-same-owner --numeric-owner --no-overwrite-dir -xf "$stage/archive.tar"
   [ -z "$(find "$stage/x" -mindepth 1 ! -type f ! -type d -print -quit)" ] || die "$archive unpacked something other than files and directories"
@@ -112,6 +182,9 @@ if [ "$top" = lataris-identity ]; then
   for key in "$stage/x/lataris-identity"/*/p2pidentity.key; do
     [ -f "$key" ] || continue
     [ "$(stat -c %s "$key")" = 32 ] || die "$key is not 32 bytes: nothing was changed"
+    net="$(basename "$(dirname "$key")")"
+    # Checked again, without following links, as each key is put in place (place_key).
+    [ ! -L "$node_dir/$net" ] && [ ! -L "$node_dir/$net/p2pidentity.key" ] || die "$node_dir/$net or its key is a link: nothing was changed"
     keys+=("$key")
   done
   [ ${#keys[@]} -gt 0 ] || die "$archive holds no identity key: nothing was changed"
@@ -120,22 +193,14 @@ if [ "$top" = lataris-identity ]; then
   for u in "${units[@]}"; do systemctl is-active --quiet "$u" && was+=("$u"); done
   [ ${#was[@]} -eq 0 ] || systemctl stop "${was[@]}"
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  failed=0
   for key in "${keys[@]}"; do
     net="$(basename "$(dirname "$key")")"
-    dest="$node_dir/$net/p2pidentity.key"
-    if [ -e "$dest" ] && cmp -s "$key" "$dest"; then
-      echo "lataris-restore: $dest is already this key"
-      continue
-    fi
-    install -d -m 0700 -o "$owner" -g "$group" "$node_dir/$net"
-    if [ -e "$dest" ]; then
-      mv "$dest" "$dest.before-restore-$stamp"
-      echo "lataris-restore: the current $dest is now $dest.before-restore-$stamp"
-    fi
-    install -m 0600 -o "$owner" -g "$group" "$key" "$dest"
-    echo "lataris-restore: restored $dest from $archive"
+    place_key "$node_dir" "$net" "$key" "$uid" "$gid" "$stamp" || failed=1
   done
+  # The services start again either way; a key that was refused was left as it was.
   [ ${#was[@]} -eq 0 ] || systemctl start "${was[@]}"
+  [ "$failed" = 0 ] || die "a key was not restored (above)"
   exit 0
 fi
 case "$top" in

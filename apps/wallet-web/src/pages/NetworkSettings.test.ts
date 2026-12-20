@@ -12,10 +12,11 @@ import type { Connection } from "../network";
 import { CONNECTION_QUERY, NetworkConnection } from "./NetworkSettings";
 import { StatusBadge } from "./Overview";
 
-const holder = globalThis as { __LATARIS_NETWORK__?: unknown };
+const holder = globalThis as { __LATARIS_NETWORK__?: unknown; __LATARIS_SCREEN__?: unknown };
 
 afterEach(() => {
   delete holder.__LATARIS_NETWORK__;
+  delete holder.__LATARIS_SCREEN__;
 });
 
 /** `node` rendered with `answer` as the app's connection (none: outside the app). */
@@ -96,6 +97,42 @@ describe("a light client that is not running", () => {
     expect(out).toContain(t("network.not_running_detail"));
     expect(out).not.toContain(t("network.unverified_no_seed_detail"));
     expect(out).not.toContain(t("network.verified"));
+  });
+});
+
+describe("in the Android app, an answer that is missing or failed", () => {
+  const confirmed = t("common.n_confirmations", { count: 3 });
+  const unverified = t("network.not_yet_verified_confirmations", { confirmations: confirmed });
+
+  it("reads as not yet verified when the app has no connection call", () => {
+    holder.__LATARIS_NETWORK__ = { status: () => Promise.resolve(null) };
+    expect(text(render(createElement(StatusBadge, { tx: tx(100) })))).toContain(unverified);
+    delete holder.__LATARIS_NETWORK__;
+    // Any of the app's window calls says it is the app.
+    holder.__LATARIS_SCREEN__ = { secure: () => Promise.resolve() };
+    expect(text(render(createElement(StatusBadge, { tx: tx(100) })))).toContain(unverified);
+  });
+
+  it("reads as not yet verified when the last answer failed, whatever an earlier one said", () => {
+    const client = new QueryClient();
+    holder.__LATARIS_NETWORK__ = { connection: () => Promise.reject(new Error("gone")) };
+    const query = client.getQueryCache().build(client, { queryKey: CONNECTION_QUERY });
+    query.setState({
+      data: conn(),
+      dataUpdatedAt: 1,
+      status: "error",
+      error: new Error("gone"),
+      errorUpdatedAt: 2,
+      fetchStatus: "idle",
+    });
+    const out = renderToStaticMarkup(
+      createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, createElement(StatusBadge, { tx: tx(100) }))),
+    );
+    expect(text(out)).toContain(unverified);
+  });
+
+  it("changes nothing outside the app (desktop, browser wallet)", () => {
+    expect(text(render(createElement(StatusBadge, { tx: tx(100) })))).not.toContain(unverified);
   });
 });
 

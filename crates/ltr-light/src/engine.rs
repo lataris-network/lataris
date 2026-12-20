@@ -574,6 +574,9 @@ pub struct Engine {
     addrs: AddrBook,
     retry: BTreeMap<SocketAddr, (u64, u64)>,
     banned: BTreeMap<SocketAddr, u64>,
+    /// Pinned addresses whose authenticated seed earned a ban, and until when: only these stop a pinned
+    /// dial (a ban an unauthenticated connection earned at the seed's IP never does).
+    seed_bans: BTreeMap<SocketAddr, u64>,
     round: Round,
     round_wait_until: u64,
     /// Since when enough filter peers, though not all, could take part in the next round.
@@ -673,6 +676,7 @@ impl Engine {
             addrs: AddrBook::default(),
             retry: BTreeMap::new(),
             banned: BTreeMap::new(),
+            seed_bans: BTreeMap::new(),
             round: Round::Idle,
             round_wait_until: 0,
             ready_since: None,
@@ -807,6 +811,14 @@ impl Engine {
         let Some(p) = self.peers.remove(&id) else {
             return;
         };
+        let pinned = self.pins.contains_key(&canonical(&p.addr));
+        // An unauthenticated connection at a pinned address may be anyone (a man in the middle): it is
+        // dropped, never allowed to get the seed's address banned.
+        let ban = ban && (!pinned || p.authenticated);
+        if ban && pinned {
+            self.seed_bans
+                .insert(canonical(&p.addr), self.now.unix.saturating_add(BAN_SECS));
+        }
         if ban {
             tracing::info!(peer = id, addr = %p.addr, reason, "peer banned");
             // A routable peer's whole IP: another port is the same peer.
@@ -893,7 +905,9 @@ impl Engine {
     ) {
         self.dialing.remove(&addr);
         self.unpinned_dialing.remove(&addr);
-        if self.is_banned(&addr) {
+        // A seed that proved its identity is refused only for a ban it earned itself.
+        let proved = authenticated && self.pins.contains_key(&canonical(&addr));
+        if (proved && self.seed_banned(&addr)) || (!proved && self.is_banned(&addr)) {
             self.out.push(Output::Disconnect {
                 id,
                 reason: "banned".into(),
@@ -2448,15 +2462,31 @@ impl Engine {
             .map(|p| canonical(&p.addr))
             .collect();
         for a in candidates {
-            if self.peers.len().saturating_add(self.dialing.len()) >= limit {
-                break;
-            }
             // `[::ffff:a.b.c.d]:port` is the pinned `a.b.c.d:port`.
             let pinned = self.pins.contains_key(&canonical(&a));
             let a = if pinned { canonical(&a) } else { a };
+            // A pinned dial may take one slot above the limit: it replaces its unauthenticated
+            // duplicate, or else nothing more is dialled until the count is back under the limit.
+            let room = if pinned {
+                limit.saturating_add(1)
+            } else {
+                limit
+            };
+            if self.peers.len().saturating_add(self.dialing.len()) >= room {
+                if pinned {
+                    continue;
+                }
+                break;
+            }
+            // A pinned address is held back only by a ban its authenticated seed earned.
+            let banned = if pinned {
+                self.seed_banned(&a)
+            } else {
+                self.is_banned(&a)
+            };
             if connected.contains(&canonical(&a))
                 || self.dialing.contains(&a)
-                || self.is_banned(&a)
+                || banned
                 || self.retry.get(&a).is_some_and(|(at, _)| *at > self.now.ms)
             {
                 continue;
@@ -2561,6 +2591,7 @@ impl Engine {
         }
         let unix = self.now.unix;
         self.banned.retain(|_, until| *until > unix);
+        self.seed_bans.retain(|_, until| *until > unix);
         let due: Vec<PeerId> = self
             .peers
             .iter_mut()
@@ -2823,6 +2854,13 @@ impl Engine {
     /// Whether a re-check of grown locks is pending.
     pub fn rechecking(&self) -> bool {
         self.scan.rechecking()
+    }
+
+    /// Whether the seed pinned at `addr` earned a ban while authenticated.
+    fn seed_banned(&self, addr: &SocketAddr) -> bool {
+        self.seed_bans
+            .get(&canonical(addr))
+            .is_some_and(|until| *until > self.now.unix)
     }
 
     /// Whether `addr` is banned.

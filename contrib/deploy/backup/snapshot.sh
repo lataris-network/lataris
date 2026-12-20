@@ -89,6 +89,12 @@ identity_keys() {
   for k in /var/lib/lataris/*/p2pidentity.key; do
     [ -f "$k" ] && keys+=("${k#/var/lib/lataris/}")
   done
+  # The network the node runs (its unit's --network) must have its key: warn, never fail, when it does not.
+  local net
+  net="$(sed -n 's/.*--network=\([a-z]*\).*/\1/p' /etc/systemd/system/lataris-node.service 2>/dev/null | head -1)"
+  if [ -n "$net" ] && [ ! -f "/var/lib/lataris/$net/p2pidentity.key" ]; then
+    echo "lataris-snapshot: WARNING: no /var/lib/lataris/$net/p2pidentity.key: the node's identity key is not backed up" >&2
+  fi
   [ ${#keys[@]} -gt 0 ] || return 0
   file="$out/$host-identity-$stamp.tar.zst.age"
   if tar -C /var/lib/lataris --numeric-owner --transform 's,^,lataris-identity/,' -cf - "${keys[@]}" | zstd -q -19 | age -r "$recipient" > "$file.part"; then

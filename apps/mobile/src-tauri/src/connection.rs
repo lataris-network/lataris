@@ -140,16 +140,23 @@ pub fn of(
     }
 }
 
-/// The connection of `light` now, for the wallet whose last block is `wallet_tip`.
+/// The connection of `light` now, for the wallet whose last block is `wallet_tip`. The state, the verified height,
+/// the peers and whether the wallet's block is on the chain come from one query of the engine, so they are of one
+/// moment (a reorganisation between two reads cannot pair a payment with another moment's verified height). A
+/// client that does not answer is not verified.
 pub fn read(light: &Light, wallet_tip: Option<(u32, BlockHash)>) -> Connection {
-    let status = light.status();
     let pinned = servers(&light.config().pinned);
-    let follows = on_chain(wallet_tip, |h| light.hash_at(h).ok().flatten());
-    match light.peers() {
-        Ok(peers) => of(&status, &peers, pinned, follows),
+    let moment = light.query(move |e| {
+        let follows = on_chain(wallet_tip, |h| e.hash_at(h));
+        (e.status(), e.peer_info(), follows)
+    });
+    match moment {
+        Ok((status, peers, follows)) => of(&status, &peers, pinned, follows),
         Err(e) => Connection {
+            state: State::Unverified,
+            verified_height: None,
             error: Some(e.to_string()),
-            ..of(&status, &[], pinned, follows)
+            ..of(&light.status(), &[], pinned, false)
         },
     }
 }
@@ -233,6 +240,28 @@ mod tests {
         assert_eq!(json["pinned_seeds"], 1);
         assert_eq!(json["error"], "no room");
         assert_eq!(json["wallet_on_chain"], false);
+    }
+
+    #[test]
+    fn a_light_client_that_does_not_answer_reads_unverified() {
+        // Status, peers and the wallet's block are read in one query of the engine, so they are of one moment;
+        // a client that does not answer is not verified, whatever its last published status said.
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = ltr_light::LightConfig::new(ltr_primitives::Network::Regtest, dir.path());
+        cfg.connect = vec!["127.0.0.1:9".parse().unwrap()];
+        let light = Light::start(cfg).unwrap();
+        let c = read(&light, None);
+        assert_eq!(c.error, None);
+        assert!(c.wallet_on_chain, "no wallet block yet");
+        light.shutdown();
+        let c = read(&light, None);
+        assert_eq!(c.state, State::Unverified);
+        assert_eq!(c.verified_height, None);
+        assert!(
+            !c.wallet_on_chain,
+            "no answer: nothing is known to be on the chain"
+        );
+        assert!(c.error.is_some());
     }
 
     #[test]

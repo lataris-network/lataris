@@ -95,8 +95,8 @@ key ([P2P-16]; docs/LIGHT.md, "Who it trusts"): the fingerprints are pinned in t
 `/var/lib/lataris-testnet/devnet/`) is lost, the node makes a new one at its next start and every installed app
 refuses that node as authenticated: the apps show "Not verified" and received payments as "Not yet verified",
 and after a minute without any peer they still use the seed as an ordinary unauthenticated peer, so they keep
-syncing and sending. First restore the key from the weekly identity snapshot or the secrets archive
-(contrib/deploy/README.md, "Restoring"): the node is authenticated again at once, no release needed. Without a
+syncing and sending. First restore the key from the weekly identity snapshot (for main the only copy; the
+testnet's key is also in its secrets archive; contrib/deploy/README.md, "Restoring"): the node is authenticated again at once, no release needed. Without a
 backup, a release must pin the new fingerprint (`getnetworkinfo`'s `p2p_fingerprint`): announce that apps stay
 "Not verified" until users update. If the key may have been copied by someone else, it is compromised, not
 lost: whoever holds it can pass as the seed and is shown as verified; treat it like a key compromise (new key,

@@ -12,6 +12,7 @@ import {
   type Connection,
   type NetworkId,
   networkBridge,
+  inAndroidApp,
   offersSwitch,
   scanText,
   stateDetail,
@@ -26,8 +27,9 @@ export const CONNECTION_QUERY = ["network", "connection"] as const;
 const CONNECTION_REFRESH_MS = 10_000;
 
 /**
- * The app's light client connection: `null` outside the Android app (or in an app that cannot tell), `undefined`
- * until its first answer.
+ * The app's light client connection: `null` outside the Android app (the desktop app and the browser wallet, whose
+ * node is the user's own or the wallet service), `undefined` in the app while there is no answer to go by: none yet,
+ * no call to ask (it must not read as verified), or the last one failed (an earlier answer is not kept).
  */
 export function useConnection(): Connection | null | undefined {
   const bridge = networkBridge();
@@ -38,7 +40,9 @@ export function useConnection(): Connection | null | undefined {
     enabled: ask !== null,
     refetchInterval: CONNECTION_REFRESH_MS,
   });
-  return ask === null ? null : query.data;
+  if (!inAndroidApp()) return null;
+  if (ask === null || query.isError) return undefined;
+  return query.data ?? undefined;
 }
 
 /**

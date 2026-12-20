@@ -172,9 +172,12 @@ before).
   for the fixed seeds), a pinned address is dialled without its pin every other time: an ordinary
   unauthenticated peer, with the v1 fallback, never counted as authenticated. The client syncs from it
   and stays `Unverified`, which is no weaker than any other unauthenticated peer. The pinned dial goes
-  on beside it (with the usual growing wait between attempts), and once the seed proves its identity
-  on a connection of its own the client is `Verified` again and the unauthenticated duplicate is
-  closed.
+  on beside it (with the usual growing wait between attempts, and one slot above `max_peers` if the
+  peers fill the limit), and once the seed proves its identity on a connection of its own the client
+  is `Verified` again and the unauthenticated duplicate is closed. Whoever answers such an
+  unauthenticated connection (perhaps a man in the middle) and misbehaves is dropped, never allowed to
+  get the seed's address banned: a pinned dial is held back only by a ban the authenticated seed
+  earned itself.
 
   `Status::trust` is `Verified` while a connected, authenticated pinned seed's newest block is on the
   header chain the client follows, and `Status::verified_height` is the highest such block; otherwise
@@ -245,8 +248,8 @@ before).
   server as authenticated (with no other seed, it uses it unauthenticated after a minute without a
   peer, above). The key must not change: a seed that loses `p2pidentity.key` gets a new identity at
   its next start and every app that pins the old one refuses it as authenticated until a release pins
-  the new one. The deploy kit's weekly snapshot and secrets archive keep the key, and
-  `lataris-restore` puts it back (contrib/deploy/README.md, "Backups"; docs/INCIDENT_RESPONSE.md). The
+  the new one. The deploy kit's weekly snapshot keeps the key (for main the only copy; the testnet's
+  is also in its secrets archive), and `lataris-restore` puts it back (contrib/deploy/README.md, "Backups"; docs/INCIDENT_RESPONSE.md). The
   testnet node's fingerprint (`--network devnet`, its own key) goes into `TESTNET_PINNED_SEEDS` the
   same way.
 - **The scan checkpoint.** That is why on main nothing

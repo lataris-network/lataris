@@ -9,8 +9,10 @@
 # It writes one age-encrypted tar to standard output (never to a terminal): the password file, the
 # 24 words (/root/lataris-faucet-recovery.json, while it is still on the machine), the node's RPC
 # credentials, and the node's identity keys on this machine (/var/lib/lataris/<network>/p2pidentity.key:
-# light clients pin their fingerprints, so a lost key means a new release; docs/INCIDENT_RESPONSE.md). The recipient is LTR_BACKUP_AGE_RECIPIENT (/etc/lataris/backup.env) unless given; only
-# its private key, kept offline, decrypts it. Once the archive is verified offline
+# light clients pin their fingerprints, so a lost key means a new release; docs/INCIDENT_RESPONSE.md). Only a
+# network with a faucet installs it (the testnet's); main's key is kept by lataris-snapshot alone. The
+# recipient is LTR_BACKUP_AGE_RECIPIENT (/etc/lataris/backup.env) unless given; only its private key, kept
+# offline, decrypts it. Once the archive is verified offline
 # (age -d -i key.txt faucet-secrets.tar.age | tar -tv), delete the words from the machine:
 #   shred -u /root/lataris-faucet-recovery.json
 set -euo pipefail
