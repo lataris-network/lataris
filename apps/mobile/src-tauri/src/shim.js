@@ -66,16 +66,20 @@
   // true (the page has asked and the person agreed) and, with a wallet on the phone (either way), when the app's
   // wallet service accepts `password` as that of every wallet on it; it restarts the wallet. `export({ start, count,
   // frame_bytes })` gives the signer's public keys as the frames of a watch-only export.
-  window.__LATARIS_SIGNER__ = Object.freeze({
-    status: () => invoke("signer_status"),
-    choose: (mode, confirmed, password) =>
-      invoke("signer_choose", {
-        mode,
-        confirmed: confirmed === true,
-        password: typeof password === "string" ? password : null,
-      }),
-    export: (request) => invoke("signer_export", { request }),
-  });
+  // Not defined where the app does not offer the signer (`__LATARIS_SIGNER_OFF__`, set by the app before this
+  // script): the page then shows no signer door, mode or screen.
+  if (window.__LATARIS_SIGNER_OFF__ !== true) {
+    window.__LATARIS_SIGNER__ = Object.freeze({
+      status: () => invoke("signer_status"),
+      choose: (mode, confirmed, password) =>
+        invoke("signer_choose", {
+          mode,
+          confirmed: confirmed === true,
+          password: typeof password === "string" ? password : null,
+        }),
+      export: (request) => invoke("signer_export", { request }),
+    });
+  }
 
   // Screenshots (docs/ANDROID.md, "Security"): the window carries FLAG_SECURE until the page says no secret is on
   // screen (wallet-web's screen.ts, the one caller). `secure(on)` keeps the protection unless `on` is exactly false.

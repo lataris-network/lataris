@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import { can } from "../backend";
 import { usePageTitle } from "../layout";
 import { inAndroidApp } from "../network";
-import { signerBridge } from "../signer";
+import { PHONE_SIGNER_OFFERED, signerBridge } from "../signer";
 import { t } from "../i18n/t";
 
 /** No wallet yet: two box doors side by side, the new one with the key tag (create), the one you
@@ -12,7 +12,7 @@ import { t } from "../i18n/t";
 export function WelcomePage() {
   usePageTitle(t("welcome.welcome"));
   const signer = signerBridge() !== null;
-  const watch = !signer && !inAndroidApp() && can("watchonly");
+  const watch = PHONE_SIGNER_OFFERED && !signer && !inAndroidApp() && can("watchonly");
   return (
     <div className="stack welcome">
       <div className="page-head">

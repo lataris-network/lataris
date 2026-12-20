@@ -9,11 +9,28 @@
 //! cannot be read keeps the app offline.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
 /// The file that keeps the mode, in the app's private storage.
 pub const FILE: &str = "mode.json";
+
+/// Whether this run offers the offline signer. The library does (its tests use it). The app's own start (`run`)
+/// keeps it only in the emulator smoke build: a computer's camera does not yet read the signer's dense codes
+/// reliably (`docs/KNOWN_ISSUES.md`), so a released build is an ordinary wallet whatever the mode file says, its
+/// page is given no signer bridge, and a change to the signer is refused.
+static OFFERED: AtomicBool = AtomicBool::new(true);
+
+/// Say whether this run offers the offline signer (once, before the mode is loaded).
+pub fn set_offered(on: bool) {
+    OFFERED.store(on, Ordering::SeqCst);
+}
+
+/// Whether this run offers the offline signer.
+pub fn offered() -> bool {
+    OFFERED.load(Ordering::SeqCst)
+}
 
 /// How the app runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +74,15 @@ fn file(files: &Path) -> PathBuf {
 /// existed). A file that is there but cannot be read, or names no mode, is read as the offline signer: a damaged
 /// file never takes a signer online.
 pub fn load(files: &Path) -> Mode {
+    load_where(files, offered())
+}
+
+/// [`load`], with whether the offline signer is offered: where it is not, the app is online whatever the file says
+/// (it has no way to leave a signer mode it does not show).
+pub fn load_where(files: &Path, signer_offered: bool) -> Mode {
+    if !signer_offered {
+        return Mode::Online;
+    }
     match std::fs::read(file(files)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Mode::Online,
         Err(_) => Mode::Signer,
@@ -138,6 +164,18 @@ mod tests {
         save(dir.path(), Mode::Online).unwrap();
         assert_eq!(load(dir.path()), Mode::Online);
         assert!(!dir.path().join("mode.json.tmp").exists());
+    }
+
+    #[test]
+    fn where_the_signer_is_not_offered_the_app_is_online_whatever_the_file_says() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load_where(dir.path(), false), Mode::Online);
+        save(dir.path(), Mode::Signer).unwrap();
+        assert_eq!(load_where(dir.path(), true), Mode::Signer);
+        assert_eq!(load_where(dir.path(), false), Mode::Online);
+        std::fs::write(file(dir.path()), b"{").unwrap();
+        assert_eq!(load_where(dir.path(), true), Mode::Signer);
+        assert_eq!(load_where(dir.path(), false), Mode::Online);
     }
 
     #[test]

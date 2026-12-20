@@ -30,7 +30,7 @@ import { SignerExportPage, SignerHomePage, SignerSetupPage, SignerSignPage, Sign
 import { WatchOnlyPage } from "./pages/WatchOnly";
 import { can } from "./backend";
 import { inAndroidApp } from "./network";
-import { signerBridge, useMode } from "./signer";
+import { PHONE_SIGNER_OFFERED, signerBridge, useMode } from "./signer";
 import { ScreenReporter } from "./screen";
 import { useSession } from "./session";
 import { useWalletChanges, useWalletInfo } from "./wallet";
@@ -134,7 +134,9 @@ function SignedIn() {
         ) : (
           <>
             {signerBridge() !== null && <Route path="/signer/setup" element={<SignerSetupPage />} />}
-            {can("watchonly") && !inAndroidApp() && <Route path="/watch-only" element={<WatchOnlyPage />} />}
+            {PHONE_SIGNER_OFFERED && can("watchonly") && !inAndroidApp() && (
+              <Route path="/watch-only" element={<WatchOnlyPage />} />
+            )}
             <Route path="*" element={<WelcomePage />} />
           </>
         )}

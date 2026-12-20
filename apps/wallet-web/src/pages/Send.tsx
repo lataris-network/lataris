@@ -25,6 +25,7 @@ import { reviewPayment, samePayment } from "../review";
 import { cameraAvailable, QrScanner } from "../scan";
 import { useSession } from "../session";
 import { spendableUnits } from "../spendable";
+import { PHONE_SIGNER_OFFERED } from "../signer";
 import { displayLabel } from "../text";
 import { type PaymentRequest, parseUri, uriFromSearch } from "../uri";
 import { useLoaded } from "../wallet";
@@ -718,6 +719,8 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
   // PSLT's own roles; and signing only for a payment it would sign as it is.
   const { payments: payment, change, changeUnits, totalUnits: leaves, warnings, signable } = reviewPayment(decoded);
   const locked = info?.locked ?? true;
+  // A watch-only wallet's payment is shown to its offline phone, where a phone signer is offered (signer.ts).
+  const toPhone = PHONE_SIGNER_OFFERED && info?.kind === "watchonly";
   // Who is paid, judged from the outputs of the PSLT that will be signed (never from what was typed): an
   // address that looks like one already known, and one never paid. Known: the address book, and every
   // address this wallet has paid. The wallet's own addresses are neither.
@@ -859,7 +862,7 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
             <span>{tr("send.i_have_compared_every_character")}</span>
           </label>
         )}
-        {info?.kind === "watchonly" ? (
+        {toPhone ? (
           // A watch-only wallet holds no key: the offline phone signs (docs/SIGNER.md, "A phone as offline signer").
           <Card title={tr("send.sign_on_your_offline_phone")}>
             <p>{tr("send.watch_only_signs_elsewhere")}</p>
@@ -896,7 +899,7 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
           <button type="button" className="button-quiet" onClick={onBack} disabled={busy}>
             {tr("send.change_something")}
           </button>
-          {can("transfer") && info?.kind !== "watchonly" && (
+          {can("transfer") && !toPhone && (
             <Link to="/transfer" state={{ pslt: created.pslt }} className="button button-quiet">
               {tr("send.sign_on_another_device")}
             </Link>

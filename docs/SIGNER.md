@@ -222,6 +222,10 @@ reference without running Rust.
   its lock): after the decisions on ADR 0016 and ADR 0019.
 
 ## 11. A phone as offline signer
+> **Not in the released apps.** The offline signer is built and tested as described here, but the released
+> Android app does not offer it and a computer's wallet shows no door to it
+> ([KNOWN_ISSUES.md](KNOWN_ISSUES.md), "Wallet"). It runs in the emulator test's build only.
+
 The Lataris Android app has an **offline signer** mode ([ANDROID.md](ANDROID.md), "Offline signer"): the phone keeps
 a single-key wallet, starts no light client and opens no connection, and signs PSLTs that a watch-only wallet on a
 computer builds. Phone and computer exchange animated QR codes only. The phone runs the reference wallet itself

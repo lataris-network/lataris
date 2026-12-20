@@ -1535,7 +1535,7 @@ ltr-wallet-cli --network regtest --walletdir ~/signer export-watch --start 1000 
 ltr-wallet-cli --network regtest call importwatchkeys - < more.json
 ```
 
-**With a phone as the offline machine.** The Android app's offline signer mode does the offline side without a
+**With a phone as the offline machine** (not in the released apps: [KNOWN_ISSUES.md](KNOWN_ISSUES.md), "Wallet")**.** The Android app's offline signer mode does the offline side without a
 cable or a file: it shows its public keys as an animated QR code (`LTRW/` frames, up to 150 keys of each chain at
 a time), which the web wallet's first screen ("Watch a wallet kept on an offline phone", camera or paste) or the
 desktop app's watch-only card (paste or file) turns into the watch-only wallet; the PSLT goes to the phone as

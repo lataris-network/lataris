@@ -439,6 +439,12 @@ impl App {
         if from.mode == to {
             return answer(ModeOutcome::Unchanged, None);
         }
+        if to == Mode::Signer && !mode::offered() {
+            return answer(
+                ModeOutcome::NotConfirmed,
+                Some("this build does not offer the offline signer".into()),
+            );
+        }
         if !confirmed {
             return answer(ModeOutcome::NotConfirmed, None);
         }
@@ -793,7 +799,17 @@ pub fn run() {
             .with_max_level(log::LevelFilter::Info)
             .with_tag("lataris"),
     );
-    let shim = include_str!("shim.js");
+    // The offline signer is offered in the emulator smoke build only (`mode::set_offered`): elsewhere the page is
+    // told so before the shim runs, and the shim then defines no signer bridge.
+    mode::set_offered(cfg!(feature = "smoke"));
+    let shim = if mode::offered() {
+        include_str!("shim.js").to_string()
+    } else {
+        format!(
+            "window.__LATARIS_SIGNER_OFF__ = true;\n{}",
+            include_str!("shim.js")
+        )
+    };
     let built = tauri::Builder::default()
         .plugin(biometric_plugin())
         .plugin(screen_plugin())
@@ -824,7 +840,7 @@ pub fn run() {
                 "main",
                 tauri::WebviewUrl::App("index.html".into()),
             )
-            .initialization_script(shim)
+            .initialization_script(shim.as_str())
             // Every page load (a reload, a page that crashed and came back) starts protected, before the page
             // can say anything.
             .on_page_load(|window, payload| {

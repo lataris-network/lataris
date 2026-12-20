@@ -76,6 +76,14 @@ export interface SignerBridge {
   export(request: ExportRequest): Promise<WatchExport>;
 }
 
+/**
+ * Whether a computer's wallet offers the offline phone: the door to a watch-only wallet made from a phone's export,
+ * and "Show it to your phone" on a watch-only wallet's payment. Off, as the released Android app offers no signer
+ * (docs/KNOWN_ISSUES.md, "The offline phone signer is not in the released apps"): a door to a phone nobody has would
+ * lead nowhere. The phone's own screens follow the app's bridge below, not this.
+ */
+export const PHONE_SIGNER_OFFERED: boolean = false;
+
 /** The app's calls, or null outside the Android app (or in an app older than the page). */
 export function signerBridge(): SignerBridge | null {
   return (globalThis as { __LATARIS_SIGNER__?: SignerBridge }).__LATARIS_SIGNER__ ?? null;

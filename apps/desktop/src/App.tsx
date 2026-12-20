@@ -91,6 +91,12 @@ import {
 const LOG_LINES = 1_500;
 /** Lines of earlier runs read back from the log files. */
 const HISTORY_LINES = 300;
+/**
+ * Whether the watch-only card takes an offline phone's frames. Off, as the released Android app offers no signer
+ * (docs/KNOWN_ISSUES.md, "The offline phone signer is not in the released apps"); a key bundle file is taken as before.
+ */
+const PHONE_SIGNER_OFFERED: boolean = false;
+
 /** The largest file read in as an PSLT, frames or a watch-key bundle. */
 const MAX_FILE_BYTES = 64 << 20;
 /** Blocks a pruned node always keeps (latarisd's MIN_BLOCKS_TO_KEEP). */
@@ -1207,21 +1213,23 @@ function WatchOnlyCard({ status: s }: { status: AppStatus }) {
       {bundle && bundle.name && (
         <p className="hint">{rich("app.chosen", { name: <code>{bundle.name}</code> })}</p>
       )}
-      <Field id="watch-frames" label={tr("app.or_paste_the_phone_s_frames")} hint={tr("app.watch_only_from_a_phone")}>
-        {(c) => (
-          <textarea
-            {...c}
-            rows={4}
-            spellCheck={false}
-            disabled={!running}
-            value={bundle && !bundle.name ? bundle.text : ""}
-            onChange={(e) => {
-              setDone(null);
-              setBundle(e.target.value.trim() ? { name: "", text: e.target.value } : null);
-            }}
-          />
-        )}
-      </Field>
+      {PHONE_SIGNER_OFFERED && (
+        <Field id="watch-frames" label={tr("app.or_paste_the_phone_s_frames")} hint={tr("app.watch_only_from_a_phone")}>
+          {(c) => (
+            <textarea
+              {...c}
+              rows={4}
+              spellCheck={false}
+              disabled={!running}
+              value={bundle && !bundle.name ? bundle.text : ""}
+              onChange={(e) => {
+                setDone(null);
+                setBundle(e.target.value.trim() ? { name: "", text: e.target.value } : null);
+              }}
+            />
+          )}
+        </Field>
+      )}
       {!loaded && (
         <Field id="birth" label={tr("app.birth_height_optional")} hint={tr("app.the_first_block_that_can_hold")} error={birthOk ? undefined : tr("app.a_whole_number")}>
           {(c) => <input {...c} type="text" inputMode="numeric" value={birth} onChange={(e) => setBirth(e.target.value)} />}

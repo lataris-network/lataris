@@ -96,6 +96,10 @@ the connection in `tests`: both networks started, stopped and started again over
 
 ## Offline signer
 
+> **Not in the released apps.** The offline signer is built and tested as described here, but the released
+> Android app does not offer it and a computer's wallet shows no door to it
+> ([KNOWN_ISSUES.md](KNOWN_ISSUES.md), "Wallet"). It runs in the emulator test's build only.
+
 The app can be an **offline signer**: a phone that keeps a wallet's keys, never connects to the network, and signs
 payments a computer prepares. The computer holds a watch-only wallet of the same keys: it receives, builds the
 unsigned PSLT and sends the signed one. The two exchange only animated QR codes. What a signer must check, show and
