@@ -1288,7 +1288,8 @@ mod tests {
             assert_eq!(mode::load(dir.path()), Mode::Signer);
         }
         // Back to main: still the offline signer, no light client.
-        assert_eq!(app.choose(Network::Main).outcome, SwitchOutcome::Done);
+        let back = app.choose(Network::Main);
+        assert_eq!(back.outcome, SwitchOutcome::Done, "{back:?}");
         assert_eq!(app.mode(), Mode::Signer);
         assert!(app.light().is_none(), "no light client");
         assert!(app.service().unwrap().wallet().is_some());
