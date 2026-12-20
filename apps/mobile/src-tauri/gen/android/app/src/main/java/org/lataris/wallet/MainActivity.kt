@@ -1,6 +1,7 @@
 package org.lataris.wallet
 
 import android.os.Bundle
+import android.view.View
 import android.view.WindowManager
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
@@ -17,6 +18,12 @@ class MainActivity : TauriActivity() {
     if (!NativeBuild.allowsScreenshots()) {
       window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
     }
+    // Android's autofill is off for the whole window, the page's WebView included: with it on, the WebView
+    // asks Google's autofill service about the fields of every form it shows (the wallet password's too),
+    // over a connection of the app's own. A wallet connects to Lataris nodes only, and an offline signer
+    // to nothing (docs/ANDROID.md, "Offline signer"). A password manager therefore cannot fill the wallet
+    // password; the fingerprint unlock is the app's own way to spare typing it.
+    window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     // The page is laid out between the status bar and the navigation bar (and above the keyboard):

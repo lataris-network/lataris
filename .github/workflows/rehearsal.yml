@@ -19,6 +19,10 @@ on:
         type: choice
         options: [all, miner-smoke, wallet-smoke]
         default: all
+      smoke_args:
+        description: "Extra arguments for the wallet's smoke test, for example --only-signer (the offline signer phase alone; the one-node run is then skipped)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -456,11 +460,20 @@ jobs:
         env:
           TMPDIR: ${{ github.workspace }}/smoke-tmp
           LATARIS_EMU_MEMORY: "4096"
+          SMOKE_ARGS: ${{ inputs.smoke_args }}
         run: |
           mkdir -p "$TMPDIR"
+          # The server names of every TLS connection opened on this runner while the test runs (the emulator's
+          # connections leave through the runner), so a connection the app should not make can be named. A log
+          # aid only: the test's own checks do not read it, and a runner without tcpdump goes on without it.
+          (command -v tcpdump >/dev/null || sudo apt-get install -y -q tcpdump >/dev/null 2>&1) || true
+          sudo tcpdump -i any -nn -A -s 700 'tcp port 443 and (tcp[((tcp[12:1] & 0xf0) >> 2):1] = 0x16)' \
+            > "$TMPDIR/tls-hello.log" 2>/dev/null &
+          echo $! > "$TMPDIR/tls-hello.pid"
           smoke() {
+            # shellcheck disable=SC2086  # SMOKE_ARGS is a list of options
             scripts/heavy.sh node apps/mobile/scripts/smoke.mjs --apk apps/mobile/out/lataris-x86_64-smoke.apk \
-              --release-apk apps/mobile/out/lataris-x86_64.apk --out "$1"
+              --release-apk apps/mobile/out/lataris-x86_64.apk --out "$1" $SMOKE_ARGS
           }
           if ! smoke apps/mobile/smoke-out; then
             echo "second_attempt=true" >> "$GITHUB_OUTPUT"
@@ -470,8 +483,20 @@ jobs:
       # The same test with one of the two nodes. The app then has one filter peer, cannot make the filter
       # cross-check, and sees the payment only by reading whole blocks (docs/LIGHT.md, "Block mode"): the script
       # checks in the app's log that the scan ended in that mode. Tried once more like the test above.
+      - name: the TLS server names seen on the runner during the smoke test
+        if: ${{ !cancelled() }}
+        env:
+          TMPDIR: ${{ github.workspace }}/smoke-tmp
+        run: |
+          sudo kill -INT "$(cat "$TMPDIR/tls-hello.pid")" 2>/dev/null || true
+          sleep 2
+          # Each hello's time and addresses, then the names found in it.
+          awk '/^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]\.[0-9]+ /{head=$0; sub(/: Flags.*/, "", head); next}
+               { while (match($0, /[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|net|org|io|dev|app)/)) { print head, "|", substr($0, RSTART, RLENGTH); $0=substr($0, RSTART+RLENGTH) } }' \
+            "$TMPDIR/tls-hello.log" 2>/dev/null | sort -u | tail -n 300 || true
       - name: smoke test with one node (the light client's block mode)
         id: smoke_one
+        if: ${{ !contains(inputs.smoke_args, '--only-signer') }}
         env:
           TMPDIR: ${{ github.workspace }}/smoke-tmp
           LATARIS_EMU_MEMORY: "4096"
