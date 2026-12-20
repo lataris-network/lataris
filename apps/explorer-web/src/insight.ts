@@ -22,6 +22,18 @@ export function trimDecimal(decimal: string, x: Texts = EN): string {
   return x.dec(groupDigits(whole) + (f ? `.${f}` : ""));
 }
 
+/** A share the API writes as a fraction with three places (`"0.453"`, of one) as a per cent without its sign
+ * (`"45.3"`): the digits move one place, so nothing is rounded again. Anything else is `"—"`. */
+export function sharePercent(share: string, x: Texts = EN): string {
+  const m = /^(\d+)\.(\d{3})$/.exec(share);
+  if (!m) return "—";
+  // Thousandths of one are tenths of a per cent.
+  const tenths = BigInt(`${m[1]}${m[2]}`);
+  const whole = tenths / 10n;
+  const rest = tenths % 10n;
+  return x.dec(rest === 0n ? String(whole) : `${whole}.${rest}`);
+}
+
 /** Hashes per second from a three-place decimal: exact below 1,000 H/s, then with SI prefixes. */
 export function formatRate(decimal: string, x: Texts = EN): string {
   const whole = decimal.split(".")[0] ?? "0";

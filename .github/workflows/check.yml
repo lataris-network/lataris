@@ -73,11 +73,12 @@ jobs:
           python3 -I scripts/trace.py
       - name: differential walk (random chains, every verdict checked by the Python reference, 3 seeds)
         run: scripts/diff.sh 1 3 300
-      - name: assurance tooling tests (fuzz harness, release verification, SBOM, chaos and propagation helpers)
+      - name: assurance tooling tests (fuzz harness, release verification, SBOM, chaos and propagation helpers, pool simulator)
         run: |
           scripts/fuzz_test.sh
           scripts/release_test.sh
           python3 -I scripts/assurance_test.py
+          python3 -I scripts/p2pool_sim/sim_test.py
       - name: site data and addresses (the LIP index is current, its tests, the status probe tests, the genesis ceremony's checks, the address vectors against the bech32m reference)
         run: |
           python3 -I scripts/lips_index.py --check

@@ -251,6 +251,7 @@ mod tests {
                     "getblockchaininfo",
                     "getblockcount",
                     "getblockhash",
+                    "gethealth",
                     "getmempoolinfo",
                     "getrawmempool",
                     "getrawtransaction",

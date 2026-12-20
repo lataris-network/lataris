@@ -22,6 +22,7 @@ const ROUTES: [string, string][] = [
   ["insights", "/insights"],
   ["supply", "/supply"],
   ["mining", "/mining"],
+  ["network", "/network"],
   ["outputs", "/outputs"],
   ["verify", "/verify-file"],
   ["api", "/api-docs"],
@@ -29,7 +30,7 @@ const ROUTES: [string, string][] = [
 ];
 
 // A raw key looks like "nav.overview" or "what.block.loading".
-const RAW = /\b(?:shell|nav|search|live|offline|stopped|announce|dock|table|error|col|home|strip|blocks|pager|block|work|tx|address|mempool|notfound|what|chart|qr|csv|insights|mining|outputs|supply|api|unit|ord|type|range|span|lede|verify)\.[a-z0-9_]+(?:\.[a-z0-9_]+)*\b/;
+const RAW = /\b(?:shell|nav|search|live|offline|stopped|announce|dock|table|error|col|home|strip|blocks|pager|block|work|tx|address|mempool|notfound|what|chart|qr|csv|insights|mining|network|outputs|supply|api|unit|ord|type|range|span|lede|verify)\.[a-z0-9_]+(?:\.[a-z0-9_]+)*\b/;
 
 // A page error is a failure with its message, not a heading that never comes.
 const PAGE_ERRORS = new WeakMap<Page, string[]>();

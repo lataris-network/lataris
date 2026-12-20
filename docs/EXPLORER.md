@@ -43,6 +43,7 @@ ltr-explorer --network testnet --datadir ~/.lataris --web-dir apps/explorer-web/
 | `--wallet-key-budget` | 20000 | address keys one visitor may ask the wallet service about per 10 minutes (a restore's 5,000-address window on both chains is about 10,000); also `LTR_EXPLORER_WALLET_KEY_BUDGET` |
 | `--region-db` | none | the DB-IP Lite country file (`.mmdb`) behind `/api/region`; without it the answer is always `null`; a file that is not there yet is waited for (looked for every minute); also `LTR_EXPLORER_REGION_DB`. See "The region hint" |
 | `--node-utxo-check-secs` | 600 | for the supply check, ask the node for its UTXO set totals (`gettxoutsetinfo`) at most this often, and only when the tip moved; 0 never asks |
+| `--no-node-counts` | off | do not ask the node for the counts of the addresses it knows and do not publish them: `/api/network` then says `nodes` is `{available: false, reason: "hidden"}` (see "Insights", the network page); also `LTR_EXPLORER_NO_NODE_COUNTS` |
 
 The API is read-only and unauthenticated, like any public explorer. It binds to loopback by default;
 `--bind` to another address needs `--allow-public`.
@@ -313,7 +314,8 @@ the network; on testnet and regtest every page also shows the hatched band, and 
 | `reorgs` | sequence number | when the explorer undid blocks, the fork height, and how many |
 | `reorg_blocks` | sequence number ‖ n | the n-th block undone (height, hash, time), written with its undo |
 | `stamps` | stamp digest ‖ height ‖ position ‖ txid ‖ output | — (one row per transaction that carries a file stamp: see "File stamps") |
-| `meta` | `schema`, `tip`, `totals`, `reorg_open`, `stamps` | totals: coinbase payouts, fees, unclaimed, transactions, inputs, signatures; `reorg_open`: the log entry being written until the next block is applied; `stamps`: the `stamps` table is complete |
+| `payouts` | height | the lock of the coinbase output that received the most (the first of equal ones; a data carrier never counts), about 40 bytes; no row for a block whose coinbase has no spendable output (see "Insights", the network page) |
+| `meta` | `schema`, `tip`, `totals`, `reorg_open`, `stamps`, `payouts` | totals: coinbase payouts, fees, unclaimed, transactions, inputs, signatures; `reorg_open`: the log entry being written until the next block is applied; `stamps`, `payouts`: the table of that name is complete for this tip |
 
 A block row also keeps the chain work up to it, its signatures, inputs and unclaimed amount. The
 insight tables are kept like the others: each block adds to them and each undo takes off exactly what
@@ -361,6 +363,7 @@ recomputed per request.
 | `GET /api/stats` | the live stats for other sites (see "Live stats"): `schema`, `network`, `as_of`, `synced`, `node_height`, `rejected`, `tip`, `supply`, `utxo_set`, `difficulty`, `hashrate`, `intervals`, `mempool`, `missing`. The only route with CORS (`--cors-origin`) |
 | `GET /api/supply` | the supply check (see "Insights"): `height, hash`; `schedule {issued, next_subsidy, initial_subsidy, halving_interval, launch_free_blocks, most_ever}` (`most_ever` is [SUBSIDY-1]'s total); `index {claimed, fees, unclaimed, unclaimed_blocks, data_carrier_value, utxo_value, utxo_count}`; `check {expected_utxo_value, difference, ok}`; `unclaimed` (the latest 50 `{height, unclaimed}`); `node` (`{compared: true, height, hash, utxo_value, utxo_count, fetched_at, difference, count_difference}` or `{compared: false, reason, …}`); `halving` (`null` before block 0 is indexed): `{tip_height, tip_time, target_spacing, next_halving, launch_period}`, `next_halving` `{height, blocks_left, number, subsidy_before, subsidy_after, estimated_time, estimate: true}` or `null` once the subsidy is 0, `launch_period` `{last_free_height, first_paid_height, ended, blocks_left, first_subsidy, estimated_time, estimate: true}` or `null` on a network without one |
 | `GET /api/mining?window=<30\|120\|500\|1000>` | `requested` (default 120; any other value is a 400), `window` (blocks measured: `n`, fewer near genesis, as measuring starts at block 1), `hashrate {blocks, work, seconds, hashes_per_second, estimate}` or `null`, `difficulty`, `chain_work`, `target_spacing`, `recent` (oldest first, from block 2 at the earliest: `{height, time, interval, difficulty, tx_count, sigs}`), `intervals {count, mean, median, min, max, buckets: [{label, min, max, count}]}`, `history {bucket_blocks, days, buckets: [{index, from_height, to_height, blocks, first_time, last_time, seconds, work, hashes_per_second, difficulty, txs, sigs}]}` (`days`: buckets the chain has; `buckets`: the newest 90; `work` is the work done in `seconds`) |
+| `GET /api/network?window=<30\|120\|500\|1000>` | how the blocks were spread over payout addresses, and what the explorer's node knows of other nodes (see "Insights"): `tip`, `requested` (default 120; any other value is a 400), `window` (blocks counted: `n`, fewer near genesis; block 0 is nobody's), `miners {from_height, to_height, blocks, unattributed, addresses, largest_share, half_count, top}`, `history {bucket_blocks, days, buckets: [{index, from_height, to_height, first_time, last_time, blocks, unattributed, addresses, largest_share, half_count}]}` (the newest 90 days, as `/api/mining`; a day has the figures but no list of addresses), `reorgs` (the answer of `/api/reorgs?limit=5`), `nodes` (`{available: true, known, tried, networks: {ipv4, ipv6, onion, i2p: {known, tried}}, fetched_at}` or `{available: false, reason}`; `known` is the addresses the node has heard of from other nodes, not verified and some of them out of date, `tried` the nodes it has itself connected to, a lower bound on the nodes that can be reached and no census; `reason` is `hidden` when the operator started the explorer with `--no-node-counts`). The window's `top` is at most 10 `{address, type, version, program, blocks, share}` (the lock as `/api/tx` gives it, with the count and its share); `address` is `null` for a lock with no address form. Shares are of `blocks`, three decimal places, rounded down; `half_count` is the fewest addresses that together found more than half of `blocks`, or `null` |
 | `GET /api/reorgs?limit=<n≤100>` | `recorded` (ever), `kept` (1,000), `max_reorg`, `deepest_listed`, `reorgs` (newest first: `{seq, time, fork_height, depth, blocks: [{height, hash, time}]}`; `depth` counts every block undone, `blocks` lists the first 100, highest first), `histogram` `{entries, buckets: [{min, max, count}]}`: every kept entry counted by depth in nine fixed ranges (1, 2, 3, 4–6, 7–10, 11–20, 21–50, 51–100, 101 or more, where `max` is `null`) |
 | `GET /api/outputs` | `height`, `slh_dsa_active` (versions 0x03 and 0x04 have their ADR 0016 meanings at the tip), `classes` (`[{version, type, created, unspent, spent}]`, each `{count, value}`; `type` is `p2pqh`, `p2pqms`, `p2slh` or `p2hyb` (where active), `data`, `reserved` or `malformed`), `total {created, unspent}`, `txs`, `inputs`, `signatures` |
 
@@ -546,6 +549,47 @@ interval: the free period zeroes the subsidy of its blocks and moves nothing.
   network's estimated hash rate over the last 120 blocks. It is not an attack cost: hash power can be
   rented, and nothing on these pages is priced in money.
 
+**Network** (`/network`). How concentrated block finding is, from the chain, and how many nodes this
+explorer's node has heard of and connected to. All of it is counts and shares; nothing is a judgment. The page leads with two
+figures, the largest share and the fewest addresses that found more than half, for the window chosen
+(30, 120, 500 or 1,000 blocks); under them are the ten addresses with most blocks (each linked to its
+address page), the largest share and the count for more than half by day, the newest reorganisations
+and the node's address counts, in a table with the numbers behind the chart.
+- *Who found the blocks:* each block counts for the *payout address* that received the largest output
+  of its coinbase (the first when two are equal; a data carrier receives nothing and is never chosen). A
+  block whose coinbase has no spendable output counts for nobody (`unattributed`). For a window of N
+  blocks (30, 120, 500 or 1,000, the newest, from block 1 at the earliest) and for each of the newest
+  90 days the answer gives the blocks, how many distinct addresses found one, the `largest_share` (the largest count over the blocks of the span, three places, rounded
+  down) and `half_count`: the fewest addresses that together found *more than half* of the blocks
+  (exactly half is not more); the window also gives the ten addresses with most (`top`), a day does
+  not. A payout address is not necessarily one operator: a pool pays to one
+  address, and one miner can use many. The figures say where the rewards went, not who the miners are.
+  The index keeps one row for each block (`payouts`) so that nothing scans the chain: a window reads
+  its rows, a day its own, and the answer is cached per tip (the days once for all windows). An index
+  made before the table, or moved by an older explorer (the `payouts` mark in `meta` is not the tip),
+  has the table rebuilt from its `outputs` table when it is opened, as the stamp table is; the index
+  format stays version 3.
+- *Reorganisations:* the answer of `/api/reorgs` with the newest five listed, from the same snapshot.
+  They are this explorer's, not the network's.
+- *Nodes:* the counts of addresses in the address manager of the explorer's own node, read from its
+  `gethealth` (role `read`; counts only, never an address), in all and for IPv4, IPv6, Tor and I2P.
+  `known` is the addresses the node has heard of from other nodes: they are not verified, and some may
+  be out of date. `tried` is the nodes it has itself connected to: a lower bound on the nodes that can
+  be reached, not a census. They are asked for at most once a minute, whether the node answered or
+  not; `nodes` says `available: false` with the reason when the node runs no P2P service, is older
+  than the counts, or has not answered, and with the reason `hidden` when the operator has turned the
+  counts off.
+
+Hiding the node's counts. `/api/network` publishes to every visitor two counts from the explorer's own
+node (the addresses it has heard of and the nodes it has connected to, in all and for each kind of
+network) and nothing else about it: only counts, never an address, and not where the node is. Those
+two figures belong to one node at one moment, so a visitor who can read the same figures from a
+particular node can tell that this explorer reads from it. An operator who does not want the explorer
+to be linkable to a particular node starts it with `--no-node-counts` (or
+`LTR_EXPLORER_NO_NODE_COUNTS=1`): it then never asks the node for the counts, `nodes` answers
+`{"available": false, "reason": "hidden"}` and the page says it has no counts to show; every other
+figure is unchanged.
+
 **Outputs and signatures** (`/outputs`). Outputs created, spent and unspent with their values, by lock
 version: P2PQH, P2PQMS, P2SLH (0x03) and hybrid (0x04) where the network has activated ADR 0016 at the
 tip (regtest today; main and devnet have no activation height, and whether to set one is an open decision
@@ -609,7 +653,7 @@ block height, UTC time in ISO 8601, received, sent and net in LTR with "." as th
 browser from the address API, newest first, up to 10,000 rows). The API page (`/api-docs`) documents every route
 above and the wallet service, with the DB-IP credit. Pages: home (`/`), blocks (`/blocks`), block (`/block/:id`), transaction (`/tx/:txid`),
 address (`/address/:address`), mempool (`/mempool`), insights (`/insights`: supply check `/supply`, mining
-and security `/mining?window=`, outputs and signatures `/outputs`), search (the header box and
+and security `/mining?window=`, network `/network?window=`, outputs and signatures `/outputs`), search (the header box and
 `/search?q=`), verify a file (`/verify-file`), not found.
 
 Charts are SVG drawn by the app (no chart library): one series each, named by the card's title, so no

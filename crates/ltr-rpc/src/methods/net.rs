@@ -3,7 +3,7 @@
 use std::net::{IpAddr, SocketAddr};
 
 use ltr_node::{Node, now};
-use ltr_p2p::{AddNode, P2p, PeerInfo, Stopped};
+use ltr_p2p::{AddNode, NetworkInfo, P2p, PeerInfo, Stopped};
 use serde_json::{Value, json};
 
 use super::{Params, R};
@@ -11,6 +11,7 @@ use crate::error::{
     CLIENT_INVALID_IP_OR_SUBNET, CLIENT_NODE_ALREADY_ADDED, CLIENT_NODE_NOT_CONNECTED,
     INVALID_PARAMETER, MISC_ERROR, P2P_DISABLED, RpcError,
 };
+use crate::health::AddressCounts;
 
 /// The network methods, for `help`.
 pub(crate) const NET_METHODS: &[&str] = &[
@@ -81,6 +82,31 @@ fn peer_json(p: &PeerInfo) -> Value {
     })
 }
 
+/// The `getnetworkinfo` result: the node's network summary, with the counts of the addresses its
+/// address manager holds ([`AddressCounts`]) and never the addresses.
+fn network_info_json(i: &NetworkInfo) -> Value {
+    let mut v = json!({
+        "subversion": i.user_agent,
+        "p2p_fingerprint": hex::encode(i.fingerprint),
+        "protocolversion": ltr_p2p::wire::PROTOCOL_VERSION,
+        "localaddress": i.local_addr.map(|a| a.to_string()),
+        "proxy": i.proxy.map(|a| a.to_string()),
+        "onlynet": i.onlynet.iter().map(|r| r.name()).collect::<Vec<_>>(),
+        "onionaddress": i.onion_local_addr.map(|a| a.to_string()),
+        "asmap": i.asmap.map(hex::encode),
+        "connections": i.connections,
+        "connections_in": i.inbound,
+        "connections_out": i.outbound,
+        "networkactive": i.active,
+        "totalbytessent": i.bytes_sent,
+        "totalbytesrecv": i.bytes_recv,
+    });
+    if let Some(o) = v.as_object_mut() {
+        AddressCounts::of(i).put(o);
+    }
+    v
+}
+
 /// Run network method `method`; `None` if it is not one.
 pub(super) fn call(node: &Node, p2p: Option<&P2p>, method: &str, p: &Params<'_>) -> Option<R> {
     if !NET_METHODS.contains(&method) {
@@ -106,25 +132,7 @@ fn dispatch(node: &Node, net: &P2p, method: &str, p: &Params<'_>) -> R {
                 .map(peer_json)
                 .collect(),
         )),
-        "getnetworkinfo" => {
-            let i = net.network_info().map_err(stopped)?;
-            Ok(json!({
-                "subversion": i.user_agent,
-                "p2p_fingerprint": hex::encode(i.fingerprint),
-                "protocolversion": ltr_p2p::wire::PROTOCOL_VERSION,
-                "localaddress": i.local_addr.map(|a| a.to_string()),
-                "proxy": i.proxy.map(|a| a.to_string()),
-                "onlynet": i.onlynet.iter().map(|r| r.name()).collect::<Vec<_>>(),
-                "onionaddress": i.onion_local_addr.map(|a| a.to_string()),
-                "asmap": i.asmap.map(hex::encode),
-                "connections": i.connections,
-                "connections_in": i.inbound,
-                "connections_out": i.outbound,
-                "networkactive": i.active,
-                "totalbytessent": i.bytes_sent,
-                "totalbytesrecv": i.bytes_recv,
-            }))
-        }
+        "getnetworkinfo" => Ok(network_info_json(&net.network_info().map_err(stopped)?)),
         "setnetworkactive" => {
             let active = p
                 .get(0)
@@ -271,5 +279,61 @@ fn dispatch(node: &Node, net: &P2p, method: &str, p: &Params<'_>) -> R {
             MISC_ERROR,
             format!("unhandled network method {method}"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ltr_p2p::NetworkInfo;
+    use ltr_p2p::addrman::NetAddrs;
+    use ltr_p2p::onlynet::Reach;
+
+    fn info() -> NetworkInfo {
+        let row = |net, known, tried| NetAddrs { net, known, tried };
+        NetworkInfo {
+            local_addr: None,
+            connections: 2,
+            inbound: 1,
+            outbound: 1,
+            known_addresses: 14,
+            tried_addresses: 5,
+            address_networks: [
+                row(Reach::Ipv4, 9, 3),
+                row(Reach::Ipv6, 2, 1),
+                row(Reach::Onion, 2, 1),
+                row(Reach::I2p, 1, 0),
+            ],
+            active: true,
+            bytes_sent: 10,
+            bytes_recv: 20,
+            user_agent: "/test/".into(),
+            fingerprint: [7; 32],
+            proxy: None,
+            onlynet: Vec::new(),
+            onion_local_addr: None,
+            asmap: None,
+        }
+    }
+
+    #[test]
+    fn getnetworkinfo_counts_the_addresses_it_knows_by_network_and_lists_none() {
+        // covers: [P2P-9] [P2P-26]
+        let v = network_info_json(&info());
+        assert_eq!(v["known_addresses"], 14);
+        assert_eq!(v["tried_addresses"], 5);
+        assert_eq!(
+            v["address_networks"],
+            json!({
+                "ipv4": { "known": 9, "tried": 3 },
+                "ipv6": { "known": 2, "tried": 1 },
+                "onion": { "known": 2, "tried": 1 },
+                "i2p": { "known": 1, "tried": 0 },
+            })
+        );
+        // What it printed before is still there.
+        assert_eq!(v["connections"], 2);
+        assert_eq!(v["p2p_fingerprint"], hex::encode([7u8; 32]));
+        assert_eq!(v["totalbytesrecv"], 20);
     }
 }

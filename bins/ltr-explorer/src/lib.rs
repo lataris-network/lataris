@@ -658,6 +658,11 @@ pub struct Explorer {
     pub(crate) node_utxo_attempt: Mutex<Option<Instant>>,
     /// How often the node's UTXO set is fetched at most (`None`: never).
     pub(crate) node_utxo_interval: Option<Duration>,
+    /// What the node said about its addresses, as last fetched ([`Explorer::nodes_json`]).
+    pub(crate) node_addresses: Mutex<insights::NodeAddresses>,
+    pub(crate) node_addresses_fetching: AtomicBool,
+    /// Whether the node's address counts are asked for and published (`false`: hidden).
+    pub(crate) node_counts: bool,
     /// Queries answered at once ([`DEFAULT_MAX_QUERIES`]); a request waits at most
     /// `query_wait` for its turn, then is answered 503.
     pub(crate) queries: Arc<tokio::sync::Semaphore>,
@@ -704,11 +709,14 @@ impl Explorer {
             rejected: Mutex::new(None),
             operator: String::new(),
             max_reorg: DEFAULT_MAX_REORG,
-            insight_cache: Mutex::new(Cache::new(16)),
+            insight_cache: Mutex::new(Cache::new(32)),
             node_utxo: Mutex::new(None),
             node_utxo_fetching: AtomicBool::new(false),
             node_utxo_attempt: Mutex::new(None),
             node_utxo_interval: Some(insights::DEFAULT_NODE_UTXO_CHECK),
+            node_addresses: Mutex::new(insights::NodeAddresses::default()),
+            node_addresses_fetching: AtomicBool::new(false),
+            node_counts: true,
             queries: Arc::new(tokio::sync::Semaphore::new(DEFAULT_MAX_QUERIES)),
             query_wait: DEFAULT_QUERY_WAIT,
             wallet: None,
@@ -764,6 +772,15 @@ impl Explorer {
     #[must_use]
     pub fn with_node_utxo_check(mut self, interval: Option<Duration>) -> Self {
         self.node_utxo_interval = interval;
+        self
+    }
+
+    /// Publish the node's address counts on `/api/network` (default), or hide them (`false`):
+    /// the node is then never asked for them and the answer says `{available: false, reason:
+    /// "hidden"}`, so that the explorer cannot be linked to a particular node by what it shows.
+    #[must_use]
+    pub fn with_node_counts(mut self, publish: bool) -> Self {
+        self.node_counts = publish;
         self
     }
 

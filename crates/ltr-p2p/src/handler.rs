@@ -1825,6 +1825,11 @@ impl Handler {
         (self.addrman.len(), self.addrman.tried_count())
     }
 
+    /// Addresses known and tried on each network ([`AddrMan::counts_by_net`]).
+    pub(crate) fn address_networks(&self) -> [crate::addrman::NetAddrs; 4] {
+        self.addrman.counts_by_net()
+    }
+
     pub(crate) fn totals(&self) -> (u64, u64) {
         let sent: u64 = self.peers.values().map(|p| p.bytes_sent).sum();
         (self.total_sent.saturating_add(sent), self.total_recv)

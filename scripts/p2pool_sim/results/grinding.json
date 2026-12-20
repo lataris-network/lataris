@@ -1,0 +1,82 @@
+[
+ {
+  "gain": [
+   1.0142364013974725e-06,
+   1.549053455116115e-07
+  ],
+  "gain_parent_fixed": [
+   0.0,
+   0.0
+  ],
+  "honest_pot_ratio": [
+   0.9999993443903067,
+   1.6911468128256902e-06
+  ],
+  "lever": "uncles, 0.05 eligible per share",
+  "runs": 4
+ },
+ {
+  "gain": [
+   0.0,
+   0.0
+  ],
+  "gain_parent_fixed": [
+   0.0,
+   0.0
+  ],
+  "honest_pot_ratio": [
+   1.0,
+   0.0
+  ],
+  "lever": "uncles, 1 eligible per share",
+  "runs": 4
+ },
+ {
+  "gain": [
+   0.00019492180418028077,
+   5.828633694953955e-05
+  ],
+  "gain_parent_fixed": [
+   0.0,
+   0.0
+  ],
+  "honest_pot_ratio": [
+   0.9981925292883554,
+   0.0004874736603099043
+  ],
+  "lever": "lock: 4 small locks",
+  "runs": 4
+ },
+ {
+  "gain": [
+   0.003711174164738617,
+   0.0003052402073130699
+  ],
+  "gain_parent_fixed": [
+   0.0,
+   0.0
+  ],
+  "honest_pot_ratio": [
+   0.9649039499779808,
+   0.0028208579117029397
+  ],
+  "lever": "lock: 16 small locks",
+  "runs": 4
+ },
+ {
+  "gain": [
+   0.010031410287671776,
+   0.0007328409577809663
+  ],
+  "gain_parent_fixed": [
+   0.0,
+   0.0
+  ],
+  "honest_pot_ratio": [
+   0.9512932548065945,
+   0.003876235214089171
+  ],
+  "lever": "both: 16 small locks, 1 uncle",
+  "runs": 4
+ }
+]

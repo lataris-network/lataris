@@ -87,10 +87,11 @@ step "fuzz targets: build, then every input of every corpus once"
 # and the last line of this script says so. fuzz.sh checks each run's exit status itself (no pipe).
 scripts/fuzz.sh --replay
 
-step "assurance tooling: the harnesses' own tests (fuzz, release verification, SBOM, chaos, propagation)"
+step "assurance tooling: the harnesses' own tests (fuzz, release verification, SBOM, chaos, propagation, pool simulator)"
 scripts/fuzz_test.sh
 scripts/release_test.sh
 python3 -I scripts/assurance_test.py
+python3 -I scripts/p2pool_sim/sim_test.py
 
 step "site data and addresses: the LIP index is current; LIP index and status probe tests; the genesis ceremony's checks; address vectors against the bech32m reference"
 python3 -I scripts/lips_index.py --check

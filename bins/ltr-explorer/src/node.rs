@@ -34,6 +34,20 @@ pub struct UtxoSetInfo {
     pub total_units: u64,
 }
 
+/// What the node's address manager holds, as counts (`gethealth`'s `peers`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddressCounts {
+    /// Addresses known.
+    pub known: u64,
+    /// Of those, addresses the node has connected to itself.
+    pub tried: u64,
+    /// The same for each network: (name, known, tried), IPv4, IPv6, Tor, I2P.
+    pub networks: [(&'static str, u64, u64); 4],
+}
+
+/// The networks `gethealth` counts addresses for, in the order they are shown.
+const NETWORKS: [&str; 4] = ["ipv4", "ipv6", "onion", "i2p"];
+
 /// A latarisd JSON-RPC endpoint.
 pub struct NodeClient {
     client: Client,
@@ -145,6 +159,36 @@ impl NodeClient {
             txouts: num("txouts")?,
             total_units: num("total_amount_units")?,
         })
+    }
+
+    /// How many addresses the node's address manager knows, and has connected to, in all and on
+    /// each network: the counts of `gethealth`'s `peers`, which the `read` role may call (no
+    /// address is in them). `None` when the node runs no P2P service.
+    pub fn address_counts(&self) -> Result<Option<AddressCounts>> {
+        let v = self.call("gethealth", &[])?;
+        let peers = match v.get("peers") {
+            Some(Value::Null) => return Ok(None),
+            Some(p) => p,
+            None => return Err(ExplorerError::Node("gethealth has no peers".into())),
+        };
+        let missing = || {
+            ExplorerError::Node(
+                "the node does not report its address counts (it is older than this explorer)"
+                    .into(),
+            )
+        };
+        let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_u64).ok_or_else(missing);
+        let by_net = peers.get("address_networks").ok_or_else(missing)?;
+        let mut networks = [("", 0, 0); 4];
+        for (row, name) in networks.iter_mut().zip(NETWORKS) {
+            let n = by_net.get(name).ok_or_else(missing)?;
+            *row = (name, num(n, "known")?, num(n, "tried")?);
+        }
+        Ok(Some(AddressCounts {
+            known: num(peers, "known_addresses")?,
+            tried: num(peers, "tried_addresses")?,
+            networks,
+        }))
     }
 
     /// The node's fee-rate estimate (units per virtual byte) for confirmation within `target`

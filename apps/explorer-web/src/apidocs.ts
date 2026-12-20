@@ -223,6 +223,31 @@ export const EXPLORER_ENDPOINTS: Endpoint[] = [
 }`,
   },
   {
+    id: "network",
+    method: "GET",
+    path: "/api/network?window=",
+    summary: "How the blocks of a window, and of each day, were spread over payout addresses, with the reorganisations this explorer followed and the address counts of its node.",
+    query: [{ name: "window", text: "How many blocks to look back over: 30, 120, 500 or 1000. The default is 120." }],
+    answer: `{
+  "window": 120,
+  "tip": { "height": 1250, … },
+  "miners": {
+    "from_height": 1131, "to_height": 1250, "blocks": 120, "unattributed": 0, "addresses": 7,
+    "largest_share": "0.341", "half_count": 2,
+    "top": [ { "address": "rlt1…", "type": "p2pqh", "version": 1, "program": "…", "blocks": 41, "share": "0.341" }, … ]
+  },
+  "history": { "bucket_blocks": 1440, "days": 1, "buckets": [ { "index": 0, "from_height": 1, … } ] },
+  "reorgs": { "recorded": 1, "kept": 1, … },
+  "nodes": { "available": true, "known": 212, "tried": 9, "networks": { "ipv4": { "known": 180, "tried": 8 }, … } },
+  …
+}`,
+    notes: [
+      "A block counts for the payout address that received the largest output of its coinbase; one whose coinbase has no spendable output is unattributed. A payout address is not necessarily one operator. Shares are fractions of the blocks counted, with three places, rounded down; half_count is the fewest addresses that together found more than half of them, or null.",
+      "The node counts are known, the addresses the explorer’s node has heard of from other nodes (not verified, and some may be out of date), and tried, the nodes it has itself connected to (a lower bound on the nodes that can be reached, not a census). An address is never listed.",
+      "An operator may hide the counts: nodes is then { available: false, reason: \"hidden\" } and the node is never asked.",
+    ],
+  },
+  {
     id: "reorgs",
     method: "GET",
     path: "/api/reorgs?limit=",

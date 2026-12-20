@@ -37,6 +37,45 @@ pub struct Warning {
     pub message: String,
 }
 
+/// The addresses the node's address manager holds, as counts: the total and each network's, known
+/// and tried ([P2P-9], [P2P-26]). `gethealth` (the `read` role, which may see counts of peers
+/// only) and `getnetworkinfo` print them as the members `known_addresses`, `tried_addresses` and
+/// `address_networks`; no address is ever printed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AddressCounts {
+    /// Addresses known.
+    pub known: usize,
+    /// Of those, addresses in the *tried* table.
+    pub tried: usize,
+    /// The same for `ipv4`, `ipv6`, `onion` and `i2p`: (network, known, tried).
+    pub networks: [(&'static str, usize, usize); 4],
+}
+
+impl AddressCounts {
+    /// The counts in a service's network summary.
+    pub fn of(info: &ltr_p2p::NetworkInfo) -> Self {
+        Self {
+            known: info.known_addresses,
+            tried: info.tried_addresses,
+            networks: info
+                .address_networks
+                .map(|r| (r.net.name(), r.known, r.tried)),
+        }
+    }
+
+    /// The three members, added to the object `obj`.
+    pub(crate) fn put(&self, obj: &mut serde_json::Map<String, Value>) {
+        let networks: serde_json::Map<String, Value> = self
+            .networks
+            .iter()
+            .map(|(n, known, tried)| ((*n).to_owned(), json!({ "known": known, "tried": tried })))
+            .collect();
+        obj.insert("known_addresses".into(), json!(self.known));
+        obj.insert("tried_addresses".into(), json!(self.tried));
+        obj.insert("address_networks".into(), Value::Object(networks));
+    }
+}
+
 /// The node's peers, as `gethealth` counts them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Peers {
@@ -52,6 +91,8 @@ pub struct Peers {
     pub by_network: [(&'static str, usize); 4],
     /// Networking is enabled (`setnetworkactive`).
     pub active: bool,
+    /// What the address manager holds.
+    pub addresses: AddressCounts,
 }
 
 /// The facts behind `gethealth`.
@@ -117,6 +158,7 @@ fn peers_of(p2p: &P2p) -> Option<(Peers, Vec<i64>)> {
             handshaken: list.iter().filter(|p| p.handshake_done).count(),
             by_network,
             active: info.active,
+            addresses: AddressCounts::of(&info),
         },
         offsets,
     ))
@@ -278,14 +320,18 @@ impl Health {
                 .iter()
                 .map(|(n, c)| ((*n).to_owned(), json!(c)))
                 .collect();
-            json!({
+            let mut v = json!({
                 "connections": p.connections,
                 "connections_in": p.inbound,
                 "connections_out": p.outbound,
                 "handshaken": p.handshaken,
                 "networks": networks,
                 "networkactive": p.active,
-            })
+            });
+            if let Some(o) = v.as_object_mut() {
+                p.addresses.put(o);
+            }
+            v
         });
         json!({
             "status": self.status(),
@@ -415,6 +461,75 @@ mod tests {
             "the status follows the fatal error itself"
         );
         assert_eq!(h.find_warnings()[0].code, "fatal_error");
+    }
+
+    #[test]
+    fn the_peers_object_counts_the_addresses_the_node_knows_and_never_lists_them() {
+        // covers: [OPS-1] [P2P-9] [P2P-26]
+        let mut h = facts(None);
+        h.peers = Some(Peers {
+            connections: 3,
+            handshaken: 3,
+            active: true,
+            addresses: AddressCounts {
+                known: 14,
+                tried: 5,
+                networks: [
+                    ("ipv4", 9, 3),
+                    ("ipv6", 2, 1),
+                    ("onion", 2, 1),
+                    ("i2p", 1, 0),
+                ],
+            },
+            ..Peers::default()
+        });
+        let v = h.to_json();
+        let p = &v["peers"];
+        assert_eq!(p["known_addresses"], 14);
+        assert_eq!(p["tried_addresses"], 5);
+        assert_eq!(
+            p["address_networks"],
+            json!({
+                "ipv4": { "known": 9, "tried": 3 },
+                "ipv6": { "known": 2, "tried": 1 },
+                "onion": { "known": 2, "tried": 1 },
+                "i2p": { "known": 1, "tried": 0 },
+            })
+        );
+        // Each row sums to the total, and the object holds counts and nothing else new.
+        let sum = |key: &str| {
+            p["address_networks"]
+                .as_object()
+                .expect("object")
+                .values()
+                .map(|n| n[key].as_u64().expect("count"))
+                .sum::<u64>()
+        };
+        assert_eq!((sum("known"), sum("tried")), (14, 5));
+        let mut keys: Vec<&str> = p
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "address_networks",
+                "connections",
+                "connections_in",
+                "connections_out",
+                "handshaken",
+                "known_addresses",
+                "networkactive",
+                "networks",
+                "tried_addresses",
+            ],
+            "counts only"
+        );
+        // Without the P2P service there is no object at all.
+        assert_eq!(facts(None).to_json()["peers"], Value::Null);
     }
 
     #[test]

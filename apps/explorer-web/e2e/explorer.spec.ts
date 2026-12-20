@@ -255,6 +255,7 @@ test("screenshots (LTR_E2E_SHOTS=<dir>)", async ({ page }, info) => {
     ["insights", "/insights"],
     ["supply", "/supply"],
     ["mining", "/mining"],
+    ["network", "/network"],
     ["outputs", "/outputs"],
   ];
   for (const [name, path] of pages) {
@@ -463,6 +464,26 @@ test("insights: outputs by type and signatures per block", async ({ page }) => {
   await accessible(page);
 });
 
+test("insights: the network page counts the blocks by payout address and says what the node knows of other nodes", async ({ page }) => {
+  await explorerCaughtUp(s);
+  await page.goto("/network");
+  await expect(page.getByRole("heading", { level: 1, name: "Network", exact: true })).toBeVisible();
+  // The page's figures are the API's own.
+  const api = await (await page.request.get("/api/network")).json();
+  expect(api.miners.blocks).toBeGreaterThanOrEqual(1);
+  await expect(ledger(page, "Blocks counted")).toHaveText(String(api.miners.blocks));
+  await expect(ledger(page, "Payout addresses")).toHaveText(String(api.miners.addresses));
+  await expect(page.getByText("A payout address is not always one operator")).toBeVisible();
+  // What the node knows of other nodes: the counts with their limits said, or the sentence that there are none to show.
+  const nodes = page.getByRole("region", { name: "What this explorer’s node knows of other nodes", exact: true });
+  await expect(nodes).toContainText("They are not verified, and some may be out of date.");
+  await expect(nodes).toContainText("This is a lower bound on the nodes that can be reached, not a census.");
+  if (api.nodes.available) await expect(nodes.getByRole("rowheader", { name: "All", exact: true })).toBeVisible();
+  else await expect(nodes).toContainText("This explorer has no address counts to show.");
+  await fitsWidth(page);
+  await accessible(page);
+});
+
 test("a block and a transaction show the work behind their confirmations", async ({ page }) => {
   await explorerCaughtUp(s);
   await page.goto(`/block/${s.payment.height}`);
@@ -593,7 +614,7 @@ test("API page: every route, the wallet service's errors and limits, and the DB-
       await expect(entry.getByRole("rowheader", { name: f.name, exact: true }), `${e.id} ${f.name}`).toBeVisible();
     }
   }
-  expect(ALL_ENDPOINTS.length).toBe(21);
+  expect(ALL_ENDPOINTS.length).toBe(22);
   // The general rules.
   const general = page.getByRole("region", { name: "General", exact: true });
   for (const g of GENERAL) await expect(general.getByRole("rowheader", { name: g.name, exact: true })).toBeVisible();
@@ -621,7 +642,7 @@ test("the documented routes answer as the API page says", async ({ page }) => {
   // The page's own claims, against the running explorer: the plain routes answer JSON, an unknown search is a
   // JSON error, and the region hint has the documented shape.
   await explorerCaughtUp(s);
-  for (const path of ["/api/summary", "/api/blocks?limit=2", "/api/mempool", "/api/supply", "/api/mining?window=30", "/api/reorgs?limit=5", "/api/outputs", "/api/health"]) {
+  for (const path of ["/api/summary", "/api/blocks?limit=2", "/api/mempool", "/api/supply", "/api/mining?window=30", "/api/network?window=30", "/api/reorgs?limit=5", "/api/outputs", "/api/health"]) {
     const r = await page.request.get(path);
     expect(r.status(), path).toBe(200);
     expect(r.headers()["content-type"], path).toContain("application/json");

@@ -20,7 +20,7 @@ import { useTexts } from "./i18n/use";
 import { useLive } from "./live";
 
 /** The pages the "Insights" link leads to. */
-const INSIGHT_PATHS = ["/insights", "/supply", "/mining", "/outputs"];
+const INSIGHT_PATHS = ["/insights", "/supply", "/mining", "/network", "/outputs"];
 
 /** Sets the document title. */
 export function usePageTitle(title: string) {

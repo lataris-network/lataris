@@ -251,9 +251,9 @@
   white-space: nowrap;
 }
 
-/* The figure-and-sheet head the data pages share (transaction, address, mempool, supply, mining, outputs):
+/* The figure-and-sheet head the data pages share (transaction, address, mempool, supply, mining, network, outputs):
    the view's name plate in columns 1–8, its figures on a sheet in 9–12. */
-:is(.tx-split, .address-top, .pool-top, .supply-top, .mining-top, .outputs-top, .block-details) {
+:is(.tx-split, .address-top, .pool-top, .supply-top, .mining-top, .network-top, .outputs-top, .block-details) {
   row-gap: var(--s-8);
   align-items: start;
 }

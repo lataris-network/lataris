@@ -15,11 +15,13 @@ describe("api", () => {
     vi.stubGlobal("fetch", fetch);
     await api.supply();
     await api.mining(500);
+    await api.network(1000);
     await api.reorgs();
     await api.outputs();
     expect(fetch.mock.calls.map((c) => (c as unknown[])[0])).toEqual([
       "/api/supply",
       "/api/mining?window=500",
+      "/api/network?window=1000",
       "/api/reorgs?limit=50",
       "/api/outputs",
     ]);

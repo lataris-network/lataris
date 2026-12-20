@@ -1,0 +1,174 @@
+[
+ {
+  "choices": "tip, tip \u2212 1, tip \u2212 2",
+  "gain": [
+   0.0,
+   0.0
+  ],
+  "honest_pot_ratio": [
+   1.0,
+   0.0
+  ],
+  "layout": "one direct lock + 16 small locks (1 % of the pool)",
+  "runs": 4,
+  "seed_order": false,
+  "switch_rate": [
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "choices": "tip, tip \u2212 1, tip \u2212 2",
+  "gain": [
+   0.0,
+   0.0
+  ],
+  "honest_pot_ratio": [
+   1.0,
+   0.0
+  ],
+  "layout": "one direct lock + 16 small locks (1 % of the pool)",
+  "runs": 4,
+  "seed_order": true,
+  "switch_rate": [
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "choices": "the same, and a free equal tip 4 % of the time",
+  "gain": [
+   0.00023342318758918658,
+   4.8691982613608995e-05
+  ],
+  "honest_pot_ratio": [
+   0.9978158227492165,
+   0.0004569912789559713
+  ],
+  "layout": "one direct lock + 16 small locks (1 % of the pool)",
+  "runs": 4,
+  "seed_order": false,
+  "switch_rate": [
+   0.01571349782103104,
+   0.0008561393053095327
+  ]
+ },
+ {
+  "choices": "the same, and a free equal tip 4 % of the time",
+  "gain": [
+   0.00023947597272205894,
+   6.739273874397528e-05
+  ],
+  "honest_pot_ratio": [
+   0.9977539726309477,
+   0.0006900582901562942
+  ],
+  "layout": "one direct lock + 16 small locks (1 % of the pool)",
+  "runs": 4,
+  "seed_order": true,
+  "switch_rate": [
+   0.015455615512287737,
+   0.003177082039607602
+  ]
+ },
+ {
+  "choices": "tip, tip \u2212 1, tip \u2212 2",
+  "gain": [
+   0.0,
+   0.0
+  ],
+  "honest_pot_ratio": [
+   1.0,
+   0.0
+  ],
+  "layout": "64 pot locks (all its 30 %)",
+  "runs": 4,
+  "seed_order": false,
+  "switch_rate": [
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "choices": "tip, tip \u2212 1, tip \u2212 2",
+  "gain": [
+   0.0,
+   0.0
+  ],
+  "honest_pot_ratio": [
+   1.0,
+   0.0
+  ],
+  "layout": "64 pot locks (all its 30 %)",
+  "runs": 4,
+  "seed_order": true,
+  "switch_rate": [
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "choices": "the same, and a free equal tip 4 % of the time",
+  "gain": [
+   0.0005966716683488953,
+   8.2486653949317e-05
+  ],
+  "honest_pot_ratio": [
+   0.9944740082091883,
+   0.0008528818869110858
+  ],
+  "layout": "64 pot locks (all its 30 %)",
+  "runs": 4,
+  "seed_order": false,
+  "switch_rate": [
+   0.018533341252881527,
+   0.0027872833669809007
+  ]
+ },
+ {
+  "choices": "the same, and a free equal tip 4 % of the time",
+  "gain": [
+   0.0007242531317494154,
+   0.00017240826221288753
+  ],
+  "honest_pot_ratio": [
+   0.9933137252439009,
+   0.0014306231363390282
+  ],
+  "layout": "64 pot locks (all its 30 %)",
+  "runs": 4,
+  "seed_order": true,
+  "switch_rate": [
+   0.020227238947001226,
+   0.0019516763409420839
+  ]
+ },
+ {
+  "aligned": true,
+  "choices": "tip only",
+  "draws": 3000,
+  "ratio": 1.0255591603044445,
+  "seed_order": false
+ },
+ {
+  "aligned": true,
+  "choices": "tip, tip \u2212 1, tip \u2212 2",
+  "draws": 3000,
+  "ratio": 1.9740017529111111,
+  "seed_order": false
+ },
+ {
+  "aligned": true,
+  "choices": "tip only",
+  "draws": 3000,
+  "ratio": 0.9964619834866667,
+  "seed_order": true
+ },
+ {
+  "aligned": true,
+  "choices": "tip, tip \u2212 1, tip \u2212 2",
+  "draws": 3000,
+  "ratio": 0.9966668394177779,
+  "seed_order": true
+ }
+]

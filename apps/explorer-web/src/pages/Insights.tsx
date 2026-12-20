@@ -7,6 +7,7 @@ import { usePageTitle } from "../layout";
 export const INSIGHT_PAGES = [
   { to: "/supply", id: "supply" },
   { to: "/mining", id: "mining" },
+  { to: "/network", id: "network" },
   { to: "/outputs", id: "outputs" },
 ] as const;
 
@@ -33,7 +34,7 @@ export function InsightsPage() {
         <h1>{t("nav.insights")}</h1>
         <p className="lede">{t("insights.lede")}</p>
       </div>
-      {/* The three pages as an index on a recessed sheet: each one's box number, its title, what it answers,
+      {/* The pages as an index on a recessed sheet: each one's box number, its title, what it answers,
           the way in. */}
       <ol className="contents sheet">
         {INSIGHT_PAGES.map((p, i) => (

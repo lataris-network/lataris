@@ -31,6 +31,7 @@ export type What =
   | "signatures"
   | "supply"
   | "mining"
+  | "network"
   | "reorgs";
 
 /** Loading, error and not-found states around a query's data. A lookup that finds nothing is an empty slot with

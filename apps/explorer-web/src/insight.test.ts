@@ -1,6 +1,7 @@
 import { GROUP_SEPARATOR as G, NBSP } from "@ltr/ui-kit";
 import { describe, expect, it } from "vitest";
 import { niceCeil } from "./chart";
+import { textsFor } from "./i18n/text";
 import {
   formatDuration,
   formatHashes,
@@ -12,6 +13,7 @@ import {
   intervalRange,
   ordinal,
   outputTypeName,
+  sharePercent,
   trimDecimal,
 } from "./insight";
 
@@ -22,6 +24,21 @@ describe("insight formatting", () => {
     // Above 2^53: no rounding.
     expect(formatHashes("123456789012345678901234567")).toBe(["123", "456", "789", "012", "345", "678", "901", "234", "567"].join(G) + " hashes");
     expect(formatHashes("not a number")).toBe("0 hashes");
+  });
+
+  it("writes a three-place share as an exact per cent, trailing zero dropped", () => {
+    expect(sharePercent("0.453")).toBe("45.3");
+    expect(sharePercent("0.500")).toBe("50");
+    expect(sharePercent("1.000")).toBe("100");
+    expect(sharePercent("0.000")).toBe("0");
+    expect(sharePercent("0.001")).toBe("0.1");
+    expect(sharePercent("0.045")).toBe("4.5");
+    expect(sharePercent("0.333")).toBe("33.3");
+    expect(sharePercent("0.333", textsFor("de"))).toBe("33,3");
+    // Not a share: no number is made up.
+    expect(sharePercent("")).toBe("—");
+    expect(sharePercent("0.45")).toBe("—");
+    expect(sharePercent("abc")).toBe("—");
   });
 
   it("trims three-place decimals", () => {

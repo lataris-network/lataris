@@ -675,6 +675,7 @@ pub fn router_with(
         .route("/api/supply", get(supply))
         .route("/api/mining", get(mining))
         .route("/api/reorgs", get(reorgs))
+        .route("/api/network", get(network))
         .route("/api/outputs", get(outputs))
         .route(EVENTS_PATH, get(events))
         .route("/api/health", get(health))
@@ -874,6 +875,10 @@ async fn supply(State(ex): Ex) -> Response {
 
 async fn mining(State(ex): Ex, Query(q): Params) -> Response {
     answer(ex, move |ex| ex.mining_json(param::<u32>(&q, "window")?)).await
+}
+
+async fn network(State(ex): Ex, Query(q): Params) -> Response {
+    answer(ex, move |ex| ex.network_json(param::<u32>(&q, "window")?)).await
 }
 
 async fn reorgs(State(ex): Ex, Query(q): Params) -> Response {

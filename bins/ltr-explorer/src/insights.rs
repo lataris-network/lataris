@@ -2,6 +2,7 @@
 //! security, reorganisations, output statistics, and the work behind a confirmation. All of it
 //! comes from totals the index keeps as it applies blocks; nothing here scans the chain.
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
@@ -12,9 +13,9 @@ use ltr_primitives::BlockHash;
 use serde_json::{Value, json};
 
 use crate::index::{
-    BlockRow, CLASS_MALFORMED, OutStats, REORG_DEPTH_BUCKETS, Snapshot, bucket_blocks,
+    BlockRow, CLASS_MALFORMED, OutStats, REORG_DEPTH_BUCKETS, Snapshot, bucket_blocks, decode_lock,
 };
-use crate::node::UtxoSetInfo;
+use crate::node::{AddressCounts, UtxoSetInfo};
 use crate::queries::HASHRATE_WINDOW;
 use crate::{Explorer, ExplorerError, Result};
 
@@ -27,6 +28,30 @@ pub const HISTORY_DAYS: usize = 90;
 pub const MAX_REORG_LIST: usize = 100;
 /// Blocks with an unclaimed amount listed on the supply page.
 pub const UNCLAIMED_LIST: usize = 50;
+/// Payout addresses listed at most for a window or a day on the network page.
+pub const TOP_PAYOUTS: usize = 10;
+/// Reorganisations listed at most on the network page (its summary counts them all).
+pub const NETWORK_REORGS: usize = 5;
+/// How often the node is asked for its address counts at most, whether it answered or not.
+pub const NODE_ADDRESSES_EVERY: Duration = Duration::from_secs(60);
+/// The reason `/api/network` gives for `nodes` when the operator hides the node's address counts
+/// (`--no-node-counts`).
+pub const NODE_COUNTS_HIDDEN: &str = "hidden";
+/// The insight cache's key (with the tip) of the network page's days: they do not depend on the
+/// window. A window's key is [`NETWORK_WINDOW_KEY`] plus the window.
+const NETWORK_DAYS_KEY: u32 = 1_000_000;
+const NETWORK_WINDOW_KEY: u32 = 2_000_000;
+
+/// What the node said about its addresses, and when it was asked ([`Explorer::nodes_json`]).
+#[derive(Debug, Default)]
+pub struct NodeAddresses {
+    /// The last counts the node gave, and when (this machine's clock, Unix seconds).
+    last: Option<(AddressCounts, u64)>,
+    /// When the node was last asked, whether it answered or not.
+    attempt: Option<Instant>,
+    /// Why the last attempt gave no counts.
+    problem: Option<String>,
+}
 
 /// What the node said about its UTXO set, and when.
 #[derive(Clone, Debug)]
@@ -163,6 +188,18 @@ pub fn rate(snap: &Snapshot, tip: &BlockRow, window: u32) -> Result<Option<Rate>
         work: tip.chain_work.saturating_sub(base.chain_work),
         seconds,
     }))
+}
+
+/// The window of a request: one of [`WINDOWS`], 120 when none is given.
+fn check_window(window: Option<u32>) -> Result<u32> {
+    let requested = window.unwrap_or(HASHRATE_WINDOW);
+    if WINDOWS.contains(&requested) {
+        Ok(requested)
+    } else {
+        Err(ExplorerError::BadRequest(format!(
+            "window must be 30, 120, 500 or 1000 blocks, not {requested}"
+        )))
+    }
 }
 
 /// A signed amount as a JSON number (as a string if it ever left the 64-bit range).
@@ -440,12 +477,7 @@ impl Explorer {
     /// `GET /api/mining?window=`: hash rate, difficulty, block intervals and the newest
     /// [`HISTORY_DAYS`] days of history. `window` is one of [`WINDOWS`] (default 120).
     pub fn mining_json(&self, window: Option<u32>) -> Result<Value> {
-        let requested = window.unwrap_or(HASHRATE_WINDOW);
-        if !WINDOWS.contains(&requested) {
-            return Err(ExplorerError::BadRequest(format!(
-                "window must be 30, 120, 500 or 1000 blocks, not {requested}"
-            )));
-        }
+        let requested = check_window(window)?;
         let snap = self.index.snapshot()?;
         let Some(tip) = snap.tip_row()? else {
             return Ok(json!({ "tip": null, "window": 0, "requested": requested }));
@@ -551,11 +583,261 @@ impl Explorer {
         }))
     }
 
+    /// `GET /api/network?window=`: how the blocks of the window (one of [`WINDOWS`], default 120)
+    /// and of each of the newest [`HISTORY_DAYS`] days were spread over payout addresses, the
+    /// reorganisations this explorer followed, and what its node says about the addresses it knows.
+    /// A block counts for the address that received the largest output of its coinbase
+    /// ([`crate::index::payout_of`]). The index's figures are cached per tip; the node's counts are
+    /// asked for at most every [`NODE_ADDRESSES_EVERY`].
+    pub fn network_json(&self, window: Option<u32>) -> Result<Value> {
+        let requested = check_window(window)?;
+        let snap = self.index.snapshot()?;
+        let Some(tip) = snap.tip_row()? else {
+            return Ok(json!({
+                "tip": null, "window": 0, "requested": requested, "nodes": self.nodes_json(),
+            }));
+        };
+        let hash = tip.header.hash();
+        let mut v = self.insight_cached((hash, NETWORK_WINDOW_KEY + requested), || {
+            let days = self.insight_cached((hash, NETWORK_DAYS_KEY), || self.days_from(&snap))?;
+            let n = requested.min(tip.height);
+            let from = tip.height - n + 1;
+            let mut miners = self.spread_of(&snap, from, tip.height, u64::from(n), true)?;
+            ltr_rpc::json::set(&mut miners, "from_height", json!(from));
+            ltr_rpc::json::set(&mut miners, "to_height", json!(tip.height));
+            Ok(json!({
+                "tip": { "height": tip.height, "hash": hash.to_string(), "time": tip.header.time },
+                "requested": requested,
+                "window": n,
+                "miners": miners,
+                "history": days,
+            }))
+        })?;
+        // Not kept with the tip: the log is this explorer's history, and a tip seen again after a
+        // reorganisation has more of it than when it was first seen. A few rows, read each time.
+        ltr_rpc::json::set(
+            &mut v,
+            "reorgs",
+            self.reorgs_from(&snap, Some(NETWORK_REORGS))?,
+        );
+        ltr_rpc::json::set(&mut v, "nodes", self.nodes_json());
+        Ok(v)
+    }
+
+    /// `make()`'s answer, kept for the tip in `key` (the insight cache).
+    fn insight_cached(
+        &self,
+        key: (BlockHash, u32),
+        make: impl FnOnce() -> Result<Value>,
+    ) -> Result<Value> {
+        if let Some(v) = self
+            .insight_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+        {
+            return Ok((*v).clone());
+        }
+        let v = make()?;
+        self.insight_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .put(key, Arc::new(v.clone()));
+        Ok(v)
+    }
+
+    /// The payout spread of each of the newest [`HISTORY_DAYS`] day buckets, with the bucket's
+    /// span as `/api/mining` gives it.
+    fn days_from(&self, snap: &Snapshot) -> Result<Value> {
+        let size = bucket_blocks(self.params);
+        let mut buckets = Vec::new();
+        for b in snap.buckets(HISTORY_DAYS)? {
+            let from = b.index.saturating_mul(size).max(1);
+            let mut day = self.spread_of(
+                snap,
+                from,
+                b.bucket.last_height,
+                u64::from(b.bucket.blocks),
+                false,
+            )?;
+            for (k, v) in [
+                ("index", json!(b.index)),
+                ("from_height", json!(from)),
+                ("to_height", json!(b.bucket.last_height)),
+                ("first_time", json!(b.bucket.first_time)),
+                ("last_time", json!(b.bucket.last_time)),
+            ] {
+                ltr_rpc::json::set(&mut day, k, v);
+            }
+            buckets.push(day);
+        }
+        Ok(json!({
+            "bucket_blocks": size,
+            "days": snap.bucket_count()?,
+            "buckets": buckets,
+        }))
+    }
+
+    /// How `blocks` blocks, the ones from height `from` to `to`, were spread over payout
+    /// addresses: `blocks`, `unattributed` (blocks whose coinbase paid no spendable output),
+    /// `addresses` (how many received a block), `largest_share` (three places, rounded down),
+    /// and `half_count`, the fewest addresses that together found more than half of the blocks
+    /// (`null` if no addresses do). With `with_top`, also the `top` [`TOP_PAYOUTS`] (`address`,
+    /// `type`, `version`, `program`, `blocks`, `share`: of all `blocks`), equal counts in the
+    /// order of their locks' bytes; the days leave it out, as the page never shows one.
+    fn spread_of(
+        &self,
+        snap: &Snapshot,
+        from: u32,
+        to: u32,
+        blocks: u64,
+        with_top: bool,
+    ) -> Result<Value> {
+        let mut counts: HashMap<Vec<u8>, u64> = HashMap::new();
+        snap.payouts(from, to, |_, lock| {
+            if let Some(n) = counts.get_mut(lock) {
+                *n += 1;
+            } else {
+                counts.insert(lock.to_vec(), 1);
+            }
+        })?;
+        let mut rows: Vec<(&Vec<u8>, u64)> = counts.iter().map(|(l, n)| (l, *n)).collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        let attributed: u64 = rows.iter().map(|r| r.1).sum();
+        let share = |n: u64| decimal3(U512::from(n), U512::from(blocks));
+        let mut half = None;
+        let mut sum = 0u64;
+        for (i, (_, n)) in rows.iter().enumerate() {
+            sum += n;
+            if sum.saturating_mul(2) > blocks {
+                half = Some(i + 1);
+                break;
+            }
+        }
+        let mut spread = json!({
+            "blocks": blocks,
+            "unattributed": blocks.saturating_sub(attributed),
+            "addresses": rows.len(),
+            "largest_share": share(rows.first().map_or(0, |r| r.1)),
+            "half_count": half,
+        });
+        if with_top {
+            let network = self.network();
+            let mut top = Vec::new();
+            for (lock, n) in rows.iter().take(TOP_PAYOUTS) {
+                let l = ltr_rpc::json::lock_json(&decode_lock(lock)?, network);
+                top.push(json!({
+                    "address": l.get("address").cloned().unwrap_or(Value::Null),
+                    "type": l.get("type").cloned().unwrap_or(Value::Null),
+                    "version": l.get("version").cloned().unwrap_or(Value::Null),
+                    "program": l.get("program").cloned().unwrap_or(Value::Null),
+                    "blocks": n,
+                    "share": share(*n),
+                }));
+            }
+            ltr_rpc::json::set(&mut spread, "top", Value::Array(top));
+        }
+        Ok(spread)
+    }
+
+    /// What the node says about the addresses it knows: `{available: true, known, tried,
+    /// networks: {ipv4, ipv6, onion, i2p: {known, tried}}, fetched_at}`, or `{available: false,
+    /// reason}`. These are counts from one node's address manager: `known` is what other nodes
+    /// told it, unchecked, and `tried` the nodes it has itself connected to, a lower bound on
+    /// the nodes that can be reached and no census. Asked for at most every
+    /// [`NODE_ADDRESSES_EVERY`] (a failed attempt counts), by the request that finds the answer
+    /// old; the others answer with what there is. When the operator hides the counts
+    /// ([`Explorer::with_node_counts`]) the node is never asked and the reason is
+    /// [`NODE_COUNTS_HIDDEN`].
+    pub(crate) fn nodes_json(&self) -> Value {
+        if !self.node_counts {
+            return json!({ "available": false, "reason": NODE_COUNTS_HIDDEN });
+        }
+        self.refresh_node_addresses();
+        let state = self
+            .node_addresses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match &state.last {
+            Some((c, at)) => {
+                let networks: serde_json::Map<String, Value> = c
+                    .networks
+                    .iter()
+                    .map(|(n, known, tried)| {
+                        ((*n).to_owned(), json!({ "known": known, "tried": tried }))
+                    })
+                    .collect();
+                json!({
+                    "available": true,
+                    "known": c.known,
+                    "tried": c.tried,
+                    "networks": networks,
+                    "fetched_at": at,
+                })
+            }
+            None => json!({
+                "available": false,
+                "reason": state.problem.as_deref().unwrap_or("the node has not answered yet"),
+            }),
+        }
+    }
+
+    fn refresh_node_addresses(&self) {
+        {
+            let mut state = self
+                .node_addresses
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if state
+                .attempt
+                .is_some_and(|at| at.elapsed() < NODE_ADDRESSES_EVERY)
+            {
+                return;
+            }
+            // One request fetches; the others answer with what there is.
+            if self
+                .node_addresses_fetching
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return;
+            }
+            state.attempt = Some(Instant::now());
+        }
+        let answer = self.node.address_counts();
+        self.node_addresses_fetching.store(false, Ordering::Release);
+        let mut state = self
+            .node_addresses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match answer {
+            Ok(Some(counts)) => {
+                state.last = Some((counts, crate::sync::unix_now()));
+                state.problem = None;
+            }
+            Ok(None) => {
+                state.last = None;
+                state.problem = Some("the node runs no P2P service, so it has no addresses".into());
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "gethealth failed");
+                state.problem = Some(match e {
+                    ExplorerError::Node(m) if m.contains("address counts") => m,
+                    _ => "the node did not answer".into(),
+                });
+            }
+        }
+    }
+
     /// `GET /api/reorgs?limit=`: reorganisations this explorer followed, and a histogram of
     /// their depths over the kept log ([`REORG_DEPTH_BUCKETS`]), both from one snapshot.
     pub fn reorgs_json(&self, limit: Option<usize>) -> Result<Value> {
+        self.reorgs_from(&self.index.snapshot()?, limit)
+    }
+
+    /// The reorganisation log's answer, all read from `snap`.
+    pub fn reorgs_from(&self, snap: &Snapshot, limit: Option<usize>) -> Result<Value> {
         let limit = limit.unwrap_or(50).clamp(1, MAX_REORG_LIST);
-        let snap = self.index.snapshot()?;
         let (recorded, list) = snap.reorgs(limit)?;
         let (entries, counts) = snap.reorg_depths()?;
         let histogram: Vec<Value> = REORG_DEPTH_BUCKETS

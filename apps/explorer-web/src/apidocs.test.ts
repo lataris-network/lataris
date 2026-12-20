@@ -24,6 +24,7 @@ describe("the documented routes", () => {
       "/api/stamp/{digest}",
       "/api/supply",
       "/api/mining?window=",
+      "/api/network?window=",
       "/api/reorgs?limit=",
       "/api/outputs",
       "/api/events",

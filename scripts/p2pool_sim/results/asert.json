@@ -1,0 +1,100 @@
+[
+ {
+  "arrivals_at_a_phone": {
+   "peak_per_10s": 18,
+   "peak_per_1s": 5,
+   "peak_per_60s": 67
+  },
+  "down": {
+   "orphaned_first_hour": [
+    0.004273504273504273,
+    0.018388888888888892
+   ],
+   "peak_shares_per_s": [
+    0.008888888888888889,
+    0.004781111111111111
+   ],
+   "settle_min": [
+    155.9341198235543,
+    17.82488922774976
+   ],
+   "unsettled_runs": 0,
+   "worst_interval_first_hour": [
+    99.34541666666667,
+    20.579092628789482
+   ]
+  },
+  "phone_verify_cpu_peak_minute": 0.11166666666666666,
+  "runs": 3,
+  "scenario": "big miner joins (\u00d710), leaves (\u00d70.1)",
+  "uncle_overflow_shares": 0,
+  "up": {
+   "orphaned_first_hour": [
+    0.01718492643486955,
+    0.013351869606927731
+   ],
+   "peak_shares_per_s": [
+    0.6900000000000001,
+    0.021909803572661025
+   ],
+   "settle_min": [
+    67.30360129399818,
+    14.841024757085515
+   ],
+   "unsettled_runs": 0,
+   "worst_interval_first_hour": [
+    7.602943333333333,
+    0.9704671673990231
+   ]
+  }
+ },
+ {
+  "arrivals_at_a_phone": {
+   "peak_per_10s": 9,
+   "peak_per_1s": 5,
+   "peak_per_60s": 21
+  },
+  "down": {
+   "orphaned_first_hour": [
+    0.03716156214551936,
+    0.04868751228694638
+   ],
+   "peak_shares_per_s": [
+    0.07222222222222223,
+    0.004781111111111102
+   ],
+   "settle_min": [
+    57.68578377477049,
+    11.433415715952144
+   ],
+   "unsettled_runs": 0,
+   "worst_interval_first_hour": [
+    19.410316666666667,
+    1.711226590894411
+   ]
+  },
+  "phone_verify_cpu_peak_minute": 0.035,
+  "runs": 3,
+  "scenario": "doubling (\u00d72), halving (\u00d70.5)",
+  "uncle_overflow_shares": 0,
+  "up": {
+   "orphaned_first_hour": [
+    0.04165205852369481,
+    0.008766738045437272
+   ],
+   "peak_shares_per_s": [
+    0.1988888888888889,
+    0.08336152068469121
+   ],
+   "settle_min": [
+    45.910654931312536,
+    15.975432696458986
+   ],
+   "unsettled_runs": 0,
+   "worst_interval_first_hour": [
+    8.567558333333332,
+    0.4103788828599438
+   ]
+  }
+ }
+]

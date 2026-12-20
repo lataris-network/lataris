@@ -44,6 +44,10 @@ const REORG_BLOCKS: TableDefinition<'_, (u64, u32), &[u8]> = TableDefinition::ne
 /// transaction at most, for its first stamp output ([`ltr_primitives::stamp::first_in`]), so the
 /// table never has more rows than the transaction table.
 const STAMPS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("stamps");
+/// Who each block paid: height → the encoded lock of the output that received the most from its
+/// coinbase ([`payout_of`]); no row for a block whose coinbase has no spendable output. One row a
+/// block, about 40 bytes.
+const PAYOUTS: TableDefinition<'_, u32, &[u8]> = TableDefinition::new("payouts");
 
 const TIP: &str = "tip";
 const TOTALS: &str = "totals";
@@ -56,6 +60,10 @@ const REORG_OPEN: &str = "reorg_open";
 /// is rebuilt from the outputs: no stamp of a block that binary applied is missed, and none of a
 /// block it undid is left behind.
 const STAMPS_DONE: &str = "stamps";
+/// The tip the payout table is complete for: kept and checked exactly as [`STAMPS_DONE`], so an
+/// index from before payouts were kept, or moved by an older explorer, has the table rebuilt from
+/// its outputs when it is opened.
+const PAYOUTS_DONE: &str = "payouts";
 /// 2: chain work, signatures and unclaimed amounts per block; totals, output statistics, day
 /// buckets and the reorganisation log. 3: the blocks of a reorganisation are rows of their own,
 /// written with each undo; P2SLH and hybrid spends count their signatures where active.
@@ -132,6 +140,31 @@ fn stamp_row(k: &[u8]) -> Result<StampRow> {
         txid: Txid(txid),
         vout: num(72..76)?,
     })
+}
+
+/// The lock a block paid: the spendable output of its coinbase with the largest value, the first of
+/// them when two are equal. A data carrier receives nothing and is never chosen; `None` when the
+/// coinbase has no other output. The explorer's network page counts each block for the payout
+/// address this names.
+pub fn payout_of(coinbase: &Transaction) -> Option<&OutputLock> {
+    let mut best: Option<&ltr_primitives::TxOut> = None;
+    for o in &coinbase.outputs {
+        if o.lock.is_unspendable() {
+            continue;
+        }
+        if best.is_none_or(|b| o.value.units() > b.value.units()) {
+            best = Some(o);
+        }
+    }
+    best.map(|o| &o.lock)
+}
+
+/// The lock behind a payout row ([`Snapshot::payouts`]).
+pub fn decode_lock(bytes: &[u8]) -> Result<OutputLock> {
+    let mut r = Reader::new(bytes);
+    let lock = OutputLock::decode_from(&mut r).map_err(corrupt)?;
+    r.finish().map_err(corrupt)?;
+    Ok(lock)
 }
 
 /// The class [`output_class`] gives a malformed lock (versions take 0–255).
@@ -1151,6 +1184,7 @@ impl Index {
                 None => {
                     meta.insert(SCHEMA, SCHEMA_VERSION.to_le_bytes().as_slice())?;
                     meta.insert(STAMPS_DONE, [].as_slice())?;
+                    meta.insert(PAYOUTS_DONE, [].as_slice())?;
                 }
                 Some(v) if v == SCHEMA_VERSION.to_le_bytes() => {}
                 Some(_) => {
@@ -1173,6 +1207,7 @@ impl Index {
             txn.open_table(REORGS)?;
             txn.open_table(REORG_BLOCKS)?;
             txn.open_table(STAMPS)?;
+            txn.open_table(PAYOUTS)?;
             let tip = meta.get(TIP)?.map_or_else(Vec::new, |v| v.value().to_vec());
             let mark = meta.get(STAMPS_DONE)?.map(|v| v.value().to_vec());
             if mark.as_deref() != Some(tip.as_slice()) {
@@ -1180,6 +1215,13 @@ impl Index {
                 txn.open_table(STAMPS)?;
                 backfill_stamps(&txn)?;
                 meta.insert(STAMPS_DONE, tip.as_slice())?;
+            }
+            let mark = meta.get(PAYOUTS_DONE)?.map(|v| v.value().to_vec());
+            if mark.as_deref() != Some(tip.as_slice()) {
+                txn.delete_table(PAYOUTS)?;
+                txn.open_table(PAYOUTS)?;
+                backfill_payouts(&txn)?;
+                meta.insert(PAYOUTS_DONE, tip.as_slice())?;
             }
         }
         txn.commit()?;
@@ -1479,6 +1521,15 @@ impl Index {
             if unclaimed > 0 {
                 txn.open_table(UNCLAIMED)?.insert(height, unclaimed)?;
             }
+            if let Some(lock) = block
+                .txs
+                .first()
+                .filter(|t| t.is_coinbase())
+                .and_then(payout_of)
+            {
+                txn.open_table(PAYOUTS)?
+                    .insert(height, lock.encode().as_slice())?;
+            }
             if height > 0 {
                 self.bucket_add(&txn, &row)?;
             }
@@ -1487,6 +1538,7 @@ impl Index {
             meta.insert(TOTALS, totals.encode().as_slice())?;
             meta.insert(TIP, encode_tip(height, &hash).as_slice())?;
             meta.insert(STAMPS_DONE, encode_tip(height, &hash).as_slice())?;
+            meta.insert(PAYOUTS_DONE, encode_tip(height, &hash).as_slice())?;
             // A block applied ends the reorganisation being undone, if any.
             meta.remove(REORG_OPEN)?;
         }
@@ -1528,16 +1580,19 @@ impl Index {
             txn.open_table(HEIGHTS)?.remove(height)?;
             blocks.remove(hash.as_bytes().as_slice())?;
             txn.open_table(UNCLAIMED)?.remove(height)?;
+            txn.open_table(PAYOUTS)?.remove(height)?;
             let mut totals = read_totals(&meta)?;
             totals.apply(&row, true)?;
             meta.insert(TOTALS, totals.encode().as_slice())?;
             if height == 0 {
                 meta.remove(TIP)?;
                 meta.insert(STAMPS_DONE, [].as_slice())?;
+                meta.insert(PAYOUTS_DONE, [].as_slice())?;
             } else {
                 let tip = encode_tip(height - 1, &block.header.prev_hash);
                 meta.insert(TIP, tip.as_slice())?;
                 meta.insert(STAMPS_DONE, tip.as_slice())?;
+                meta.insert(PAYOUTS_DONE, tip.as_slice())?;
             }
             note_undone(&txn, &mut meta, &(height, hash, block.header.time), now)?;
         }
@@ -1815,6 +1870,22 @@ impl Snapshot {
         Ok(out)
     }
 
+    /// The payout of each block from `from` to `to` (both included) that has one, oldest first:
+    /// `each(height, lock)` gets the lock encoded as the table keeps it ([`decode_lock`] reads
+    /// it). A range scan, so the cost is the rows read; a block whose coinbase had no spendable
+    /// output has no row.
+    pub fn payouts(&self, from: u32, to: u32, mut each: impl FnMut(u32, &[u8])) -> Result<()> {
+        if from > to {
+            return Ok(());
+        }
+        let table = self.txn.open_table(PAYOUTS)?;
+        for item in table.range(from..=to)? {
+            let (k, v) = item?;
+            each(k.value(), v.value());
+        }
+        Ok(())
+    }
+
     /// Blocks at heights `below - 1` down to `below - limit` (newest first).
     pub fn blocks_below(&self, below: u32, limit: u32) -> Result<Vec<BlockRow>> {
         let heights = self.txn.open_table(HEIGHTS)?;
@@ -1863,6 +1934,42 @@ fn backfill_stamps(txn: &redb::WriteTransaction) -> Result<()> {
             stamp_key(&digest, (loc.height, loc.position), &txid, vout).as_slice(),
             [].as_slice(),
         )?;
+    }
+    Ok(())
+}
+
+/// Fill the (empty) payout table from the indexed blocks: one pass over the outputs, keeping for
+/// each coinbase the spendable output of the largest value, the lowest output number among equals,
+/// as [`payout_of`] chooses when a block is applied, at the height the transaction table gives.
+fn backfill_payouts(txn: &redb::WriteTransaction) -> Result<()> {
+    let outputs = txn.open_table(OUTPUTS)?;
+    let mut best: BTreeMap<Txid, (u64, u32)> = BTreeMap::new();
+    for item in outputs.iter()? {
+        let (k, v) = item?;
+        let row = OutputRow::decode(v.value())?;
+        if !row.coinbase || row.lock.is_unspendable() {
+            continue;
+        }
+        let op: OutPoint = ltr_primitives::decode(k.value()).map_err(corrupt)?;
+        let e = best.entry(op.txid).or_insert((row.value, op.vout));
+        if row.value > e.0 || (row.value == e.0 && op.vout < e.1) {
+            *e = (row.value, op.vout);
+        }
+    }
+    let txs = txn.open_table(TXS)?;
+    let mut payouts = txn.open_table(PAYOUTS)?;
+    for (txid, (_, vout)) in best {
+        let loc = txs
+            .get(txid.as_bytes().as_slice())?
+            .map(|v| TxLoc::decode(v.value()))
+            .transpose()?
+            .ok_or_else(|| corrupt(format!("output of {txid} without its transaction")))?;
+        let row = outputs
+            .get(OutPoint::new(txid, vout).encode().as_slice())?
+            .map(|v| OutputRow::decode(v.value()))
+            .transpose()?
+            .ok_or_else(|| corrupt(format!("output {txid}:{vout} vanished")))?;
+        payouts.insert(loc.height, row.lock.encode().as_slice())?;
     }
     Ok(())
 }

@@ -38,6 +38,22 @@ describe("the explorer's catalogues", () => {
     WALLET_LIMITS.forEach((l, i) => expect(en[`api.limit.${i}.text`]).toBe(l.text));
   });
 
+  it("says of the node counts that the known ones are unchecked and the tried ones a lower bound, in every language", () => {
+    expect(en["network.known_text"]).toBe("Addresses this explorer’s node has heard of from other nodes. They are not verified, and some may be out of date.");
+    expect(en["network.tried_text"]).toBe("Nodes it has itself connected to. This is a lower bound on the nodes that can be reached, not a census.");
+    for (const l of LOCALES) {
+      const c = CATALOGUES[l] as Record<string, string>;
+      // The sentence that called both counts a lower bound is gone, and nothing in the pages says "how many nodes".
+      expect(c["network.nodes_text"], l).toBeUndefined();
+      expect(c["network.known_text"], l).toBeTruthy();
+      expect(c["network.tried_text"], l).toBeTruthy();
+      // Said once for every way the counts can be missing, the operator's hiding them among them.
+      expect(c["network.nodes_unavailable"], l).toBeTruthy();
+      expect(c["api.ep.network.note.2"], l).toContain("hidden");
+    }
+    expect(en["network.nodes_unavailable"]).toBe("This explorer has no address counts to show.");
+  });
+
   it("keeps API error codes and routes out of the translated sentences' way: each language keeps the status number first", () => {
     for (const l of LOCALES) for (const e of WALLET_ERRORS) expect(CATALOGUES[l]?.[`api.error.${e.name}`], `${l} ${e.name}`).toMatch(/^\d{3}\. /);
   });

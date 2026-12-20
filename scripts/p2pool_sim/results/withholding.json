@@ -1,0 +1,79 @@
+[
+ {
+  "all_in_pool_ratio": 0.8333333333333333,
+  "attacker": 0.1,
+  "best_ratio": 1.0,
+  "best_x": 0.0,
+  "block_chance_per_share": 0.18181818181818182,
+  "others": 0.0,
+  "pool_honest": 0.9
+ },
+ {
+  "all_in_pool_ratio": 0.8333333333333334,
+  "attacker": 0.3,
+  "best_ratio": 1.0242393527949452,
+  "best_x": 0.27,
+  "block_chance_per_share": 0.22222222222222224,
+  "others": 0.0,
+  "pool_honest": 0.7
+ },
+ {
+  "all_in_pool_ratio": 0.8333333333333333,
+  "attacker": 0.5,
+  "best_ratio": 1.0705008187376779,
+  "best_x": 0.37,
+  "block_chance_per_share": 0.2857142857142857,
+  "others": 0.0,
+  "pool_honest": 0.5
+ },
+ {
+  "all_in_pool_ratio": 0.8333333333333335,
+  "attacker": 0.7,
+  "best_ratio": 1.1007654726968754,
+  "best_x": 0.41,
+  "block_chance_per_share": 0.39999999999999997,
+  "others": 0.0,
+  "pool_honest": 0.30000000000000004
+ },
+ {
+  "all_in_pool_ratio": 0.7870370370370369,
+  "attacker": 0.1,
+  "best_ratio": 1.002010638944822,
+  "best_x": 0.08,
+  "block_chance_per_share": 0.07272727272727271,
+  "others": 0.6000000000000001,
+  "pool_honest": 0.3
+ },
+ {
+  "all_in_pool_ratio": 0.663265306122449,
+  "attacker": 0.3,
+  "best_ratio": 1.0196456939576257,
+  "best_x": 0.17,
+  "block_chance_per_share": 0.13333333333333336,
+  "others": 0.39999999999999997,
+  "pool_honest": 0.3
+ },
+ {
+  "all_in_pool_ratio": 0.6749999999999998,
+  "attacker": 0.5,
+  "best_ratio": 1.0473730814639908,
+  "best_x": 0.24,
+  "block_chance_per_share": 0.2285714285714286,
+  "others": 0.2,
+  "pool_honest": 0.3
+ },
+ {
+  "computed": 0.9573241061130335,
+  "mc_point": {
+   "A": 0.3,
+   "H": 0.3,
+   "O": 0.4,
+   "x": 0.5
+  },
+  "mc_ratio": [
+   0.9625796634155447,
+   0.008723989215230316
+  ],
+  "runs": 8
+ }
+]

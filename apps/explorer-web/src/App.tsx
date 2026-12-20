@@ -8,6 +8,7 @@ import { HomePage } from "./pages/Home";
 import { InsightsPage } from "./pages/Insights";
 import { MempoolPage } from "./pages/Mempool";
 import { MiningPage } from "./pages/Mining";
+import { NetworkPage } from "./pages/Network";
 import { NotFoundPage } from "./pages/NotFound";
 import { OutputsPage } from "./pages/Outputs";
 import { SearchPage } from "./pages/Search";
@@ -28,6 +29,7 @@ export function App() {
         <Route path="/insights" element={<InsightsPage />} />
         <Route path="/supply" element={<SupplyPage />} />
         <Route path="/mining" element={<MiningPage />} />
+        <Route path="/network" element={<NetworkPage />} />
         <Route path="/outputs" element={<OutputsPage />} />
         <Route path="/search" element={<SearchPage />} />
         <Route path="/verify-file" element={<VerifyFilePage />} />

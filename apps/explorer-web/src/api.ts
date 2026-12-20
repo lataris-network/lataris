@@ -296,6 +296,68 @@ export interface Mining {
   };
 }
 
+/** Who found the blocks of a span: `blocks` counted, the `unattributed` ones (a coinbase with no spendable
+ * output), the `addresses` that found one, the `largest_share` and `half_count`, the fewest addresses that together
+ * found more than half (null when none do). Shares are fractions of `blocks` with three places ("0.453"). */
+export interface Spread {
+  blocks: number;
+  unattributed: number;
+  addresses: number;
+  largest_share: string;
+  half_count: number | null;
+}
+
+/** The window's spread, with the most successful payout addresses (`top`, at most ten); a day has none. */
+export interface Miners extends Spread {
+  from_height: number;
+  to_height: number;
+  top: {
+    /** Null for a lock with no address form. */
+    address: string | null;
+    type: Lock["type"] | "p2pt";
+    version: number;
+    program: string;
+    blocks: number;
+    share: string;
+  }[];
+}
+
+/** What the explorer's node knows of other nodes: counts of the addresses in its address manager, never the
+ * addresses. `known` is what other nodes told it, unchecked (some may be out of date); `tried` is the nodes it has
+ * itself connected to, a lower bound on the nodes that can be reached. `available: false` when the node gave no
+ * counts or the operator hides them. */
+export type NodeCounts =
+  | {
+      available: true;
+      known: number;
+      tried: number;
+      networks: Record<"ipv4" | "ipv6" | "onion" | "i2p", { known: number; tried: number }>;
+      fetched_at: number;
+    }
+  | { available: false; reason: string };
+
+export interface Network {
+  tip: { height: number; hash: string; time: number } | null;
+  requested: number;
+  /** Blocks counted: the window, or fewer near the start of the chain. */
+  window: number;
+  /** Absent while the chain has no block to count. */
+  miners?: Miners;
+  history?: {
+    bucket_blocks: number;
+    days: number;
+    buckets: (Spread & {
+      index: number;
+      from_height: number;
+      to_height: number;
+      first_time: number;
+      last_time: number;
+    })[];
+  };
+  reorgs?: Reorgs;
+  nodes: NodeCounts;
+}
+
 export interface Reorgs {
   recorded: number;
   kept: number;
@@ -389,6 +451,7 @@ export const api = {
   search: (text: string) => get<SearchResult>(`/api/search?q=${q(text)}`),
   supply: () => get<Supply>("/api/supply"),
   mining: (window: number) => get<Mining>(`/api/mining?window=${window}`),
+  network: (window: number) => get<Network>(`/api/network?window=${window}`),
   reorgs: () => get<Reorgs>("/api/reorgs?limit=50"),
   outputs: () => get<Outputs>("/api/outputs"),
   /** The stamps of a file digest (../stamp.ts): only the digest is sent, never the file. */

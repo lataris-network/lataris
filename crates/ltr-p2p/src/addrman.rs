@@ -11,6 +11,7 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use crate::asmap::Asmap;
+use crate::onlynet::Reach;
 use crate::overlay::{Net, Overlay};
 
 use ltr_crypto::hash::{Tag, TaggedHasher};
@@ -233,6 +234,17 @@ struct Pos {
     tried: bool,
     bucket: usize,
     slot: usize,
+}
+
+/// The addresses of one network in the address manager ([`AddrMan::counts_by_net`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetAddrs {
+    /// The network.
+    pub net: Reach,
+    /// Addresses known on it.
+    pub known: usize,
+    /// Of those, addresses in the *tried* table.
+    pub tried: usize,
 }
 
 /// The address manager.
@@ -498,6 +510,25 @@ impl AddrMan {
     /// Number in the tried table.
     pub fn tried_count(&self) -> usize {
         self.entries.values().filter(|(e, _)| e.tried).count()
+    }
+
+    /// The addresses known and tried on each network ([`Reach::of`], [P2P-26]): one row for each of
+    /// IPv4, IPv6, Tor and I2P, in that order, so the rows add up to [`AddrMan::len`] and
+    /// [`AddrMan::tried_count`]. Counts only: no address leaves the manager.
+    pub fn counts_by_net(&self) -> [NetAddrs; 4] {
+        let mut rows = [Reach::Ipv4, Reach::Ipv6, Reach::Onion, Reach::I2p].map(|net| NetAddrs {
+            net,
+            known: 0,
+            tried: 0,
+        });
+        for (e, _) in self.entries.values() {
+            let net = Reach::of(&e.addr);
+            if let Some(row) = rows.iter_mut().find(|r| r.net == net) {
+                row.known += 1;
+                row.tried += usize::from(e.tried);
+            }
+        }
+        rows
     }
 
     /// True if `addr` is known.
@@ -911,6 +942,68 @@ mod tests {
         let p1 = AddrMan::new([1; 32]).new_pos(&a, &g);
         let differs = (2..20u8).any(|k| AddrMan::new([k; 32]).new_pos(&a, &g) != p1);
         assert!(differs);
+    }
+
+    #[test]
+    fn addresses_are_counted_by_network_known_and_tried() {
+        // covers: [P2P-9] [P2P-26]
+        // Counts only, one entry for each of the four networks in a fixed order, so a total is
+        // the sum of the rows and a network with none shows 0.
+        let mut am = AddrMan::new([4; 32]);
+        let counts = |am: &AddrMan| {
+            am.counts_by_net()
+                .iter()
+                .map(|c| (c.net.name(), c.known, c.tried))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            counts(&am),
+            [
+                ("ipv4", 0, 0),
+                ("ipv6", 0, 0),
+                ("onion", 0, 0),
+                ("i2p", 0, 0)
+            ]
+        );
+        let src = ip([8, 8, 8, 8]);
+        for i in 1..=5u8 {
+            assert!(am.add(&ta([20, i, 1, 2], 9000), &src, NOW));
+        }
+        let v6 = TimedAddr {
+            time: NOW - 100,
+            services: 1,
+            addr: "[2a01:4f8::1]:47333".parse().unwrap(),
+        };
+        assert!(am.add(&v6, &src, NOW));
+        let onion = Overlay {
+            net: Net::Tor,
+            key: [5; 32],
+        };
+        let i2p = Overlay {
+            net: Net::I2p,
+            key: [6; 32],
+        };
+        assert!(am.add_overlay(&ta([0, 0, 0, 0], 47333), onion, &src, NOW));
+        assert!(am.add_overlay(&ta([0, 0, 0, 0], 47334), i2p, &src, NOW));
+        let internal = SocketAddr::new(IpAddr::V6(i2p.internal_ip()), 47334);
+        am.good(&ta([20, 1, 1, 2], 9000).addr, NOW);
+        am.good(&ta([20, 2, 1, 2], 9000).addr, NOW);
+        am.good(&internal, NOW);
+        assert_eq!(
+            counts(&am),
+            [
+                ("ipv4", 5, 2),
+                ("ipv6", 1, 0),
+                ("onion", 1, 0),
+                ("i2p", 1, 1)
+            ]
+        );
+        // The rows add up to the totals the service has always reported.
+        let (known, tried) = am
+            .counts_by_net()
+            .iter()
+            .fold((0, 0), |(k, t), c| (k + c.known, t + c.tried));
+        assert_eq!((known, tried), (am.len(), am.tried_count()));
     }
 
     #[test]

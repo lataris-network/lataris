@@ -76,7 +76,7 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | P2P-6 | 1 | n/a (not consensus) |  |
 | P2P-7 | 2 | n/a (not consensus) |  |
 | P2P-8 | 3 | n/a (not consensus) |  |
-| P2P-9 | 3 | n/a (not consensus) |  |
+| P2P-9 | 5 | n/a (not consensus) |  |
 | P2P-10 | 2 | n/a (not consensus) |  |
 | P2P-11 | 4 | n/a (not consensus) |  |
 | P2P-12 | 3 | transport_ref.py |  |
@@ -93,7 +93,7 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | P2P-23 | 4 | n/a (not consensus) |  |
 | P2P-24 | 1 | n/a (not consensus) |  |
 | P2P-25 | 1 | n/a (not consensus) |  |
-| P2P-26 | 3 | n/a (not consensus) |  |
+| P2P-26 | 6 | n/a (not consensus) |  |
 | P2P-27 | 5 | n/a (not consensus) |  |
 | P2P-28 | 4 | n/a (not consensus) |  |
 | P2P-29 | 2 | n/a (not consensus) |  |

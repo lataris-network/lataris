@@ -1,0 +1,1217 @@
+[
+ {
+  "alpha": 0.2,
+  "gain": [
+   -0.05017704587595523,
+   0.016472581890793966
+  ],
+  "honest_lost_under_attack": [
+   0.011110392035126426,
+   0.000386325850797095
+  ],
+  "honest_orphaned_under_attack": [
+   0.12250979758642411,
+   0.0026735461248896327
+  ],
+  "honest_ratio": [
+   1.0064363095747983,
+   0.008461783837264354
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   0.956259263698843,
+   0.008935609209048788
+  ],
+  "variant": "uncles' work in full; selfish (Eyal-Sirer), names every uncle"
+ },
+ {
+  "alpha": 0.3,
+  "gain": [
+   -0.0013751872137885979,
+   0.006910294715253447
+  ],
+  "honest_lost_under_attack": [
+   0.034391086503226066,
+   0.004015206371232406
+  ],
+  "honest_orphaned_under_attack": [
+   0.20941667003115305,
+   0.006624720548215899
+  ],
+  "honest_ratio": [
+   1.0050107376417559,
+   0.005675311368924158
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.0036355504279673,
+   0.0065438884444402505
+  ],
+  "variant": "uncles' work in full; selfish (Eyal-Sirer), names every uncle"
+ },
+ {
+  "alpha": 0.4,
+  "gain": [
+   0.05601097525144901,
+   0.00611395868177129
+  ],
+  "honest_lost_under_attack": [
+   0.09431481410477664,
+   0.002021191234307261
+  ],
+  "honest_orphaned_under_attack": [
+   0.3360630429665597,
+   0.003331035607996286
+  ],
+  "honest_ratio": [
+   1.002509128362197,
+   0.0030854186410011904
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.0585201036136458,
+   0.0032395521182320567
+  ],
+  "variant": "uncles' work in full; selfish (Eyal-Sirer), names every uncle"
+ },
+ {
+  "alpha": 0.2,
+  "gain": [
+   -0.03992163691544013,
+   0.013531489374749553
+  ],
+  "honest_lost_under_attack": [
+   0.03312439512556846,
+   0.0018286310732137999
+  ],
+  "honest_orphaned_under_attack": [
+   0.1395083818399118,
+   0.0037957658306236527
+  ],
+  "honest_ratio": [
+   1.0057707705680203,
+   0.003200722879013666
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   0.9658491336525802,
+   0.011878066288474227
+  ],
+  "variant": "uncles' work in full; equal-fork-stubborn, names every uncle"
+ },
+ {
+  "alpha": 0.3,
+  "gain": [
+   0.031466232736128495,
+   0.009210051609084153
+  ],
+  "honest_lost_under_attack": [
+   0.07832253064593186,
+   0.0007460065053341408
+  ],
+  "honest_orphaned_under_attack": [
+   0.24563374627743687,
+   0.004215682005811995
+  ],
+  "honest_ratio": [
+   0.999051497982578,
+   0.005394772165297603
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.0305177307187063,
+   0.006470400314366748
+  ],
+  "variant": "uncles' work in full; equal-fork-stubborn, names every uncle"
+ },
+ {
+  "alpha": 0.4,
+  "gain": [
+   0.09904784934747923,
+   0.006845795603509455
+  ],
+  "honest_lost_under_attack": [
+   0.163006635022595,
+   0.0037760214711120258
+  ],
+  "honest_orphaned_under_attack": [
+   0.39558661976607223,
+   0.005449767186722377
+  ],
+  "honest_ratio": [
+   1.0051537794102063,
+   0.003635176613827922
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.1042016287576855,
+   0.0057799007648470764
+  ],
+  "variant": "uncles' work in full; equal-fork-stubborn, names every uncle"
+ },
+ {
+  "alpha": 0.2,
+  "gain": [
+   -0.036958625727227246,
+   0.010625575897910522
+  ],
+  "honest_lost_under_attack": [
+   0.06523259621553419,
+   0.002205216704101054
+  ],
+  "honest_orphaned_under_attack": [
+   0.16790908630501364,
+   0.005806208269703511
+  ],
+  "honest_ratio": [
+   1.0085659795444102,
+   0.008454931734396641
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   0.9716073538171829,
+   0.004512509936153126
+  ],
+  "variant": "uncles' work in full; lead + equal-fork + trail-stubborn (2), names every uncle"
+ },
+ {
+  "alpha": 0.3,
+  "gain": [
+   0.08902255681584248,
+   0.011089108396270584
+  ],
+  "honest_lost_under_attack": [
+   0.14526093143824648,
+   0.004135266759134632
+  ],
+  "honest_orphaned_under_attack": [
+   0.31161045741139015,
+   0.006333261195346559
+  ],
+  "honest_ratio": [
+   1.0011428368305297,
+   0.006127282960345596
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.0901653936463722,
+   0.0076719963917360285
+  ],
+  "variant": "uncles' work in full; lead + equal-fork + trail-stubborn (2), names every uncle"
+ },
+ {
+  "alpha": 0.4,
+  "gain": [
+   0.2070584238928781,
+   0.007143243308492077
+  ],
+  "honest_lost_under_attack": [
+   0.2681273113989751,
+   0.007469174660177929
+  ],
+  "honest_orphaned_under_attack": [
+   0.4952953896290122,
+   0.008722745925173171
+  ],
+  "honest_ratio": [
+   1.0045743006384393,
+   0.003030208374080836
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.2116327245313174,
+   0.006329984012078957
+  ],
+  "variant": "uncles' work in full; lead + equal-fork + trail-stubborn (2), names every uncle"
+ },
+ {
+  "alpha": 0.2,
+  "gain": [
+   -0.04091539550385761,
+   0.013788284380840211
+  ],
+  "honest_lost_under_attack": [
+   0.015305884703330564,
+   0.0017349997450876527
+  ],
+  "honest_orphaned_under_attack": [
+   0.12385927232061957,
+   0.0055625267525115304
+  ],
+  "honest_ratio": [
+   1.004978072195296,
+   0.00490764877088715
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   0.9640626766914383,
+   0.00988331110645068
+  ],
+  "variant": "uncles' work halved; selfish (Eyal-Sirer), names every uncle"
+ },
+ {
+  "alpha": 0.3,
+  "gain": [
+   0.024559056821844838,
+   0.0047395960738798515
+  ],
+  "honest_lost_under_attack": [
+   0.0572071590067726,
+   0.002478983156105122
+  ],
+  "honest_orphaned_under_attack": [
+   0.21960408571969922,
+   0.004958006383219941
+  ],
+  "honest_ratio": [
+   1.0023332691685956,
+   0.0038938690918744897
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.0268923259904403,
+   0.004140215484696234
+  ],
+  "variant": "uncles' work halved; selfish (Eyal-Sirer), names every uncle"
+ },
+ {
+  "alpha": 0.4,
+  "gain": [
+   0.14075472648039256,
+   0.0033179872485090095
+  ],
+  "honest_lost_under_attack": [
+   0.21536766713934977,
+   0.011627493479634186
+  ],
+  "honest_orphaned_under_attack": [
+   0.4236395575643544,
+   0.006291071247809926
+  ],
+  "honest_ratio": [
+   1.0065108724706648,
+   0.0022290886770095636
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.1472655989510574,
+   0.004646305719325858
+  ],
+  "variant": "uncles' work halved; selfish (Eyal-Sirer), names every uncle"
+ },
+ {
+  "alpha": 0.2,
+  "gain": [
+   -0.040396838407079916,
+   0.012352331545461698
+  ],
+  "honest_lost_under_attack": [
+   0.038656763369055706,
+   0.0023708345313682216
+  ],
+  "honest_orphaned_under_attack": [
+   0.14895566974772334,
+   0.003137701891536381
+  ],
+  "honest_ratio": [
+   1.0080546790342824,
+   0.011156558238393666
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   0.9676578406272025,
+   0.004272725017675168
+  ],
+  "variant": "uncles' work halved; equal-fork-stubborn, names every uncle"
+ },
+ {
+  "alpha": 0.3,
+  "gain": [
+   0.05002886511101808,
+   0.006887013557019502
+  ],
+  "honest_lost_under_attack": [
+   0.10491566954088453,
+   0.00369105064183209
+  ],
+  "honest_orphaned_under_attack": [
+   0.2669086813084238,
+   0.003932883434203822
+  ],
+  "honest_ratio": [
+   1.0042073089169745,
+   0.005833318665130243
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.0542361740279926,
+   0.004789844141372491
+  ],
+  "variant": "uncles' work halved; equal-fork-stubborn, names every uncle"
+ },
+ {
+  "alpha": 0.4,
+  "gain": [
+   0.20570635683300675,
+   0.008951053567901258
+  ],
+  "honest_lost_under_attack": [
+   0.2885363326532205,
+   0.005765434892825897
+  ],
+  "honest_orphaned_under_attack": [
+   0.4801993087365,
+   0.007927167683670177
+  ],
+  "honest_ratio": [
+   1.0059814613044324,
+   0.005806978009536522
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.2116878181374393,
+   0.008372267451195868
+  ],
+  "variant": "uncles' work halved; equal-fork-stubborn, names every uncle"
+ },
+ {
+  "alpha": 0.2,
+  "gain": [
+   -0.09019655059304837,
+   0.009132087945375292
+  ],
+  "honest_lost_under_attack": [
+   0.06614081296796676,
+   0.002315016744912653
+  ],
+  "honest_orphaned_under_attack": [
+   0.1629679553988117,
+   0.0048472205458498655
+  ],
+  "honest_ratio": [
+   1.0084558218041073,
+   0.005920967644201684
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   0.9182592712110589,
+   0.006000887348519576
+  ],
+  "variant": "uncles' work halved; lead + equal-fork + trail-stubborn (2), names every uncle"
+ },
+ {
+  "alpha": 0.3,
+  "gain": [
+   0.028297101245020162,
+   0.007053496227511282
+  ],
+  "honest_lost_under_attack": [
+   0.15834392874655753,
+   0.0032913157745487064
+  ],
+  "honest_orphaned_under_attack": [
+   0.3046285707240426,
+   0.004271246017181802
+  ],
+  "honest_ratio": [
+   1.0017776734649237,
+   0.0038198675205859327
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.030074774709944,
+   0.004967775464674558
+  ],
+  "variant": "uncles' work halved; lead + equal-fork + trail-stubborn (2), names every uncle"
+ },
+ {
+  "alpha": 0.4,
+  "gain": [
+   0.21248356424285866,
+   0.016180124288837038
+  ],
+  "honest_lost_under_attack": [
+   0.3573816103501024,
+   0.01585921675994195
+  ],
+  "honest_orphaned_under_attack": [
+   0.5212364564695331,
+   0.009987405490319155
+  ],
+  "honest_ratio": [
+   1.004493936603411,
+   0.0031000371329304613
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.2169775008462695,
+   0.017397650791290017
+  ],
+  "variant": "uncles' work halved; lead + equal-fork + trail-stubborn (2), names every uncle"
+ },
+ {
+  "alpha": 0.2,
+  "gain": [
+   -0.03763835791008437,
+   0.007030299295631457
+  ],
+  "honest_lost_under_attack": [
+   0.015804140332251686,
+   0.001666606979510715
+  ],
+  "honest_orphaned_under_attack": [
+   0.12460656111334767,
+   0.005758638683145237
+  ],
+  "honest_ratio": [
+   1.0025182487568964,
+   0.005949937384439192
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   0.964879890846812,
+   0.003461190947206541
+  ],
+  "variant": "a fifth of uncles' work; selfish (Eyal-Sirer), names every uncle"
+ },
+ {
+  "alpha": 0.3,
+  "gain": [
+   0.029346508798246296,
+   0.005557172792731161
+  ],
+  "honest_lost_under_attack": [
+   0.06492988802626794,
+   0.0027140473174647084
+  ],
+  "honest_orphaned_under_attack": [
+   0.22956363656126014,
+   0.004604813295769376
+  ],
+  "honest_ratio": [
+   1.0021388227296522,
+   0.0027987090119911
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.0314853315278987,
+   0.00501987405998756
+  ],
+  "variant": "a fifth of uncles' work; selfish (Eyal-Sirer), names every uncle"
+ },
+ {
+  "alpha": 0.4,
+  "gain": [
+   0.16765538423288942,
+   0.0169024119987187
+  ],
+  "honest_lost_under_attack": [
+   0.23549828273715004,
+   0.01628918561071795
+  ],
+  "honest_orphaned_under_attack": [
+   0.4358708642251878,
+   0.012987995238159633
+  ],
+  "honest_ratio": [
+   1.003392724918635,
+   0.00318226943311888
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.1710481091515244,
+   0.016329223811603587
+  ],
+  "variant": "a fifth of uncles' work; selfish (Eyal-Sirer), names every uncle"
+ },
+ {
+  "alpha": 0.2,
+  "gain": [
+   -0.028757106430065144,
+   0.009780798341834205
+  ],
+  "honest_lost_under_attack": [
+   0.038710755904686346,
+   0.0016409620205580656
+  ],
+  "honest_orphaned_under_attack": [
+   0.14578974760862193,
+   0.006902502108878337
+  ],
+  "honest_ratio": [
+   1.0053396379829909,
+   0.008268261720079304
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   0.9765825315529258,
+   0.004592160353222298
+  ],
+  "variant": "a fifth of uncles' work; equal-fork-stubborn, names every uncle"
+ },
+ {
+  "alpha": 0.3,
+  "gain": [
+   0.0584022557278579,
+   0.008258499477295263
+  ],
+  "honest_lost_under_attack": [
+   0.11164694613474203,
+   0.0055053674151661165
+  ],
+  "honest_orphaned_under_attack": [
+   0.2717299037158696,
+   0.00826942015508506
+  ],
+  "honest_ratio": [
+   1.0031778790675432,
+   0.004866191159389706
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.061580134795401,
+   0.007048315426804365
+  ],
+  "variant": "a fifth of uncles' work; equal-fork-stubborn, names every uncle"
+ },
+ {
+  "alpha": 0.4,
+  "gain": [
+   0.2287351538827532,
+   0.015865165417210357
+  ],
+  "honest_lost_under_attack": [
+   0.3065084822335695,
+   0.019051459573948215
+  ],
+  "honest_orphaned_under_attack": [
+   0.4919696848586292,
+   0.016860815784258354
+  ],
+  "honest_ratio": [
+   1.0019820740735015,
+   0.002784664020602212
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.2307172279562546,
+   0.015444495680884589
+  ],
+  "variant": "a fifth of uncles' work; equal-fork-stubborn, names every uncle"
+ },
+ {
+  "alpha": 0.2,
+  "gain": [
+   -0.11197182208453525,
+   0.01210235666093111
+  ],
+  "honest_lost_under_attack": [
+   0.06565666111105871,
+   0.0037136009492600595
+  ],
+  "honest_orphaned_under_attack": [
+   0.15908868338728818,
+   0.006177415284334263
+  ],
+  "honest_ratio": [
+   0.9998340416977131,
+   0.006181765478344212
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   0.8878622196131777,
+   0.013636647033625882
+  ],
+  "variant": "a fifth of uncles' work; lead + equal-fork + trail-stubborn (2), names every uncle"
+ },
+ {
+  "alpha": 0.3,
+  "gain": [
+   0.006627543491974271,
+   0.009344964730921486
+  ],
+  "honest_lost_under_attack": [
+   0.16200327038422643,
+   0.004964487559693036
+  ],
+  "honest_orphaned_under_attack": [
+   0.29945180727120585,
+   0.006604727434535924
+  ],
+  "honest_ratio": [
+   1.001862907238311,
+   0.004850788275423296
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.0084904507302852,
+   0.010904318465770212
+  ],
+  "variant": "a fifth of uncles' work; lead + equal-fork + trail-stubborn (2), names every uncle"
+ },
+ {
+  "alpha": 0.4,
+  "gain": [
+   0.2155493595924014,
+   0.012899327095985317
+  ],
+  "honest_lost_under_attack": [
+   0.36883367183555354,
+   0.00746791388714566
+  ],
+  "honest_orphaned_under_attack": [
+   0.5244105597999759,
+   0.007566975297318122
+  ],
+  "honest_ratio": [
+   1.0026649043501172,
+   0.0036901218872557474
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.2182142639425186,
+   0.009988138123604863
+  ],
+  "variant": "a fifth of uncles' work; lead + equal-fork + trail-stubborn (2), names every uncle"
+ },
+ {
+  "alpha": 0.2,
+  "gain": [
+   -0.04674023056157391,
+   0.004271056269860667
+  ],
+  "honest_lost_under_attack": [
+   0.012652589682873737,
+   0.0014030353653190183
+  ],
+  "honest_orphaned_under_attack": [
+   0.12476668085947311,
+   0.007007843698646693
+  ],
+  "honest_ratio": [
+   1.0069721780702492,
+   0.006339129028976049
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   0.9602319475086754,
+   0.007847769097051021
+  ],
+  "variant": "no uncles' work; selfish (Eyal-Sirer), names every uncle"
+ },
+ {
+  "alpha": 0.3,
+  "gain": [
+   0.02730592857479432,
+   0.005437573647205004
+  ],
+  "honest_lost_under_attack": [
+   0.052921209051354216,
+   0.004026880325355041
+  ],
+  "honest_orphaned_under_attack": [
+   0.23179829707724386,
+   0.0035311801995432535
+  ],
+  "honest_ratio": [
+   1.0033170168708907,
+   0.003298089768261229
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.0306229454456852,
+   0.00547694848579626
+  ],
+  "variant": "no uncles' work; selfish (Eyal-Sirer), names every uncle"
+ },
+ {
+  "alpha": 0.4,
+  "gain": [
+   0.15838341133962752,
+   0.016017466792862645
+  ],
+  "honest_lost_under_attack": [
+   0.21345492190972024,
+   0.010639245311136481
+  ],
+  "honest_orphaned_under_attack": [
+   0.4445173274059199,
+   0.011492530814717183
+  ],
+  "honest_ratio": [
+   1.0020010190280022,
+   0.004487434576147912
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.1603844303676298,
+   0.012258958860446248
+  ],
+  "variant": "no uncles' work; selfish (Eyal-Sirer), names every uncle"
+ },
+ {
+  "alpha": 0.2,
+  "gain": [
+   -0.03101249776629252,
+   0.006421274231430237
+  ],
+  "honest_lost_under_attack": [
+   0.036679158613083566,
+   0.0012737385833587456
+  ],
+  "honest_orphaned_under_attack": [
+   0.14544448753950645,
+   0.006017173879365862
+  ],
+  "honest_ratio": [
+   1.0052074952516152,
+   0.003220029805099605
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   0.9741949974853227,
+   0.004758184462188932
+  ],
+  "variant": "no uncles' work; equal-fork-stubborn, names every uncle"
+ },
+ {
+  "alpha": 0.3,
+  "gain": [
+   0.05560009675938501,
+   0.007432331920037454
+  ],
+  "honest_lost_under_attack": [
+   0.09949215991893025,
+   0.004583101873914265
+  ],
+  "honest_orphaned_under_attack": [
+   0.27441085966750345,
+   0.014831880302396223
+  ],
+  "honest_ratio": [
+   1.0032879015966774,
+   0.00659519078313788
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.0588879983560622,
+   0.007379868911309992
+  ],
+  "variant": "no uncles' work; equal-fork-stubborn, names every uncle"
+ },
+ {
+  "alpha": 0.4,
+  "gain": [
+   0.20698775734231623,
+   0.010842517778389042
+  ],
+  "honest_lost_under_attack": [
+   0.28104222775158294,
+   0.017962203553211792
+  ],
+  "honest_orphaned_under_attack": [
+   0.505890165466033,
+   0.017267286671810305
+  ],
+  "honest_ratio": [
+   1.0041237536084957,
+   0.003221622900881808
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.211111510950812,
+   0.00811717783453458
+  ],
+  "variant": "no uncles' work; equal-fork-stubborn, names every uncle"
+ },
+ {
+  "alpha": 0.2,
+  "gain": [
+   -0.026771722879972593,
+   0.014998902584990556
+  ],
+  "honest_lost_under_attack": [
+   0.0757460739523498,
+   0.001996105876740032
+  ],
+  "honest_orphaned_under_attack": [
+   0.19067357369291735,
+   0.00990055124548806
+  ],
+  "honest_ratio": [
+   0.9982316402064996,
+   0.004137089589183354
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   0.971459917326527,
+   0.012638792560234795
+  ],
+  "variant": "no uncles' work; lead + equal-fork + trail-stubborn (2), names every uncle"
+ },
+ {
+  "alpha": 0.3,
+  "gain": [
+   0.11802692020946702,
+   0.015850960493149317
+  ],
+  "honest_lost_under_attack": [
+   0.181166220177618,
+   0.007304218649523271
+  ],
+  "honest_orphaned_under_attack": [
+   0.3728251398040044,
+   0.006745908924269394
+  ],
+  "honest_ratio": [
+   1.0044959114662066,
+   0.00498797996648977
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.122522831675674,
+   0.013732401050530672
+  ],
+  "variant": "no uncles' work; lead + equal-fork + trail-stubborn (2), names every uncle"
+ },
+ {
+  "alpha": 0.4,
+  "gain": [
+   0.3468641985600369,
+   0.01653587253099862
+  ],
+  "honest_lost_under_attack": [
+   0.39368173545803115,
+   0.004375835266715083
+  ],
+  "honest_orphaned_under_attack": [
+   0.6300075532299094,
+   0.009239894875931187
+  ],
+  "honest_ratio": [
+   1.0035670717371448,
+   0.0037852945988335334
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.3504312702971815,
+   0.014998086314046586
+  ],
+  "variant": "no uncles' work; lead + equal-fork + trail-stubborn (2), names every uncle"
+ },
+ {
+  "alpha": 0.2,
+  "gain": [
+   -0.04556405123840843,
+   0.0069993091395785575
+  ],
+  "honest_lost_under_attack": [
+   0.01175060186679028,
+   0.0015578724033417984
+  ],
+  "honest_orphaned_under_attack": [
+   0.1190443738644247,
+   0.006874722767638021
+  ],
+  "honest_ratio": [
+   1.004261133246525,
+   0.003201691826508515
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   0.9586970820081165,
+   0.008035901413609119
+  ],
+  "variant": "in full, each share counted once; selfish (Eyal-Sirer), names every uncle"
+ },
+ {
+  "alpha": 0.3,
+  "gain": [
+   0.009017000551216256,
+   0.008045539016119058
+  ],
+  "honest_lost_under_attack": [
+   0.0393726893583276,
+   0.0025470512118206433
+  ],
+  "honest_orphaned_under_attack": [
+   0.21752540175254773,
+   0.007444122549533931
+  ],
+  "honest_ratio": [
+   1.0025617224951666,
+   0.005625323015764805
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.0115787230463829,
+   0.005409301778735987
+  ],
+  "variant": "in full, each share counted once; selfish (Eyal-Sirer), names every uncle"
+ },
+ {
+  "alpha": 0.4,
+  "gain": [
+   0.08081294404044213,
+   0.0071558135792922
+  ],
+  "honest_lost_under_attack": [
+   0.11592237029861556,
+   0.004534113843846637
+  ],
+  "honest_orphaned_under_attack": [
+   0.3649653847411438,
+   0.006832929130953382
+  ],
+  "honest_ratio": [
+   1.0041033967816093,
+   0.0045384032922722636
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.0849163408220515,
+   0.0042588964198979826
+  ],
+  "variant": "in full, each share counted once; selfish (Eyal-Sirer), names every uncle"
+ },
+ {
+  "alpha": 0.2,
+  "gain": [
+   -0.03790742645220374,
+   0.007699924129008586
+  ],
+  "honest_lost_under_attack": [
+   0.03371869963476369,
+   0.000959301629468991
+  ],
+  "honest_orphaned_under_attack": [
+   0.14023225630145542,
+   0.00882879049934064
+  ],
+  "honest_ratio": [
+   1.003805782370895,
+   0.004566043768107028
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   0.9658983559186914,
+   0.004219516884192802
+  ],
+  "variant": "in full, each share counted once; equal-fork-stubborn, names every uncle"
+ },
+ {
+  "alpha": 0.3,
+  "gain": [
+   0.03514784812325263,
+   0.003945241202071548
+  ],
+  "honest_lost_under_attack": [
+   0.08522113249641838,
+   0.0031580388988789844
+  ],
+  "honest_orphaned_under_attack": [
+   0.2544491860400746,
+   0.0038010345647614126
+  ],
+  "honest_ratio": [
+   1.0043201473191259,
+   0.0033787061867861104
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.0394679954423784,
+   0.005656934750469323
+  ],
+  "variant": "in full, each share counted once; equal-fork-stubborn, names every uncle"
+ },
+ {
+  "alpha": 0.4,
+  "gain": [
+   0.11861665171888468,
+   0.007733549174951974
+  ],
+  "honest_lost_under_attack": [
+   0.17969162254533963,
+   0.005608299376671536
+  ],
+  "honest_orphaned_under_attack": [
+   0.41706437183173445,
+   0.007183360730180805
+  ],
+  "honest_ratio": [
+   1.0024655737151755,
+   0.003179975843037135
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.1210822254340602,
+   0.0072554800885832466
+  ],
+  "variant": "in full, each share counted once; equal-fork-stubborn, names every uncle"
+ },
+ {
+  "alpha": 0.2,
+  "gain": [
+   -0.023691999911313728,
+   0.013140867235862124
+  ],
+  "honest_lost_under_attack": [
+   0.07365450690193365,
+   0.0019038698127107204
+  ],
+  "honest_orphaned_under_attack": [
+   0.19116817674807884,
+   0.0034021896706216337
+  ],
+  "honest_ratio": [
+   1.0002706483092825,
+   0.006804039801659821
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   0.9765786483979686,
+   0.012198926432734828
+  ],
+  "variant": "in full, each share counted once; lead + equal-fork + trail-stubborn (2), names every uncle"
+ },
+ {
+  "alpha": 0.3,
+  "gain": [
+   0.0959223586980268,
+   0.014415236721204459
+  ],
+  "honest_lost_under_attack": [
+   0.15972097693045992,
+   0.003438777063275346
+  ],
+  "honest_orphaned_under_attack": [
+   0.3495877461930546,
+   0.0059184868622363844
+  ],
+  "honest_ratio": [
+   1.0031541211655068,
+   0.00376672582231122
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.0990764798635337,
+   0.011064352784875015
+  ],
+  "variant": "in full, each share counted once; lead + equal-fork + trail-stubborn (2), names every uncle"
+ },
+ {
+  "alpha": 0.4,
+  "gain": [
+   0.23400537425280232,
+   0.006399840427846223
+  ],
+  "honest_lost_under_attack": [
+   0.2928079309001093,
+   0.008144424558610405
+  ],
+  "honest_orphaned_under_attack": [
+   0.5451903030427666,
+   0.015723640871739365
+  ],
+  "honest_ratio": [
+   1.0028103189555138,
+   0.005114520637250526
+  ],
+  "runs": 6,
+  "selfish_ratio": [
+   1.236815693208316,
+   0.0025744027523968128
+  ],
+  "variant": "in full, each share counted once; lead + equal-fork + trail-stubborn (2), names every uncle"
+ },
+ {
+  "efficiency": {
+   "phone": [
+    0.9881665675397072,
+    0.004202007959703386
+   ],
+   "slow": [
+    0.9507753868622079,
+    0.008395796452956027
+   ]
+  },
+  "orphaned": [
+   0.09868288966441124,
+   0.005712499726445171
+  ],
+  "rule": "uncles' work in full",
+  "runs": 6
+ },
+ {
+  "efficiency": {
+   "phone": [
+    0.9857654069040985,
+    0.00480850796140546
+   ],
+   "slow": [
+    0.959729476340952,
+    0.01211993468057432
+   ]
+  },
+  "orphaned": [
+   0.09805660123690703,
+   0.009623878470061858
+  ],
+  "rule": "uncles' work halved",
+  "runs": 6
+ },
+ {
+  "efficiency": {
+   "phone": [
+    0.9919520865186319,
+    0.003601811026670956
+   ],
+   "slow": [
+    0.9495440700499285,
+    0.00858455000863557
+   ]
+  },
+  "orphaned": [
+   0.0998800704222737,
+   0.0055019063976740595
+  ],
+  "rule": "a fifth of uncles' work",
+  "runs": 6
+ },
+ {
+  "efficiency": {
+   "phone": [
+    0.9887249196325882,
+    0.005318655463925089
+   ],
+   "slow": [
+    0.9512220720807397,
+    0.01980548172409548
+   ]
+  },
+  "orphaned": [
+   0.09834798881209418,
+   0.015763882027751322
+  ],
+  "rule": "no uncles' work",
+  "runs": 6
+ },
+ {
+  "efficiency": {
+   "phone": [
+    0.9918276056462668,
+    0.003582560382365765
+   ],
+   "slow": [
+    0.9430261021151983,
+    0.010871912471039009
+   ]
+  },
+  "orphaned": [
+   0.10339562704348422,
+   0.011354427088453932
+  ],
+  "rule": "in full, each share counted once",
+  "runs": 6
+ }
+]

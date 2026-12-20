@@ -319,6 +319,9 @@ pub struct NetworkInfo {
     pub known_addresses: usize,
     /// Of those, addresses in the *tried* table.
     pub tried_addresses: usize,
+    /// The same counts for each network (IPv4, IPv6, Tor, I2P, in that order): rows that add up to
+    /// `known_addresses` and `tried_addresses`. Counts only, never the addresses.
+    pub address_networks: [crate::addrman::NetAddrs; 4],
     /// Networking enabled.
     pub active: bool,
     /// Bytes sent in all.
@@ -509,6 +512,7 @@ impl P2p {
                 outbound: peers.len() - inbound,
                 known_addresses,
                 tried_addresses,
+                address_networks: h.address_networks(),
                 active: h.network_active(),
                 bytes_sent,
                 bytes_recv,

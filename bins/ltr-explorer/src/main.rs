@@ -30,6 +30,7 @@ fn parse_network(s: &str) -> Result<Network, String> {
 
 #[derive(Parser, Debug)]
 #[command(name = "ltr-explorer", version, about = "Lataris block explorer")]
+#[allow(clippy::struct_excessive_bools)] // independent command-line switches
 struct Args {
     /// Network: main, testnet (the public test network, also called devnet) or regtest.
     #[arg(long, env = "LTR_NETWORK", default_value = "main", value_parser = parse_network)]
@@ -160,6 +161,11 @@ struct Args {
     /// (0: never).
     #[arg(long, default_value_t = 600)]
     node_utxo_check_secs: u64,
+    /// Do not ask the node for the counts of the addresses it knows, and do not publish them on
+    /// `/api/network` (which then says `nodes` are hidden). Without it the explorer publishes
+    /// them, counts only, never an address; docs/EXPLORER.md.
+    #[arg(long, env = "LTR_EXPLORER_NO_NODE_COUNTS")]
+    no_node_counts: bool,
     /// Serve the wallet service for web wallets (`/api/wallet/v1/…`, docs/EXPLORER.md): history and
     /// raw transactions for batches of address keys, the tip, fee rates and broadcasting.
     #[arg(long, env = "LTR_EXPLORER_WALLET_API")]
@@ -355,6 +361,7 @@ async fn run(args: Args) -> Result<(), BoxError> {
                 (args.node_utxo_check_secs > 0)
                     .then(|| Duration::from_secs(args.node_utxo_check_secs)),
             )
+            .with_node_counts(!args.no_node_counts)
             .with_max_queries(args.max_queries, ltr_explorer::DEFAULT_QUERY_WAIT),
     );
 

@@ -21,12 +21,13 @@ import { InsightsNav } from "./Insights";
 /** Windows offered, in blocks. */
 export const WINDOWS = [30, 120, 500, 1000];
 
-function windowParam(params: URLSearchParams): number {
+export function windowParam(params: URLSearchParams): number {
   const n = Number(params.get("window") ?? "120");
   return WINDOWS.includes(n) ? n : 120;
 }
 
-function WindowPicker({ value }: { value: number }) {
+/** The choice of how many blocks to look back over; it keeps the page it is on (`to`). */
+export function WindowPicker({ value, to = "/mining" }: { value: number; to?: string }) {
   const x = useTexts();
   const navigate = useNavigate();
   return (
@@ -35,7 +36,7 @@ function WindowPicker({ value }: { value: number }) {
       <select
         id="window"
         value={value}
-        onChange={(e) => void navigate(`/mining?window=${e.target.value}`, { replace: true })}
+        onChange={(e) => void navigate(`${to}?window=${e.target.value}`, { replace: true })}
       >
         {WINDOWS.map((w) => (
           <option key={w} value={w}>

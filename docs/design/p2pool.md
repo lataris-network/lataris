@@ -2,7 +2,11 @@
 
 Status: **design proposal, not implemented.** Nothing in this document is a rule of Lataris until the owner
 approves an activation height; for this design that is the start (genesis) of the main share chain. It proposes
-**no consensus change** (§12). Every statement is marked by what it rests on:
+**no consensus change** (§12). Stage 0 of the build plan, a simulation of the share chain, is done: its results
+and the changes they led to are in §18. A second pass over Stage 0 corrected the model and some of
+its figures, measured stronger attacks, and wrote the exact rules (integer arithmetic, encodings, limits) that
+Stage 1 builds from; what it changed is listed in §18.9, and what Stage 1 must prove in §18.10. Every statement is
+marked by what it rests on:
 
 - **Decided**: fixed by the chain's rules (`docs/SPEC.md`) or by code and measurements in this repository.
 - **Proposed**: this design's choice, to be confirmed or changed on the test network.
@@ -58,8 +62,9 @@ swap condition (§15).
 2. A **share** is a Lataris block header that meets an easier target (the share target, about one share every
    10 s for the whole pool) and whose coinbase commits to a small record, the *share data*: the parent share, the
    miner's payout address, uncles. The shares form a chain of their own, with its own difficulty.
-3. Every share's coinbase pays the **PPLNS split** of the last 4,320 shares (about 12 hours) as computed from the
-   share chain, which every node can recompute. A share whose coinbase pays anything else is invalid.
+3. Every share's coinbase pays the **PPLNS split** of the last 4,320 shares before it (about 12 hours) and the
+   share's own work, as computed from the share chain, which every node can recompute. A share whose coinbase pays
+   anything else is invalid.
 4. A share that also meets the **main target** is a valid Lataris block. Every share-chain node that sees it
    sends it to the Lataris network, so the block pays everyone in the window directly, at once, as immature
    coinbase outputs.
@@ -67,7 +72,7 @@ swap condition (§15).
    the exact PPLNS amount (§6.4).
 
 Nobody holds coins, nobody can change the split, and there is no fee. The Lataris network sees ordinary blocks
-with a coinbase of up to 130 outputs.
+with a coinbase of up to 65 outputs.
 
 ## 4. What carries over from earlier P2Pools
 
@@ -80,9 +85,9 @@ miners, RandomX verification of each share, payouts in the coinbase, no fee).
 | Share chain of main-format headers, commitment in the coinbase | Yes | Monero uses the coinbase's extra field; Lataris has the coinbase witness item (100 bytes, in the wtxid, committed by `witness_root`) |
 | 10-second shares | Yes | Same RandomX verification cost; 6 shares per Lataris block instead of 12 per Monero block |
 | Uncles with a penalty | Yes | Keeps latency from costing slow connections their shares |
-| Every node submits a found block | Yes, strengthened | Here a main-target share is accepted only with its full block (§7.3), which closes block withholding by the finder |
+| Every node submits a found block | Yes, strengthened | Here a main-target share is accepted only with its full block (§7.3), so no miner is credited for a share whose block it keeps; discarding such shares remains possible, as in every pool (§18.5) |
 | PPLNS by share count | Yes, longer | 4,320 shares (12 h) instead of 2,160: still shorter than the 16.7 h maturity, and twice the presence in the window for small miners |
-| One output per miner, no threshold | **No** | Spending an output costs about 1,357 vB here (ML-DSA), far more than on Monero; outputs are capped at 130 and small amounts go through a lottery (§6.4) |
+| One output per miner, no threshold | **No** | Spending an output costs about 1,357 vB here (ML-DSA), far more than on Monero; outputs are capped at 65 and small amounts go through a lottery (§6.4) |
 | One-time output keys and view keys | **No** | Lataris outputs are transparent hashes of a key: the payout is simply the miner's address. The price is privacy: payout addresses are public (§15) |
 | Maturity of 60 blocks | **No** | 1,000 blocks here: payouts are spendable about 16.7 h after the block |
 | A "mini" chain | Later, if measured | Only when the median miner's expected time per share exceeds half the window (§13) |
@@ -98,42 +103,54 @@ needs only the light client.
 
 ### 5.1 A share (proposed)
 
-All integers little-endian, encodings as SPEC §2.
+All integers little-endian; `Vec` and `Bytes` carry a CompactSize count; encodings as SPEC §2. Decoding consumes
+the input exactly ([SER-5]); any field outside the ranges below is a decode error.
 
 ```
 ShareData =
-    version: u8 (1)
-  ‖ parent: Hash256            the parent share's id (the share chain's genesis: the chain id)
-  ‖ height: u64                share-chain height
-  ‖ uncles: Vec<Hash256>       at most 4
-  ‖ payout: OutputLock         version 0x01, 0x02 or 0x05 with a 32-byte program
-  ‖ coinbase_value: u64        what this share's coinbase pays in total
-  ‖ share_bits: u32            the share target, compact form ([POW-1] encoding)
+    version: u8                  1
+  ‖ parent: Hash256              the parent share's id; for the first share, the chain id
+  ‖ height: u64                  the parent's height + 1 (the genesis has height 0, the first share 1)
+  ‖ uncles: Vec<Hash256>         0 to 4 share ids, in strictly ascending byte order (§5.4)
+  ‖ payout: OutputLock           version 0x01, 0x02 or 0x05, program of exactly 32 bytes (34 bytes encoded)
+  ‖ coinbase_value: u64          what the coinbase pays in total, in units: at least 1
+  ‖ share_bits: u32              the share target, compact form ([POW-1]), as §5.3 computes it
 
 Share (wire) =
-    header: 120 bytes          a Lataris header (SPEC §6)
-  ‖ data: ShareData
-  ‖ cb_witness: Bytes          the coinbase's witness item (≤ 100 bytes)
-  ‖ txid_branch: Vec<Hash256>  siblings of the coinbase txid up to merkle_root (≤ 17)
-  ‖ wtxid_branch: Vec<Hash256> siblings of the coinbase wtxid up to witness_root (≤ 17)
-  ‖ wtxids: Vec<Hash256>       the block's other transactions (≤ 4,096); omitted in the pruned form
+    header: 120 bytes            a Lataris header (SPEC §6)
+  ‖ data: ShareData              88 + 32 × (number of uncles) bytes: at most 216
+  ‖ cb_witness: Bytes            the coinbase's witness item, 37 to 100 bytes (§5.2)
+  ‖ txid_branch: Vec<Hash256>    the coinbase txid's merkle path to merkle_root, leaf end first
+  ‖ wtxid_branch: Vec<Hash256>   the coinbase wtxid's merkle path to witness_root, leaf end first
+  ‖ form: u8                     0 pruned, 1 full
+  ‖ wtxids: Vec<Hash256>         full form only: the wtxids of the block's other transactions, in block order
 ```
 
+- **The block a share describes** has `n` ≤ 4,096 transactions, the coinbase first (a template with more is
+  trimmed, §6.3). Both branches have the same length, `ceil(log2 n)` hashes (0 for a coinbase alone, at most 12):
+  under [HASH-4], where an odd last element is carried up unchanged, the first leaf has a sibling at every level.
+  A root is the fold `h ← TaggedHash("LTR/merkle", h ‖ sibling)` from the leaf. In the full form `wtxids` has
+  exactly `n − 1` entries, and the merkle root of the coinbase wtxid followed by them equals `witness_root`.
 - **Share id** = the header's block id, `SHA256d(header)` ([HASH-3]). When the share is a block, both ids agree.
-- **Chain id** = `TaggedHash("LTR/p2pchain", network genesis hash ‖ the parameter encoding of §17)`. Two share
+- **Chain id** = `TaggedHash("LTR/p2pchain", network genesis block id ‖ the parameter encoding of §17)`. Two share
   chains (main and a later "mini") never accept each other's shares.
-- Size: about 0.4 KB for an empty block (today's main blocks are a coinbase alone), plus 32 bytes per transaction
-  in the full form.
+- **Size:** at most 1,208 bytes pruned and 132,251 bytes full (4,096 transactions). A share message over
+  140 KiB (143,360 bytes) is refused before it is decoded.
 
 ### 5.2 The commitment in the coinbase (proposed)
 
-The coinbase witness item is `"LTRP" ‖ 0x01 ‖ c ‖ extranonce`, with
-`c = TaggedHash("LTR/p2pshare", chain id ‖ ShareData)` (32 bytes) and up to 63 bytes of extranonce (8 used): at
-most 100 bytes, as [TX-6] allows. The witness changes only the wtxid, so the commitment reaches the header
-through `witness_root` ([BLK-3]); the payouts reach it through the txid and `merkle_root`. Hashing the header
-therefore proves work on exactly this share data and exactly this payout list. This is the same layout as the
-operator pool's `tag ‖ salt ‖ extranonce1 ‖ extranonce2` (`docs/POOL.md` §4), so `ltr-miner`'s header building
-is reused.
+The coinbase witness item is `"LTRP" ‖ 0x01 ‖ c ‖ extranonce`: the four ASCII bytes `4C 54 52 50`, the byte
+`01`, `c = TaggedHash("LTR/p2pshare", chain id ‖ ShareData)` over ShareData's encoding (32 bytes), and 0 to 63
+bytes of extranonce (8 used by `ltr-miner`): 37 to 100 bytes, as [TX-6] allows. The witness changes only the
+wtxid, so the commitment reaches the header through `witness_root` ([BLK-3]); the payouts reach it through the
+txid and `merkle_root`. Hashing the header therefore proves work on exactly this share data and exactly this
+payout list. This is the same layout as the operator pool's `tag ‖ salt ‖ extranonce1 ‖ extranonce2`
+(`docs/POOL.md` §4), so `ltr-miner`'s header building is reused.
+
+A verifier rebuilds the whole coinbase (§6.2) from the share chain, the ShareData, the main parent's height and
+`cb_witness`, and accepts the share only if `cb_witness` begins with `"LTRP" ‖ 0x01 ‖ c` for this ShareData, the
+coinbase's txid folded with `txid_branch` gives `header.merkle_root`, and its wtxid folded with `wtxid_branch`
+gives `header.witness_root`.
 
 ### 5.3 Share target and interval (proposed)
 
@@ -143,124 +160,227 @@ is reused.
   one makes the window cover more hours for the same number of shares. A small miner's expected number of shares
   in the window is `4,320 × h / R` (own rate `h`, pool rate `R`) whatever the interval, so the interval does not
   change fairness, only load and the window's length in time.
-- **Difficulty: ASERT** ([DIFF-1]'s algorithm and code) on the share chain, target spacing 10 s, half-life
-  1,800 s, anchored at the share chain's genesis. It reuses tested code and vectors; a doubling of the pool's
-  hash rate is absorbed in about 30 minutes. Uncles do not enter it.
-- **Floor:** a share needs at least 2^16 hashes of work (about main's `pow_limit`), so a pool idle for a long time
-  does not restart at a share rate that floods its nodes. At the floor a phone at 30 H/s finds a share in about
-  36 minutes on average.
-- **Ceiling:** the share target is never harder than the main target of the same block, so every block is also a
-  share.
-- **Weight of a share** = its work, `floor(2^256 / (share target + 1))` ([CHAIN-1]'s formula).
+- **Difficulty: ASERT**, [DIFF-1]'s algorithm and code with `R = 0`, on the share chain: target spacing
+  `T` = 10 s, half-life `L` = 1,800 s, anchored at share height 1 as main is at block 1. The share at height 1 has
+  `share_bits = genesis_bits` (§17). For a share at height `h ≥ 2` with parent `P`: `A` is the ancestor of `P` at
+  height 1 (`P` itself when `P.height = 1`), `anchor_target = target(genesis_bits)`, and `time_delta`,
+  `height_delta`, `exponent`, `factor` and `t` are computed exactly as in [DIFF-1] from the headers' `time`
+  fields; `next_target` is 1 if `t = 0`, the floor target if `t` exceeds it, else `t`; `asert_bits =
+  compact(next_target)`. It reuses tested code and vectors; a doubling of the pool's hash rate is absorbed in
+  about 30 minutes. Uncles do not enter it.
+- **Ceiling:** `share_bits = asert_bits`, except that when `target(asert_bits) < target(header.bits)` (harder than
+  the main target of the same header), `share_bits = header.bits`. So every block is also a share. The ceiling
+  does not feed back: the next share's target is computed from `A`, `P` and the times alone. It is applied after
+  the floor, so where main's target is easier than the floor (possible on the testnet, whose `pow_limit` is
+  `0x1f3fffff`), a share is exactly as hard as a block.
+- **Floor:** `target(0x1f00ffff)`, main's `pow_limit`, `2^240 − 2^224`: a share needs at least 65,537 hashes of
+  work, so a pool idle for a long time does not restart at a share rate that floods its nodes. At the floor a
+  phone at 30 H/s finds a share in about 36 minutes on average.
+- **Weight of a share** = its work, `floor(2^256 / (target(share_bits) + 1))` ([CHAIN-1]'s formula).
+- **First target (proposed; §18.9, item 8).** `genesis_bits` is part of the parameter encoding (§17), so it is
+  fixed with the chain id: `compact(floor(2^256 / (10 × R0)) − 1)` for the hash rate `R0` (hashes a second)
+  expected to mine the chain when it starts, or the floor when `R0` is below 6,554 H/s. The testnet share chain
+  starts at the floor, `0x1f00ffff`; for main, `R0` is set when the owner approves the main genesis
+  (**unknown** until then). Reason: §18.6 measures what a wrong guess costs, and both directions are safe: ten
+  times too easy gives about 0.7 shares a second and settles in about 67 minutes, ten times too hard gives
+  shares about 100 s apart and settles in about 2.6 hours.
 
 ### 5.4 Uncles (proposed)
 
-A share may name up to 4 uncles: shares whose parent is an ancestor of the new share at most 3 generations back,
-that are not its ancestors and not already named by an ancestor. An uncle's weight counts in the window at 80 %
-for its own miner; the other 20 % goes to the share that names it. This keeps an orphaned share's work paid,
-gives every share a reason to name uncles, and leaves a small cost to being late.
+A share `S` at height `h` with parent `P` names 0 to 4 uncles, in strictly ascending byte order of their ids (so
+none twice). Each uncle `U` must be:
+
+1. a valid share the verifier has (one it lacks is fetched, and `S` waits as an orphan, §7.1);
+2. of height `h − 3 ≤ U.height ≤ h − 1`;
+3. the child of an ancestor of `S`: `U.parent` is the ancestor of `S` at height `U.height − 1`;
+4. not itself an ancestor of `S`;
+5. not named as an uncle by `S`'s ancestors at heights `h − 1` or `h − 2` (no other ancestor can have named it).
+
+(An earlier wording, "whose parent is an ancestor at most 3 generations back", allowed only 2 heights below the
+new share; the simulation of §18 uses 3 heights, as Monero's P2Pool does.) An uncle of weight `w` counts in the
+window for its own payout lock as `w − floor(w / 5)` (80 %); the other `floor(w / 5)` (20 %) counts for `S`'s
+payout lock, and both count at `S`'s position in the window. This keeps an orphaned share's work paid, gives
+every share a reason to name uncles, and leaves a small cost to being late. A miner with more than 4 eligible
+uncles names the 4 oldest (lowest height, then lowest id); that choice is not checked.
 
 ### 5.5 Fork choice (proposed)
 
-The share chain with the most cumulative work, uncles' work included, wins; ties go to the first seen. A
-reorganisation deeper than the stored window (two windows, §10) makes a node sync the share chain again.
+The cumulative work of the genesis is 0; that of a share is its parent's, plus its own weight, plus the full
+weight of every uncle it names (not reduced by the penalty). The best share is the valid share with the most
+cumulative work; among equals, the one received first. Miners mine on the best share. A reorganisation deeper
+than the stored window (two windows, §10) makes a node sync the share chain again.
 
 ### 5.6 Time rules (proposed)
 
 The header time is the share's time and, if the share is a block, the block's time, so it must satisfy both
 chains:
 
-- main: `time > MTP(main parent)` ([BLK-7]);
-- share chain: `time >` the median of the last 11 shares' times, and `time ≤` the node's adjusted clock + **60 s**
-  (a temporary failure, as [BLK-8]: the share is held and tried again, not marked invalid).
+- main: `time > MTP(main parent)` ([BLK-7]) and `time ≤` adjusted clock + 7,200 s ([BLK-8]);
+- share chain, for `h ≥ 2`: `time >` the median of the times of `P` and its up to 10 ancestors of height 1 or more
+  (sorted; of `n` values the median is element `n / 2`, as [BLK-7]); the first share has no lower bound here;
+- share chain: `time ≤` the node's adjusted clock + **60 s**, checked when the share arrives. Failing it is
+  temporary, as [BLK-8]: the share is held and tried again, not marked invalid.
 
 The 60-second limit is much stricter than main's 7,200 s, so a share-chain node never helps build the run of
 far-future timestamps the swap draft describes.
 
 ### 5.7 The main parent (proposed)
 
-`header.prev_hash` must be a main block the verifier knows whose height is at least the best main header's
-height minus 10, and `header.bits` must be the main target that block's child requires ([BLK-6]). A share on a
-parent that is no longer the tip is still a valid share: the work was done. After a new main block, miners switch
-parents at once (as the operator pool's `clean` jobs do).
+`header.prev_hash` names the share's **main parent**, a main block header; `mh(S)`, the main parent's height + 1,
+is the height the share has as a block. The share is valid only if:
+
+1. the main parent is a header the verifier has, on any branch of its main header tree, with valid proof of
+   work (one it lacks is fetched from its Lataris node or peers, and the share waits, §7.1);
+2. `header.bits` is the value [DIFF-1] gives the main parent's child ([BLK-6]), and the proof of work is checked
+   under the key [POW-2] gives that child;
+3. for `h ≥ 2`, `mh(S) ≥ mh(P) − 10`, so a chain of shares cannot walk its main parents back.
+
+These checks depend only on the share chain and the main header tree, so every node that has both reaches the
+same verdict, during sync as at the tip. In addition, as a **policy** applied only to a share as it arrives, a node
+relays a share and mines on it only if its main parent's height is at least the node's best main header height
+minus 10; a share that fails only this is kept, not marked invalid, and counts as any other once others build on
+it. A share on a main parent that is no longer the tip is still a valid share: the work was done. After a new
+main block, miners switch parents at once (as the operator pool's `clean` jobs do). A miner that keeps mining on
+an older main parent makes blocks the main chain will not take, which has the effect of discarding them (§18.5);
+the share chain shows it.
 
 ## 6. Payouts in the coinbase
 
 ### 6.1 The window (proposed)
 
-The window of a share is the share itself and its 4,319 nearest ancestors (4,320 main-line shares, about 12 h,
-about 720 main blocks), with the uncles they name. A window by count bounds what a node must store and verify; a
-window by work (as `ltr-pool`'s `window_factor`) was considered and rejected for that reason. The share itself is
-in its own window: its weight is known before hashing, since its target is.
+The window of a share at height `h` is the shares of its chain at heights `max(1, h − 4,319)` to `h`: the share
+itself and its 4,319 nearest ancestors (4,320 main-line shares, about 12 h, about 720 main blocks), each with the
+uncles it names, credited as in §5.4. An uncle counts in every window that contains the share naming it, even
+when the uncle's own height is below the window. The window of the genesis is empty. A window by count bounds
+what a node must store and verify; a window by work (as `ltr-pool`'s `window_factor`) was considered and rejected
+for that reason. A share's coinbase pays its parent's window and the share's own work (§6.2): everything it pays
+is known before hashing, since the share's target is.
 
 ### 6.2 The split (proposed)
 
-With `V` = `coinbase_value`, `K` = **128**, and every weight `w` as in §5.3 (uncles adjusted as in §5.4):
+Inputs: the parent `P`, the new share's payout lock `λ_s` and weight `w_s` (§5.3), `V` = `coinbase_value`, and
+`K_eff` (below). Every input of the direct set and the lottery comes from the **parent's window** (changed after
+the simulation, §18.4), which the new share's miner cannot change; `λ_s`, `w_s` and `V` move no lottery point.
+All arithmetic is on exact non-negative integers (products stay below 2^320 and sums below 2^271, so 384 bits
+suffice); `floor` is integer division. A lock is compared by its 34-byte encoding (`version ‖ 0x20 ‖ program`),
+as bytes.
 
-1. Sum the weights per payout lock: `w_i`, total `W`.
-2. **Direct set:** every lock with `w_i ≥ W / K`, and always the share's own lock (the finder). Each is paid
-   `a_i = floor(V × w_i / W)`.
-3. **Pot:** every other lock, total weight `W_p`, ordered by their lock encoding. The pot's amount is
-   `P = V − Σ a_i` (which includes every flooring remainder).
-4. If `P < 50,000` units, it is added to the finder's output and the split ends. Otherwise the pot is paid by
-   the lottery of §6.4.
-5. Outputs are one per lock (a lock that wins twice gets one output), ordered by amount, largest first, then by
-   lock encoding. Their sum is exactly `V`.
+0. If `P` is the genesis, the coinbase has one output, `V` to `λ_s`, and the split ends.
+1. For every payout lock `λ` credited in `P`'s window, `w_λ` is the sum of its credits; `W_par = Σ w_λ` and
+   `W = W_par + w_s`.
+2. **Finder:** `amt[λ_s] = floor(V × w_s / W)`.
+3. **Direct set:** every lock with `w_λ × K_eff ≥ W_par`. Each adds `floor(V × w_λ / W)` to `amt[λ]` (to the
+   finder's amount if `λ = λ_s`).
+4. **Pot:** every other lock of the parent's window (`λ_s` included if it is there below the threshold), total
+   weight `W_p`. The pot's amount is `P_pot = V − Σ amt`, which includes every flooring remainder and is never
+   negative.
+5. If the pot is empty or `P_pot < 50,000` units, `amt[λ_s] += P_pot` and the split ends. Otherwise the lottery
+   of §6.4 adds `P_pot` to the pot's locks.
+6. Every lock with `amt > 0` gets exactly one output of that amount. Outputs are ordered by amount, largest first,
+   then by lock encoding, ascending. Their sum is exactly `V`, and since `V ≥ 1` there is at least one ([TX-3]).
 
-The coinbase is then: version 1, the null input with sequence `0xFFFFFFFF`, these outputs, `lock_time` = the
-block's height ([TX-6], [TX-7]), and the witness item of §5.2. Every node rebuilds it from the share chain and
-checks it against `header.merkle_root` with `txid_branch`.
+The uncles a share names therefore count from its children's windows on, not in its own coinbase.
+
+**`K_eff` (proposed, after the second pass in §18.2).** `K` = **64** (changed from 128 after the simulation), lowered
+when the pool finds a large share of main's blocks. In `P`'s window let `B` be the number of main-line shares
+(uncles not counted) whose proof-of-work hash met their own header's main target, `target(header.bits)`, and
+`M = max(1, mh(P) − mh(O) + 1)`, where `O` is the window's oldest main-line share (`mh` as in §5.7). Then
+`K_eff = K` when `4 × B ≤ M`; `K / 2` (32) when `4 × B > M` and `2 × B ≤ M`; and `K / 4` (16) when `2 × B > M`. A
+pool that finds at most a quarter of main's blocks keeps 64; one that finds most of them pays at most 17
+outputs a block. Reason: at a high share of the blocks a larger `K` no longer steadies a small miner's income,
+while the block space its outputs take grows in proportion (§6.3, §18.2).
+
+The coinbase is then: version 1, one input with the null prevout and sequence `0xFFFFFFFF` ([TX-6]), these
+outputs, `lock_time = mh(S)` ([TX-7]), and the witness item `cb_witness` (§5.2). Every node rebuilds it from the
+share chain and checks it against the header as §5.2 says.
 
 ### 6.3 How many outputs fit
 
-**Count (arithmetic on the proposed split).** At most `K + 2` = 130 outputs. Every direct lock other than the
-finder holds at least `W / K` of the weight and the lottery has `k ≤ W_p × K / W + 1` points, so together they
-number at most `K + 1`; the finder adds one.
+**Count (proved).** At most `K_eff + 1` outputs, so at most 65. Let `x = K_eff × W_p / W_par`. Every direct lock
+holds at least `W_par / K_eff`, so there are at most `K_eff − x` of them, and as their number is whole, at most
+`K_eff − ceil(x)`; the lottery has `k = ceil(x)` points; together at most `K_eff`, and the finder adds one. The
+bound is reached when the pot holds many locks of similar weight (§18.2: 400 equal miners). (The first version
+of this section said `K + 2`; the bound is `K + 1`.) With the populations of §18.2 a block has 5 to 31 outputs.
 
-| Coinbase with `n` outputs | Weight |
+| Coinbase with `n` P2PQH outputs (`n` ≤ 252) | Weight |
 |---|---|
-| fixed part: version, input count, null input, output count (3 bytes above 252), lock time | 56 B × 4 = 224 WU |
-| witness item (45 bytes) with its count and length | 47 WU |
-| `n` P2PQH outputs | 168 × `n` WU |
-| **130 outputs** | **22,111 WU, 2.8 % of a block** |
+| fixed part: version 4, input count 1, null input 40, output count 1, lock time 8 bytes | 54 B × 4 = 216 WU |
+| witness: item count 1, item length 1, item 45 bytes | 47 WU |
+| each output: value 8, lock version 1, program length 1, program 32 bytes | 42 B × 4 = 168 WU |
+| **65 outputs** | **11,183 WU, 1.4 % of a block** |
+| 65 outputs with the block's header and a one-byte transaction count ([BLK-4]) | 11,667 WU |
 
-**By policy (proposed).** 130 outputs and the header need about 14,600 WU more than the 8,000 WU that
-`getblocktemplate` leaves for the coinbase. The share-chain node drops transactions from the end of the
-template until the coinbase fits; the template is ordered by ancestor fee rate ([POL-8]) and a child always
-follows its parent, so dropping a tail never leaves a child without its parent. With main's blocks nearly empty
-today this costs nothing; with full blocks it costs the pool the fees of about 2.5 ordinary payments (one is
-5,820 WU, `docs/ECONOMICS.md`) per block. An optional `getblocktemplate` parameter for the coinbase's weight
-would avoid the trimming (§12, RPC only).
+**By policy (proposed).** 65 outputs, the header and the transaction count need 3,667 WU more (3,675 WU with 253
+transactions or more) than the 8,000 WU that `getblocktemplate` leaves for them (`COINBASE_WEIGHT_RESERVE`). The
+share-chain node keeps the template's transactions in their order and drops them from the end until
+`4 × (120 + len(CompactSize(n))) + the coinbase's weight + the kept transactions' weights ≤ 800,000` and
+`n ≤ 4,096`, where `n` counts the coinbase. The template is ordered by ancestor fee rate ([POL-8]) and a child
+always follows its parent, so dropping a tail never leaves a child without its parent. With main's blocks nearly
+empty today this costs nothing; with full blocks it costs the pool the fees of about two-thirds of an ordinary
+payment (one is 5,820 WU, `docs/ECONOMICS.md`) per block. An optional `getblocktemplate` parameter for the
+coinbase's weight would avoid the trimming (§12, RPC only).
 
-**Why `K` = 128 (proposed).** At `V` = 5 LTR the threshold `W / K` corresponds to about 0.039 LTR. Spending such
-an output later costs about 1,357 units at 1 unit/vB (0.035 %) and 135,700 units at 100 units/vB (3.5 %). A
-larger `K` pays more miners directly but makes smaller outputs, more block space and more coins in every
-wallet and in the UTXO set: if the pool found every block, 130 outputs a block would add about 187,000 coins a
-day until spent. `K` is a parameter of the share chain (§17), fixed at its genesis.
+**Why `K` = 64, falling to 32 and 16 (proposed, after §18.2).** Checked against the encodings
+(`crates/ltr-primitives`): an output is 42 bytes (168 WU) to create; spending a P2PQH output takes an input of
+40 bytes and a witness of 5,268 bytes (`[pk 1,952 B, sig 3,309 B]` with their counts), 5,428 WU or 1,357 vB, and
+no rule lets inputs share a key or a signature, so gathering many outputs into one payment does not lower it. A
+block holds 800,000 WU. Spending one pool block's `n` outputs therefore takes `n × 5,428 / 800,000` of a block:
+44.1 % for 65 outputs, 87.5 % for 129. A pool that finds a fraction `f` of main's blocks creates at most
+`1,440 × f × (K_eff + 1)` outputs a day, and spending them takes `f × (K_eff + 1) × 0.68 %` of all block space:
+with a fixed `K` of 64 up to 44 % when the pool finds every block; with the steps of §6.2 at most 11.5 % at any
+`f` (11.0 % at a quarter of the blocks with 65 outputs, 11.2 % at a half with 33, 11.5 % at all with 17). In
+payout terms the pool acts as an operator pool with a minimum payout of about `V / (K_eff + 1)`: 0.077 LTR at
+64 and 0.29 LTR at 16, against the operator pool's default of 10 LTR (`docs/POOL.md`). Spending such an output
+costs about 1,357 units at 1 unit/vB and 135,700 units at 100 units/vB (0.017 % and 1.7 % of 0.078 LTR). What a
+larger `K` buys is a steadier income for miners in the pot, and §18.2 shows it buys that only while the pool
+finds a small share of the blocks. `K`, its steps and their thresholds are parameters of the share chain (§17),
+fixed at its genesis.
 
 ### 6.4 Small miners: the lottery (proposed)
 
-The pot is paid to `k = ceil(W_p × K / W)` points (at least 1). With
-`u = TaggedHash("LTR/p2plottery", chain id ‖ parent share id)` read as an integer modulo
-`W_p`, point `j` (0 ≤ j < k) falls at weight position `floor((j × W_p + u) / k)` along the pot's locks in
-their order, and pays `floor(P × (j+1) / k) − floor(P × j / k)` units to the lock it falls on.
+The pot is paid to `k = ceil(W_p × K_eff / W_par)` points (at least 1, since `W_p > 0`). Let
+`seed = TaggedHash("LTR/p2plottery", chain id ‖ parent share id)` and `u` = `seed` read as a big-endian 256-bit
+integer, modulo `W_p`. The pot's locks are taken in **seed order**: ascending by
+`TaggedHash("LTR/p2plotorder", seed ‖ lock encoding)` compared as bytes (then by lock encoding, should two be
+equal). In that order lock `i` covers the weight positions `[C_i, C_i + w_i)`, with `C_0 = 0` and
+`C_(i+1) = C_i + w_i`. Point `j` (`0 ≤ j < k`) falls at position `floor((j × W_p + u) / k)` and pays
+`floor(P_pot × (j + 1) / k) − floor(P_pot × j / k)` units to the lock whose interval contains it. The points pay
+`P_pot` exactly, each at least `floor(P_pot / k)`, which is at least 781 units.
 
-- **Expected value is exact.** A lock of weight `w` in the pot receives on average `w × k / W_p` points worth
-  `P / k` each, that is `P × w / W_p ≈ V × w / W`: its PPLNS amount, up to rounding.
-- **No dust.** Each point pays at least 50,000 units or about `V / (2K)` (0.019 LTR at 5 LTR), whichever is
-  smaller: the pot is paid at all only when it is at least 50,000 units, and with two points or more each gets
-  more than `V / (2K)`. A direct output gets at least `V / K`; the finder's own output, about `V / 4,320`
-  (0.0012 LTR at 5 LTR), is the smallest, and stays above 25,000 units while `V` is at least about 1.1 LTR.
-- **Grinding.** The lottery is computed in weight, not in amounts, so the miner cannot move the points by
-  claiming a few units less in `coinbase_value`. The seed depends on the parent share alone: a miner builds on
-  the best tip, and building on another parent puts its share on a losing branch (the main parent, which a miner
-  can pick among recent blocks, is left out of the seed). The pot's locks come from earlier shares, whose
-  addresses were fixed before the seed existed. The new share's own lock, the one thing its miner chooses
-  freely, is always in the direct set, so it cannot be placed onto a point. What remains is the choice of which
-  eligible uncles to name (usually none or one); its effect is to be measured in the simulator (§14, stage 0).
+- **Expected value is exact.** Whatever the order, an offset uniform over `[0, W_p)` puts on average
+  `w × k / W_p` points on a lock of weight `w` (each point's position is uniform and the points are `W_p / k`
+  apart), worth `P_pot / k` each: `P_pot × w / W_p ≈ V × w / W`, its PPLNS amount up to rounding. The order is a
+  tagged hash of the seed, so it tells nothing about `u`.
+- **No dust.** Each point pays at least 50,000 units or about `V / (2 K_eff)` (0.039 LTR at 5 LTR and
+  `K_eff` = 64), whichever is smaller: the pot is paid at all only when it is at least 50,000 units, and with two
+  points or more each gets more than `V / (2 K_eff)`. A direct output gets at least `V / K_eff`; the finder's own
+  output, about `V / 4,321` (0.0012 LTR at 5 LTR), is the smallest, and stays above 25,000 units while `V` is at
+  least about 1.1 LTR.
+- **What the draw depends on.** The seed and every input of the draw (the pot's locks and weights, `W_p`,
+  `W_par`, `K_eff`, `k` and the order) are functions of the chain id and the parent share alone. The new share's
+  lock, its uncles, its main parent, its time, its transactions, `V` and its extranonce enter none of them (`V`
+  scales the amounts, never which lock a point falls on). What a miner can still choose is the parent, and with
+  it the draw. Each way of doing so has a price, measured in §18.4:
+  1. *An older parent* (the tip's parent or grandparent): the share becomes an uncle and loses 20 % of its
+     weight, worth `0.2 × p_b × V` in later blocks, where `p_b` is a share's chance of being a block; the draw it
+     buys matters only if the share is a block, with the same chance `p_b`. It pays only when the new draw is
+     worth `0.2 × V` more to the miner, about 13 points at `K_eff` = 64, which seed order makes practically
+     impossible.
+  2. *A tip of equal work* (a natural fork, 1–4 % of shares in §18.1): free, the better of two draws; the gain is
+     too small to measure reliably (§18.4).
+  3. *Withholding a found share* to keep the current parent's draw for the next block: it costs the share,
+     worth `p_b × V`, to change a draw that is worth at most `p_b × P_pot` to it, so it never pays.
+  4. *Placing its locks against the spacing:* with the pot in lock-encoding order (the first version), a miner
+     that picks its addresses and the work on each can put its locks at the same phase of every point spacing,
+     so that a draw pays it all of its points or none; with a choice of three parents it then took about twice
+     its fair reward in a constructed case (§18.4). The seed order, new with every parent, removes this.
+
+  The first version of this design drew the lottery over the share's own window; because `u` is taken modulo
+  `W_p`, any choice that changed `W_p` then gave the miner a new draw, and the simulation measured what choosing
+  among them gains (§18.4).
 - **What it means for a phone (illustration, not a forecast).** In a pool of 20 kH/s, a phone at 30 H/s holds
-  about 6.5 shares of the 4,320 (0.15 % of the weight, below 1/128): in each pool block it wins about 0.039 LTR
-  with a probability of about 19 %. Mining solo it would wait for whole blocks of 5 LTR, 128 times rarer.
+  about 6.5 shares of the 4,320 (0.15 % of the weight, below 1/64): in each pool block it wins about 0.078 LTR
+  with a probability of about 10 %. Mining solo it would wait for whole blocks of 5 LTR, 64 times rarer.
 
 ### 6.5 What maturity means (decided)
 
@@ -270,12 +390,22 @@ payouts, as for a solo block. A miner who stops still receives payouts for up to
 the last about 29 h after stopping. The wallet already counts immature coinbase outputs apart
 (`crates/ltr-wallet`), and light wallets find them, since filters cover coinbase outputs ([P2P-20]).
 
+**A block's payouts do not depend on its share's fate (proposed; §18.9, item 9).** A main block that commits to
+a share pays exactly its coinbase, the split of the parent's window it was built on, whatever then happens to
+its share in the share chain: if the share is orphaned there, named as an uncle or not, the block's payouts
+stand, and the share chain neither credits nor debits anyone for them. The share counts in the share chain as
+any other share, by its weight, with nothing added for being a block. Reason: the coinbase is on the main chain
+and nothing in the share chain can change it, and every expected payout in §18 counts it so.
+
 ### 6.6 Transactions and fees (proposed)
 
 Each miner chooses the transactions of its own shares (its own node's template; a phone mines empty blocks, as
 the Lataris Miner does today). Share-chain nodes do not validate a share's transactions unless the share is a
 block (§7.3): an overclaimed `coinbase_value` only makes the block invalid, which costs its miner as much as
-everyone, and weight in the window depends on work, never on value.
+everyone, and weight in the window depends on work, never on value. A phone cannot check a block's transactions
+and accepts a share that is a block without them; if it ever follows a branch through an invalid block, the
+full nodes' branch, which refuses it, outgrows it, and the phone moves to that branch by the fork choice, losing
+only the shares it mined on the other (§15).
 
 ## 7. Verification cost and denial of service
 
@@ -283,32 +413,55 @@ everyone, and weight in the window depends on work, never on value.
 
 Cheap checks first; the RandomX hash only when everything else holds.
 
-1. Size caps (a share is at most 140 KiB), decoding exactly ([SER-5]).
+1. Size cap (a share message is at most 143,360 bytes), decoding exactly ([SER-5]) with the ranges of §5.1.
 2. Not already known (by id); not known invalid.
-3. Chain id; parent known (otherwise fetch it; at most 64 waiting orphans, 20 minutes each).
-4. `share_bits` equals the share chain's ASERT for the parent; time rules (§5.6); main parent and `bits` (§5.7).
-5. Uncles valid (§5.4).
-6. The coinbase rebuilt from the window (§6.2, kept incrementally: microseconds) and checked against
-   `merkle_root`; the witness item carries this share data's commitment and is checked against `witness_root`.
-7. **Within budget**, RandomX-LTR of the header under the main key of its parent ([POW-2]) is at most the share
-   target.
-8. If it also meets the main target: §7.3.
+3. Chain id (the parent is the chain id exactly when `height` is 1); parent known, and the main parent and
+   uncles known (otherwise fetch them; at most 64 shares wait as orphans, each at most 20 minutes); `height` is
+   the parent's plus 1; the parent is valid. A share with an invalid ancestor or uncle is invalid.
+4. `share_bits` as §5.3 computes it; time rules (§5.6); main parent, `bits` and `mh` (§5.7).
+5. Uncles (§5.4).
+6. The coinbase rebuilt from the parent's window (§6.2, kept incrementally, and the pot's seed order computed
+   once per parent: under a millisecond) and checked against the header with both branches and `cb_witness`
+   (§5.2).
+7. **Within budget** (§7.2), RandomX-LTR of the header under the key [POW-2] gives the main parent's child is
+   at most the share target.
+8. If it also meets the main target, `target(header.bits)`: §7.3.
+
+A share that fails a step is invalid, except the clock limit of §5.6 and a missing parent, main parent or uncle,
+which make it wait, and an empty budget, which makes it wait with no score (§7.2).
 
 ### 7.2 Budgets (proposed)
 
-A forged share costs nothing to make and 15 ms (desktop) to tens of ms (phone) to reject, so step 7 is metered
-as the node meters headers ([P2P-30], reusing `powbudget.rs`): token buckets per network group, separate
-buckets for peers this node connected to (sync) and peers that connected to it, two global ceilings, and a
-reserved lane for shares that extend the node's own share-chain tip. Out of budget means "later", never a
-penalty. An invalid proof of work scores 100 and discourages the address for 24 hours ([P2P-10] semantics).
+A forged share passes every cheap check (anyone can build a coinbase for the tip's window) and costs nothing to
+make, and 15 ms (desktop) to tens of ms (phone) to reject, so step 7 is metered as the node meters headers
+([P2P-30], reusing `powbudget.rs` and its token buckets). The rule (proposed; §18.9, item 7):
+
+1. **Both buckets.** Every RandomX check of a share takes one token from the bucket of the sender's network
+   group ([P2P-9]) in the sender's direction (outbound: a peer this node connected to; inbound: one that
+   connected to it) **and** one token from the global ceiling of that direction. If either is empty, the share
+   is set aside with no score and asked for again after 2 seconds.
+2. **The tip lane** replaces both: a share whose parent is the node's best share, sent by an **outbound** peer
+   whose group owes no hashes, takes one token from the lane if it has one, and nothing else. Inbound peers never
+   use the lane.
+3. **A failed proof of work** scores 100 ([P2P-10]): the peer is disconnected and its address discouraged for
+   24 hours.
 
 | Bucket | Rate | Burst |
 |---|---|---|
 | per group, inbound | 1 hash/s | 20 |
-| per group, outbound (sync) | 20 hashes/s | 4,400 (a window) |
-| all inbound | 4 hashes/s desktop, 1 phone | 100 |
-| all outbound | 60 × cores desktop, 15 phone | 8,800 |
-| tip lane | 2 hashes/s | 20 |
+| per group, outbound | 20 hashes/s | 4,400 (a window) |
+| all inbound | 4 hashes/s (desktop); phones and laptops accept no inbound peers | 100 |
+| all outbound | 60 × cores, at least 200 (desktop); 15 (phone) | 8,800 |
+| tip lane (outbound peers only) | 2 hashes/s | 20 |
+
+**The honest path.** Honest shares reach a node from its outbound peers, which the node chose, through their
+groups' outbound buckets and the outbound ceiling. Inbound peers can spend neither. An outbound peer can spend
+them only with valid shares, which cost real work at the share target, or with one forged share, after which it
+is disconnected and the address manager picks a replacement in another group; it cannot open a new outbound
+connection itself. Nothing depends on the tip lane: it only lets the next share through first when the outbound
+buckets are busy with a sync, and since only outbound peers can use it and each forged share costs one of them
+its connection, a forger cannot hold it empty. A node with one honest outbound peer therefore keeps receiving the
+honest chain, whatever its inbound peers send.
 
 The honest load is about 0.12 shares a second (one main-line share per 10 s plus uncles), so these buckets leave
 room for catching up and bound what an attacker can make the node compute: on a desktop, at most a few percent
@@ -322,10 +475,18 @@ accepts the share only once it has it, then relays block and share together and 
 (`submitblock` on a desktop, a P2P `block` message on a phone, as `ltr-light-miner` already does). A node with a
 full node also checks the block (the node's answer); one the node refuses as invalid makes the share invalid.
 
-This closes the classic withholding attack: a miner cannot be credited for a share and keep the block, because
-the share *is* the block, and a share that meets the main target gets no weight until the block is public.
-Phones cannot check a block's transactions; they rely on the main chain (the block appears there or it does not)
-and on full-node peers.
+This stops a miner from being credited for a share while it keeps the block, because the share *is* the block,
+and a share that meets the main target gets no weight until the block is public. It does not stop the classic
+block-withholding attack on pools: a miner can discard every share that meets the main target and publish the
+others, and is then paid for its other shares while contributing no blocks. The simulation measures what that
+gains (§18.5). Mining on an older main parent has the same effect, and within the depth of §5.7 it cannot be
+forbidden either.
+The rule also does not work the other way round: a miner can publish a main block that carries a share
+commitment and keep the share itself private (§18.3). A node counts, as a metric and a warning of §9, every main
+block whose coinbase witness item begins with `"LTRP" ‖ 0x01` and whose share it has not received within 60
+seconds of the block: such blocks mark a private branch (or a share chain the node does not follow, since the
+commitment does not show its chain id). Phones cannot check a block's transactions; they rely on the main chain
+(the block appears there or it does not) and on full-node peers (§6.6).
 
 ## 8. The network
 
@@ -376,8 +537,8 @@ the share target, plus easier local pseudo-shares for the hash-rate display only
 
 | Attack | What the design does | What remains |
 |---|---|---|
-| **Block withholding** (submit shares, hide blocks) | A share is a block when it meets the main target, and it gets weight only with its full block public (§7.3) | Nothing beyond not mining for the pool at all |
-| **Share withholding / selfish share mining** | Uncles pay orphaned honest shares 80 %; the window is long (4,320 shares) so a short private run moves little weight | The gain of a large selfish share miner is **unknown**: to be measured in the simulator before testnet |
+| **Block withholding** (submit shares, hide blocks) | A share is a block when it meets the main target, and it gets weight only with its full block public (§7.3), so no share is credited while its block is kept | A miner can discard its shares that meet the main target and publish the rest. That only loses inside the pool; with part of its hash rate mining outside, it gains about 2 % at 30 % of the network and 7 % at 50 %, once main's difficulty has adjusted (§18.5). The share chain can show a lock that finds far fewer blocks than its shares predict, not prevent it |
+| **Share withholding / selfish share mining** | Uncles pay orphaned honest shares 80 %, and their work counts in the fork choice, so the honest chain that names them outweighs a private one | Modelled (§18.3): the strongest strategy found (stubborn mining, Nayak et al.) gains from between 20 and 25 % of the pool's hash rate: about 2 % at 25 %, 9 % at 30 %, 21 % at 40 % and 32 % at 50 %. Eyal and Sirer's strategy gains nothing at 30 %. No variant of the fork choice tested lowers the strongest gain at every size |
 | **Sybil** (many identities) | Payouts follow work, never identities; peer slots are limited per network group, with anchors | Eclipse, next row |
 | **Eclipse** (feed a miner a private share chain, so its blocks pay the attacker's window) | Outbound peers in distinct groups ([P2P-9]), anchors, optional pinned peers ([P2P-16] style); the app warns when the share chain's apparent hash rate falls far below its recent level or when peers disagree | An attacker who controls every peer of a node and mines at the share target can do this until the user notices |
 | **Time-warp on the share chain** | ASERT is absolutely scheduled; timestamps are bounded by the median of 11 below and the clock + 60 s above, so a warp gains at most a factor of 2^(60/1,800) in difficulty | None found |
@@ -385,7 +546,7 @@ the share target, plus easier local pseudo-shares for the hash-rate display only
 | **A majority miner joins** | It is paid its share of the work, like everyone; small miners keep their expected income with far less variance. Each miner still picks its own transactions | With more than half of the share chain's work it can orphan others' shares and take the window (§15) |
 | **A majority miner ignores the pool** | Nothing to do: the pool finds its share of main's blocks and splits those | The pool's income is its share of the hash rate |
 | **A majority miner orphans pool blocks on main** | Not a share-chain question: the same as against a solo miner | §15 |
-| **Grinding the lottery** | Weight-based, seeded by the parent, the finder always direct (§6.4) | The choice of uncles, to be measured |
+| **Grinding the lottery** | Weight-based, seeded by the parent, every input of the draw taken from the parent's window, the pot in seed order (§6.2, §6.4) | The choice of parent: an older parent never pays (it costs the 20 % uncle penalty); a free choice between tips of equal work gains at most about 0.1 % (§18.4) |
 
 ## 10. What a phone or a laptop stores and downloads
 
@@ -423,10 +584,11 @@ blocks that pay whoever forged them. The share chain is kept on disk, so a resta
 
 | Rule | Why it does not block |
 |---|---|
-| [TX-6] one witness item of 0–100 bytes | The item is 45 bytes (at most 100) |
+| [TX-3] at least one output | `coinbase_value` is at least 1, so the split makes at least one output (§6.2) |
+| [TX-6] one witness item of 0–100 bytes | The item is 37 to 100 bytes (45 with `ltr-miner`'s extranonce) |
 | [TX-7] coinbase lock time = height | The coinbase is built so |
 | [BLK-2], [BLK-3] coinbase first, merkle and witness roots | Built as every miner builds them |
-| [BLK-4] weight ≤ 800,000 | A 130-output coinbase is 22,111 WU; the template is trimmed to fit |
+| [BLK-4] weight ≤ 800,000 | A 65-output coinbase is 11,183 WU; the template is trimmed to fit (§6.3) |
 | [BLK-11] coinbase outputs ≤ subsidy + fees | The split sums to exactly `coinbase_value` |
 | [LOCK-4], [POL-2] 32-byte programs, standard versions | Payout locks are restricted to 0x01, 0x02, 0x05 with 32-byte programs |
 | [POL-3] dust | Relay policy, not applied to a coinbase; the split still makes no output below 25,000 units while the coinbase pays at least about 1.1 LTR (§6.4) |
@@ -440,8 +602,8 @@ witness item beyond its length, and the node applies no relay policy to a block'
 
 **Outside consensus** (none of them a rule nodes enforce):
 
-1. The tags `LTR/p2pchain`, `LTR/p2pshare` and `LTR/p2plottery`, listed in [HASH-2]'s table as the other
-   non-consensus tags are, so no future rule reuses them.
+1. The tags `LTR/p2pchain`, `LTR/p2pshare`, `LTR/p2plottery` and `LTR/p2plotorder`, listed in [HASH-2]'s table
+   as the other non-consensus tags are, so no future rule reuses them.
 2. The share-chain protocol written up as a LIP of type P2P once it has run on testnet, so that a second
    implementation can join the same share chain. It does not change SPEC §7: Lataris nodes do not speak it.
 3. Optionally, a `getblocktemplate` parameter for the coinbase's weight (RPC, `docs/RPC.md`).
@@ -470,8 +632,8 @@ Each stage ends with what it proves; a stage does not start until the one before
 
 | Stage | Work | What it proves |
 |---|---|---|
-| 0. Simulator | A discrete-event model of the share chain: latency, uncles, ASERT, PPLNS and lottery, selfish share mining, uncle choice against the lottery, budgets | The interval, window, `K`, uncle depth and penalty hold up; the gain of selfish share mining and of uncle grinding is small, or the parameters change here |
-| 1. Core library | `ltr-p2pool` without network: encodings, validation, ASERT share target, split and lottery, coinbase builder, template trimming; vectors and an independent Python reference (as `scripts/vectors/`) | Exact sums on generated windows; at most 130 outputs; a 130-output block built from a share chain is accepted as the tip by a regtest node and checked under main's parameters: **no consensus change** |
+| 0. Simulator | A discrete-event model of the share chain: latency, uncles, ASERT, PPLNS and lottery, selfish share mining, uncle choice against the lottery, budgets (`scripts/p2pool_sim/`) | The interval, window, `K`, uncle depth and penalty hold up; the gain of selfish share mining and of uncle grinding is small, or the parameters change here. **Done: §18** (`K` and the lottery's inputs changed) |
+| 1. Core library | `ltr-p2pool` without network: encodings, validation, ASERT share target, split and lottery, coinbase builder, template trimming; vectors and an independent Python reference (as `scripts/vectors/`) | The checklist of §18.10: exact sums on generated windows; at most `K_eff + 1` (65) outputs; a 65-output block built from a share chain is accepted as the tip by a regtest node and checked under main's parameters: **no consensus change** |
 | 2. Network | Transport and address manager reuse, messages, sync, relay, budgets, full-block rule; multi-node tests with latency and hostile peers | Nodes converge; withheld main-target shares get no weight; an invalid-share flood stays within budget while honest shares still arrive |
 | 3. Desktop and testnet | `ltr-miner --p2pool`, the local endpoint, metrics; the testnet share chain | Real uncle rates and verification times match the simulator; payouts arrive and mature on a public chain |
 | 4. Phones and apps | `ltr-light-miner` p2pool mode, the desktop and Android screens, translations | First-sync time, battery and data use on real phones (the unknowns of §10) |
@@ -482,13 +644,15 @@ Each stage ends with what it proves; a stage does not start until the one before
 - **It does not remove a majority miner.** It gives small miners a fair alternative to both solo mining and an
   operator pool. The hash rate of the largest party is unchanged unless more independent hash rate arrives; the
   swap condition (1) is met by that, not by this design.
-- **A majority of the share chain controls the pool.** A party with more than half of the pool's work can orphan
-  everyone else's shares and take the window. The app shows when one payout lock holds more than half the
-  window; miners can then move to another share chain (a new chain id), as Monero's miners did with "mini".
+- **A majority of the share chain controls the pool**, and a large minority profits from withholding shares. A
+  party with more than half of the pool's work can orphan everyone else's shares and take the window; in the
+  model, one with more than about a quarter of it gains by stubborn share mining (§18.3), at its peers' expense. The
+  app shows when one payout lock holds more than half the window, and the share chain's uncle rate; miners can
+  then move to another share chain (a new chain id), as Monero's miners did with "mini".
 - **Same expected income as solo**, less variance: the pool is paid only for the blocks it finds. Miners whose
   share of the pool is below 1/4,320 still see lumpy payouts, and the lottery adds variance by design in exchange
   for no dust.
-- **Block space and coins.** Up to 2.8 % of each pool block goes to payouts; payouts add coins to wallets and to
+- **Block space and coins.** Up to 1.4 % of each pool block goes to payouts; payouts add coins to wallets and to
   the UTXO set, and spending them costs about 1,357 vB each (ML-DSA).
 - **Privacy.** Payout addresses and their work are public in the share chain and in every pool block. Miners
   should mine to an address used for nothing else.
@@ -499,29 +663,508 @@ Each stage ends with what it proves; a stage does not start until the one before
 ## 16. Open questions
 
 1. A phone's light-mode hash time and the first sync's time, battery and data use (**unknown**, stage 4).
-2. Real propagation time and uncle rate at 10-second shares (**unknown**, stages 0 and 3).
-3. `K` = 128 against 64 or 256, and the window of 4,320 against 2,160 shares (**proposed**, stage 0 and testnet).
-4. The gain of selfish share mining and of uncle choice against the lottery (**unknown**, stage 0).
+2. Real propagation time and uncle rate at 10-second shares. **Modelled in stage 0** (§18.1): at the assumed
+   delays 1–4 % of shares are orphaned and nearly all are named as uncles; a phone keeps about 99 % of its fair
+   share and a 500 ms link about 98 %. The real values stay **unknown** until stage 3.
+3. `K` = 128 against 64 or 256, and the window of 4,320 against 2,160 shares. **Answered by stage 0** (§18.2):
+   the window holds; `K` is changed to 64, and by the second pass made to fall to 32 and 16 when the pool finds more
+   than a quarter or a half of main's blocks (§6.2). To be confirmed on testnet.
+4. The gain of selfish share mining and of uncle choice against the lottery. **Answered by stage 0** (§18.3,
+   §18.4) for the strategies modelled, and corrected by the second pass: selfish share mining pays from between 20
+   and 25 % of the pool's hash rate (stage 0 said about 30 %, for Eyal and Sirer's strategy only); the strongest
+   strategy found, stubborn mining, gains about 9 % at 30 %, 21 % at 40 % and 32 % at 50 % (stage 0: about 6 %
+   at 40 % and 15 % at 50 %). Uncles, and the fork choice's counting of their work, keep the gain far below what
+   it is without them. Choosing the finder's lock and uncles against the lottery gained up to 1 % with the draw
+   over the share's own window and nothing with the draw over the parent's window, now adopted; choosing the
+   parent gains under 0.1 %, and the pot's seed order removes a layout that paid nearly double.
 5. Who runs the seed share nodes on testnet and main (owner decision).
 6. Whether to add the `getblocktemplate` coinbase-weight parameter, or keep trimming (proposed: trim first).
 7. Whether a mini chain is needed at the main genesis (proposed: no, decided by the criterion of §13).
 8. Whether the UTXO growth of §6.3 is acceptable at a high pool share, or `K` should fall with the pool's share
-   of main's blocks.
+   of main's blocks. **Answered by the second pass** (§6.2, §6.3, §18.2): with a fixed `K` of 64, a pool of many
+   similar miners that found every block would need 44 % of block space to spend its payouts; `K_eff` now falls
+   with the pool's share of the blocks, which bounds that at about 11.5 % at any share. The thresholds are to be
+   reviewed against real payout spending once a pool finds a large share of main's blocks.
 
 ## 17. Parameters (all proposed)
 
-These values, encoded in this order, form the parameter encoding of the chain id (§5.1).
+The parameter encoding of the chain id (§5.1) is these fields, in this order, little-endian as §5.1. The
+ports are not part of it: they are where nodes meet, not what a share must satisfy. Stage 0's verdict on each
+value is in §18.7.
 
-| Parameter | Main share chain | Testnet share chain |
+| Field | Encoding | Main share chain | Testnet share chain |
+|---|---|---|---|
+| Encoding version | u8 | 1 | 1 |
+| Share interval (ASERT spacing `T`) | u32, seconds | 10 | 10 |
+| ASERT half-life `L` | u32, seconds | 1,800 | 1,800 |
+| Floor (easiest share target) | u32, compact | `0x1f00ffff` (65,537 hashes) | `0x1f00ffff` |
+| Genesis target `genesis_bits` (§5.3) | u32, compact | from `R0`, set at the owner's approval (**unknown**) | `0x1f00ffff` |
+| Window | u32, shares | 4,320 | 4,320 |
+| Uncles per share / depth / penalty divisor | u8 / u8 / u8 | 4 / 3 / 5 (20 %) | 4 / 3 / 5 |
+| `K` (`K_eff` is `K`, `K / 2` or `K / 4`, §6.2; at most `K_eff + 1` outputs) | u16 | 64 (128 before §18.2) | 64 |
+| Pot floor | u64, units | 50,000 | 50,000 |
+| Future time limit | u32, seconds | 60 | 60 |
+| Main parent depth | u8, blocks | 10 | 10 |
+| Payout lock versions (each with a 32-byte program) | Vec<u8>, ascending | 0x01, 0x02, 0x05 | the same |
+
+The encoding is 43 bytes. Also fixed, outside the encoding: the tags of §12, the coinbase layout of §5.2 and §6.2,
+the step thresholds of `K_eff` (a quarter and a half of the main blocks), the 4,096-transaction cap and the
+140 KiB share cap.
+
+| Ports (not encoded) | Main share chain | Testnet share chain | Regtest |
+|---|---|---|---|
+| Share network / local miner endpoint | 47360 / 47361 | 47460 / 47461 | 47560 / 47561 |
+
+## 18. Simulation results (Stage 0)
+
+Status: **model results.** The simulator in `scripts/p2pool_sim/` (its README says how to run each experiment)
+models the share chain as this document proposes it. Every number below comes from that model, with the delays
+and hash rates stated; none is a measurement of a network. The real orphan rates, verification times and
+behaviour of phones are measured in Stage 3 on the testnet share chain. The full tables are in
+`scripts/p2pool_sim/results/`; every run is reproducible from base seed 20261220.
+
+Two models are used. The **engine** gives every miner a node with its own view: fork choice by cumulative work
+(uncles' work included, ties to the first seen), ASERT share targets, up to 4 uncles at most 3 heights below,
+propagation delays drawn per delivery (access delay of each end, a 50 ms core, two relay hops, lognormal jitter,
+the receiver's verification time). Rewards are the exact expectation over main-block luck: every share, on any
+branch, is a main block with a probability proportional to its work, and pays its window. The **linear model**
+has no latency and no forks; it computes the split and the lottery of §6.2–6.4 exactly, in units, and is used
+for `K`, the window, grinding and block withholding.
+
+### 18.1 Interval, latency and fairness (§16, item 2)
+
+Engine, 4 runs of one day per row. `today`: one miner with 85 % of the pool, 16 desktops (8 %), 4 slow links
+(2 %), 19 phones (5 %; more than real phones, so that their shares can be counted). `no big miner`: the same
+tail alone. Delays ×1: one-way access 10 ms (big miner), 40 ms (desktops), 500 ms (slow links), 200 ms (phones);
+verification 1.6 ms, 15 ms, 15 ms, 100 ms. ×3 triples the access delays. *Orphaned*: not on the final chain;
+*lost*: orphaned and never named as an uncle. *Efficiency*: a class's share of the credited work divided by its
+share of the work it found (1 is fair; ± is a 95 % interval over runs).
+
+| Population, delays | Interval | Orphaned | Lost | Phones' efficiency | Slow links' efficiency |
+|---|---|---|---|---|---|
+| today, ×1 | 5 s | 1.45 % | 0.006 % | 0.978 ± 0.008 | 0.962 ± 0.014 |
+| today, ×1 | **10 s** | 0.93 % | 0.003 % | 0.986 ± 0.003 | 0.977 ± 0.007 |
+| today, ×1 | 20 s | 0.48 % | 0 | 0.992 ± 0.001 | 0.985 ± 0.008 |
+| today, ×3 | **10 s** | 1.97 % | 0.023 % | 0.969 ± 0.008 | 0.932 ± 0.045 |
+| no big miner, ×1 | 5 s | 8.07 % | 0.189 % | 0.990 ± 0.003 | 0.972 ± 0.019 |
+| no big miner, ×1 | **10 s** | 4.32 % | 0.061 % | 0.995 ± 0.002 | 0.982 ± 0.009 |
+| no big miner, ×1 | 20 s | 2.28 % | 0.006 % | 0.998 ± 0.001 | 0.993 ± 0.003 |
+| no big miner, ×3 | 5 s | 18.61 % | 1.336 % | 0.979 ± 0.013 | 0.879 ± 0.044 |
+| no big miner, ×3 | **10 s** | 10.17 % | 0.357 % | 0.991 ± 0.001 | 0.948 ± 0.014 |
+| no big miner, ×3 | 20 s | 5.11 % | 0.071 % | 0.994 ± 0.004 | 0.979 ± 0.009 |
+
+- Nearly every orphaned share is named as an uncle: at 10 s, at most 0.06 % of shares are lost with the ×1
+  delays and 0.36 % with ×3. No share in any run had more than 4 eligible uncles.
+- What latency costs a miner is almost entirely the 20 % penalty on its orphaned shares (efficiency ≈ 1 − 0.2 ×
+  its orphan rate). At 10 s a phone keeps 98.6–99.5 % of its fair share with the ×1 delays and 96.9–99.1 % with
+  ×3; a slow link of 500 ms keeps 97.7–98.2 %, and at 1.5 s about 93–95 %. The best-connected miners gain what
+  the others lose: 0.2–0.4 % for the big miner, 0.6–1.5 % for desktops when there is no big miner.
+- A dominant miner makes the others' shares orphan more often (its own shares are never late for itself), but
+  the total orphan rate falls, because most shares are its own.
+- 5 s doubles the orphan rate and the loss of slow miners; 20 s halves them but doubles the window's length in
+  time. **The 10-second interval holds.** The 20 % penalty is the price of latency; §18.3 weighs it against
+  selfish mining.
+
+### 18.2 `K` and the window (§16, items 3 and 8)
+
+Linear model, 5 runs of 8 days per population. `small`: 6 desktops (1.8 kH/s), 10 laptops (0.6 kH/s), 100 phones
+(30 H/s), about 20 kH/s in all, finding 15 % of main's blocks. `all join`: the same with one miner holding 85 %
+of the pool, which is the whole network. Ten phones at 30 H/s and five laptops join after one day and are
+followed for the next six. Every block pays its parent's window with the pot in seed order (§6.2–6.4; the first
+run of this experiment split the share's own window in lock-encoding order, which changed the figures below by
+less than their noise except the phone's median first payout at `K` = 64, 7.1 h then and 5.0 h now). *Daily sd*:
+the standard deviation of a day's payout divided by the fair daily amount. *First payout*: hours from joining to
+the first block that pays the miner (it is spendable 1,000 blocks later). Window 4,320 unless stated.
+
+| `K` | Phone daily sd, small / all join | Phone first payout, median / 90 % (small) | Outputs per block, all join | Outputs per block, 400 equal miners | Block space to spend a day's payouts, all join / 400 equal |
+|---|---|---|---|---|---|
+| 16 | 0.57 / 0.76 | 10.9 / 18.4 h | 4.9 | 17 | 3 % / 12 % |
+| 32 | 0.43 / 0.70 | 8.4 / 14.2 h | 7.8 | 33 | 5 % / 22 % |
+| **64** | 0.39 / 0.69 | 5.0 / 11.5 h | 13.6 | 65 | **9 % / 44 %** |
+| 128 | 0.32 / 0.67 | 4.3 / 8.8 h | 20.4 | 129 | 14 % / 87 % |
+| 256 | 0.30 / 0.67 | 4.2 / 8.2 h | 29.2 | 256 | 20 % / 174 % |
+
+The last column assumes the pool finds every main block and every payout is later spent on its own: a
+block's payouts then take `outputs × 5,428 WU` of the 800,000 WU a block holds (§6.3; this arithmetic was
+checked against the encodings in `crates/ltr-primitives` and holds).
+
+- **The lottery's expectation holds.** Over every configuration, what the followed miners were paid divided by
+  the exact PPLNS amount of their window weight is within the 95 % interval of 1 (for example 1.001 ± 0.023 and
+  0.999 ± 0.012 for phones in the small pool at `K` = 64 and 256; 1.000 ± 0.000 for laptops paid directly). The
+  intervals pool miners of one run, who share its blocks, so they are somewhat narrower than independent runs
+  would give; the exact check is the unit test, which takes every offset once.
+- **A small miner's variance is set more by finding shares than by `K`, once the pool finds most blocks.** When
+  the pool is the whole network a phone holds about one share per window: its daily sd is 0.67–0.70 at every `K`
+  from 32 up, and it is paid nothing on 5–7 % of days; at 16 it is 0.76, with 11 % of days unpaid. In the small
+  pool `K` matters more (0.30 at 256 to 0.57 at 16).
+- **Outputs reach `K` + 1 only with many miners of similar size.** With today's shape of the hash rate a block
+  has 5 to 31 outputs; with 400 equal miners it has `K` + 1, never more (the bound of §6.3, which the first
+  version gave as `K` + 2). That is the success case of this design, and in it, at `K` = 128, spending the
+  pool's payouts would need 87 % of all block space. Each miner in the pot receives one output per block in which
+  it wins a point: at `K` = 64 a laptop at 0.45 % of the pool receives about 420 a day when the pool is the whole
+  network, 128 at `K` = 16.
+- **The window holds.** At `K` = 64, 2,160 shares instead of 4,320 give the same daily sd (0.38 against 0.39)
+  and a first payout a little sooner, but halve the window in time, so that a phone's expected time per share
+  exceeds half the window (the mini-chain criterion of §13) at half the pool hash rate. 4,320 shares (12 h)
+  remain shorter than the 16.7 h maturity.
+- **`K` = 64, falling with the pool's share of blocks (proposed, §6.2).** `K` = 64 halves the block space and
+  the coins payouts create against 128, at the cost of a lumpier income for small miners in a small pool (daily
+  sd 0.39 instead of 0.32) and no visible cost when the pool is the whole network. A fixed 64 would still need
+  44 % of block space if a pool of many similar miners found every main block. Since in that case `K` no longer
+  steadies anyone's income (0.69 at 64 and 0.70 at 32), `K_eff` falls to 32 when the pool finds more than a
+  quarter of the blocks and to 16 above a half, which bounds the space at about 11.5 % for any share of the
+  blocks. The price is paid only by a pool that finds most of the blocks: a phone's daily sd 0.76 instead of 0.69
+  and 11 % of days unpaid instead of 6 %. A `K` that depends on the pool's share was considered against a fixed
+  one and chosen because its input (how many shares in the parent's window met the main target, against how
+  many main blocks the window spans) is exact on every node and costs one comparison.
+
+### 18.3 Selfish and stubborn share mining (§16, item 4)
+
+Engine, 8 runs of two days (after a 12-hour start) per cell. The attacker holds all its hash rate in one
+well-connected node (10 ms); 12 honest nodes (8 desktops, 2 slow links, 2 phones) share the rest. Every run is
+made twice on the same seed and network, once with the attacker honest and once attacking. A miner's *ratio* is
+its expected reward share divided by its share of the work found (1 is fair); the tables give the attacking
+ratio minus the honest one, in percentage points, ± a 95 % interval. Each block pays its parent's window (§6.2);
+the first version of the engine paid the share's own window, and every row was rerun after the second pass with the
+same figures at the precision shown.
+
+**Eyal and Sirer's strategy**, measured in cumulative work: keep its own shares private, publish them all when
+the honest chain comes within one share, publish up to the honest chain's work when further ahead, give up when
+behind. It publishes its main blocks at once (§7.3 allows that while the share stays private) and names either
+only its own orphaned shares as uncles or every eligible uncle.
+
+| Attacker's share of the pool | No uncles | Proposed rules, names its own uncles | Proposed rules, names every uncle | Depth 6, names every uncle | Fork choice without uncles' work, names every uncle |
+|---|---|---|---|---|---|
+| 10 % | −53.2 ± 1.3 | −12.5 ± 0.6 | | | |
+| 30 % | −2.8 ± 0.7 | −4.9 ± 0.6 | +0.2 ± 0.6 | −0.4 ± 0.6 | +2.4 ± 0.6 |
+| 40 % | +26.2 ± 1.2 | +0.9 ± 0.4 | +5.6 ± 0.3 | +4.4 ± 0.5 | +16.0 ± 0.6 |
+| 50 % | +88.4 ± 2.4 | +11.2 ± 0.4 | +15.0 ± 0.6 | +11.4 ± 0.2 | +82.8 ± 3.2 |
+| 70 % | +41.8 ± 0.6 | +42.3 ± 0.6 | | | |
+
+Other rows (`results/selfish.md`): depth 6 with own uncles −6.2, −3.1 and +2.5 at 30, 40 and 50 %; a penalty of
+50 % with own uncles −14.1 at 30 % and +7.7 at 50 %; an honest miner that publishes every share but never names
+another miner's share as an uncle −0.4, −0.1 and +0.3 at 30, 50 and 85 %.
+
+**Stubborn strategies** (added by the second pass; Nayak, Kumar, Miller and Shi, "Stubborn Mining", 2016), measured
+in cumulative work, with the proposed rules: *lead-stubborn* (L), when ahead and the honest chain gains, publish
+only enough to tie, never to win outright; *equal-fork-stubborn* (F), a share found during a tie stays private
+instead of being published to win; *trail-stubborn* (T*n*), when behind by up to *n* shares, keep mining the
+private branch instead of giving up. All name every eligible uncle unless stated (`results/stubborn.md`).
+
+| Strategy | 30 % | 40 % | 50 % | Honest shares orphaned / lost, at 40 % |
+|---|---|---|---|---|
+| Eyal and Sirer | −0.0 ± 0.4 | +5.8 ± 0.5 | +15.0 ± 0.6 | 34 % / 10 % |
+| L | −5.1 ± 0.5 | +4.4 ± 0.6 | +17.9 ± 0.6 | 35 % / 15 % |
+| F | +2.8 ± 0.4 | +10.2 ± 0.6 | +20.1 ± 0.5 | 39 % / 16 % |
+| T1 | +0.5 ± 0.7 | +6.7 ± 0.5 | +16.3 ± 0.3 | 34 % / 10 % |
+| L + F | −2.5 ± 0.6 | +8.5 ± 0.6 | +23.4 ± 0.8 | 41 % / 22 % |
+| L + F + T1 | +2.6 ± 1.1 | +13.7 ± 0.7 | +27.7 ± 0.5 | 44 % / 23 % |
+| **L + F + T2** | **+9.2 ± 0.9** | **+20.7 ± 0.6** | **+32.3 ± 0.5** | 50 % / 27 % |
+| L + F, names its own uncles only | −17.2 ± 1.1 | −6.0 ± 0.3 | +10.3 ± 0.8 | 27 % / 15 % |
+
+Near the threshold, and the strongest strategy under other uncle rules (same experiment):
+
+| Strategy | 10 % | 20 % | 25 % | 30 % | 40 % |
+|---|---|---|---|---|---|
+| L + F + T2 | −12.3 ± 1.4 | −3.1 ± 1.0 | +2.0 ± 0.3 | +9.2 ± 0.9 | +20.7 ± 0.6 |
+| L + F + T3 | | −10.0 ± 1.0 | −4.0 ± 0.5 | +4.1 ± 0.7 | +19.4 ± 0.5 |
+| L + F + T1 | | −7.5 ± 0.7 | −3.2 ± 0.7 | +2.6 ± 1.1 | +13.7 ± 0.7 |
+| F | | −3.7 ± 0.4 | −0.3 ± 0.4 | +2.8 ± 0.4 | +10.2 ± 0.6 |
+| L + F + T2, depth 6 | | | +2.5 ± 0.8 | +8.1 ± 0.8 | +19.6 ± 0.6 |
+| L + F + T2, penalty 50 % | | | +1.8 ± 0.8 | +10.2 ± 0.7 | +26.3 ± 0.7 |
+
+- **Replaced by the second pass: selfish share mining pays from between 20 and 25 % of the pool's hash rate, not
+  from about 30 %.** Stage 0 modelled only Eyal and Sirer's strategy and concluded that selfish share mining
+  does not pay below about 30 % and gains about 6 % at 40 % and 15 % at 50 %. Those figures stand for that
+  strategy, but the stubborn strategy L + F + T2 gains 2.0 % at 25 %, 9.2 % at 30 %, 20.7 % at 40 % and 32.3 % at
+  50 %; every strategy modelled loses at 20 %. §9, §15 and §16 now give these figures.
+- **Why stubbornness pays here.** Uncles make a lost race cheap for the attacker too: honest miners name its
+  orphaned shares, which keep 80 % of their reward, and its branch, by naming the honest shares it races, carries
+  their work in the fork choice. Staying in a race (F) or on a branch that is behind (T*n*) therefore costs it
+  little, while an honest share that is orphaned and not named in time is lost to its miner. Naming only its own
+  uncles (last row) lowers the gain by 13 to 15 points.
+- **The fork choice keeps counting uncles' work in full** (§5.5). Against the three strongest strategies at 20,
+  30 and 40 % (`results/forkrule.md`), counting a half, a fifth or none of it raises Eyal and Sirer's gain at
+  40 % from 5.6 to 14–17 % and equal-fork-stubborn's from 9.9 to 21–23 %; a half or a fifth lowers L + F + T2's
+  gain at 30 % from 8.9 to 2.8 and 0.7 % but not at 40 % (21.2 and 21.6 against 20.7 %). The best of the three
+  strategies therefore gains 8.9 % at 30 % and 20.7 % at 40 % with uncles' work in full, and 5.8 % and 22.9 %
+  with a fifth of it. Counting each share once, by leaving out of a branch an uncle that is the other branch's
+  own share, changes the gains by at most 3 points. Every rule costs slow honest miners about the same in the
+  latency model (efficiency 0.94–0.96).
+- **Depth 6 or a 50 % penalty does not help against it.** Depth 6 changes L + F + T2's gain by about a point
+  either way; a 50 % penalty raises it at 30 % and 40 %.
+- **Uncles still keep the gain smaller than without them.** Without uncles Eyal and Sirer's strategy gains 26 %
+  at 40 % and 88 % at 50 %: every honest share it orphans is lost.
+- **Refusing to name others' uncles gains nothing**, even for a miner with 85 % of the pool: other miners name
+  them within three shares. At 70 % an attacker takes the whole window, as §15 says a majority can.
+- A strategy stronger than those modelled may exist; the figures above are lower bounds on what an attacker of
+  each size can gain, in this model.
+
+### 18.4 Grinding the lottery (§16, item 4)
+
+Linear model, 4 runs of two days per row, `K` = 128, a grinder with 30 % of the pool against the small pool's
+tail. Before hashing each of its shares the grinder knows the lottery's seed (it depends on the parent alone)
+and evaluates every choice it has: which of its locks is the finder, and which eligible uncles to name. It keeps
+the choice that pays its own locks most if the share is a block. With small locks, it sends 1 % of the pool's
+work to them so that they sit in the pot. *Gain*: the grinder's extra reward over its default choices, as a share
+of its fair reward. *Honest pot*: what the tail's pot locks receive in the grinder's blocks against the default
+draw.
+
+| Choices the grinder has | Gain, draw over the share's own window | Gain, draw over the parent's window | Honest pot, own-window draw |
+|---|---|---|---|
+| Uncles only (1 eligible per share) | 0.00 ± 0.00 % | 0 | 1.000 |
+| Its lock, 4 small locks in the pot | 0.02 ± 0.01 % | 0 | 0.998 ± 0.000 |
+| Its lock, 16 small locks in the pot | 0.37 ± 0.03 % | 0 | 0.965 ± 0.003 |
+| Its lock, 16 small locks, 1 uncle | 1.00 ± 0.07 % | 0 | 0.951 ± 0.004 |
+
+- The first version of §6.4 said that the choice of uncles was the only lever left. That was wrong: the seed is
+  taken modulo `W_p`, and the finder's choice of lock (moving a small lock of its own from the pot to the direct
+  set) changes `W_p`, so every such choice is a new draw. A grinder with no lock in the pot gains nothing; one
+  that keeps small locks in the pot picks the best of several draws, gains up to 1 % of its income in these
+  runs (more with more locks), and takes it from the small miners in the pot, who lose about 5 % of their
+  lottery income in the grinder's blocks. The lottery is then no longer exact for them.
+- **Change adopted in §6.2 and §6.4:** the direct set, the pot, `k` and the draw come from the parent's window;
+  the share's own work is paid to its finder directly, and the uncles it names count from its children on. Then
+  nothing the miner chooses about its own share (its lock, its uncles) enters its own draw, and the gain from
+  those levers is 0 by construction, as the third column shows. The sums stay exact and the output bound is
+  `K` + 1 (tested in `sim_test.py`). The cost is that an uncle's credit starts one share later.
+
+**The lever that is left: the parent** (`results/parentgrind.md`). The first version of this section said a
+miner gains nothing by its choice of parent because another parent puts its share on a losing branch. That is
+incomplete: a block pays its window whatever its share's fate (§6.5), so only the share's 20 % uncle penalty is
+at stake, and with a natural fork there is no cost at all. Linear model, 4 runs of two days per row, `K` = 64, a
+grinder with 30 % of the pool that, before each of its shares, evaluates the draw of every parent it may take
+and keeps the one that pays its locks most, net of the 20 % it loses on a non-tip parent (worth `0.2 × V` in
+units of one block's payout, §6.4).
+
+| The grinder's locks | Parents it can take | Gain, pot in lock-encoding order | Gain, pot in seed order | Honest pot, seed order |
+|---|---|---|---|---|
+| One direct lock + 16 small locks (1 % of the pool) | tip, tip − 1, tip − 2 | 0.00 % (never switches) | 0.00 % (never switches) | 1.000 |
+| The same | and a free tip of equal work 4 % of the time | 0.02 ± 0.00 % | 0.02 ± 0.01 % | 0.998 ± 0.001 |
+| 64 pot locks holding all its 30 % | tip, tip − 1, tip − 2 | 0.00 % (never switches) | 0.00 % (never switches) | 1.000 |
+| The same | and a free tip of equal work 4 % of the time | 0.06 ± 0.01 % | 0.07 ± 0.02 % | 0.993 ± 0.001 |
+
+| Constructed layout: the pot is the whole window, the grinder's 30 % in 64 locks, one at the start of each point spacing | Reward / fair, tip only | Reward / fair, tip, tip − 1, tip − 2 |
 |---|---|---|
-| Share interval (ASERT spacing) | 10 s | 10 s |
-| ASERT half-life | 1,800 s | 1,800 s |
-| Minimum share work | 2^16 hashes | 2^16 hashes |
-| Window | 4,320 shares | 4,320 shares |
-| Uncles per share / depth / penalty | 4 / 3 / 20 % | 4 / 3 / 20 % |
-| `K` (outputs at most `K` + 2) | 128 | 128 |
-| Pot floor | 50,000 units | 50,000 units |
-| Future time limit | 60 s | 60 s |
-| Main parent depth | 10 | 10 |
-| Payout lock versions | 0x01, 0x02, 0x05 (32-byte program) | the same |
-| Ports (share network / local endpoint) | 47360 / 47361 | 47460 / 47461 |
+| Pot in lock-encoding order | 1.03 | **1.97** |
+| Pot in seed order | 1.00 | 1.00 |
+
+- **An older parent never pays.** A new draw moves a miner's points by a few at most, far from the 13 points
+  (`0.2 × V`) a switch costs; no grinder in any run switched.
+- **A free choice between tips of equal work gains about 0.1 % or less** of the grinder's income, taken from the
+  pot's other miners (0.7 % of their lottery income in the grinder's blocks), and needs a natural fork, which
+  the grinder cannot make without mining on it. This is left as it is: removing it would need a seed no miner
+  knows before hashing, which a coinbase fixed before hashing cannot have.
+- **Lock-encoding order could be exploited.** A miner that picks its addresses (so their encodings fall where it
+  wants in the pot's order) and the work on each can put its locks at the same phase of every point spacing; a
+  draw then pays it all its points or none, and a choice among three parents turns that into nearly twice its
+  fair reward. Keeping such a layout while the window slides would take work, which the linear model does not
+  model, but nothing in the first version prevented it. **Change adopted in §6.4:** the pot is ordered by a
+  tagged hash of the seed and the lock, new for every parent, which makes the layout unplannable; the
+  constructed case then gives 1.00, and the expectation stays exact.
+
+### 18.5 Block withholding
+
+A share that meets the main target gets weight only with its block public (§7.3), so a miner cannot be paid for
+a share whose block it keeps. It can still **discard** its shares that meet the main target and publish the
+others: it is then paid for its other shares and contributes no blocks, which is the classic block-withholding
+attack on any pool. In a closed system this only loses: the attacker gives up the weight of its discarded shares
+(a sixth of its shares when the pool is the whole network). It pays when the attacker also mines outside the
+pool, because once main's difficulty has fallen to the hash rate that publishes blocks (main's ASERT half-life is
+two days), its outside mining finds blocks more often. Steady state, computed and checked by Monte Carlo (8 runs
+of 20 days: 0.963 ± 0.009 against 0.957 computed):
+
+| The pool's honest hash rate | Others | The attacker | All its hash rate in the pool | Best part in the pool | Gain at the best part |
+|---|---|---|---|---|---|
+| 90 % | 0 | 10 % | −17 % | 0 | 0 |
+| 70 % | 0 | 30 % | −17 % | 27 % | +2.4 % |
+| 50 % | 0 | 50 % | −17 % | 37 % | +7.1 % |
+| 30 % | 0 | 70 % | −17 % | 41 % | +10.1 % |
+| 30 % | 60 % | 10 % | −21 % | 8 % | +0.2 % |
+| 30 % | 40 % | 30 % | −34 % | 17 % | +2.0 % |
+| 30 % | 20 % | 50 % | −33 % | 24 % | +4.7 % |
+
+The gain is small below about a third of the network's hash rate and arrives only after main's difficulty has
+adjusted. The design cannot close it: a miner cannot be kept from knowing that a share meets the main target
+without a change to Lataris's proof of work, which this design does not propose (§12). What the share chain can
+do is show it: a payout lock with `n` shares in the window and no block among them has probability
+`(1 − p)^n`, where `p` is a share's chance of being a block, and the app's warnings of §9 can include locks that
+fall far below their expected number of blocks. A miner that spreads its work over many locks escapes that.
+
+What the rules close and what they do not, stated once: **closed**, being credited for a share whose block is
+kept private (the share is the block, §7.3); **not closed**, discarding shares that are blocks (above), mining
+on an older main parent so that its blocks are stale (§5.7, the same effect, visible in the share chain), and
+publishing a block while keeping its share private, which is selfish share mining (§18.3: the share earns
+nothing while private, and the block pays the private branch's window as any block pays its own, §6.5).
+
+### 18.6 ASERT under hash-rate jumps, and the budgets
+
+Engine, the no-big-miner tail at 20 kH/s, 3 runs per scenario. One well-connected miner joins after one day and
+leaves after two. *Settled*: minutes until the share target stays, for 30 minutes, within 0.8–1.25 of the target
+that gives 10 s at the new hash rate.
+
+| Event | Settled after | Shares per second, first 5 min | Longest expected interval, first hour | Orphaned, first hour |
+|---|---|---|---|---|
+| Pool ×10 (a big miner joins) | 67 ± 15 min | 0.69 ± 0.02 | — | 1.7 % |
+| Pool ×0.1 (it leaves) | 156 ± 18 min | 0.01 | 99 ± 21 s | 0.4 % |
+| Pool ×2 | 46 ± 16 min | 0.20 ± 0.08 | — | 4.2 % |
+| Pool ×0.5 | 58 ± 11 min | 0.07 | 19 ± 2 s | 3.7 % |
+
+- **The half-life of 1,800 s holds.** A tenfold jump is absorbed within about an hour, and the orphan rate during
+  it stays below 2 %, because most of the new shares come from the miner that caused the jump. A tenfold drop
+  stretches shares to about 100 s for the first hour and settles in under three hours; the window, counted in
+  shares, simply covers more time.
+- **The budgets hold for honest traffic.** In the busiest second of any run one phone received 5 shares, in the
+  busiest 10 seconds 18 and in the busiest minute 67 (the tenfold jump), against the tip lane's 2 a second with a
+  burst of 20 and the outbound buckets of 20 a second per group. Checking them at 100 ms a share took at most
+  11 % of one core in that minute. Floods of invalid shares were not simulated.
+
+### 18.7 The parameters
+
+| Parameter | Proposed | Result |
+|---|---|---|
+| Share interval | 10 s | **Holds** (§18.1) |
+| ASERT half-life | 1,800 s | **Holds** (§18.6) |
+| Floor (minimum share work) | `0x1f00ffff`, 65,537 hashes | Not tested beyond its arithmetic (`sim_test.py`) |
+| Genesis target | `R0` × 10 s, or the floor | **New** (second pass, §5.3); what a wrong guess costs is measured in §18.6 |
+| Window | 4,320 shares | **Holds** (§18.2) |
+| Uncles per share / depth / penalty | 4 / 3 / 20 % | **Holds** (§18.1, §18.3); the fork choice keeps counting uncles' work in full, as no alternative tested lowers stubborn mining's gain at every size (second pass) |
+| `K` | 128 | **Changed to 64** (§18.2), **falling to 32 and 16** with the pool's share of main blocks (second pass, §6.2) |
+| The lottery's inputs | the share's own window | **Changed to the parent's window** (§18.4) |
+| The pot's order | lock encoding | **Changed to seed order** (second pass, §18.4) |
+| Pot floor, future time limit, main parent depth | 50,000 units, 60 s, 10 | Not modelled; the depth rule made the same on every node (second pass, §5.7) |
+
+### 18.8 What the simulation cannot show
+
+- **Real propagation.** Delays are a formula with assumed values, not TCP, bandwidth, relay topology or peer
+  counts. The orphan rates scale with them; the ×3 rows show by how much. The 50 ms core is a regional figure: a
+  network spread over continents adds about 100 ms one way, which for desktops is about what the ×3 rows add and
+  for phones and slow links less.
+- **Phones.** The 100 ms to check a share on a phone is an assumption, as are phones being online all the time;
+  battery, data use and the first sync are Stage 4's measurements.
+- **The main chain.** Main blocks are found at a fixed difficulty; stale main parents, main reorganisations, fees
+  and transaction choice are left out.
+- **Other strategies.** The attacks are the ones coded: Eyal and Sirer's selfish mining and the stubborn variants
+  of Nayak et al. with two uncle policies, an honest miner refusing others' uncles, greedy grinders of the
+  finder's lock, its uncles and its parent, steady-state block withholding. A cleverer strategy may do better;
+  eclipse attacks and floods of invalid shares were not simulated, and keeping an aligned lock layout while the
+  window slides (§18.4) was only constructed, not modelled.
+- **Scale.** 13 to 41 nodes, one to eight simulated days per run, 3 to 8 runs per configuration.
+
+### 18.9 What the modelling and the second pass found underspecified
+
+Fixed in the text by Stage 0:
+
+1. **Uncle depth.** "An ancestor at most 3 generations back" allowed only 2 heights; §5.4 now says 3 heights.
+2. **The penalty's rounding and where an uncle counts.** §5.4 now states both.
+3. **The lottery could be ground** through the finder's lock; §6.2 and §6.4 now draw it from the parent's window.
+4. **Block withholding** was described as closed; §4, §7.3, §9 and §18.5 now say what the rules close and what
+   they do not.
+5. **A private share with a public block.** A selfish miner can publish a main block that commits to a share and
+   keep the share private; §7.3 now says so and counts such blocks as a warning.
+
+Settled by the simulation, with no change to the text:
+
+6. **Fork choice and uncles.** Counting uncles' work in the fork choice lets a selfish miner gain a little by
+   naming every uncle it can (§18.3), which raised the question whether it should count them at all. Without
+   uncles' work in the fork choice selfish mining gains far more, and the second pass’s comparison of a half, a fifth
+   and none of it, and of counting each share once, found no rule better against the stubborn strategies
+   either, so §5.5 stays as written.
+
+Left open by Stage 0 and closed by the second pass, each as a proposed rule with its reason where it stands:
+
+7. **The budgets** (§7.2). Every check takes a token from the sender's group bucket and from its direction's
+   global ceiling; the tip lane is open only to outbound peers and replaces both; a failed proof of work
+   disconnects the peer. Honest shares always have the outbound path, which inbound peers cannot spend and a
+   forger can spend only once per outbound connection the node chose.
+8. **The share chain's first target** (§5.3). `genesis_bits` is in the parameter encoding, computed from the
+   hash rate expected at the start; the testnet chain starts at the floor.
+9. **A block whose share is orphaned** (§6.5) pays the window it committed to, and nothing in the share chain
+   changes that.
+
+Corrected or made exact by the second pass:
+
+10. **The simulator's engine** counted every block as paying its own window, which the design had stopped
+    saying; it now pays the parent's window. §18.3's rows, rerun with it, are unchanged at the precision shown;
+    `kwindow` is rerun with the split as now specified (§18.2), which changed the first-payout times.
+11. **The output bound** is `K + 1` (proved in §6.3), not `K + 2`, and the coinbase's fixed part is 54 bytes, not
+    56: a full coinbase has 65 outputs and weighs 11,183 WU (the text said 66 and 11,359 WU).
+12. **The pot's order** (§6.4, §18.4). Lock-encoding order let a miner align its locks with the points; the pot
+    is now in seed order, with a new tag `LTR/p2plotorder`.
+13. **The parent as a lever** (§6.4, §18.4). The text said another parent puts a share on a losing branch; a
+    block pays whatever its share's fate, so the price is only the uncle penalty, and it is now measured.
+14. **`K` and block space** (§6.2, §6.3, §18.2). The 88 % figure is right against the real encodings; `K_eff`
+    now falls with the pool's share of main blocks, which bounds the block space payouts take at about 11.5 %.
+15. **The main parent's depth** (§5.7) depended on each node's view and would have refused every old share
+    during a sync; it is now a rule on the share chain alone (`mh(S) ≥ mh(P) − 10`) plus an arrival policy.
+16. **ASERT's anchor** (§5.3). "Anchored at the share chain's genesis" gave no anchor time, since the genesis is
+    not a header; the chain is now anchored at share height 1, as [DIFF-1] anchors main at block 1, and the
+    ceiling is applied after the floor (the testnet's main target can be easier than the floor).
+17. **Encodings and limits** (§5.1, §5.2, §17). Ranges for every field (uncles in ascending order, a 34-byte
+    lock, `coinbase_value` at least 1, 0 to 63 bytes of extranonce); branches of `ceil(log2 n)` hashes, at most
+    12, under [HASH-4] (the text said up to 17); a cap of 4,096 transactions; a `form` byte for the full and the
+    pruned share; the 43-byte parameter encoding, without the ports.
+18. **Arithmetic** (§6.2). Exact integers (384 bits suffice), thresholds by multiplication, rounding down, locks
+    compared by their encoding's bytes, the genesis' child paid alone, zero amounts making no output.
+19. **Uncles, fork choice, time, checks** (§5.4–5.6, §7.1). Which ancestors can have named an uncle; uncles'
+    full work in the cumulative work; no share-chain time bound for the first share; which failures make a
+    share invalid and which make it wait.
+20. **Phones and invalid blocks** (§6.6): a phone accepts a block share it cannot check and leaves a branch
+    through an invalid block by the fork choice.
+21. **Selfish share mining's threshold** (§9, §15, §16, §18.3). Stage 0 modelled Eyal and Sirer's strategy only
+    and put the threshold at about 30 %; stubborn strategies pay from between 20 and 25 % and gain about twice as
+    much above it. The rules are unchanged: no variant of the fork choice, depth or penalty tested does better
+    at every size.
+
+Still to be measured or decided, and where:
+
+- real propagation, uncle rates and verification times: Stage 3 (testnet share chain);
+- a phone's hash time, first sync, battery and data: Stage 4;
+- `R0`, and with it the main chain's `genesis_bits`: the owner, at the approval of the main genesis;
+- a flood of invalid shares against the budgets of §7.2, with hostile inbound and outbound peers: Stage 2;
+- the thresholds of `K_eff` against real payout spending, once a pool finds a large share of main's blocks.
+
+### 18.10 Stage 1 checklist
+
+`ltr-p2pool`'s tests must prove each of these with exact values, and the vectors are shared with an
+independent Python reference (as `scripts/vectors/`):
+
+1. **Encodings.** ShareData and Share round-trip. Each out-of-range field is a decode error on its own: version
+   other than 1, 5 uncles, uncles not strictly ascending, a lock version other than 0x01, 0x02, 0x05, a program
+   not 32 bytes, `coinbase_value` 0, a witness item shorter than 37 or longer than 100 bytes, a branch longer than
+   12, branches of different lengths, `form` other than 0 or 1, trailing bytes. A 143,361-byte message is refused
+   before decoding; the largest full share is 132,251 bytes and the largest pruned one 1,208.
+2. **Identifiers.** The 43-byte parameter encodings of §17 for main (with a test `genesis_bits`) and the testnet,
+   their chain ids, `c` and the witness item, as vectors.
+3. **Share target.** Equal to `consensus_ref.asert` with the share chain's parameters on generated chains, and:
+   the first share takes `genesis_bits`; `t = 0` gives 1; the floor `0x1f00ffff`; the ceiling gives
+   `header.bits` when ASERT is harder, also where main's target is easier than the floor; weight
+   `floor(2^256 / (target + 1))`, 65,537 at the floor.
+4. **Uncles and fork choice.** Each of the five uncle rules of §5.4 refused alone; credits `w − floor(w / 5)` and
+   `floor(w / 5)` at the naming share's position; cumulative work with the uncles' full work; ties to the first
+   received.
+5. **Time.** The median of up to 11 times (element `n / 2`), none for the first share; a time beyond the clock
+   + 60 s makes the share wait and is accepted later.
+6. **Main parent.** Rules 1–3 of §5.7 each refused alone; the arrival policy never marks a share invalid; a
+   chain two windows old is accepted in a sync.
+7. **Split.** On generated windows (weights up to 2^200, uncles, `V` from 1 to 2^63, finder in the direct set, in
+   the pot and absent): the outputs sum to `V` exactly; there are at most `K_eff + 1`, and exactly `K_eff + 1` for a
+   pot of many equal locks; none is 0; their order is amount down, then lock bytes up; the finder gets at least
+   `floor(V × w_s / W)` and each direct lock exactly `floor(V × w / W)` (plus the finder's part if it is the
+   finder); a pot under 50,000 units goes to the finder; the genesis' child has one output.
+8. **Lottery.** For small fixed windows and every offset `u` in `[0, W_p)`, each pot lock's mean amount is
+   `P_pot × w / W_p` within one unit; the points sum to `P_pot`, each at least `floor(P_pot / k)`; the seed order
+   is as §6.4; a change of the finder's lock, its uncles, `V`, the main parent, the time or the extranonce moves
+   no point to another lock.
+9. **`K_eff`.** 64, 32 and 16 on either side of each threshold (`4B = M` and `4B = M + 1`, `2B = M` and
+   `2B = M + 1`), with `M` never below 1.
+10. **Coinbase.** The coinbase rebuilt from a share is the one hashed: its txid and wtxid folded with the
+    branches give `merkle_root` and `witness_root` for blocks of 1, 2, 3, 5 and 4,096 transactions (odd last
+    elements carried up); `lock_time = mh(S)`; it weighs 431 WU with one output and 11,183 WU with 65.
+11. **Template trimming.** The kept transactions are the longest prefix of the template that fits 800,000 WU with
+    the coinbase, the header and the transaction count, with at most 4,096 transactions in all; no child is kept
+    without its parent.
+12. **No consensus change.** A share chain built on a regtest node whose last share is a block with 65 outputs
+    (a pot of at least 64 small locks) is mined to the regtest target, submitted with `submitblock` and accepted
+    as the tip; the same block passes `ltr-consensus`'s block checks under main's parameters apart from proof of
+    work and difficulty (800,000 WU, coinbase rules, maturity); its outputs are spendable after maturity.

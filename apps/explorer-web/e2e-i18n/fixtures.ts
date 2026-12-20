@@ -81,6 +81,23 @@ export const API: Record<string, unknown> = {
     intervals: { count: 29, mean: 59.8, median: 60, min: 2, max: 140, buckets: [{ label: "0 to 0.5 target", min: null, max: 30, count: 3 }, { label: "0.5 to 1.5 target", min: 31, max: 90, count: 24 }, { label: "over 1.5 target", min: 91, max: null, count: 2 }] },
     history: { bucket_blocks: 1440, days: 1, buckets: [{ index: 0, from_height: 1, to_height: 1250, blocks: 1250, first_time: NOW - 80000, last_time: NOW - 60, seconds: 79940, work: "20971520000", hashes_per_second: "262.350", difficulty: "1.250", txs: 1400, sigs: 60 }] },
   },
+  network: {
+    tip: { height: TIP, hash: HASH, time: NOW - 60 }, requested: 120, window: 120,
+    miners: {
+      from_height: TIP - 119, to_height: TIP, blocks: 120, unattributed: 0, addresses: 3, largest_share: "0.600", half_count: 1,
+      top: [
+        { address: ADDRESS, type: "p2pqh", version: 1, program: h("5"), blocks: 72, share: "0.600" },
+        { address: null, type: "reserved", version: 9, program: h("6"), blocks: 30, share: "0.250" },
+        { address: ADDRESS.replace("tlt1p35", "tlt1p36"), type: "p2pqh", version: 1, program: h("7"), blocks: 18, share: "0.150" },
+      ],
+    },
+    history: {
+      bucket_blocks: 1440, days: 1,
+      buckets: [{ index: 0, from_height: 1, to_height: TIP, first_time: NOW - 80000, last_time: NOW - 60, blocks: TIP, unattributed: 0, addresses: 3, largest_share: "0.512", half_count: 2 }],
+    },
+    reorgs: { recorded: 1, kept: 1, deepest_listed: 2, max_reorg: 100, reorgs: [{ seq: 1, time: NOW - 5000, fork_height: 1248, depth: 2, blocks: [{ height: 1249, hash: h("e"), time: NOW - 5100 }] }], histogram: { entries: 1, buckets: [{ min: 1, max: 1, count: 0 }, { min: 2, max: 2, count: 1 }, { min: 3, max: null, count: 0 }] } },
+    nodes: { available: true, known: 212, tried: 9, networks: { ipv4: { known: 180, tried: 8 }, ipv6: { known: 20, tried: 1 }, onion: { known: 12, tried: 0 }, i2p: { known: 0, tried: 0 } }, fetched_at: NOW - 30 },
+  },
   reorgs: { recorded: 1, kept: 1, deepest_listed: 2, max_reorg: 100, reorgs: [{ seq: 1, time: NOW - 5000, fork_height: 1248, depth: 2, blocks: [{ height: 1249, hash: h("e"), time: NOW - 5100 }] }], histogram: { entries: 1, buckets: [{ min: 1, max: 1, count: 0 }, { min: 2, max: 2, count: 1 }, { min: 3, max: null, count: 0 }] } },
   outputs: {
     height: TIP, slh_dsa_active: false,
@@ -104,6 +121,7 @@ export async function mockApi(page: Page): Promise<void> {
     if (p === "/api/mempool") return json(API.mempool);
     if (p === "/api/supply") return json(API.supply);
     if (p === "/api/mining") return json(API.mining);
+    if (p === "/api/network") return json(API.network);
     if (p === "/api/reorgs") return json(API.reorgs);
     if (p === "/api/outputs") return json(API.outputs);
     if (p === "/api/search") return json({ error: "Nothing matches that." }, 404);
