@@ -477,6 +477,31 @@ impl EthQuorum {
         }
     }
 
+    /// The preimage of `hash_lock` revealed by a claim of lock `id`, if any one source shows the
+    /// claim's log up to its own latest block. x proves itself (`SHA256(x) = hash_lock`), so no
+    /// agreement is asked for: neither on the tips nor on the lock's status, and a source that
+    /// fails or shows nothing hides nothing the others show. `None` says only that no source
+    /// showed it this time.
+    pub fn preimage_seen(
+        &self,
+        id: &[u8; 32],
+        hash_lock: &[u8; 32],
+        from: u64,
+    ) -> Option<[u8; 32]> {
+        let topics = [Some(CLAIMED_TOPIC), Some(*id)];
+        self.sources.iter().find_map(|s| {
+            let to = s.block(BlockTag::Latest).ok().flatten()?.number;
+            self.logs_from(&**s, &topics, from, to)
+                .ok()?
+                .iter()
+                .filter(|l| l.address == self.deployment.contract)
+                .filter_map(parse_claimed)
+                .filter(|(i, _)| i == id)
+                .map(|(_, x)| x)
+                .find(|x| sha256(x).to_bytes() == *hash_lock)
+        })
+    }
+
     /// The receipt of `hash` and its confirmations, once enough sources have it in a block that
     /// is still canonical for them.
     pub fn receipt(&self, hash: &[u8; 32]) -> Result<Option<(Receipt, u64)>> {

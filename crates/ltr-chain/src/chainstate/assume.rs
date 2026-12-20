@@ -23,7 +23,7 @@ use ltr_storage::{Coins, META_BEST_BLOCK, META_SNAPSHOT_REJECTED, StorageError};
 
 use super::{Chainstate, Result, encode_undo, outpoint_key};
 use crate::error::ChainError;
-use crate::index::{BlockEntry, VALID};
+use crate::index::{BlockEntry, FAILED, FAILED_CHILD, MANUAL, VALID};
 use crate::snapshot::{CoinReader, SnapshotError, SnapshotHeader};
 
 /// Coins written to the staging table per transaction while a snapshot file is read.
@@ -600,13 +600,12 @@ impl Chainstate {
         self.flush_background()?;
         let mut rejected = self.db.meta(META_SNAPSHOT_REJECTED)?.unwrap_or_default();
         rejected.extend_from_slice(data.block_hash.as_bytes());
-        self.db.reject_snapshot(&rejected)?;
         // The snapshot chainstate's undo data above the validated tip came from the rejected
         // set: forget it, so those blocks are connected afresh.
         let from = usize::try_from(height)
             .unwrap_or(usize::MAX)
             .saturating_add(1);
-        let stale: Vec<BlockEntry> = self
+        let mut changed: HashMap<BlockHash, BlockEntry> = self
             .active
             .get(from..)
             .unwrap_or_default()
@@ -617,18 +616,34 @@ impl Chainstate {
                 let mut n = e.clone();
                 n.undo_pos = None;
                 n.status &= !VALID;
-                n
+                (n.hash, n)
             })
             .collect();
-        let encoded: Vec<(Vec<u8>, Vec<u8>)> = stale
-            .iter()
+        // Every block above the base was judged against the rejected set: a valid block spending
+        // a coin that set lacked was marked failed, and its descendants with it. Those marks go
+        // too, so the validated chainstate judges the blocks again ([CHAIN-6]). An operator's
+        // `invalidateblock` stays.
+        let judged: Vec<BlockEntry> = self
+            .index
+            .values()
+            .filter(|e| e.height > data.height && e.status & (FAILED | FAILED_CHILD) != 0)
+            .filter(|e| self.judged_by_snapshot(e, &data.block_hash, data.height))
+            .cloned()
+            .collect();
+        for e in judged {
+            let n = changed.entry(e.hash).or_insert(e);
+            n.status &= !(FAILED | FAILED_CHILD);
+        }
+        let encoded: Vec<(Vec<u8>, Vec<u8>)> = changed
+            .values()
             .map(|e| (e.hash.as_bytes().to_vec(), e.encode()))
             .collect();
         let records: Vec<(&[u8], &[u8])> = encoded
             .iter()
             .map(|(k, v)| (k.as_slice(), v.as_slice()))
             .collect();
-        self.write_index(&records)?;
+        // One transaction: the rejection and the index records it implies.
+        self.db.reject_snapshot(&rejected, &records)?;
         let msg = format!(
             "UTXO snapshot of block {} at height {} FAILED background validation: {reason}. The \
              snapshot chainstate is discarded and this data directory will not load that \
@@ -639,6 +654,25 @@ impl Chainstate {
         tracing::error!("{msg}");
         self.reload()?;
         Ok(BackgroundOutcome::Rejected(msg))
+    }
+
+    /// Whether `entry`, above the snapshot's base, descends from the base with no block on the
+    /// way invalidated by the operator ([`MANUAL`]): its failure mark, if any, was decided by the
+    /// snapshot chainstate.
+    fn judged_by_snapshot(&self, entry: &BlockEntry, base: &BlockHash, base_height: u32) -> bool {
+        let mut e = entry;
+        loop {
+            if e.status & MANUAL != 0 {
+                return false;
+            }
+            if e.height <= base_height {
+                return e.height == base_height && e.hash == *base;
+            }
+            match self.index.get(&e.header.prev_hash) {
+                Some(parent) => e = parent,
+                None => return false,
+            }
+        }
     }
 
     /// Blocks below the snapshot's base that background validation needs next and that are not

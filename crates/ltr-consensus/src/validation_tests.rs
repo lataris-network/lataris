@@ -1010,3 +1010,114 @@ fn an_on_schedule_chain_keeps_its_bits_when_retargeting_is_on() {
         parent = block.header;
     }
 }
+
+/// An engine whose two paths both say every header misses, counting each path's hashes; `reference_fails` makes the
+/// reference path unavailable instead (a temporary failure).
+#[derive(Default)]
+struct CountingMiss {
+    fast: std::sync::atomic::AtomicU64,
+    reference: std::sync::atomic::AtomicU64,
+    reference_fails: std::sync::atomic::AtomicBool,
+}
+
+impl PowHasher for CountingMiss {
+    fn name(&self) -> &'static str {
+        "counting miss (tests only)"
+    }
+    fn hash(&self, _: &BlockHash, _: &[u8; HEADER_SIZE]) -> Result<Hash256, PowError> {
+        self.fast.fetch_add(1, Ordering::Relaxed);
+        Ok(Hash256::from_bytes([0xFF; 32]))
+    }
+    fn hash_reference(&self, _: &BlockHash, _: &[u8; HEADER_SIZE]) -> Result<Hash256, PowError> {
+        self.reference.fetch_add(1, Ordering::Relaxed);
+        if self.reference_fails.load(Ordering::Relaxed) {
+            return Err(PowError::Unavailable("no memory for a cache"));
+        }
+        Ok(Hash256::from_bytes([0xFF; 32]))
+    }
+}
+
+#[test]
+fn a_header_the_reference_path_found_short_is_not_hashed_again_under_the_same_key() {
+    // covers: [POW-3]
+    let p = regtest();
+    let key = p.genesis_hash;
+    let other = BlockHash(ltr_crypto::sha256(b"another epoch's key"));
+    let engine = CountingMiss::default();
+    let mut header = block_one(p).header;
+    header.nonce = 0x0F0F_A11C; // a header no other test checks with a memo
+    // The batch check outside the chainstate lock decides it once...
+    let before = crate::pow::reference_hashes();
+    assert_eq!(
+        check_pow_using(&header, &key, p, &engine),
+        Err(E::InsufficientWork)
+    );
+    assert!(
+        crate::pow::reference_hashes() > before,
+        "the reference hash is counted"
+    );
+    // ...and the chainstate, which checks it again under its lock, finds the verdict without hashing.
+    assert_eq!(
+        check_pow_using(&header, &key, p, &engine),
+        Err(E::InsufficientWork)
+    );
+    assert_eq!(engine.fast.load(Ordering::Relaxed), 1, "one fast hash");
+    assert_eq!(
+        engine.reference.load(Ordering::Relaxed),
+        1,
+        "one reference hash"
+    );
+    // The verdict belongs to the key: under another key the header is hashed.
+    assert_eq!(
+        check_pow_using(&header, &other, p, &engine),
+        Err(E::InsufficientWork)
+    );
+    assert_eq!(engine.reference.load(Ordering::Relaxed), 2);
+    // A changed field is another header.
+    let mut changed = header;
+    changed.time += 1;
+    assert_eq!(
+        check_pow_using(&changed, &key, p, &engine),
+        Err(E::InsufficientWork)
+    );
+    assert_eq!(engine.reference.load(Ordering::Relaxed), 3);
+    // Bits are still checked first: a remembered header with bad bits would be a different header anyway, but the
+    // error for one in the memo is the same as hashing gives.
+    assert_eq!(
+        check_pow_with(&header, &key, p, &engine),
+        check_pow_using(&header, &key, p, &engine)
+    );
+
+    // A temporary failure is never remembered as a verdict.
+    let flaky = CountingMiss::default();
+    flaky.reference_fails.store(true, Ordering::Relaxed);
+    let mut fresh = header;
+    fresh.nonce = 0x0F0F_A11D;
+    assert!(matches!(
+        check_pow_using(&fresh, &key, p, &flaky),
+        Err(E::PowUnavailable(_))
+    ));
+    flaky.reference_fails.store(false, Ordering::Relaxed);
+    assert_eq!(
+        check_pow_using(&fresh, &key, p, &flaky),
+        Err(E::InsufficientWork)
+    );
+    assert_eq!(flaky.reference.load(Ordering::Relaxed), 2, "hashed again");
+
+    // A valid header is never taken for a failed one: it passes under its key after missing under another.
+    let honest = SeedSensitivePow::default();
+    let mut good = block_one(p).header;
+    good.nonce = 0x0F0F_0000;
+    loop {
+        SeedSensitivePow::mine(&mut good, &key);
+        if check_pow_using(&good, &other, p, &honest).is_err() {
+            break;
+        }
+        good.nonce += 1;
+    }
+    assert_eq!(check_pow_using(&good, &key, p, &honest), Ok(()));
+    assert_eq!(
+        check_pow_using(&good, &other, p, &honest),
+        Err(E::InsufficientWork)
+    );
+}

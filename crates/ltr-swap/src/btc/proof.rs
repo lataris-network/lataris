@@ -123,6 +123,19 @@ pub fn header_pow_ok(header: &[u8; 80], network: BtcNetwork) -> bool {
     hash <= target
 }
 
+/// [`header_pow_ok`], and the header's target no easier than `network`'s work floor
+/// ([`BtcNetwork::work_floor_bits`]): what a header must show to count toward the confirmations
+/// of a lock read from servers the user does not run.
+pub fn header_work_ok(header: &[u8; 80], network: BtcNetwork) -> bool {
+    let (Some(target), Some(floor)) = (
+        compact_to_target(field4(header, 72)),
+        compact_to_target(network.work_floor_bits()),
+    ) else {
+        return false;
+    };
+    target <= floor && header_pow_ok(header, network)
+}
+
 /// The 256-bit target of a compact `bits`, big-endian; `None` if negative or overflowing.
 pub fn compact_to_target(bits: u32) -> Option<[u8; 32]> {
     let exponent = usize::try_from(bits >> 24).ok()?;
@@ -150,13 +163,13 @@ pub fn compact_to_target(bits: u32) -> Option<[u8; 32]> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
     use crate::btc::tx::txid_from_hex;
 
     /// Block 100,000 of Bitcoin's main chain.
-    fn block_100000() -> ([u8; 80], Vec<[u8; 32]>) {
+    pub(crate) fn block_100000() -> ([u8; 80], Vec<[u8; 32]>) {
         let mut h = Vec::new();
         h.extend_from_slice(&1u32.to_le_bytes());
         h.extend_from_slice(
@@ -224,6 +237,28 @@ mod tests {
             header[76..80].copy_from_slice(&nonce.to_le_bytes());
         }
         assert!(!header_pow_ok(&header, BtcNetwork::Main));
+    }
+
+    #[test]
+    fn the_work_floor_on_main_is_a_sixteenth_of_block_840000s_difficulty() {
+        // Difficulty is diff1's target over the target: compare 16 × target(840,000) with the floor.
+        let floor = compact_to_target(BtcNetwork::Main.work_floor_bits()).unwrap();
+        let at_840000 = compact_to_target(0x1703_4219).unwrap();
+        let mut times16 = [0u8; 32];
+        let mut carry = 0u16;
+        for i in (0..32).rev() {
+            let v = u16::from(at_840000[i]) * 16 + carry;
+            times16[i] = (v & 0xff) as u8;
+            carry = v >> 8;
+        }
+        assert_eq!(floor, times16);
+        // An old block's work met the limit but is no longer enough for a lock's confirmations.
+        let (header, _) = block_100000();
+        assert!(header_pow_ok(&header, BtcNetwork::Main));
+        assert!(!header_work_ok(&header, BtcNetwork::Main));
+        for n in [BtcNetwork::Testnet, BtcNetwork::Signet, BtcNetwork::Regtest] {
+            assert_eq!(n.work_floor_bits(), n.pow_limit_bits());
+        }
     }
 
     #[test]

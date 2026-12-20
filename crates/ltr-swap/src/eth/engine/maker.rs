@@ -364,6 +364,11 @@ impl EvmEngine {
                 let Some(p) = rec.eth_lock else {
                     return Err(SwapError::Store("locked without an Ethereum lock".into()));
                 };
+                // Before any reading the sources must agree on: one of them hiding the claim
+                // (or down, with two) must not keep the maker from x until T1.
+                if let Some(x) = self.eth_preimage_seen(rec, terms) {
+                    return self.maker_claim_c1(rec, terms, x);
+                }
                 match self.status_of(&p)? {
                     Status::None => return self.own_lock_not_mined(rec, terms),
                     Status::Refunded => {
@@ -431,6 +436,9 @@ impl EvmEngine {
                 let Some(p) = &rec.eth_lock else {
                     return Ok(None);
                 };
+                if let Some(x) = self.eth_preimage_seen(rec, terms) {
+                    return Ok(Some(x));
+                }
                 if self.status_of(p)? != Status::Claimed {
                     return Ok(None);
                 }
@@ -447,6 +455,14 @@ impl EvmEngine {
                 None => Ok(None),
             },
         }
+    }
+
+    /// x from a claim of the maker's Ethereum lock that any one source shows
+    /// ([`crate::eth::quorum::EthQuorum::preimage_seen`]).
+    fn eth_preimage_seen(&self, rec: &EvmSwapRecord, terms: &EvmTerms) -> Option<[u8; 32]> {
+        let p = rec.eth_lock.as_ref()?;
+        self.eth
+            .preimage_seen(&self.id_of(p), &terms.hash_lock, self.search_from(rec))
     }
 
     /// Claim the taker's lock with `x`, at once (I4).

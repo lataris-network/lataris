@@ -8,6 +8,15 @@
 //!   `-mavx2` on `argon2_avx2.c` only, and the x86 JIT compiler;
 //! - `aarch64`: `-march=armv8-a+crypto`, `HAVE_HWCAP` on Linux and Android, and the ARM64 JIT compiler;
 //! - any other architecture: the interpreter only;
+//! - hardening, on Linux, Android and macOS with GCC or Clang, for C and C++ files only (never the JIT's assembly):
+//!   `-fstack-protector-strong` and `-D_FORTIFY_SOURCE=2`, each only if the compiler takes it (`cc`'s flag check).
+//!   Upstream's `CMakeLists.txt` adds none; the inputs are a 120-byte header and a 32-byte key, so these are a
+//!   second line only. Measured with `rx_bench` (`x86_64`, 2026-12-20): the JIT hash and the cache build do not
+//!   change; the interpreter, which checks every header the JIT finds short, takes 165.6 ms instead of 160 ms
+//!   (+3%). `-fcf-protection` is left out: it made the interpreter 10% slower (177 ms) and protects nothing here,
+//!   since the Rust code around it is not built for CET and the linked program is then not marked for it. Not on
+//!   Windows: `MinGW`'s stack protector and fortified functions need `libssp` at link time, which the Rust link
+//!   does not pass;
 //! - MSVC (Windows CI builds natively; releases use `MinGW`): upstream's MASM file
 //!   (`jit_compiler_x86_static.asm` with the tarball's `asm/configuration.asm`), `/arch:AVX2` on
 //!   `argon2_avx2.c`, and `/fp:precise` (MSVC does not fuse multiply-adds under it).
@@ -67,6 +76,8 @@ struct Plan {
     units: Vec<Unit>,
     arch_flags: Vec<&'static str>,
     defines: Vec<&'static str>,
+    /// Hardening flags for C and C++ units (never assembly), kept only where the compiler takes them.
+    hardening: Vec<&'static str>,
 }
 
 fn unit(src: &Path, file: &str, extra: &[&'static str]) -> Unit {
@@ -114,7 +125,16 @@ fn plan(t: &Target, src: &Path) -> Plan {
         units,
         arch_flags,
         defines,
+        hardening: hardening_wanted(t),
     }
+}
+
+/// The hardening flags asked for on `t` (before the compiler is asked whether it takes them).
+fn hardening_wanted(t: &Target) -> Vec<&'static str> {
+    if t.msvc || !matches!(t.os.as_str(), "linux" | "android" | "macos") {
+        return Vec::new();
+    }
+    vec!["-fstack-protector-strong", "-D_FORTIFY_SOURCE=2"]
 }
 
 /// The flags of every C and C++ file.
@@ -142,6 +162,14 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 
     let mut plan = plan(&t, &src);
+    // Keep the hardening flags both compilers take: the same set then goes on every C and C++ file and into
+    // build_flags.txt. Which flags a compiler takes depends on the compiler, never on the machine building.
+    let takes = |cpp: bool, f: &str| {
+        base(cpp, &src, t.msvc)
+            .is_flag_supported(f)
+            .unwrap_or(false)
+    };
+    plan.hardening.retain(|f| takes(false, f) && takes(true, f));
     plan.units.push(Unit {
         file: manifest.join("src/shim.cpp"),
         extra: Vec::new(),
@@ -196,6 +224,11 @@ fn compile_units(plan: &Plan, t: &Target, src: &Path, prefix_maps: &[String]) ->
         for d in &plan.defines {
             b.define(d, None);
         }
+        if ext != "S" {
+            for f in &plan.hardening {
+                b.flag(f);
+            }
+        }
         for f in &u.extra {
             b.flag(f);
         }
@@ -218,6 +251,7 @@ fn flags_text(plan: &Plan, t: &Target, src: &Path) -> String {
         let _ = write!(text, " -D{d}");
     }
     text.push('\n');
+    let _ = writeln!(text, "harden {}", plan.hardening.join(" "));
     for u in &plan.units {
         let Ok(rel) = u.file.strip_prefix(src) else {
             continue; // the shim is ours, not upstream's

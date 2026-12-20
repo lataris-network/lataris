@@ -8,12 +8,14 @@
 use std::sync::Arc;
 
 use crate::btc::fees::FeeRate;
-use crate::btc::proof::{header_hash, header_merkle_root, header_pow_ok, verify_merkle};
+use crate::btc::proof::{
+    header_hash, header_merkle_root, header_prev, header_work_ok, verify_merkle,
+};
 use crate::btc::source::{BitcoinSource, ScriptUtxo};
 use crate::btc::tx::{OutPoint, Tx};
 use crate::chain::{ChainId, TipView, agree_tips};
 use crate::error::{Result, SwapError};
-use crate::net::BtcNetwork;
+use crate::net::{BtcNetwork, SwapNetworks};
 
 /// The highest fee rate an estimate is ever taken at (500 sat/vB): no source, nor all of them
 /// together, can make the wallet pay more per byte.
@@ -161,7 +163,7 @@ impl BtcQuorum {
         let header = source.header(&hash)?;
         let proof = source.merkle_proof(txid)?;
         let ok = header_hash(&header) == hash
-            && header_pow_ok(&header, self.pow_network)
+            && header_work_ok(&header, self.pow_network)
             && proof.is_some_and(|p| {
                 p.block_height == height && verify_merkle(txid, &p, &header_merkle_root(&header))
             });
@@ -182,10 +184,52 @@ impl BtcQuorum {
         if on_chain < self.min_sources {
             return Ok(0);
         }
-        Ok(tip
+        let claimed = tip
             .checked_sub(height)
             .and_then(|d| d.checked_add(1))
-            .unwrap_or(0))
+            .unwrap_or(0);
+        // The user's own node validates every header itself.
+        if self.min_sources > 1 {
+            self.check_header_chain(source, height, hash, claimed)?;
+        }
+        Ok(claimed)
+    }
+
+    /// The headers above the proof's block (at `height`, `hash`), each linked to the one below
+    /// and carrying its own work above the network's floor, up to the depth a lock needs (K) or
+    /// the source's tip. Without them a server's tip is only its word: two servers could make a
+    /// lock look K deep with one header of work. Beyond K the count is the source's word; nothing
+    /// is decided on more than K.
+    fn check_header_chain(
+        &self,
+        source: &dyn BitcoinSource,
+        height: u64,
+        hash: [u8; 32],
+        claimed: u64,
+    ) -> Result<()> {
+        let k = u64::from(crate::timeouts::confirmations(
+            ChainId::Bitcoin,
+            SwapNetworks {
+                lataris: ltr_primitives::Network::Regtest,
+                bitcoin: self.network,
+            },
+        ));
+        let mut below = hash;
+        for h in (1..claimed.min(k)).map(|i| height.saturating_add(i)) {
+            let at = source.block_hash(h)?;
+            let header = source.header(&at)?;
+            if header_hash(&header) != at
+                || header_prev(&header) != below
+                || !header_work_ok(&header, self.pow_network)
+            {
+                return Err(SwapError::Disagree(format!(
+                    "{} gave a header at height {h} that does not continue the chain of its proof",
+                    source.name()
+                )));
+            }
+            below = at;
+        }
+        Ok(())
     }
 
     /// The output paying exactly `amount` (any amount: `None`) to `script_pubkey`, if enough
@@ -300,10 +344,22 @@ impl BtcQuorum {
             .cloned())
     }
 
-    /// A transaction spending `outpoint` that any one source shows: enough to read a preimage
-    /// from, which the caller checks against the hash lock (it proves itself).
-    pub fn find_spend_any(&self, outpoint: &OutPoint) -> Result<Option<Tx>> {
-        Ok(self.spends_of(outpoint)?.into_iter().next())
+    /// The preimage of `hash_lock` that a spend of `outpoint` reveals (witness item 1), from any
+    /// one source: it proves itself (`SHA256(x) = hash_lock`). Every source's spend is read, so a
+    /// source showing some other spend of the outpoint cannot hide the one that reveals x.
+    pub fn find_preimage(
+        &self,
+        outpoint: &OutPoint,
+        hash_lock: &[u8; 32],
+    ) -> Result<Option<[u8; 32]>> {
+        Ok(self.spends_of(outpoint)?.iter().find_map(|tx| {
+            tx.inputs
+                .iter()
+                .find(|i| i.prevout == *outpoint)
+                .and_then(|i| i.witness.get(1))
+                .and_then(|w| <[u8; 32]>::try_from(w.as_slice()).ok())
+                .filter(|x| ltr_crypto::hash::sha256(x).to_bytes() == *hash_lock)
+        }))
     }
 
     /// Confirmations of `txid` (the least among sources that know it; `None` unless enough do).
@@ -474,6 +530,221 @@ mod tests {
         let mut s = vec![0x00, 0x20];
         s.extend_from_slice(&[7; 32]);
         s
+    }
+
+    /// `inner`, except that it shows `decoy` as the spend of the outpoint it spends, and the
+    /// header `replaced.1` as the block at height `replaced.0`.
+    struct Twisted {
+        inner: crate::btc::sim::SimSource,
+        decoy: Option<Tx>,
+        replaced: Option<(u64, [u8; 80])>,
+    }
+
+    impl BitcoinSource for Twisted {
+        fn name(&self) -> &'static str {
+            "twisted"
+        }
+        fn tip(&self) -> Result<crate::chain::ChainTip> {
+            self.inner.tip()
+        }
+        fn block_hash(&self, height: u64) -> Result<[u8; 32]> {
+            match self.replaced {
+                Some((h, header)) if h == height => Ok(header_hash(&header)),
+                _ => self.inner.block_hash(height),
+            }
+        }
+        fn header(&self, hash: &[u8; 32]) -> Result<[u8; 80]> {
+            match self.replaced {
+                Some((_, header)) if header_hash(&header) == *hash => Ok(header),
+                _ => self.inner.header(hash),
+            }
+        }
+        fn tx(&self, txid: &[u8; 32]) -> Result<Option<Tx>> {
+            if let Some(d) = self.decoy.as_ref().filter(|d| d.txid() == *txid) {
+                return Ok(Some(d.clone()));
+            }
+            self.inner.tx(txid)
+        }
+        fn tx_status(&self, txid: &[u8; 32]) -> Result<Option<crate::btc::source::TxStatus>> {
+            self.inner.tx_status(txid)
+        }
+        fn merkle_proof(&self, txid: &[u8; 32]) -> Result<Option<crate::btc::proof::MerkleProof>> {
+            self.inner.merkle_proof(txid)
+        }
+        fn script_utxos(&self, script_pubkey: &[u8]) -> Result<Vec<ScriptUtxo>> {
+            self.inner.script_utxos(script_pubkey)
+        }
+        fn script_history(&self, script_pubkey: &[u8]) -> Result<Vec<[u8; 32]>> {
+            self.inner.script_history(script_pubkey)
+        }
+        fn outspend(&self, outpoint: &OutPoint) -> Result<Option<[u8; 32]>> {
+            if let Some(d) = self
+                .decoy
+                .as_ref()
+                .filter(|d| d.inputs.iter().any(|i| i.prevout == *outpoint))
+            {
+                return Ok(Some(d.txid()));
+            }
+            self.inner.outspend(outpoint)
+        }
+        fn broadcast(&self, tx: &Tx) -> Result<[u8; 32]> {
+            self.inner.broadcast(tx)
+        }
+        fn fee_estimate(&self, target_blocks: u16) -> Result<FeeRate> {
+            self.inner.fee_estimate(target_blocks)
+        }
+    }
+
+    #[test]
+    fn a_source_listed_first_cannot_hide_the_preimage_behind_another_spend() {
+        let c = chain();
+        let lock = c.fund(&p2wsh(), 50_000).unwrap();
+        c.mine(1).unwrap();
+        let x = [9u8; 32];
+        let h = ltr_crypto::hash::sha256(&x).to_bytes();
+        let spend = |witness: Vec<Vec<u8>>| Tx {
+            version: 2,
+            inputs: vec![TxIn {
+                prevout: lock,
+                script_sig: vec![],
+                sequence: 0xFFFF_FFFD,
+                witness,
+            }],
+            outputs: vec![TxOut {
+                value: 40_000,
+                script_pubkey: p2wsh(),
+            }],
+            lock_time: 0,
+        };
+        // The second source shows the claim that reveals x; the first, listed first, a
+        // well-formed spend of the lock that reveals nothing.
+        let claim = spend(vec![vec![1; 72], x.to_vec(), vec![1], vec![0x63]]);
+        let decoy = spend(vec![vec![2; 72], vec![0; 32], vec![1], vec![0x63]]);
+        let q = BtcQuorum::new(
+            vec![
+                Arc::new(Twisted {
+                    inner: c.source("liar"),
+                    decoy: Some(decoy),
+                    replaced: None,
+                }),
+                Arc::new(Twisted {
+                    inner: c.source("honest"),
+                    decoy: Some(claim),
+                    replaced: None,
+                }),
+            ],
+            BtcNetwork::Regtest,
+        )
+        .unwrap();
+        assert_eq!(q.find_preimage(&lock, &h).unwrap(), Some(x));
+        // Nothing that does not hash to the lock is taken for x.
+        assert_eq!(q.find_preimage(&lock, &[0; 32]).unwrap(), None);
+    }
+
+    /// Two servers that agree on a lock's block, but serve a header above it that does not link
+    /// to it: the lock is not K deep for them, whatever their tips say. Honest servers' chains pass.
+    #[test]
+    fn a_lock_is_confirmed_only_through_linked_headers_above_its_block() {
+        let c = chain();
+        let lock = c.fund(&p2wsh(), 50_000).unwrap();
+        c.mine(3).unwrap();
+        let at = c.source("a").tip().unwrap().height - 2;
+        let honest = BtcQuorum::new(
+            vec![Arc::new(c.source("a")), Arc::new(c.source("b"))],
+            BtcNetwork::Testnet,
+        )
+        .unwrap()
+        .with_sim_work();
+        let f = honest.lock_fact(&p2wsh(), Some(50_000)).unwrap().unwrap();
+        assert_eq!((f.outpoint, f.confirmations), (lock, 3));
+        // Block at+1 as both servers show it: valid work, but its parent is not the lock's block.
+        let a = c.source("a");
+        let mut header = a.header(&a.block_hash(at + 1).unwrap()).unwrap();
+        header[4..36].copy_from_slice(&[9; 32]);
+        let mut nonce = 0u32;
+        while !header_work_ok(&header, BtcNetwork::Regtest) {
+            nonce += 1;
+            header[76..80].copy_from_slice(&nonce.to_le_bytes());
+        }
+        let twisted = |name: &str| -> Arc<dyn BitcoinSource> {
+            Arc::new(Twisted {
+                inner: c.source(name),
+                decoy: None,
+                replaced: Some((at + 1, header)),
+            })
+        };
+        let q = BtcQuorum::new(vec![twisted("a"), twisted("b")], BtcNetwork::Testnet)
+            .unwrap()
+            .with_sim_work();
+        let got = q.lock_fact(&p2wsh(), Some(50_000));
+        assert!(
+            !matches!(got, Ok(Some(f)) if f.confirmations >= 2),
+            "{got:?}"
+        );
+    }
+
+    /// A source that shows one transaction in Bitcoin's block 100,000, whose header met main's
+    /// proof-of-work limit (2^32 hashes a block) but not today's work floor.
+    struct OldBlock;
+
+    impl BitcoinSource for OldBlock {
+        fn name(&self) -> &'static str {
+            "old"
+        }
+        fn tip(&self) -> Result<crate::chain::ChainTip> {
+            Err(SwapError::Range("unused".into()))
+        }
+        fn block_hash(&self, _height: u64) -> Result<[u8; 32]> {
+            Ok(header_hash(&crate::btc::proof::tests::block_100000().0))
+        }
+        fn header(&self, _hash: &[u8; 32]) -> Result<[u8; 80]> {
+            Ok(crate::btc::proof::tests::block_100000().0)
+        }
+        fn tx(&self, _txid: &[u8; 32]) -> Result<Option<Tx>> {
+            Ok(None)
+        }
+        fn tx_status(&self, _txid: &[u8; 32]) -> Result<Option<crate::btc::source::TxStatus>> {
+            Ok(Some(crate::btc::source::TxStatus {
+                confirmed: true,
+                block_height: Some(100_000),
+                block_hash: Some(self.block_hash(100_000)?),
+            }))
+        }
+        fn merkle_proof(&self, _txid: &[u8; 32]) -> Result<Option<crate::btc::proof::MerkleProof>> {
+            let txids = crate::btc::proof::tests::block_100000().1;
+            Ok(Some(crate::btc::proof::MerkleProof {
+                block_height: 100_000,
+                pos: 1,
+                merkle: crate::btc::proof::merkle_branch(&txids, 1).unwrap(),
+            }))
+        }
+        fn script_utxos(&self, _script_pubkey: &[u8]) -> Result<Vec<ScriptUtxo>> {
+            Ok(Vec::new())
+        }
+        fn script_history(&self, _script_pubkey: &[u8]) -> Result<Vec<[u8; 32]>> {
+            Ok(Vec::new())
+        }
+        fn outspend(&self, _outpoint: &OutPoint) -> Result<Option<[u8; 32]>> {
+            Ok(None)
+        }
+        fn broadcast(&self, _tx: &Tx) -> Result<[u8; 32]> {
+            Err(SwapError::Range("unused".into()))
+        }
+        fn fee_estimate(&self, _target_blocks: u16) -> Result<FeeRate> {
+            Err(SwapError::Range("unused".into()))
+        }
+    }
+
+    #[test]
+    fn a_header_with_less_work_than_the_floor_proves_no_confirmation_on_main() {
+        let q = BtcQuorum::new(
+            vec![Arc::new(OldBlock), Arc::new(OldBlock)],
+            BtcNetwork::Main,
+        )
+        .unwrap();
+        let txid = crate::btc::proof::tests::block_100000().1[1];
+        let got = q.proven_confirmations(&OldBlock, &txid, 100_000);
+        assert!(!matches!(got, Ok(n) if n > 0), "{got:?}");
     }
 
     #[test]

@@ -116,24 +116,50 @@ pub fn check_bits(
 /// header under the key `seed` ([POW-2], the id of the block's ancestor at [`Params::seed_height`]) meets the target.
 /// Without an engine the check fails as [`ConsensusError::PowUnavailable`] (temporary).
 ///
-/// A header that passed once under the same key is not hashed again ([`crate::pow::already_verified`]).
+/// A header decided once under the same key is not hashed again ([`check_pow_using`]).
 pub fn check_pow(header: &BlockHeader, seed: &BlockHash, params: &Params) -> Result {
     let Some(engine) = crate::pow::engine() else {
         check_bits(header, params)?;
         return Err(ConsensusError::PowUnavailable(PowError::NoEngine));
     };
+    check_pow_using(header, seed, params, engine.as_ref())
+}
+
+/// [`check_pow`] with a given engine, remembering verdicts: a header that passed under `seed`
+/// ([`crate::pow::already_verified`]) or that the reference path found short of its target under `seed`
+/// ([`crate::pow::already_failed`]) is not hashed again. The same (header, key) pair always gives the same hash, so the
+/// verdict is the one hashing would give; temporary failures ([`ConsensusError::PowUnavailable`]) are not remembered.
+pub fn check_pow_using(
+    header: &BlockHeader,
+    seed: &BlockHash,
+    params: &Params,
+    engine: &dyn PowHasher,
+) -> Result {
     let id = header.hash();
     if crate::pow::already_verified(&id, seed) {
         check_bits(header, params)?;
         return Ok(());
     }
-    check_pow_with(header, seed, params, engine.as_ref())?;
-    crate::pow::note_verified(id, *seed);
-    Ok(())
+    if crate::pow::already_failed(&id, seed) {
+        check_bits(header, params)?;
+        return Err(ConsensusError::InsufficientWork);
+    }
+    match check_pow_with(header, seed, params, engine) {
+        Ok(()) => {
+            crate::pow::note_verified(id, *seed);
+            Ok(())
+        }
+        Err(ConsensusError::InsufficientWork) => {
+            // Only the reference path's verdict gives this error.
+            crate::pow::note_failed(id, *seed);
+            Err(ConsensusError::InsufficientWork)
+        }
+        Err(e) => Err(e),
+    }
 }
 
-/// [`check_pow`] with a given engine. The fast path decides a pass; a miss is hashed again by the reference path
-/// ([`PowHasher::hash_reference`]), which decides, so a JIT fault cannot make the node reject a valid header.
+/// [`check_pow`] with a given engine and no memo. The fast path decides a pass; a miss is hashed again by the reference
+/// path ([`PowHasher::hash_reference`]), which decides, so a JIT fault cannot make the node reject a valid header.
 pub fn check_pow_with(
     header: &BlockHeader,
     seed: &BlockHash,
@@ -148,6 +174,7 @@ pub fn check_pow_with(
     if hash_meets_target(&fast, target) {
         return Ok(());
     }
+    crate::pow::count_reference_hash();
     let reference = engine
         .hash_reference(seed, &bytes)
         .map_err(ConsensusError::PowUnavailable)?;

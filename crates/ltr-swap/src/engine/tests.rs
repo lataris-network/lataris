@@ -1770,7 +1770,8 @@ fn main_timings_too_slow_lataris_the_maker_never_locks_and_the_taker_refunds() {
     let id = w.accept(Direction::SellLtrForBtc, LTR);
     assert_eq!(w.taker_state(&id), State::Locked);
     let mut run = MainRun::new(&w, 300, 600);
-    let (taker, maker, minutes) = run.until_final(&w, &id, 20);
+    // T1, then 60 confirmations of the refund at five minutes a block (5 h).
+    let (taker, maker, minutes) = run.until_final(&w, &id, 30);
     assert_eq!(
         (taker, maker),
         (State::Refunded, State::Abandoned),
@@ -1790,6 +1791,37 @@ fn main_timings_too_slow_lataris_the_maker_never_locks_and_the_taker_refunds() {
         after > before - 20_000,
         "{before} → {after}: the lock came back, less fees"
     );
+}
+
+/// A refund is final only at the depth a claim needs (60 Lataris blocks on main): a shallower
+/// reorganisation could put the counterparty's late claim in its place, which reveals x. Until
+/// then the swap stays in `Refunding`, where the maker's step keeps reading x.
+#[test]
+fn main_timings_a_refund_is_final_only_at_the_claims_depth() {
+    let w = main_world();
+    let id = w.accept(Direction::SellLtrForBtc, LTR);
+    assert_eq!(w.taker_state(&id), State::Locked);
+    // Lataris too slow for the maker to lock: the taker refunds its LTR at T1.
+    let mut run = MainRun::new(&w, 300, 600);
+    let mut minutes = 0;
+    while run.minute(&w, &id).0 != State::Refunding {
+        minutes += 1;
+        assert!(minutes < 30 * 60, "no refund sent");
+    }
+    let sent = w.ltr.tip().unwrap().height;
+    loop {
+        let (taker, _) = run.minute(&w, &id);
+        let depth = w.ltr.tip().unwrap().height - sent;
+        if taker == State::Refunded {
+            assert!(
+                (60..=62).contains(&depth),
+                "final {depth} blocks after the refund was sent"
+            );
+            break;
+        }
+        assert_eq!(taker, State::Refunding);
+        assert!(depth <= 62, "never final");
+    }
 }
 
 #[test]

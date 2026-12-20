@@ -72,11 +72,55 @@ pub(crate) mod flags {
     pub(crate) const V2: u32 = 128;
 }
 
-/// What this CPU and build offer: hardware AES, the JIT, the fast Argon2 variants (`randomx_get_flags`).
+/// `randomx_flags` bits of the Argon2 variants (randomx.h).
+const ARGON2_SSSE3: u32 = 32;
+const ARGON2_AVX2: u32 = 64;
+
+/// What this CPU and build offer: hardware AES, the JIT, the fast Argon2 variants (`randomx_get_flags`), the Argon2
+/// variants kept only where the standard library also finds them usable ([`keep_usable_argon2`]).
 pub(crate) fn recommended() -> u32 {
     static FLAGS: OnceLock<u32> = OnceLock::new();
-    // SAFETY: takes no arguments and only reads CPUID or the system's hardware capabilities.
-    *FLAGS.get_or_init(|| unsafe { ltr_rx_recommended_flags() })
+    *FLAGS.get_or_init(|| {
+        // SAFETY: takes no arguments and only reads CPUID or the system's hardware capabilities.
+        let upstream = unsafe { ltr_rx_recommended_flags() };
+        keep_usable_argon2(upstream, os_avx2(), os_ssse3())
+    })
+}
+
+/// Upstream picks AVX2 and SSSE3 Argon2 from CPUID alone, without asking whether the operating system saves the AVX
+/// registers (some virtual machines report AVX2 in CPUID and hide its state): a cache build there would die on an
+/// illegal instruction. Each variant is kept only when the standard library's detection (which checks XGETBV for AVX)
+/// agrees. Every variant computes the same Argon2d, so hashes do not change.
+fn keep_usable_argon2(flags: u32, avx2: bool, ssse3: bool) -> u32 {
+    let mut f = flags;
+    if !avx2 {
+        f &= !ARGON2_AVX2;
+    }
+    if !ssse3 {
+        f &= !ARGON2_SSSE3;
+    }
+    f
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn os_avx2() -> bool {
+    std::is_x86_feature_detected!("avx2")
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn os_ssse3() -> bool {
+    std::is_x86_feature_detected!("ssse3")
+}
+
+/// Off x86 upstream never picks these variants; nothing to clear.
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+const fn os_avx2() -> bool {
+    false
+}
+
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+const fn os_ssse3() -> bool {
+    false
 }
 
 /// Whether the JIT can run here: compiled for this architecture, and executable memory allowed.
@@ -86,6 +130,16 @@ pub(crate) fn jit_usable() -> bool {
         // SAFETY: maps, protects and unmaps one page of its own; touches nothing else.
         recommended() & flags::JIT != 0 && unsafe { ltr_rx_jit_probe() } == 1
     })
+}
+
+/// What the first light-mode machine made with the JIT asked for turned out to be (unset until one is made).
+static LIGHT_VM_JIT: OnceLock<bool> = OnceLock::new();
+
+/// Whether the first light-mode machine this process made with the JIT asked for runs the JIT (`None`: none made yet).
+/// The probe ([`jit_usable`]) only says the JIT may be tried: on macOS, for one, a hardened program without the JIT
+/// entitlement passes it and still gets the interpreter when the machine is made.
+pub(crate) fn light_vm_jit() -> Option<bool> {
+    LIGHT_VM_JIT.get().copied()
 }
 
 fn want_jit(opts: Options) -> bool {
@@ -452,6 +506,9 @@ impl LightVm {
     /// A virtual machine reading `cache`.
     pub fn new(cache: Arc<Cache>, opts: &Options) -> Result<Self, Error> {
         let vm = RawVm::create(opts, false, cache.ptr.as_ptr(), std::ptr::null_mut())?;
+        if opts.jit {
+            let _ = LIGHT_VM_JIT.set(vm.jit);
+        }
         Ok(Self { vm, cache })
     }
 
@@ -548,5 +605,33 @@ impl FastVm {
     /// The hash of the previous input, ending the pipeline.
     pub fn hash_last(&mut self) -> Result<[u8; 32], Error> {
         self.vm.hash_last()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_argon2_variant_the_system_cannot_run_is_never_chosen() {
+        let both = flags::HARD_AES | flags::JIT | ARGON2_SSSE3 | ARGON2_AVX2;
+        assert_eq!(keep_usable_argon2(both, true, true), both);
+        assert_eq!(
+            keep_usable_argon2(both, false, true),
+            flags::HARD_AES | flags::JIT | ARGON2_SSSE3,
+            "AVX2 in CPUID, its state hidden by the system"
+        );
+        assert_eq!(
+            keep_usable_argon2(both, false, false),
+            flags::HARD_AES | flags::JIT
+        );
+        // On this machine: what the library detects is what is offered.
+        let f = recommended();
+        if !os_avx2() {
+            assert_eq!(f & ARGON2_AVX2, 0);
+        }
+        if !os_ssse3() {
+            assert_eq!(f & ARGON2_SSSE3, 0);
+        }
     }
 }

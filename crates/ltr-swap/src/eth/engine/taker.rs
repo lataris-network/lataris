@@ -9,7 +9,9 @@ use crate::eth::contract::{
     APPROVE_GAS, CLAIM_GAS, LOCK_GAS_ETH, LOCK_GAS_TOKEN, REFUND_GAS, Status, claim_data,
     erc20_allowance_data, erc20_approve_data, erc20_balance_data, lock_data,
 };
-use crate::eth::engine::{EvmEngine, GAS_SHOWN_FACTOR, GasNeed, gas_cap, gas_share_too_high, wei};
+use crate::eth::engine::{
+    EvmEngine, GAS_SHOWN_FACTOR, GasNeed, gas_cap, gas_share_too_high, limit_from_estimate, wei,
+};
 use crate::eth::memo::{EvmMemoFields, seal_evm};
 use crate::eth::protocol::{EvmAcceptRequest, EvmMakerApi};
 use crate::eth::record::{EthTxKind, EvmSwapRecord};
@@ -615,13 +617,28 @@ impl EvmEngine {
         let key = self.eth_key(rec)?;
         let contract = self.deployment().contract;
         let data = claim_data(p, x);
-        let gas = self.gas_limit(
-            gas_cap(EthTxKind::Claim, false),
-            &key.address(),
-            &contract,
-            0,
-            &data,
-        )?;
+        let cap = gas_cap(EthTxKind::Claim, false);
+        let req = crate::eth::rpc::CallRequest {
+            from: Some(key.address()),
+            to: contract,
+            value: 0,
+            data: data.clone(),
+        };
+        let gas = match self.eth.simulate(&req) {
+            Ok(est) => limit_from_estimate(est, cap)?,
+            // The maker claims with an x the taker already made public: one operator's failed or
+            // "would revert" simulation must not hold the claim until the taker's refund at T1.
+            // It is sent at the fixed claim gas; a claim the contract refuses costs only its gas.
+            // The taker never sends a claim the operators did not all simulate: that would
+            // publish x.
+            Err(e) if rec.role == Role::Maker => {
+                rec.attention.push(format!(
+                    "the claim's simulation failed ({e}): sent at {CLAIM_GAS} gas"
+                ));
+                CLAIM_GAS
+            }
+            Err(e) => return Err(e),
+        };
         let txs = self.build_eth(&key, &[(EthTxKind::Claim, contract, 0, data, gas)])?;
         self.set_state(
             rec,

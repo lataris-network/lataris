@@ -56,6 +56,8 @@ pub struct RandomxEngine {
     opts: Options,
     /// Drop a cache as soon as its key is no longer pinned ([`RandomxEngine::holding_only_pinned`]).
     only_pinned: bool,
+    /// What the first fast-path machine turned out to be: 0 none made yet, 1 the JIT, 2 the interpreter.
+    fast_jit: std::sync::atomic::AtomicU8,
 }
 
 impl std::fmt::Debug for RandomxEngine {
@@ -82,6 +84,7 @@ impl RandomxEngine {
             max_caches: max_caches.max(1),
             opts,
             only_pinned: false,
+            fast_jit: std::sync::atomic::AtomicU8::new(0),
         }
     }
 
@@ -114,7 +117,7 @@ impl RandomxEngine {
         tracing::info!(
             mode = %crate::mode_summary(),
             max_caches = engine.max_caches,
-            "proof of work: {NAME}"
+            "proof of work: {NAME} (the mode is confirmed when the first machine is made)"
         );
         ltr_consensus::pow::set_engine(engine)
     }
@@ -260,14 +263,17 @@ impl RandomxEngine {
         } else {
             self.opts
         };
-        let mut vm = match pooled {
-            Some(mut vm) => {
-                vm.set_cache(Arc::clone(&cache))
-                    .map_err(|_| PowError::Unavailable("RandomX could not switch caches"))?;
-                vm
+        let mut vm = if let Some(mut vm) = pooled {
+            vm.set_cache(Arc::clone(&cache))
+                .map_err(|_| PowError::Unavailable("RandomX could not switch caches"))?;
+            vm
+        } else {
+            let vm = LightVm::new(Arc::clone(&cache), &opts)
+                .map_err(|_| PowError::Unavailable("no memory for a RandomX virtual machine"))?;
+            if !reference {
+                self.note_fast_vm(vm.jit());
             }
-            None => LightVm::new(Arc::clone(&cache), &opts)
-                .map_err(|_| PowError::Unavailable("no memory for a RandomX virtual machine"))?,
+            vm
         };
         let out = vm.hash(header);
         {
@@ -283,6 +289,35 @@ impl RandomxEngine {
         }
         out.map(Hash256::from_bytes)
             .map_err(|_| PowError::Unavailable("RandomX failed while hashing"))
+    }
+}
+
+impl RandomxEngine {
+    /// Remember what the first fast-path machine turned out to be.
+    fn note_fast_vm(&self, jit: bool) {
+        let mode = if jit { 1 } else { 2 };
+        let first = self
+            .fast_jit
+            .compare_exchange(
+                0,
+                mode,
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+            )
+            .is_ok();
+        if !first {
+            return;
+        }
+        if jit || !self.opts.jit {
+            tracing::info!(mode = %crate::mode_summary(), "proof of work: {NAME} verifies with this mode");
+        } else {
+            tracing::warn!(
+                mode = %crate::mode_summary(),
+                "proof of work: {NAME} verifies with the interpreter: this process may not run the JIT (no executable \
+                 memory allowed). Hashes are the same; checking a header takes about ten times as long \
+                 (docs/KNOWN_ISSUES.md)"
+            );
+        }
     }
 }
 
@@ -320,6 +355,14 @@ impl PowHasher for RandomxEngine {
             let pinned = st.pinned.clone();
             st.slots.retain(|s| pinned.contains(&s.key));
             drop_unheld_vms(&mut st);
+        }
+    }
+
+    fn fast_path_jit(&self) -> Option<bool> {
+        match self.fast_jit.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => Some(true),
+            2 => Some(false),
+            _ => None,
         }
     }
 

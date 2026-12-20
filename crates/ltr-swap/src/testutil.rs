@@ -66,6 +66,11 @@ impl Http for CannedHttp {
             None => format!("{m} {}", req.url),
         };
         match self.answers.lock().unwrap().get(&key) {
+            // As the real client: an answer longer than the request's limit is not read.
+            Some((_, body)) if body.len() as u64 > req.max_body => Err(SwapError::Http(format!(
+                "{key}: the answer is longer than {} bytes",
+                req.max_body
+            ))),
             Some((status, body)) => Ok(Response {
                 status: *status,
                 body: body.clone(),

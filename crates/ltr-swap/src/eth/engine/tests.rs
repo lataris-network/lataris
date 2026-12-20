@@ -779,6 +779,97 @@ fn a_late_claim_always_leads_the_maker_to_claim_the_ltr() {
     assert_eq!(w.maker.step(&id).unwrap(), State::Done);
 }
 
+/// The maker of `w`'s swap `id` again, reading Ethereum through both operators (a maker that
+/// lists two RPC URLs), on the same words and record.
+fn maker_with_two_operators(w: &World, id: &[u8; 16]) -> (EvmEngine, Arc<EvmMemStore>) {
+    let q = EthQuorum::new(
+        vec![
+            w.a.clone() as Arc<dyn EthSource>,
+            w.b.clone() as Arc<dyn EthSource>,
+        ],
+        deployment(),
+    )
+    .unwrap();
+    let (maker, store) = engine(22, q, &w.ltr, "maker", &w.clock);
+    store.put(&w.maker_store.get(id).unwrap().unwrap()).unwrap();
+    (maker, store)
+}
+
+/// One of the maker's two operators hides the taker's claim (it answers `Locked` and shows no
+/// log), or is down: the claim's x, shown by the other, still leads the maker to claim the LTR.
+#[test]
+fn one_operator_hiding_the_claim_does_not_keep_x_from_the_maker() {
+    for down in [false, true] {
+        let w = world();
+        let (id, _, lid) = maker_locked_eth(&w);
+        let n = w.taker_store.get(&id).unwrap().unwrap().n;
+        let x = *SwapKeys::from_seed(&[11; 64], NETS)
+            .unwrap()
+            .preimage(n)
+            .unwrap();
+        let (maker, store) = maker_with_two_operators(&w, &id);
+        assert_eq!(maker.step(&id).unwrap(), State::Locked);
+        w.a.with(|st| {
+            st.status.insert(lid, Status::Claimed);
+            let top = *st.blocks.keys().next_back().unwrap();
+            let blk = st.blocks[&top];
+            st.logs.push(claimed_log(CONTRACT, lid, x, &blk));
+        });
+        w.b.with(|st| {
+            st.status.insert(lid, Status::Locked);
+            st.down = down;
+        });
+        assert_eq!(
+            maker.step(&id).unwrap(),
+            State::Claiming,
+            "down {down}: {:?}",
+            store.get(&id).unwrap().unwrap().attention
+        );
+        assert_eq!(store.get(&id).unwrap().unwrap().preimage, Some(x));
+    }
+}
+
+/// A claim log whose x does not hash to the lock's H is not taken for x, from any source.
+#[test]
+fn a_claim_log_with_a_wrong_x_is_not_taken() {
+    let w = world();
+    let (id, _, lid) = maker_locked_eth(&w);
+    let (maker, store) = maker_with_two_operators(&w, &id);
+    w.a.with(|st| {
+        let top = *st.blocks.keys().next_back().unwrap();
+        let blk = st.blocks[&top];
+        st.logs.push(claimed_log(CONTRACT, lid, [0x42; 32], &blk));
+    });
+    assert_eq!(maker.step(&id).unwrap(), State::Locked);
+    assert_eq!(store.get(&id).unwrap().unwrap().preimage, None);
+}
+
+/// x is public once the taker claimed: one operator's "would revert" does not hold the maker's
+/// claim of the taker's ETH; it is sent at the fixed claim gas. The taker, whose claim would
+/// publish x, never sends one the operators did not all simulate.
+#[test]
+fn one_operators_failed_simulation_does_not_hold_the_makers_claim() {
+    let w = world();
+    let (id, p, _) = maker_locked_eth(&w);
+    let (maker, store) = maker_with_two_operators(&w, &id);
+    w.b.with(|st| st.reverts = true);
+    let mut rec = store.get(&id).unwrap().unwrap();
+    maker.send_claim(&mut rec, &p, &[5; 32]).unwrap();
+    let claim = rec
+        .eth_txs
+        .iter()
+        .rfind(|t| t.kind == crate::eth::record::EthTxKind::Claim)
+        .expect("the claim is sent");
+    assert_eq!(claim.gas_limit, crate::eth::contract::CLAIM_GAS);
+    assert!(w.a.with(|s| !s.sent.is_empty()), "broadcast");
+
+    let w = world();
+    let (id, _) = taker_ready_to_claim(&w);
+    w.b.with(|st| st.reverts = true);
+    assert_eq!(w.taker.step(&id).unwrap(), State::Locked);
+    assert!(claims(&w, &id).is_empty(), "the taker never publishes x so");
+}
+
 /// A taker who sold LTR for 0.01 ETH, with the maker's ETH lock deep on both sources: its next
 /// step claims. Returns the swap id and the maker's lock id.
 fn taker_ready_to_claim(w: &World) -> ([u8; 16], [u8; 32]) {
@@ -1221,4 +1312,56 @@ fn new_swaps_are_refused_on_main_whatever_the_deployment() {
             other => panic!("not refused: {:?}", other.map(|_| ())),
         }
     }
+}
+
+/// The maker's ETH refund is final only once it is in the decisive block: until then a
+/// reorganisation that puts the taker's late claim in its place leads the maker to x and its
+/// claim of the taker's LTR.
+#[test]
+fn an_eth_refund_is_final_only_at_the_decisive_block() {
+    let w = world();
+    let (id, _, lid) = maker_locked_eth(&w);
+    let n = w.taker_store.get(&id).unwrap().unwrap().n;
+    let x = *SwapKeys::from_seed(&[11; 64], NETS)
+        .unwrap()
+        .preimage(n)
+        .unwrap();
+    let mut rec = w.maker_store.get(&id).unwrap().unwrap();
+    rec.state = State::Refunding;
+    rec.version += 1;
+    w.maker_store.put(&rec).unwrap();
+    // The refund is in the tip block (100); the decisive block (K = 2 on this network) is 99.
+    w.a.with(|st| {
+        st.status.insert(lid, Status::Refunded);
+        st.status_before.insert(lid, (100, Status::Locked));
+    });
+    assert_eq!(
+        w.maker.step(&id).unwrap(),
+        State::Refunding,
+        "one block deep is not final"
+    );
+    // A reorganisation: the taker's claim, not the refund.
+    w.a.with(|st| {
+        st.status.insert(lid, Status::Claimed);
+        st.status_before.remove(&lid);
+        let blk = st.blocks[&100];
+        st.logs.push(claimed_log(CONTRACT, lid, x, &blk));
+    });
+    assert_eq!(w.maker.step(&id).unwrap(), State::Claiming);
+    assert_eq!(w.maker_store.get(&id).unwrap().unwrap().preimage, Some(x));
+
+    // Without the reorganisation the refund becomes final once the decisive block holds it.
+    let w = world();
+    let (id, _, lid) = maker_locked_eth(&w);
+    let mut rec = w.maker_store.get(&id).unwrap().unwrap();
+    rec.state = State::Refunding;
+    rec.version += 1;
+    w.maker_store.put(&rec).unwrap();
+    w.a.with(|st| {
+        st.status.insert(lid, Status::Refunded);
+        st.status_before.insert(lid, (100, Status::Locked));
+    });
+    assert_eq!(w.maker.step(&id).unwrap(), State::Refunding);
+    w.eth_to(101);
+    assert_eq!(w.maker.step(&id).unwrap(), State::Refunded);
 }

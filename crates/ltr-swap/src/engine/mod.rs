@@ -87,7 +87,7 @@ pub fn check_bitcoin_open(networks: SwapNetworks) -> Result<()> {
 pub const FUND_GRACE: u64 = crate::timeouts::CLOCK_SKEW + 300;
 /// Blocks a claim or refund may wait unconfirmed before its fee is bumped.
 pub const BUMP_AFTER_BLOCKS: u64 = 2;
-/// Confirmations after which a claim or refund counts as done.
+/// Confirmations after which a claim counts as done.
 pub const DONE_CONFIRMATIONS: u64 = 1;
 
 /// The maker's Bitcoin wallet: builds (never broadcasts) the transaction that funds its HTLC.
@@ -541,14 +541,7 @@ impl Engine {
     fn find_preimage(&self, terms: &Terms, lock: &LockOutPoint) -> Result<Option<[u8; 32]>> {
         let x = match lock {
             LockOutPoint::Bitcoin { outpoint } => {
-                let Some(tx) = self.btc.find_spend_any(outpoint)? else {
-                    return Ok(None);
-                };
-                tx.inputs
-                    .iter()
-                    .find(|i| i.prevout == *outpoint)
-                    .and_then(|i| i.witness.get(1))
-                    .and_then(|w| <[u8; 32]>::try_from(w.as_slice()).ok())
+                self.btc.find_preimage(outpoint, &terms.hash_lock)?
             }
             LockOutPoint::Lataris { outpoint } => {
                 self.ltr.find_spend(outpoint)?.and_then(|s| s.preimage)
@@ -611,10 +604,29 @@ impl Engine {
 
     /// Any version of this wallet's Lataris `kind` has `DONE_CONFIRMATIONS`.
     fn ltr_confirmed(&self, rec: &SwapRecord, kind: LtrTxKind) -> Result<bool> {
+        self.ltr_confirmed_at(rec, kind, DONE_CONFIRMATIONS)
+    }
+
+    /// Any version of this wallet's Lataris `kind` has `depth` confirmations.
+    pub(crate) fn ltr_confirmed_at(
+        &self,
+        rec: &SwapRecord,
+        kind: LtrTxKind,
+        depth: u64,
+    ) -> Result<bool> {
         Ok(rec
             .ltr_fees
             .confirmations(kind, &*self.ltr)?
-            .is_some_and(|c| u64::from(c) >= DONE_CONFIRMATIONS))
+            .is_some_and(|c| u64::from(c) >= depth))
+    }
+
+    /// The depth at which a refund on `chain` is final: the confirmations a lock there needs
+    /// before it is claimed (the network's, or more if the terms agreed more). A shallower
+    /// reorganisation could still swap the refund for the counterparty's late claim, which
+    /// reveals x: until then the swap stays in `Refunding` and keeps looking for x.
+    pub(crate) fn refund_depth(&self, chain: ChainId, agreed: u32) -> u64 {
+        u64::from(crate::timeouts::confirmations(chain, self.networks).max(agreed))
+            .max(DONE_CONFIRMATIONS)
     }
 
     /// Advance the fee watch of this wallet's Lataris `kind` whose version sent last is `current`:

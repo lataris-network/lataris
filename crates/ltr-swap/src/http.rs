@@ -36,6 +36,8 @@ pub struct Request<'a> {
     pub content_type: Option<&'a str>,
     /// `user:password` for HTTP basic authentication (bitcoind RPC).
     pub basic_auth: Option<&'a str>,
+    /// Largest response body read ([`MAX_BODY`] unless the client needs more).
+    pub max_body: u64,
 }
 
 impl<'a> Request<'a> {
@@ -47,6 +49,7 @@ impl<'a> Request<'a> {
             body: None,
             content_type: None,
             basic_auth: None,
+            max_body: MAX_BODY,
         }
     }
 
@@ -58,6 +61,7 @@ impl<'a> Request<'a> {
             body: Some(body),
             content_type: Some(content_type),
             basic_auth: None,
+            max_body: MAX_BODY,
         }
     }
 }
@@ -217,7 +221,7 @@ impl Http for UreqHttp {
         let body = resp
             .body_mut()
             .with_config()
-            .limit(MAX_BODY)
+            .limit(req.max_body)
             .read_to_vec()
             .map_err(err)?;
         Ok(Response { status, body })
@@ -250,6 +254,7 @@ pub struct JsonRpc {
     url: String,
     auth: RpcAuth,
     http: Arc<dyn Http>,
+    max_body: u64,
 }
 
 impl JsonRpc {
@@ -265,7 +270,15 @@ impl JsonRpc {
             url: url.to_string(),
             auth,
             http,
+            max_body: MAX_BODY,
         }
+    }
+
+    /// The same client, reading answers of up to `max_body` bytes.
+    #[must_use]
+    pub const fn with_max_body(mut self, max_body: u64) -> Self {
+        self.max_body = max_body;
+        self
     }
 
     /// The name used in messages.
@@ -297,6 +310,7 @@ impl JsonRpc {
         let auth = self.auth.credentials()?;
         let mut req = Request::post(&self.url, &body, "application/json");
         req.basic_auth = Some(&auth);
+        req.max_body = self.max_body;
         let resp = self.http.send(&req).map_err(|e| self.err(&e.to_string()))?;
         let v: Value = serde_json::from_slice(&resp.body)
             .map_err(|_| self.err(&format!("{method}: status {} and no JSON", resp.status)))?;
@@ -421,6 +435,7 @@ mod tests {
             body: None,
             content_type: None,
             basic_auth: Some("user:secret"),
+            max_body: MAX_BODY,
         });
         server.join().unwrap();
         waiter.join().unwrap();

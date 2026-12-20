@@ -51,8 +51,10 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 rpc() {
   local port="$1" cookie="$2" method="$3" params="${4:-[]}" out host=127.0.0.1
   [ "$port" = "$SHOP" ] && host="$SHOP_HOST"
-  out="$(curl -sS --fail-with-body -u "$(cat "$cookie")" -H 'Content-Type: application/json' \
-    --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}" "http://$host:$port/")" \
+  # The body goes in on standard input: a bundle of watch keys is far longer than a command line may be.
+  out="$(printf '{"jsonrpc":"2.0","id":1,"method":"%s","params":%s}' "$method" "$params" \
+    | curl -sS --fail-with-body -u "$(cat "$cookie")" -H 'Content-Type: application/json' \
+      --data-binary @- "http://$host:$port/")" \
     || fail "$method: $out"
   if [ "$(jq -r 'has("error") and .error != null' <<<"$out")" = "true" ]; then fail "$method: $out"; fi
   jq -c '.result' <<<"$out"

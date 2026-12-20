@@ -79,14 +79,20 @@ pub fn hash_once(key: &[u8], input: &[u8], jit: bool) -> Result<[u8; 32], Error>
     LightVm::new(cache, &opts)?.hash(input)
 }
 
-/// What this build and CPU use, for logs and benchmarks: e.g. `"jit+aes+avx2"` or `"interpreter"`.
+/// What this build and CPU use, for logs and benchmarks: e.g. `"jit+aes+avx2"` or `"interpreter+aes"`.
+///
+/// "jit" or "interpreter" is what the first light-mode machine made in this process with the JIT asked for turned
+/// out to be. Before one is made it is "interpreter" when the JIT cannot even be tried here, and "jit-unconfirmed"
+/// when it can: a probe passing does not prove the machine will get the JIT (a hardened macOS program without the
+/// JIT entitlement passes it and gets the interpreter). [`RandomxEngine`] logs the mode again once it has made its
+/// first machine.
 pub fn mode_summary() -> String {
     use sys::flags;
     let f = sys::recommended();
-    let mut parts = vec![if sys::jit_usable() {
-        "jit"
-    } else {
-        "interpreter"
+    let mut parts = vec![match sys::light_vm_jit() {
+        Some(true) => "jit",
+        None if sys::jit_usable() => "jit-unconfirmed",
+        Some(false) | None => "interpreter",
     }];
     if f & flags::HARD_AES != 0 {
         parts.push("aes");
@@ -99,7 +105,14 @@ pub fn mode_summary() -> String {
     parts.join("+")
 }
 
-/// Whether the JIT can run in this process.
+/// Whether the JIT may be tried in this process: compiled for this CPU, and the probe could make a page executable.
+/// Not a promise: see [`mode_summary`] and [`jit_confirmed`].
 pub fn jit_available() -> bool {
     sys::jit_usable()
+}
+
+/// Whether the first light-mode machine made in this process with the JIT asked for runs the JIT (`None`: none made
+/// yet).
+pub fn jit_confirmed() -> Option<bool> {
+    sys::light_vm_jit()
 }

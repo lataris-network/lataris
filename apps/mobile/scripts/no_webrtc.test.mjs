@@ -71,7 +71,15 @@ test("a later script can neither write, delete nor redefine them", () => {
     assert.equal(d.enumerable, false, name);
     // The page's own scripts run in strict mode (ES modules).
     assert.throws(() => run(`"use strict"; window.${name} = function () {}`, w), typeError, `writing ${name}`);
-    assert.throws(() => run(`"use strict"; delete window.${name}`, w), typeError, `deleting ${name}`);
+    // A refused delete on a vm context's global is a TypeError in one Node version and a quiet refusal in another
+    // (a WebView throws): what counts is that the name is still closed afterwards.
+    try {
+      run(`"use strict"; delete window.${name}`, w);
+    } catch (e) {
+      assert.equal(e.name, "TypeError", `deleting ${name}`);
+    }
+    const after = run(`Object.getOwnPropertyDescriptor(window, ${JSON.stringify(name)})`, w);
+    assert.ok(after && after.value === undefined && after.configurable === false, `${name} after a delete`);
     assert.throws(
       () => run(`Object.defineProperty(window, ${JSON.stringify(name)}, { value: function () {}, configurable: true })`, w),
       typeError,

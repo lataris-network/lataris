@@ -30,6 +30,14 @@ fn own_leg(rec: &SwapRecord, terms: &Terms) -> (ChainId, u64, u64) {
     }
 }
 
+/// The confirmations the terms agreed for this wallet's own lock's chain.
+const fn own_confirmations(rec: &SwapRecord, terms: &Terms) -> u32 {
+    match rec.role {
+        Role::Taker => terms.confirmations_c1,
+        Role::Maker => terms.confirmations_c2,
+    }
+}
+
 /// Advance a swap in `RefundPending` or `Refunding`.
 pub(crate) fn refund(engine: &Engine, rec: &mut SwapRecord, terms: &Terms) -> Result<()> {
     let (chain, t, value) = own_leg(rec, terms);
@@ -54,7 +62,10 @@ pub(crate) fn refund(engine: &Engine, rec: &mut SwapRecord, terms: &Terms) -> Re
     let Some(refund) = rec.refund.clone() else {
         return Err(SwapError::Store("refunding without a refund".into()));
     };
-    if engine.ltr_confirmed(rec, LtrTxKind::Refund)? {
+    // Final only at the depth a claim needs ([`Engine::refund_depth`]); until then the step
+    // keeps reading x (the maker's step does so in `Refunding` before coming here).
+    let depth = engine.refund_depth(chain, own_confirmations(rec, terms));
+    if engine.ltr_confirmed_at(rec, LtrTxKind::Refund, depth)? {
         engine.set_state(rec, State::Refunded, "refund confirmed");
         return Ok(());
     }
@@ -62,8 +73,12 @@ pub(crate) fn refund(engine: &Engine, rec: &mut SwapRecord, terms: &Terms) -> Re
     if let Some(child) = rec.cpfp.clone() {
         engine.resend_if_unknown(rec, &child)?;
     }
-    if conf.is_some_and(|c| c >= DONE_CONFIRMATIONS) {
+    if conf.is_some_and(|c| c >= depth) {
         engine.set_state(rec, State::Refunded, "refund confirmed");
+        return Ok(());
+    }
+    if conf.is_some_and(|c| c >= DONE_CONFIRMATIONS) {
+        // Mined, not yet final: nothing to send or bump.
         return Ok(());
     }
     let LockOutPoint::Bitcoin { outpoint } = lock else {

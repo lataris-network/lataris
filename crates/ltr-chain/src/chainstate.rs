@@ -1663,6 +1663,11 @@ impl Chainstate {
     }
 }
 
+// Every block and undo record must fit the storage crate's record limit, which it derives from this weight
+// (`ltr_storage::MAX_RECORD_LEN`): raising the block weight past half of it must raise the limit too.
+const _: () =
+    assert!(ltr_storage::MAX_RECORD_LEN as u64 >= 2 * ltr_consensus::params::MAX_BLOCK_WEIGHT);
+
 /// Undo data of one block: the coins its transactions spent, in order (the `.rev` record).
 pub fn encode_undo(coins: &[Coin]) -> Vec<u8> {
     let mut out = Vec::new();

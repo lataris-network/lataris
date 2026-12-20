@@ -560,6 +560,77 @@ fn a_wrong_trusted_hash_is_caught_by_background_validation() {
 }
 
 #[test]
+fn a_rejected_snapshot_leaves_no_block_marked_failed_for_a_coin_it_lacked() {
+    // covers: [CHAIN-6]
+    // The table trusts a UTXO set without the coin the block above the base spends: that valid
+    // block fails against the snapshot set, and only background validation shows the set was
+    // wrong. After the rejection, the validated chainstate must connect it.
+    let src = source();
+    let spent = OutPoint::new(at(&src.chain, BASE + 1 - 100).txs[0].txid(), 0);
+    let key = {
+        use ltr_primitives::encode::Encode;
+        spent.encode()
+    };
+    let (bytes, hash, count) = rewrite(
+        &std::fs::read(&src.file).expect("read"),
+        |r| {
+            let before = r.len();
+            r.retain(|(k, _)| *k != key);
+            assert_eq!(r.len(), before - 1, "the coin was in the set");
+        },
+        true,
+    );
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("short.dat");
+    std::fs::write(&path, bytes).expect("write");
+    let lie = AssumeUtxo {
+        utxo_hash: hash,
+        coin_count: count,
+        ..src.entry
+    };
+    let mut cs = fresh(&dir.path().join("node"), Some(vec![lie]), &src);
+    cs.load_snapshot(&path).expect("matches the (wrong) table");
+    for b in &src.chain[BASE as usize..] {
+        let _ = cs.process_block(b, NOW);
+        let _ = cs.take_events();
+    }
+    assert_eq!(
+        cs.height(),
+        BASE,
+        "the next block spends a coin the snapshot set lacks"
+    );
+    // The blocks below the base, for background validation (the base itself is the tip here).
+    feed(
+        &mut cs,
+        &src.chain[..BASE as usize - 1],
+        BlockOutcome::Stored,
+    );
+    cs.process_block(at(&src.chain, BASE), NOW)
+        .expect("the base");
+    let BackgroundOutcome::Rejected(_) = cs.background_step(u32::MAX).expect("step") else {
+        panic!("expected the snapshot to be rejected");
+    };
+    assert_eq!(cs.snapshot(), None);
+    assert_eq!(
+        cs.height(),
+        BASE + 1,
+        "the block judged against the wrong set is connected"
+    );
+    // The blocks above it were refused as children of a failed block and not kept: peers offer
+    // them again, and none is refused for the old mark.
+    for b in &src.chain[BASE as usize + 1..] {
+        let _ = cs.process_block(b, NOW);
+        let _ = cs.take_events();
+    }
+    assert_eq!(
+        cs.height(),
+        TIP,
+        "the blocks above the old base are connected"
+    );
+    assert_eq!(cs.utxo_set_info().expect("info").hash, src.tip_hash);
+}
+
+#[test]
 fn a_restart_in_every_phase_recovers() {
     // covers: [CHAIN-6]
     let src = source();

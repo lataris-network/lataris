@@ -92,6 +92,9 @@ const MICRO: u128 = 1_000_000;
 
 /// A token bucket: `milli_rate` / 1,000 tokens per second, at most `burst` saved up. Integer
 /// arithmetic in millionths of a token; the remainder carries over so slow rates are exact.
+///
+/// Work found to cost more than was taken for it can be charged afterwards ([`Self::charge`]): what the bucket holds
+/// pays first, the rest becomes a debt that refilling pays off before the bucket gives anything again.
 #[derive(Clone, Debug)]
 pub struct TokenBucket {
     /// Millionths of a token.
@@ -100,6 +103,8 @@ pub struct TokenBucket {
     rate: u128,
     /// Millionths of a token.
     burst: u128,
+    /// Millionths of a token owed ([`Self::charge`]).
+    debt: u128,
     /// Accumulated `rate × microseconds` not yet whole millionths.
     carry: u128,
     last: Instant,
@@ -113,6 +118,7 @@ impl TokenBucket {
             tokens: burst,
             rate: u128::from(milli_rate) * 1_000,
             burst,
+            debt: 0,
             carry: 0,
             last: now,
         }
@@ -129,13 +135,39 @@ impl TokenBucket {
         self.last = now;
         let gained = self.rate * micros + self.carry;
         self.carry = gained % MICRO;
-        self.tokens = (self.tokens + gained / MICRO).min(self.burst);
+        let mut whole = gained / MICRO;
+        let repaid = whole.min(self.debt);
+        self.debt -= repaid;
+        whole -= repaid;
+        self.tokens = (self.tokens + whole).min(self.burst);
     }
 
-    /// Whether `n` tokens are there now (refilling first), without taking them.
+    /// Whether `n` tokens are there now (refilling first), without taking them. Never while a debt is owed.
     pub fn has(&mut self, n: u64, now: Instant) -> bool {
         self.refill(now);
-        self.tokens >= u128::from(n) * MICRO
+        self.debt == 0 && self.tokens >= u128::from(n) * MICRO
+    }
+
+    /// Charge `n` tokens whatever the bucket holds: what it holds pays first and the rest is owed, so the bucket gives
+    /// nothing until refilling has paid it off.
+    pub fn charge(&mut self, n: u64, now: Instant) {
+        self.refill(now);
+        let n = u128::from(n) * MICRO;
+        let paid = n.min(self.tokens);
+        self.tokens -= paid;
+        self.debt += n - paid;
+    }
+
+    /// Refill at `milli_rate` thousandths of a token per second from now on (what has accrued so far is kept).
+    pub fn set_milli_rate(&mut self, milli_rate: u64, now: Instant) {
+        self.refill(now);
+        self.rate = u128::from(milli_rate) * 1_000;
+    }
+
+    /// Whether the bucket owes tokens ([`Self::charge`]).
+    pub fn in_debt(&mut self, now: Instant) -> bool {
+        self.refill(now);
+        self.debt > 0
     }
 
     /// Take `n` tokens if all of them are there; otherwise take none.
@@ -151,7 +183,7 @@ impl TokenBucket {
     /// Whether the bucket is full (it carries no state worth keeping).
     pub fn is_full(&mut self, now: Instant) -> bool {
         self.refill(now);
-        self.tokens >= self.burst
+        self.debt == 0 && self.tokens >= self.burst
     }
 }
 

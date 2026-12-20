@@ -297,13 +297,23 @@ impl EvmEngine {
             return Ok(());
         };
         if let Some(raw) = rec.ltr_refund.clone() {
-            if self.ltr_versions_confirmed(rec, LtrTxKind::Refund)? >= DONE_CONFIRMATIONS {
+            // Final at the Lataris K a claim needs (or more if the terms agreed more): a shallower
+            // reorganisation could swap the refund for the counterparty's late claim, which
+            // reveals x. Until then the swap stays in `Refunding`, where the maker keeps reading x.
+            let agreed = match rec.role {
+                Role::Taker => terms.confirmations_c1,
+                Role::Maker => terms.confirmations_c2,
+            };
+            let k = u64::from(self.ltr_confirmations().max(agreed)).max(DONE_CONFIRMATIONS);
+            if self.ltr_versions_confirmed(rec, LtrTxKind::Refund)? >= k {
                 self.set_state(rec, State::Refunded, "refund confirmed");
                 return Ok(());
             }
             let conf = self.resend_ltr(rec, &raw)?;
-            if conf.is_some_and(|c| u64::from(c) >= DONE_CONFIRMATIONS) {
+            if conf.is_some_and(|c| u64::from(c) >= k) {
                 self.set_state(rec, State::Refunded, "refund confirmed");
+            } else if conf.is_some_and(|c| u64::from(c) >= DONE_CONFIRMATIONS) {
+                // Mined, not yet final: nothing to send or bump.
             } else {
                 // Sent again, then replaced at a higher fee, even while locked.
                 self.ltr_fee_step(rec, LtrTxKind::Refund, &raw, None)?;
@@ -369,7 +379,12 @@ impl EvmEngine {
         };
         match self.status_of(&p)? {
             Status::Refunded => {
-                self.set_state(rec, State::Refunded, "refund confirmed");
+                // Final only once the refund is in the decisive block (finalized on main): until
+                // then a reorganisation could put the counterparty's claim in its place, which
+                // the next step reads as `Claimed` and answers with x.
+                if self.eth.decisive_status(&self.id_of(&p))? == Status::Refunded {
+                    self.set_state(rec, State::Refunded, "refund confirmed");
+                }
                 return Ok(());
             }
             Status::Claimed if rec.role == Role::Maker => {

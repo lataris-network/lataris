@@ -54,6 +54,13 @@ pub trait PowHasher: Send + Sync {
     /// other key take their place.
     fn pin(&self, _keys: &[BlockHash]) {}
 
+    /// Whether the fast path ([`Self::hash`]) runs compiled code: `Some(false)` once the engine knows it verifies with
+    /// the interpreter (about ten times slower, same hashes), `None` while it does not know yet. The P2P budgets
+    /// divide their rates when it is `Some(false)` ([P2P-30]).
+    fn fast_path_jit(&self) -> Option<bool> {
+        None
+    }
+
     /// Whether a hash under `seed` can be computed without making a cache (for the P2P budgets: work under a key the
     /// engine does not hold is the expensive kind).
     fn has_key(&self, _seed: &BlockHash) -> bool {
@@ -94,44 +101,116 @@ pub fn installed_name() -> &'static str {
     ENGINE.get().map_or("none", |e| e.name())
 }
 
-/// Most entries [`VerifiedPow`] keeps (about 1.5 MiB).
+/// Most entries the memo of passes keeps (about 1.5 MiB).
 const VERIFIED_CAP: usize = 16_384;
 
-/// Headers whose proof of work passed with the installed engine, as (block id, key) pairs: the id commits to every
-/// header field, `bits` included, so a header checked once (for example in parallel before the chainstate lock is
-/// taken) is not hashed again. Bounded; the oldest entries go first.
-#[derive(Default)]
-struct VerifiedPow {
+/// Most entries the memo of failures keeps (about 0.5 MiB). An entry is made only after the reference path hashed the
+/// header ([`crate::validation::check_pow_with`]), about 163 ms of one core (docs/BENCHMARKS.md), so filling the memo
+/// costs a peer about 11 core-minutes of this node's time, each header already charged by the P2P budgets; pushing an
+/// entry out only brings back the cost of hashing that header again, which is what every failure cost before.
+const FAILED_CAP: usize = 4_096;
+
+/// (block id, key) pairs whose proof of work was decided with the installed engine: the id commits to every header
+/// field, `bits` included, so the same pair always gives the same hash and the same verdict. Bounded; the oldest
+/// entries go first.
+struct Memo {
     set: std::collections::HashSet<(BlockHash, BlockHash)>,
     order: std::collections::VecDeque<(BlockHash, BlockHash)>,
+    cap: usize,
 }
 
-static VERIFIED: std::sync::Mutex<Option<VerifiedPow>> = std::sync::Mutex::new(None);
+impl Memo {
+    fn new(cap: usize) -> Self {
+        Self {
+            set: std::collections::HashSet::new(),
+            order: std::collections::VecDeque::new(),
+            cap,
+        }
+    }
+}
+
+/// A memo behind a lock, made on first use.
+struct SharedMemo {
+    memo: std::sync::Mutex<Option<Memo>>,
+    cap: usize,
+}
+
+impl SharedMemo {
+    const fn new(cap: usize) -> Self {
+        Self {
+            memo: std::sync::Mutex::new(None),
+            cap,
+        }
+    }
+
+    fn contains(&self, id: &BlockHash, seed: &BlockHash) -> bool {
+        let guard = self
+            .memo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .as_ref()
+            .is_some_and(|m| m.set.contains(&(*id, *seed)))
+    }
+
+    fn insert(&self, id: BlockHash, seed: BlockHash) {
+        let mut guard = self
+            .memo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let m = guard.get_or_insert_with(|| Memo::new(self.cap));
+        if m.set.insert((id, seed)) {
+            m.order.push_back((id, seed));
+            if m.order.len() > m.cap
+                && let Some(old) = m.order.pop_front()
+            {
+                m.set.remove(&old);
+            }
+        }
+    }
+}
+
+/// Headers whose proof of work passed, so a header checked once (for example in parallel before the chainstate lock is
+/// taken) is not hashed again.
+static VERIFIED: SharedMemo = SharedMemo::new(VERIFIED_CAP);
+
+/// Headers whose proof of work the reference path found short of the target, so the chainstate does not hash again,
+/// under its lock, a forged header the parallel check outside the lock already decided.
+static FAILED: SharedMemo = SharedMemo::new(FAILED_CAP);
+
+/// Reference-path hashes asked for so far in this process ([`reference_hashes`]).
+static REFERENCE_HASHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Whether `id`'s proof of work already passed under `seed` (with the installed engine).
 pub fn already_verified(id: &BlockHash, seed: &BlockHash) -> bool {
-    let guard = VERIFIED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard
-        .as_ref()
-        .is_some_and(|v| v.set.contains(&(*id, *seed)))
+    VERIFIED.contains(id, seed)
 }
 
 /// Remember that `id`'s proof of work passed under `seed`.
 pub(crate) fn note_verified(id: BlockHash, seed: BlockHash) {
-    let mut guard = VERIFIED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let v = guard.get_or_insert_with(VerifiedPow::default);
-    if v.set.insert((id, seed)) {
-        v.order.push_back((id, seed));
-        if v.order.len() > VERIFIED_CAP
-            && let Some(old) = v.order.pop_front()
-        {
-            v.set.remove(&old);
-        }
-    }
+    VERIFIED.insert(id, seed);
+}
+
+/// Whether the reference path already found `id`'s proof of work short of its target under `seed`.
+pub fn already_failed(id: &BlockHash, seed: &BlockHash) -> bool {
+    FAILED.contains(id, seed)
+}
+
+/// Remember that the reference path found `id`'s proof of work short of its target under `seed`.
+pub(crate) fn note_failed(id: BlockHash, seed: BlockHash) {
+    FAILED.insert(id, seed);
+}
+
+/// How many reference-path hashes ([`PowHasher::hash_reference`]) proof-of-work checks have asked for in this process.
+/// A miss costs a fast hash and a reference hash, about 12 fast hashes in all; the P2P layer reads this before and after
+/// a peer's message to charge what the message really cost ([P2P-30]).
+pub fn reference_hashes() -> u64 {
+    REFERENCE_HASHES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Count one reference-path hash.
+pub(crate) fn count_reference_hash() {
+    REFERENCE_HASHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// A small value as a [`U256`].

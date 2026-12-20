@@ -139,6 +139,17 @@ impl FilePos {
 /// Record header: magic(4) ‖ payload length u32 ‖ first 4 bytes of a checksum over the payload.
 const RECORD_HEADER: u64 = 12;
 
+/// The longest record payload written, read or scanned: 32 MiB. The node writes two kinds of record:
+/// - a block: every byte of a block's encoding weighs at least 1 ([BLK-4]), so a block is at most the largest maximum
+///   block weight of any network, 16,000,000 bytes (`ltr_consensus::params::MAX_BLOCK_WEIGHT`);
+/// - its undo data: one coin per input, each at most 4 (height) + 1 (coinbase) + 8 (value) + 1 (lock version) + 1
+///   (length) + 80 (program) = 95 bytes, and an input weighs at least 4 × 40 (outpoint and sequence) + 1 (witness
+///   count) = 161, so at most 16,000,000 / 161 = 99,378 coins: about 9.4 MB.
+///
+/// Twice the largest block leaves room for both. `ltr-chain` checks at compile time that this stays at least twice
+/// `MAX_BLOCK_WEIGHT`. A length above it read from a file or the index is damage, refused before anything is allocated.
+pub const MAX_RECORD_LEN: u32 = 32 * 1024 * 1024;
+
 struct Tail {
     file: u32,
     len: u64,
@@ -244,7 +255,14 @@ impl FlatFiles {
     pub fn append(&self, payload: &[u8]) -> Result<FilePos> {
         self.refuse_after_damage("appending to")?;
         let len = u32::try_from(payload.len())
-            .map_err(|_| StorageError::Refused("record larger than 4 GiB".into()))?;
+            .ok()
+            .filter(|l| *l <= MAX_RECORD_LEN)
+            .ok_or_else(|| {
+                StorageError::Refused(format!(
+                    "a record of {} bytes, more than the {MAX_RECORD_LEN} any record may hold",
+                    payload.len()
+                ))
+            })?;
         let mut tail = self
             .tail
             .lock()
@@ -370,6 +388,11 @@ impl FlatFiles {
                 e.into()
             }
         };
+        if pos.len > MAX_RECORD_LEN {
+            return Err(StorageError::Corrupt(format!(
+                "the record at {pos:?} is longer than the {MAX_RECORD_LEN} bytes any record may hold"
+            )));
+        }
         f.seek(SeekFrom::Start(header_at))?;
         let mut header = [0u8; 12];
         f.read_exact(&mut header).map_err(torn)?;
@@ -454,6 +477,10 @@ pub struct RecordScan {
     offset: u64,
     len: u64,
     done: bool,
+    /// Payload bytes read to check records, found or not ([`Self::bytes_checked`]).
+    checked: u64,
+    /// Payload bytes read for records that did not match, and while searching for the next good record.
+    searched: u64,
 }
 
 impl RecordScan {
@@ -469,12 +496,31 @@ impl RecordScan {
             offset: 0,
             len,
             done: false,
+            checked: 0,
+            searched: 0,
         })
     }
 
     /// Bytes of the file read so far.
     pub fn offset(&self) -> u64 {
         self.offset
+    }
+
+    /// Payload bytes read so far to check records against their checksums: at most three times the file's length plus
+    /// four of the longest records (128 MiB), whatever the file holds ([`Self::search_budget`]).
+    pub fn bytes_checked(&self) -> u64 {
+        self.checked
+    }
+
+    /// How many payload bytes the searches for good records may read in all: twice the file's length, plus two of the
+    /// longest records. Each candidate a search tries reads the payload its header claims, so a file made of headers
+    /// that each claim most of what follows would otherwise cost time growing with the square of its length. Damage
+    /// the node can cause (a torn record, records appended after it) costs one torn record and the record found,
+    /// well inside this; past it the rest of the file is reported unreadable.
+    fn search_budget(&self) -> u64 {
+        self.len
+            .saturating_mul(2)
+            .saturating_add(2 * u64::from(MAX_RECORD_LEN))
     }
 
     fn read_at(&mut self, at: u64, buf: &mut [u8]) -> Result<()> {
@@ -498,6 +544,11 @@ impl RecordScan {
             ));
         }
         let len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+        if len > MAX_RECORD_LEN {
+            return Ok(Frame::NotRecord(format!(
+                "a record header gives {len} bytes, more than any record may hold (a damaged length)"
+            )));
+        }
         let end = at + RECORD_HEADER + u64::from(len);
         if end > self.len {
             return Ok(Frame::NotRecord(format!(
@@ -512,6 +563,7 @@ impl RecordScan {
         };
         let mut payload = vec![0u8; len as usize];
         self.read_at(pos.offset, &mut payload)?;
+        self.checked += u64::from(len);
         if header[8..12] == checksum(&payload) {
             Ok(Frame::Good(pos, payload))
         } else {
@@ -535,8 +587,14 @@ impl RecordScan {
                 .map(|(i, _)| start + u64::try_from(i).unwrap_or(u64::MAX))
                 .collect();
             for at in candidates {
-                if matches!(self.frame_at(at)?, Frame::Good(..)) {
+                let before = self.checked;
+                let good = matches!(self.frame_at(at)?, Frame::Good(..));
+                self.searched += self.checked - before;
+                if good {
                     return Ok(at);
+                }
+                if self.searched > self.search_budget() {
+                    return Ok(self.len);
                 }
             }
             // The next chunk overlaps this one by 3 bytes: a magic across the boundary is seen.
@@ -553,6 +611,8 @@ impl RecordScan {
                 return Ok(Scanned::Record(pos, payload));
             }
             Frame::BadPayload(pos, end) => {
+                // Bytes read for nothing: they count against the search budget too.
+                self.searched += u64::from(pos.len);
                 // A damaged payload whose header still frames it: the next good record (or the
                 // end of the file) follows. Otherwise the length itself may be damaged, or the
                 // record torn with records appended after it: nothing up to the next good record
@@ -1199,12 +1259,19 @@ impl ChainDb {
     }
 
     /// Background validation contradicted the snapshot: in one transaction the snapshot set and
-    /// record go, and `rejected` is written to [`META_SNAPSHOT_REJECTED`]. The validated set
-    /// stays the chainstate.
-    pub fn reject_snapshot(&self, rejected: &[u8]) -> Result<()> {
+    /// record go, `rejected` is written to [`META_SNAPSHOT_REJECTED`], and the block-index
+    /// records `index` (the entries the snapshot chainstate judged) are written. The validated
+    /// set stays the chainstate.
+    pub fn reject_snapshot(&self, rejected: &[u8], index: &[(&[u8], &[u8])]) -> Result<()> {
         self.write("rejecting a snapshot", |db| {
             let mut txn = db.begin_write()?;
             txn.set_durability(Durability::Immediate)?;
+            {
+                let mut table = txn.open_table(INDEX)?;
+                for (k, v) in index {
+                    table.insert(*k, seal(TAG_INDEX, k, v).as_slice())?;
+                }
+            }
             {
                 let mut meta = txn.open_table(META)?;
                 meta.remove(META_SNAPSHOT)?;
@@ -1577,6 +1644,84 @@ mod tests {
             "{got:?}"
         );
         assert_eq!(got.len(), 4, "{got:?}");
+    }
+
+    #[test]
+    fn a_crafted_file_is_scanned_in_linear_time_and_no_length_beyond_the_limit_is_read() {
+        // covers: [CHAIN-7]
+        let dir = tempfile::tempdir().expect("tmp");
+        // 10,000 record headers, each claiming the rest of the file with a wrong checksum, then one good record.
+        let path = dir.path().join("blk00000.dat");
+        let n = 10_000u32;
+        let good = [7u8; 64];
+        let total = u64::from(n) * RECORD_HEADER + RECORD_HEADER + 64;
+        let mut bytes = Vec::new();
+        for i in 0..n {
+            let rest = total - (u64::from(i) + 1) * RECORD_HEADER;
+            bytes.extend_from_slice(b"TEST");
+            bytes.extend_from_slice(&u32::try_from(rest).expect("small").to_le_bytes());
+            bytes.extend_from_slice(&[0xEE; 4]);
+        }
+        bytes.extend_from_slice(b"TEST");
+        bytes.extend_from_slice(&64u32.to_le_bytes());
+        bytes.extend_from_slice(&checksum(&good));
+        bytes.extend_from_slice(&good);
+        fs::write(&path, &bytes).expect("write");
+        let mut scan = RecordScan::open(&path, 0, *b"TEST").expect("scan");
+        let got = scan
+            .by_ref()
+            .collect::<Result<Vec<_>>>()
+            .expect("no I/O error");
+        assert_ne!(got.len(), 0, "the good record after them is found");
+        // Checking every candidate in full would read about n * total / 2 = 600 MB.
+        assert!(
+            scan.bytes_checked() <= 3 * total + 4 * u64::from(MAX_RECORD_LEN),
+            "{} bytes checked for a file of {total}",
+            scan.bytes_checked()
+        );
+
+        // A header claiming more than any record may hold is not read, even where the file is that long (sparse).
+        let path = dir.path().join("blk00001.dat");
+        let claimed = MAX_RECORD_LEN + 1;
+        let mut head = b"TEST".to_vec();
+        head.extend_from_slice(&claimed.to_le_bytes());
+        head.extend_from_slice(&[0xEE; 4]);
+        fs::write(&path, &head).expect("write");
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open")
+            .set_len(u64::from(claimed) + 4096)
+            .expect("grow");
+        let mut scan = RecordScan::open(&path, 1, *b"TEST").expect("scan");
+        let first = scan.next().expect("a step").expect("no I/O error");
+        assert!(
+            matches!(first, Scanned::Unreadable { offset: 0, .. }),
+            "{first:?}"
+        );
+        assert!(
+            scan.bytes_checked() < u64::from(MAX_RECORD_LEN),
+            "{} bytes checked",
+            scan.bytes_checked()
+        );
+
+        // No such record is written...
+        let other = tempfile::tempdir().expect("tmp");
+        let files = FlatFiles::open(other.path(), "blk", *b"TEST", 1 << 30).expect("open");
+        assert!(matches!(
+            files.append(&vec![0u8; claimed as usize]),
+            Err(StorageError::Refused(_))
+        ));
+        // ...and a position in the index claiming one is damage, refused before allocating.
+        let files = FlatFiles::open(dir.path(), "blk", *b"TEST", 1 << 30).expect("open");
+        let err = files
+            .read(FilePos {
+                file: 1,
+                offset: RECORD_HEADER,
+                len: claimed,
+            })
+            .expect_err("refused");
+        assert!(err.to_string().contains("longer than"), "{err}");
     }
 
     #[test]
@@ -2114,7 +2259,15 @@ mod tests {
             .expect("stage");
         db.activate_snapshot(b"record2", b"base2")
             .expect("activate");
-        db.reject_snapshot(b"base2").expect("reject");
+        db.reject_snapshot(b"base2", &[(b"h9", b"r9")])
+            .expect("reject");
+        assert!(
+            db.load_index()
+                .expect("index")
+                .iter()
+                .any(|(_, v)| v.as_slice() == b"r9"),
+            "the index records are written with the rejection"
+        );
         assert_eq!(db.coin_count_in(Coins::Snapshot).expect("count"), 0);
         assert_eq!(db.coin_count().expect("count"), 2);
         assert_eq!(db.meta(META_SNAPSHOT).expect("meta"), None);

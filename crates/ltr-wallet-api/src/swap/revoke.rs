@@ -51,6 +51,7 @@ struct Owned {
     body: Option<Vec<u8>>,
     content_type: Option<String>,
     basic_auth: Option<String>,
+    max_body: u64,
 }
 
 impl Owned {
@@ -61,6 +62,7 @@ impl Owned {
             body: req.body.map(<[u8]>::to_vec),
             content_type: req.content_type.map(str::to_owned),
             basic_auth: req.basic_auth.map(str::to_owned),
+            max_body: req.max_body,
         }
     }
 
@@ -71,6 +73,7 @@ impl Owned {
             body: self.body.as_deref(),
             content_type: self.content_type.as_deref(),
             basic_auth: self.basic_auth.as_deref(),
+            max_body: self.max_body,
         }
     }
 }

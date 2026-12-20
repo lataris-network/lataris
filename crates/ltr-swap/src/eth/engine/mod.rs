@@ -61,6 +61,22 @@ use crate::timeouts::{Views, freshness};
 pub const BUMP_AFTER_BLOCKS: u64 = 3;
 /// The highest `maxFeePerGas` a transaction or its replacement offers (1,000 gwei).
 pub const MAX_FEE_CAP: u128 = crate::eth::quorum::MAX_FEE_PER_GAS;
+/// The gas limit for an estimate of `est`: 30% and 10,000 more, no more than `cap` (or the
+/// estimate itself); refused when the estimate is above `cap`.
+pub(crate) fn limit_from_estimate(est: u64, cap: u64) -> Result<u64> {
+    if est > cap {
+        return Err(SwapError::Refused(format!(
+            "not sending: the operators estimate {est} gas, above the cap of {cap}"
+        )));
+    }
+    Ok(est
+        .saturating_mul(13)
+        .checked_div(10)
+        .unwrap_or(est)
+        .saturating_add(10_000)
+        .min(cap.max(est)))
+}
+
 /// The most gas a call of `kind` is ever sent with: twice the gas report's maximum for the call
 /// (`token`: a token's lock or transfer). An estimate above it is refused, never clamped (a
 /// transaction that runs out of gas still shows a claim's x), so one operator's answer cannot
@@ -586,18 +602,7 @@ impl EvmEngine {
             value,
             data: data.to_vec(),
         })?;
-        let limit = est
-            .saturating_mul(13)
-            .checked_div(10)
-            .unwrap_or(est)
-            .saturating_add(10_000)
-            .min(cap.max(est));
-        if est > cap {
-            return Err(SwapError::Refused(format!(
-                "not sending: the operators estimate {est} gas, above the cap of {cap}"
-            )));
-        }
-        Ok(limit)
+        limit_from_estimate(est, cap)
     }
 
     /// The block `rec`'s logs are searched from: a little under the tip when the swap began, or

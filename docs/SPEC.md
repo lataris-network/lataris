@@ -989,7 +989,15 @@ checked before allocation ([SER-4]).
     needs;
   - a reserved lane (**50** a second, burst **500**) for at most 8 new headers whose parent is the node's active
     tip or best header: such work draws on it first and nothing else can spend it, so the next block is checked
-    whatever else peers send.
+    whatever else peers send. It is not open to a group, or a direction, that owes hashes (below).
+  A header that misses its target costs more than the one hash charged before it was checked: the fast hash, then
+  the reference path's hash, which decides ([POW-3]; 14.71 ms and 163.39 ms on the reference machine,
+  docs/BENCHMARKS.md). After each message, every reference hash it caused is charged **11** more hashes to the
+  peer's group and to the global ceiling of its direction, even beyond what they hold: the difference is owed, and
+  they give nothing until it is paid off. The verdict on a header that failed under a key is remembered (at most
+  4,096), so the same header is not hashed again. When the engine reports that it verifies with the interpreter (no
+  executable memory allowed), every rate above is divided by **11**, the bursts kept, and a reference hash is
+  charged **1** more hash.
   A message whose cost is not available is set aside, with no score, and the peer is asked again for its headers
   after 2 seconds (from the pre-sync's last header in a pre-sync). The proof-of-work engine keeps at most two
   256 MiB caches (one with `--randomxcaches 1`); keys the active chain needs next are pinned, and a cache for any

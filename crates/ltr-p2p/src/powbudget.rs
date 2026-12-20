@@ -11,11 +11,27 @@
 //!   flood of foreign headers never holds up the next block.
 //!
 //! Out of budget means "later", never a penalty: the message is set aside and the peer asked again.
+//!
+//! What a header costs (docs/BENCHMARKS.md, Ryzen 5 5600H): a pass is one light-mode hash with the JIT, 14.71 ms. A miss
+//! is that hash plus the reference path's (the interpreter with software AES, 163.39 ms), which decides it: 178.1 ms,
+//! about 12 fast hashes. Each header is charged one hash before it is checked, as most headers pass; a message whose
+//! checks needed reference hashes is charged [`REFERENCE_EXTRA`] more for each afterwards ([`PowBudget::charge_misses`]),
+//! as a debt the buckets pay off before they give anything again. The limits assume the JIT; where the engine verifies
+//! with the interpreter (no executable memory allowed), every hash costs about [`INTERPRETER_SLOWDOWN`] times as much
+//! and the rates are divided by that ([`PowBudget::slow_engine`]).
 
 use std::collections::HashMap;
 use std::time::Instant;
 
 use crate::util::TokenBucket;
+
+/// Fast hashes a reference-path hash costs on top of the one charged up front: 163.39 ms / 14.71 ms = 11.1
+/// (docs/BENCHMARKS.md), rounded down.
+pub const REFERENCE_EXTRA: u64 = 11;
+
+/// How much slower a light-mode hash is with the interpreter than with the JIT: 163.39 ms / 14.71 ms = 11.1, rounded
+/// down (the interpreter of a machine with hardware AES is a little faster than the reference path's measured here).
+pub const INTERPRETER_SLOWDOWN: u64 = 11;
 
 /// Rates (hashes per second) and bursts (hashes) of the buckets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +81,9 @@ impl PowLimits {
 /// The budgets of all peers.
 pub struct PowBudget {
     limits: PowLimits,
+    /// What a reference-path hash adds, in hashes of the fast path ([`REFERENCE_EXTRA`], or 1 once the fast path is
+    /// the interpreter too).
+    reference_extra: u64,
     groups: HashMap<(Vec<u8>, bool), TokenBucket>,
     global: TokenBucket,
     global_inbound: TokenBucket,
@@ -76,6 +95,7 @@ impl PowBudget {
     pub fn new(limits: PowLimits, now: Instant) -> Self {
         Self {
             limits,
+            reference_extra: REFERENCE_EXTRA,
             groups: HashMap::new(),
             global: TokenBucket::new(limits.global_rate * 1_000, limits.global_burst, now),
             global_inbound: TokenBucket::new(
@@ -88,12 +108,10 @@ impl PowBudget {
     }
 
     /// Take `n` hashes for a peer in `group`: `inbound` when it connected to this node, `tip` when the work extends
-    /// this node's own chain. False: not now (nothing is taken).
+    /// this node's own chain. False: not now (nothing is taken). The reserved lane is not open to a group, or to a
+    /// direction, that owes hashes for misses ([`Self::charge_misses`]).
     pub fn take(&mut self, group: &[u8], inbound: bool, tip: bool, n: u64, now: Instant) -> bool {
         if n == 0 {
-            return true;
-        }
-        if tip && self.tip.take_n(n, now) {
             return true;
         }
         let limits = self.limits;
@@ -113,11 +131,77 @@ impl PowBudget {
         } else {
             &mut self.global
         };
+        if tip && !bucket.in_debt(now) && !global.in_debt(now) && self.tip.take_n(n, now) {
+            return true;
+        }
         if bucket.has(n, now) && global.has(n, now) {
             bucket.take_n(n, now) && global.take_n(n, now)
         } else {
             false
         }
+    }
+
+    /// Charge a peer in `group` for `misses` reference-path hashes its message made this node compute: each costs
+    /// [`REFERENCE_EXTRA`] hashes more than was taken before the check. Charged to the group and to the global ceiling
+    /// of its direction even when they hold less, as a debt: they give nothing more until it is paid off. Never a
+    /// penalty: the peer's next message waits ("later").
+    pub fn charge_misses(&mut self, group: &[u8], inbound: bool, misses: u64, now: Instant) {
+        if misses == 0 {
+            return;
+        }
+        let cost = misses.saturating_mul(self.reference_extra);
+        let limits = self.limits;
+        self.groups
+            .entry((group.to_vec(), inbound))
+            .or_insert_with(|| {
+                let (rate, burst) = if inbound {
+                    (limits.inbound_rate, limits.inbound_burst)
+                } else {
+                    (limits.sync_rate, limits.sync_burst)
+                };
+                TokenBucket::new(rate * 1_000, burst, now)
+            })
+            .charge(cost, now);
+        if inbound {
+            self.global_inbound.charge(cost, now);
+        } else {
+            self.global.charge(cost, now);
+        }
+    }
+
+    /// The engine verifies with the interpreter: every hash costs about [`INTERPRETER_SLOWDOWN`] times what the limits
+    /// assume, so every rate is divided by it (bursts stay, so one full `headers` message still fits). A reference hash
+    /// then costs about one fast hash. Once only; later calls change nothing.
+    pub fn slow_engine(&mut self, now: Instant) {
+        if self.reference_extra == 1 {
+            return;
+        }
+        self.reference_extra = 1;
+        let slow = |rate: u64| (rate / INTERPRETER_SLOWDOWN).max(1);
+        let l = &mut self.limits;
+        l.sync_rate = slow(l.sync_rate);
+        l.inbound_rate = slow(l.inbound_rate);
+        l.global_rate = slow(l.global_rate);
+        l.global_inbound_rate = slow(l.global_inbound_rate);
+        l.tip_rate = slow(l.tip_rate);
+        let l = self.limits;
+        self.global.set_milli_rate(l.global_rate * 1_000, now);
+        self.global_inbound
+            .set_milli_rate(l.global_inbound_rate * 1_000, now);
+        self.tip.set_milli_rate(l.tip_rate * 1_000, now);
+        for ((_, inbound), b) in &mut self.groups {
+            let rate = if *inbound {
+                l.inbound_rate
+            } else {
+                l.sync_rate
+            };
+            b.set_milli_rate(rate * 1_000, now);
+        }
+    }
+
+    /// The limits in force.
+    pub fn limits(&self) -> PowLimits {
+        self.limits
     }
 
     /// Take `n` hashes from the global ceiling of the peer's direction alone (work a peer earned, [P2P-19]'s
@@ -225,6 +309,65 @@ mod tests {
             !b.take(&[1], false, true, 1, now),
             "the lane has its own limit too"
         );
+    }
+
+    #[test]
+    fn a_miss_is_charged_its_reference_hash_and_the_peer_waits_without_a_penalty() {
+        // covers: [P2P-30]
+        let now = Instant::now();
+        let mut b = PowBudget::new(small(), now);
+        let (a, other) = (vec![10, 1], vec![10, 2]);
+        // One header, charged one hash before the check; the check needed a reference hash.
+        assert!(b.take(&a, true, false, 1, now));
+        b.charge_misses(&a, true, 1, now);
+        // The group owes 1 + 11 - 5 = 7 hashes: nothing more for it, not even on the reserved lane...
+        assert!(!b.take(&a, true, false, 1, now), "later");
+        assert!(
+            !b.take(&a, true, true, 1, now),
+            "no reserved lane while it owes"
+        );
+        // ...and the inbound ceiling owes 12 - 8 = 4, so other inbound groups wait too, while sync peers do not.
+        assert!(!b.take(&other, true, false, 1, now));
+        assert!(b.take(&other, false, false, 1, now));
+        assert!(
+            b.take(&other, false, true, 1, now),
+            "the lane, for a sync peer"
+        );
+        // Paid off with time (the group refills 1 a second: 7 s for the debt, 1 s for the next hash).
+        assert!(!b.take(&a, true, false, 1, now + Duration::from_secs(7)));
+        assert!(b.take(&a, true, false, 1, now + Duration::from_secs(8)));
+        // Nothing was charged where nothing missed.
+        b.charge_misses(&other, false, 0, now);
+        assert!(b.take(&other, false, false, 1, now));
+    }
+
+    #[test]
+    fn an_engine_without_its_jit_divides_every_rate() {
+        // covers: [P2P-30]
+        let now = Instant::now();
+        let fast = PowLimits::for_cores(12);
+        let mut b = PowBudget::new(fast, now);
+        b.slow_engine(now);
+        b.slow_engine(now);
+        let slow = b.limits();
+        assert_eq!(slow.global_inbound_rate, fast.global_inbound_rate / 11);
+        assert_eq!(slow.global_rate, fast.global_rate / 11);
+        assert_eq!(slow.inbound_rate, fast.inbound_rate / 11);
+        assert_eq!(
+            slow.sync_burst, fast.sync_burst,
+            "a full headers message still fits"
+        );
+        // The ceilings now refill at the slower rate: 180 / 11 = 16 inbound hashes a second.
+        while b.take_global(true, 1_000, now) {}
+        while b.take_global(true, 1, now) {}
+        assert!(!b.take_global(true, 17, now + Duration::from_secs(1)));
+        assert!(b.take_global(true, 16, now + Duration::from_secs(1)));
+        // A miss now costs one more hash, not eleven.
+        let mut b = PowBudget::new(small(), now);
+        b.slow_engine(now);
+        assert!(b.take(&[1], true, false, 1, now));
+        b.charge_misses(&[1], true, 1, now);
+        assert!(b.take(&[1], true, false, 3, now), "5 - 1 - 1 = 3 left");
     }
 
     #[test]

@@ -40,6 +40,8 @@ rm -f "$work/src/configuration.h.orig"
 grep -q 'RandomX\\x03' "$work/src/configuration.h" || { echo "randomx_upstream_vectors.sh: salt line not found" >&2; exit 1; }
 
 read -r -a all_flags <<<"$(sed -n 's/^all //p' "$flags_file")"
+# Hardening flags go on C and C++ files only, never the JIT's assembly (an older build_flags.txt has no such line).
+read -r -a harden_flags <<<"$(sed -n 's/^harden *//p' "$flags_file")"
 objs=()
 i=0
 while read -r kind file extra; do
@@ -48,7 +50,8 @@ while read -r kind file extra; do
   obj="$work/obj/$i.o"
   i=$((i + 1))
   case "$file" in
-    *.cpp) "$CXX" -std=c++11 -c "${all_flags[@]}" ${extra_flags[@]+"${extra_flags[@]}"} -I "$work/src" "$work/src/$file" -o "$obj" ;;
+    *.cpp) "$CXX" -std=c++11 -c "${all_flags[@]}" ${harden_flags[@]+"${harden_flags[@]}"} ${extra_flags[@]+"${extra_flags[@]}"} -I "$work/src" "$work/src/$file" -o "$obj" ;;
+    *.c) "$CC" -c "${all_flags[@]}" ${harden_flags[@]+"${harden_flags[@]}"} ${extra_flags[@]+"${extra_flags[@]}"} -I "$work/src" "$work/src/$file" -o "$obj" ;;
     *) "$CC" -c "${all_flags[@]}" ${extra_flags[@]+"${extra_flags[@]}"} -I "$work/src" "$work/src/$file" -o "$obj" ;;
   esac
   objs+=("$obj")

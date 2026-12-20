@@ -171,6 +171,8 @@ pub(crate) struct Handler {
     presync_secret: crate::presync::Secret,
     /// What peers may make this node hash ([P2P-30]).
     pow_budget: crate::powbudget::PowBudget,
+    /// The budgets were divided for an engine without its JIT ([`crate::powbudget::PowBudget::slow_engine`]).
+    pow_slow_engine: bool,
     /// How often this node proves its identity to peers that ask ([P2P-16] 2).
     auth_budget: crate::authbudget::AuthBudget,
     total_sent: u64,
@@ -319,6 +321,7 @@ impl Handler {
                 ),
                 now,
             ),
+            pow_slow_engine: false,
             auth_budget: crate::authbudget::AuthBudget::new(now),
             total_sent: 0,
             total_recv: 0,
@@ -539,6 +542,17 @@ impl Handler {
             }
             self.maintain_connections(now);
             self.retry_pow_deferred(now);
+            if !self.pow_slow_engine
+                && ltr_consensus::pow::engine().and_then(|e| e.fast_path_jit()) == Some(false)
+            {
+                self.pow_slow_engine = true;
+                self.pow_budget.slow_engine(now);
+                tracing::info!(
+                    limits = ?self.pow_budget.limits(),
+                    "proof of work verified with the interpreter: peers' hashing budgets divided by {}",
+                    crate::powbudget::INTERPRETER_SLOWDOWN
+                );
+            }
             self.pow_budget.sweep(now);
             self.auth_budget.sweep(now);
             self.schedule_downloads();
@@ -1268,6 +1282,28 @@ impl Handler {
             return;
         }
         let handshake_done = p.handshake_done;
+        // Read before: a peer whose header missed is let go while its message is handled.
+        let (ip, inbound) = (p.addr.ip(), p.kind == ConnKind::Inbound);
+        let reference_before = ltr_consensus::pow::reference_hashes();
+        self.dispatch(id, command, msg, handshake_done, first);
+        // [P2P-30]: a header that missed its target cost a reference hash on top of the hash charged before it was
+        // checked; the peer's group and direction pay for it now.
+        let misses = ltr_consensus::pow::reference_hashes().saturating_sub(reference_before);
+        if misses > 0 {
+            let group = self.addrman.group(&ip);
+            self.pow_budget
+                .charge_misses(&group, inbound, misses, Instant::now());
+        }
+    }
+
+    fn dispatch(
+        &mut self,
+        id: PeerId,
+        command: &str,
+        msg: Message,
+        handshake_done: bool,
+        first: bool,
+    ) {
         match msg {
             Message::Version(v) => self.on_version(id, v),
             Message::Verack => self.on_verack(id),

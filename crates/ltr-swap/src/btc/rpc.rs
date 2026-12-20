@@ -17,18 +17,49 @@ use crate::net::BtcNetwork;
 /// Most blocks scanned for a confirmed spend.
 pub const MAX_SPEND_SCAN: u64 = 2_016;
 
+/// Largest answer read from `bitcoind`: 16 MiB. The largest is a raw block (`getblock <hash> 0`):
+/// a block weighs at most 4,000,000 weight units and each serialised byte weighs at least one, so
+/// it is at most 4,000,000 bytes, 8,000,000 characters as hex, plus a JSON envelope of under 100
+/// bytes. 16 MiB (16,777,216) is twice that with room to spare. A block read with verbosity 2
+/// (every transaction decoded, witnesses as hex) can be several times larger, so blocks are read
+/// raw and decoded here.
+pub const BITCOIND_MAX_BODY: u64 = 16 << 20;
+
 /// A `bitcoind` JSON-RPC endpoint.
 pub struct BitcoindRpc {
     rpc: JsonRpc,
+    network: BtcNetwork,
+    /// The node was seen on `network` ([`Self::check_network`]).
+    on_network: std::sync::OnceLock<()>,
 }
 
 impl BitcoindRpc {
     /// A client of `url` (for example `http://127.0.0.1:18443/wallet/maker`) with `user:password`.
+    /// Nothing is read from it before the node shows it is on `network`.
     pub fn new(url: &str, auth: &str, network: BtcNetwork, http: Arc<dyn Http>) -> Self {
-        let _ = network;
         Self {
-            rpc: JsonRpc::new("bitcoind", url, auth, http),
+            rpc: JsonRpc::new("bitcoind", url, auth, http).with_max_body(BITCOIND_MAX_BODY),
+            network,
+            on_network: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Refuse a node on another chain than the swap's (`getblockchaininfo`, asked once): its
+    /// tips, locks and spends say nothing about the swap's network. Every view of the chain
+    /// starts with the tip, which asks this first.
+    pub fn check_network(&self) -> Result<()> {
+        if self.on_network.get().is_some() {
+            return Ok(());
+        }
+        let chain = self.chain()?;
+        if BtcNetwork::from_core_chain(&chain) != Some(self.network) {
+            return Err(SwapError::Network(format!(
+                "bitcoind is on {chain}, not {:?}",
+                self.network
+            )));
+        }
+        let _ = self.on_network.set(());
+        Ok(())
     }
 
     fn err(&self, detail: &str) -> SwapError {
@@ -136,6 +167,7 @@ impl BitcoinSource for BitcoindRpc {
     }
 
     fn tip(&self) -> Result<ChainTip> {
+        self.check_network()?;
         let hash = self.call("getbestblockhash", json!([]))?;
         let hash = hash
             .as_str()
@@ -324,26 +356,15 @@ impl BitcoinSource for BitcoindRpc {
         let to = tip.min(from.saturating_add(MAX_SPEND_SCAN));
         for h in from..=to {
             let hash = txid_to_hex(&self.block_hash(h)?);
-            let block = self.call("getblock", json!([hash, 2]))?;
-            for tx in block
-                .get("tx")
-                .and_then(Value::as_array)
+            // Raw (verbosity 0) and decoded here: [`BITCOIND_MAX_BODY`] holds any block that way.
+            let raw = self.call("getblock", json!([hash, 0]))?;
+            let bytes = hex::decode(raw.as_str().ok_or_else(|| self.err("bad block"))?)
+                .map_err(|_| self.err("bad block"))?;
+            if let Some(tx) = block_txs(&bytes)?
                 .into_iter()
-                .flatten()
+                .find(|tx| tx.inputs.iter().any(|i| i.prevout == *outpoint))
             {
-                let spends = tx
-                    .get("vin")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .any(|i| {
-                        i.get("txid").and_then(Value::as_str) == Some(outpoint.txid_hex().as_str())
-                            && i.get("vout").and_then(Value::as_u64)
-                                == Some(u64::from(outpoint.vout))
-                    });
-                if spends {
-                    return Ok(Some(txid_from_hex(&self.str_field(tx, "txid")?)?));
-                }
+                return Ok(Some(tx.txid()));
             }
         }
         Ok(None)
@@ -393,6 +414,11 @@ mod tests {
     #[test]
     fn tip_and_chain() {
         let (http, r) = rpc();
+        http.on_rpc(
+            "getblockchaininfo",
+            r#"{"chain":"regtest","blocks":150}"#,
+            None,
+        );
         http.on_rpc("getbestblockhash", &format!("\"{HASH}\""), None);
         http.on_rpc(
             "getblockheader",
@@ -405,12 +431,33 @@ mod tests {
             (150, 1_800_000_300, 1_800_000_000)
         );
         assert_eq!(txid_to_hex(&t.hash), HASH);
+        assert_eq!(r.chain().unwrap(), "regtest");
+    }
+
+    #[test]
+    fn a_node_on_another_network_is_refused() {
+        let (http, r) = rpc();
+        http.on_rpc("getbestblockhash", &format!("\"{HASH}\""), None);
+        http.on_rpc(
+            "getblockheader",
+            r#"{"hash":"0000000000000000000000000000000000000000000000000000000000000abc","height":150,"time":1800000300,"mediantime":1800000000}"#,
+            None,
+        );
+        http.on_rpc(
+            "getblockchaininfo",
+            r#"{"chain":"main","blocks":150}"#,
+            None,
+        );
+        assert!(
+            matches!(r.tip(), Err(SwapError::Network(_))),
+            "a regtest swap reading a main node"
+        );
         http.on_rpc(
             "getblockchaininfo",
             r#"{"chain":"regtest","blocks":150}"#,
             None,
         );
-        assert_eq!(r.chain().unwrap(), "regtest");
+        assert_eq!(r.tip().unwrap().height, 150);
     }
 
     #[test]
@@ -490,5 +537,70 @@ mod tests {
         assert_eq!(r.broadcast(&tx).unwrap(), tx.txid());
         http.on_rpc("sendrawtransaction", "null", Some((-26, "non-final")));
         assert!(r.broadcast(&tx).is_err());
+    }
+
+    #[test]
+    fn a_spend_in_a_block_larger_than_any_other_answer_is_found() {
+        use crate::btc::tx::{TxIn, TxOut, write_compact};
+        let (http, r) = rpc();
+        http.on_rpc(
+            "getblockchaininfo",
+            r#"{"chain":"regtest","blocks":150}"#,
+            None,
+        );
+        let lock = OutPoint {
+            txid: [7; 32],
+            vout: 0,
+        };
+        let spend = |prevout: OutPoint, witness: Vec<Vec<u8>>| Tx {
+            version: 2,
+            inputs: vec![TxIn {
+                prevout,
+                script_sig: vec![],
+                sequence: 0xFFFF_FFFD,
+                witness,
+            }],
+            outputs: vec![TxOut {
+                value: 1_000,
+                script_pubkey: [vec![0x00, 0x14], vec![3; 20]].concat(),
+            }],
+            lock_time: 0,
+        };
+        // A claim carrying a large witness, as blocks near the weight limit do. The block is over
+        // 4 MiB raw (more than any real block's 4,000,000 bytes), so its hex is over the 8 MiB that
+        // bounds every other answer: the client reads any block raw, with room to spare.
+        let other = spend(
+            OutPoint {
+                txid: [8; 32],
+                vout: 1,
+            },
+            vec![vec![1; 72]],
+        );
+        let claim = spend(
+            lock,
+            vec![vec![1; 72], vec![0xAB; 2_150_000], vec![0xCD; 2_150_000]],
+        );
+        let mut block = vec![0u8; 80];
+        write_compact(&mut block, 2);
+        block.extend(other.serialize());
+        block.extend(claim.serialize());
+        let block_hex = hex::encode(&block);
+        assert!(block_hex.len() as u64 > crate::http::MAX_BODY);
+        http.on_rpc("gettxspendingprevout", r#"[{"txid":"07","vout":0}]"#, None);
+        http.on_rpc("gettxout", "null", None);
+        http.on_rpc(
+            "getrawtransaction",
+            &format!(r#"{{"blockhash":"{HASH}"}}"#),
+            None,
+        );
+        http.on_rpc("getbestblockhash", &format!("\"{HASH}\""), None);
+        http.on_rpc(
+            "getblockheader",
+            r#"{"hash":"0000000000000000000000000000000000000000000000000000000000000abc","height":150,"time":1800000300,"mediantime":1800000000}"#,
+            None,
+        );
+        http.on_rpc("getblockhash", &format!("\"{HASH}\""), None);
+        http.on_rpc("getblock", &format!("\"{block_hex}\""), None);
+        assert_eq!(r.outspend(&lock).unwrap(), Some(claim.txid()));
     }
 }

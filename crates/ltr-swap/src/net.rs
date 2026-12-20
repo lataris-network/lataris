@@ -46,6 +46,29 @@ impl BtcNetwork {
         }
     }
 
+    /// The compact form of the least work a header must carry to count toward a lock's
+    /// confirmations read from other people's servers ([`crate::btc::proof::header_work_ok`]).
+    ///
+    /// Main: `0x1734_2190`, a target 16 times easier than that of block 840,000 (2024-04-20, bits
+    /// `0x1703_4219`, difficulty about 86.39 × 10^12), so difficulty about 5.4 × 10^12. A fake
+    /// block then costs about 2^32 × 5.4 × 10^12 ≈ 2.3 × 10^22 hashes, a sixteenth of a real block
+    /// of that time, where the network's limit asked for 2^32. The factor of 16 leaves room for
+    /// years of falling difficulty (the largest fall at one retarget so far was about 28%, in July
+    /// 2021); were difficulty ever to fall below it, locks would not be seen confirmed (the swap
+    /// refunds), never wrongly seen.
+    ///
+    /// Testnet and signet: their own limit. Testnet allows blocks at difficulty 1 (after 20
+    /// minutes without a block) and signet's blocks carry almost no work (their signature, which
+    /// is what secures signet, is not checked here): a floor above the limit would refuse real
+    /// blocks there. On those networks the header chain proves only that the servers took the
+    /// trouble to link K headers at minimum work. Regtest: its limit.
+    pub const fn work_floor_bits(self) -> u32 {
+        match self {
+            Self::Main => 0x1734_2190,
+            Self::Testnet | Self::Signet | Self::Regtest => self.pow_limit_bits(),
+        }
+    }
+
     /// From `getblockchaininfo`'s `chain` field.
     pub fn from_core_chain(chain: &str) -> Option<Self> {
         match chain {

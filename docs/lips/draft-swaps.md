@@ -114,8 +114,26 @@ open" the lesser.
 ### Chain access
 Bitcoin through the user's own `bitcoind`, or at least two independent Esplora operators. A lock is a fact
 when two sources show the same outpoint, amount and script, each with a Merkle proof to a header whose hash
-meets its own `bits` within the network's proof-of-work limit; tips may differ by at most 2 blocks and
-30 minutes. A preimage proves itself (`SHA256(x) = H`): one source showing it is enough to claim.
+meets its own `bits`, no easier than the network's work floor; tips may differ by at most 2 blocks and
+30 minutes. Its confirmations count only through linked headers: from the proof's block up to K blocks (or
+the source's tip), each header naming the one below and meeting its own `bits` and the floor. The floor on
+main is a target 16 times easier than block 840,000's (2024-04-20, difficulty about 86.39 × 10¹²), so a fake
+confirmation costs a sixteenth of a real block of that time (about 2.3 × 10²² hashes) instead of the 2³² hashes
+the network's limit allowed: faking a lock K = 6 deep costs about 1.4 × 10²³ hashes, the work behind about
+1.2 BTC of block subsidy at 2024 rates, instead of 6 × 2³². What remains is trust that the two servers do not
+spend that, and that they show the chain the network follows (they could still hide a lock or a spend: that
+stops a swap, which then refunds). On testnet and signet the floor is the network's own limit (testnet allows
+difficulty-1 blocks, signet blocks carry almost no work and their signatures are not checked), so there the
+header chain proves only that the servers linked K headers at minimum work: trust rests on the servers. The
+user's own `bitcoind` validates every header itself, and it must answer for the swap's network before
+anything is read from it. Blocks are read from it raw (`getblock <hash> 0`) and decoded by the wallet: a block
+weighs at most 4,000,000 units, so it is at most 4 MB, 8 MB as hex, and answers of up to 16 MiB are read.
+A preimage proves itself (`SHA256(x) = H`): one source showing it is enough to claim, whatever spend of the
+lock the other sources show.
+
+A refund is final only at the depth a claim needs on its chain (K; on Ethereum, the decisive block): a
+shallower reorganisation could put the counterparty's late claim, which reveals `x`, in its place. Until then
+the swap stays in `Refunding` and the maker keeps looking for `x`.
 
 ### Refunds and fee bumping (Bitcoin)
 At funding the locker pre-signs a refund ladder at 1×, 2×, 4× and 8× the fee estimate, each capped at 20 % of
@@ -187,7 +205,10 @@ serve the pinned code. A lock is a fact when two operators show the identical `L
 rebuilds from its fields and memo, its block is canonical on both and they agree on its status; decisions
 read at the decisive height with the same block hash on every operator; tips differ by at most 2 blocks and
 30 minutes. Every claim is simulated on every operator first. One operator showing `x` in a `Claimed` event
-with `sha256(x) = H` is enough to claim.
+with `sha256(x) = H`, up to its own latest block, is enough to claim, whatever the others answer about the
+lock's status or their tips. The maker, whose `x` is already public, sends its claim at the fixed claim gas
+(180,000) when an operator's simulation fails or says it reverts; the taker never sends a claim the operators
+did not all simulate, since even a failed one would publish `x`.
 
 **Restore.** For each `n`: the wallet's Lataris carriers of version `0x02` whose taker refund leaf and
 sibling rebuild a tree output (the taker sold LTR; the maker's lock is then the one of `H_n` paying swap
@@ -237,7 +258,28 @@ every failure case, and end to end against `bitcoind` 32.1 regtest and `latarisd
   of Lataris's hash rate, shown by the share of the largest miner over weeks, or R against C2 = Lataris raised above
   the timestamp limit with a margin and the censoring risk accepted in writing; (2) `sweepswapdeposit` shipped in the
   apps with its screen; (3) the share of honest swaps that end in a refund measured below 1 % with main's timings
-  (simulated today: under 1 % per check); (4) for the Ethereum pairs, a pinned main `SwapLock` deployment.
+  (simulated today: under 1 % per check); (4) for the Ethereum pairs, a pinned main `SwapLock` deployment;
+  (5) the chain-reading conditions below.
+- **Chain reading, also before main.** Each holds today only as a liveness limit or a trust in the user's servers,
+  and each has a known fix:
+  - One hostile Esplora of two stops every lock read: a source caught with a bad proof or another transaction
+    makes the whole read "sources disagree", so the taker refunds at T1 (no loss). Fix: leave that source out of
+    that read and decide on the others when enough remain.
+  - The median time past is the one each Esplora's JSON reports, and tips are compared on height and time only:
+    one source reporting a low median delays the taker's refund (the maker, on its own `bitcoind`, is not
+    affected). Fix: compute the median from the last 11 headers (already fetched for the header chain), or bound
+    its spread between sources as heights and times are.
+  - A restored taker no longer knows the agreed amounts (the memo carries T1, T2, the sibling and the maker's key,
+    not the amounts), so it reveals `x` for any counterparty lock above a small floor (33,000 sats; 600,000 LTR
+    base units; 0.01 ETH; 10 USDC or USDT): a maker could lock that floor instead of the agreed amount. Fix: show
+    the amount found and claim only once the user confirms it, or carry the amounts in a new memo version.
+  - The script history is the union of every source's list: one source listing made-up txids keeps a restore's
+    gap open and makes the next index refused. Fix: count only txids that enough sources list, or that prove
+    themselves (a Merkle proof to a header of the agreed chain).
+  - Ethereum reads other than `x`: the fees, the nonce and the balance the maker's claim is built from still need
+    two answers, so with exactly two operators one that is down stops the claim; and the balance is the lowest
+    answer, so one answering 0 makes the claim look unpayable. Fix: build the claim from the operators that answer
+    (the higher fee, each one's nonce), and send it through each operator in turn.
 - A deposit the taker sells is used only once confirmed: a lock and its pre-signed refunds never spend a coin that
   can still be replaced or renamed. BTC left at a deposit address (late, short, change, a refund) is moved by the
   wallet only with its swap record (`sweepswapdeposit`).

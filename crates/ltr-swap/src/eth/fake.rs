@@ -26,6 +26,9 @@ pub(crate) struct FakeState {
     pub(crate) logs: Vec<Log>,
     pub(crate) receipts: BTreeMap<[u8; 32], Receipt>,
     pub(crate) status: BTreeMap<[u8; 32], Status>,
+    /// A lock whose status (in `status`) holds from block `n` on, and the status it had in the
+    /// blocks before: what a read at an older block sees.
+    pub(crate) status_before: BTreeMap<[u8; 32], (u64, Status)>,
     pub(crate) reverts: bool,
     pub(crate) gas: u64,
     pub(crate) priority: u128,
@@ -157,7 +160,7 @@ impl EthSource for FakeSource {
     fn call(
         &self,
         req: &CallRequest,
-        _tag: BlockTag,
+        tag: BlockTag,
     ) -> Result<std::result::Result<Vec<u8>, String>> {
         let s = self.up()?;
         if s.reverts {
@@ -173,7 +176,10 @@ impl EthSource for FakeSource {
         // status(id): the scripted status, else None.
         if req.data.len() == 36 {
             let id: [u8; 32] = req.data[4..].try_into().unwrap();
-            let st = s.status.get(&id).copied().unwrap_or(Status::None);
+            let st = match (s.status_before.get(&id), tag) {
+                (Some((from, earlier)), BlockTag::Number(n)) if n < *from => *earlier,
+                _ => s.status.get(&id).copied().unwrap_or(Status::None),
+            };
             let mut w = [0u8; 32];
             w[31] = match st {
                 Status::None => 0,
