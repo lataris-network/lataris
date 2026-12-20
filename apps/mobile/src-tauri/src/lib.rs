@@ -409,7 +409,7 @@ impl App {
             Err("its wallet is on this phone but not open".to_owned())
         };
         aside.stop();
-        let gone = Arc::downgrade(&aside.service);
+        let gone = node::going(&aside.service);
         drop(aside);
         if !node::wait_gone(&gone, node::GONE_WITHIN) {
             log::warn!("the wallet service opened to check a password did not stop in time");
@@ -467,7 +467,7 @@ impl App {
         log::info!("the app's mode: {} to {}", from.mode.id(), to.id());
         let target = from.target.clone();
         let left = from.mode;
-        let gone = from.service.as_ref().map(Arc::downgrade);
+        let gone = from.service.as_ref().map(node::going);
         from.stop();
         self.set_live(Live::none(target.clone(), left, "changing mode"));
         drop(from);
@@ -556,7 +556,7 @@ impl App {
         // fails) waits for that.
         let from_target = from.target.clone();
         let mode = from.mode;
-        let gone = from.service.as_ref().map(Arc::downgrade);
+        let gone = from.service.as_ref().map(node::going);
         from.stop();
         self.set_live(Live::none(from_target.clone(), mode, "switching networks"));
         drop(from);
@@ -1252,7 +1252,7 @@ mod tests {
 
     /// Stop `app` and wait until its service is gone, so its wallet folder is free for the next start.
     fn stop_and_wait(app: App) {
-        let gone = Arc::downgrade(&app.service().unwrap());
+        let gone = node::going(&app.service().unwrap());
         app.stop();
         drop(app);
         assert!(node::wait_gone(&gone, node::GONE_WITHIN));

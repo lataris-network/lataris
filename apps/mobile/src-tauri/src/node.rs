@@ -110,18 +110,44 @@ impl Running {
 /// How long a switch of network waits for the service it stopped to go ([`wait_gone`]).
 pub const GONE_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Wait until the stopped service `service` is dropped, at most `limit`, and say whether it is. Its wallet
-/// folder is locked until then (one service per wallet folder), and its threads let go of it only when
-/// they have seen the stop: a start on the same network must wait for that.
-pub fn wait_gone(service: &std::sync::Weak<Service>, limit: std::time::Duration) -> bool {
+/// A wallet service that is being stopped: the service, and the wallet folder it locks ([`going`]).
+pub struct Going {
+    service: std::sync::Weak<Service>,
+    dir: std::path::PathBuf,
+}
+
+/// Note `service` before it is stopped and let go of, for [`wait_gone`].
+pub fn going(service: &Arc<Service>) -> Going {
+    Going {
+        service: Arc::downgrade(service),
+        dir: service.dir().to_path_buf(),
+    }
+}
+
+/// Wait until the stopped service is dropped and its wallet folder is free, at most `limit`, and say whether it
+/// is. The folder is locked until then (one service per wallet folder), and the service's threads let go of it
+/// only when they have seen the stop: a start on the same network must wait for that. The last holder drops the
+/// service on its own thread, and the folder's lock is the last thing that drop lets go of, after the count of
+/// holders is already zero: so the count alone is not enough, and the lock itself is tried too.
+pub fn wait_gone(going: &Going, limit: std::time::Duration) -> bool {
     let end = std::time::Instant::now() + limit;
-    while service.strong_count() > 0 {
+    while going.service.strong_count() > 0 || !folder_free(&going.dir) {
         if std::time::Instant::now() >= end {
             return false;
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
     true
+}
+
+/// Whether no service holds the lock of the wallet folder `dir` (`ltr-walletd`'s `.lock` file in it): taken for
+/// a moment and let go of again. A folder without the file, or one that cannot be tried, counts as free: the
+/// start that follows says what is wrong with it.
+fn folder_free(dir: &Path) -> bool {
+    match std::fs::File::options().write(true).open(dir.join(".lock")) {
+        Ok(lock) => !matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        Err(_) => true,
+    }
 }
 
 /// Start the light client and the wallet service with their files under `files`.
@@ -434,7 +460,7 @@ mod tests {
             let r = start_with(dir.path(), &target, crate::bridge::tests::quick()).unwrap();
             assert_eq!(r.service.node().network().unwrap(), network);
             r.stop();
-            let gone = Arc::downgrade(&r.service);
+            let gone = going(&r.service);
             drop(r);
             assert!(wait_gone(&gone, GONE_WITHIN), "{network:?}'s service goes");
         }
@@ -442,6 +468,18 @@ mod tests {
             assert!(dir.path().join("light").join(name).is_dir(), "{name}");
             assert!(dir.path().join("wallet").join(name).is_dir(), "{name}");
         }
+    }
+
+    #[test]
+    fn a_folder_is_free_only_when_nothing_holds_its_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(folder_free(dir.path()), "no lock file yet");
+        let held = std::fs::File::create(dir.path().join(".lock")).unwrap();
+        held.try_lock().unwrap();
+        assert!(!folder_free(dir.path()), "held by a service");
+        drop(held);
+        assert!(folder_free(dir.path()));
+        assert!(folder_free(dir.path()), "the probe keeps nothing");
     }
 
     #[test]
