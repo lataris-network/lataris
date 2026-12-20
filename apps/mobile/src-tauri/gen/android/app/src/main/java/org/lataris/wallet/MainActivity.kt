@@ -1,11 +1,14 @@
 package org.lataris.wallet
 
 import android.os.Bundle
-import android.view.View
+import android.util.Log
 import android.view.WindowManager
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
+import androidx.webkit.WebViewFeature
 
 class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -18,12 +21,14 @@ class MainActivity : TauriActivity() {
     if (!NativeBuild.allowsScreenshots()) {
       window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
     }
-    // Android's autofill is off for the whole window, the page's WebView included: with it on, the WebView
-    // asks Google's autofill service about the fields of every form it shows (the wallet password's too),
-    // over a connection of the app's own. A wallet connects to Lataris nodes only, and an offline signer
-    // to nothing (docs/ANDROID.md, "Offline signer"). A password manager therefore cannot fill the wallet
-    // password; the fingerprint unlock is the app's own way to spare typing it.
-    window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+    // The WebView is cut off from the network before it exists: every request it would make itself is sent
+    // to a proxy address on this phone where nothing listens, and fails there. The page needs none: its
+    // files come from the app (the WebView client answers them) and it talks to the wallet through the
+    // app's own channel. Without this the WebView asks Google's autofill service about the fields of every
+    // form it shows (content-autofill.googleapis.com, seen in the emulator test), over a connection of the
+    // app's own. Only the light client connects, to Lataris nodes, and an offline signer connects to
+    // nothing (docs/ANDROID.md, "What the app connects to").
+    cutTheWebViewOffTheNetwork()
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     // The page is laid out between the status bar and the navigation bar (and above the keyboard):
@@ -35,6 +40,19 @@ class MainActivity : TauriActivity() {
       view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
       WindowInsetsCompat.CONSUMED
     }
+  }
+
+  /**
+   * Every request of the WebView's own goes to 127.0.0.1:9, where nothing listens, with no direct way as a
+   * second choice. A WebView too old to take a proxy (before version 72) is left as it is, and the log says so.
+   */
+  private fun cutTheWebViewOffTheNetwork() {
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+      Log.w("lataris", "this WebView takes no proxy: its own requests are not blocked")
+      return
+    }
+    val nowhere = ProxyConfig.Builder().addProxyRule("127.0.0.1:9").build()
+    ProxyController.getInstance().setProxyOverride(nowhere, { it.run() }, {})
   }
 
   // The RandomX caches (256 MiB each) are given back when the app stays off the screen (src/pow.rs).

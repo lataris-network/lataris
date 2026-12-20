@@ -743,6 +743,14 @@ async function main() {
   await until("the overview", async () => /Overview|Balance|Receive/i.test(await pageText()) && !/Check your recovery words/.test(await pageText()), { timeout: 60_000 });
   await go("/");
   await sleep(1500);
+  // The app's own connections go to its nodes only. The WebView is cut off from the network (MainActivity): left
+  // alone it asks Google's autofill service about the fields of a form it shows, and the password form was just
+  // shown and filled. Read a few seconds later, so a connection opened by that form would be there.
+  await sleep(4000);
+  const elsewhere = appSockets(uid).filter((s) => !toOwnNodeOrLocal(s));
+  if (elsewhere.length > 0) whoConnects(uid);
+  check("the app's connections go to its nodes only (the wallet is made, its password form was shown)", elsewhere.length === 0,
+    elsewhere.join("; ") || `${appSockets(uid).length} sockets, all to 10.0.2.2 or local`);
   screenshot("05-overview-empty");
   await go("/settings");
   await waitText(/Change password/);
@@ -978,6 +986,14 @@ function appSockets(uid) {
   return tables.split("\n").filter((l) => /^\s*\d+:\s/.test(l)).map((l) => l.trim().split(/\s+/))
     .filter((f) => f[7] === uid)
     .map((f) => `${socketAddress(f[1])} -> ${socketAddress(f[2])} state ${f[3]}`);
+}
+
+/** One line of `appSockets`: to the runner's nodes (10.0.2.2), to the phone itself, or not connected (a listener-less UDP or unconnected socket). */
+function toOwnNodeOrLocal(socket) {
+  const remote = socket.split(" -> ")[1]?.split(" ")[0] ?? "";
+  return /^(10\.0\.2\.2|127\.\d+\.\d+\.\d+|0\.0\.0\.0):\d+$/.test(remote)
+    // The same in the kernel's IPv6 table: an IPv4-mapped 10.0.2.2 or 127.0.0.1, ::1, or all zeros.
+    || /^(0{16}FFFF0000(0202000A|0100007F)|0{24}01000000|0{32}):\d+$/i.test(remote);
 }
 
 /**

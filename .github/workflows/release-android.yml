@@ -204,12 +204,12 @@ jobs:
           pnpm -r --filter "./packages/*" --if-present run build
       - name: APKs - arm64 and x86_64, unsigned (apps/mobile/scripts/build-apk.sh --unsigned)
         if: steps.gate.outputs.enabled == 'true'
-        run: scripts/heavy.sh apps/mobile/scripts/build-apk.sh --unsigned
+        run: scripts/heavy.sh apps/mobile/scripts/retry-downloads.sh apps/mobile/scripts/build-apk.sh --unsigned
       # Lataris Miner (apps/miner), one job after the wallet: its own Cargo workspace and Gradle project, the same
       # toolchain. A runner runs one build at a time, so the memory of the two never adds up.
       - name: Lataris Miner APKs - arm64 and x86_64, unsigned (apps/miner/scripts/build-apk.sh --unsigned)
         if: steps.gate.outputs.enabled == 'true'
-        run: scripts/heavy.sh apps/miner/scripts/build-apk.sh --unsigned
+        run: scripts/heavy.sh apps/mobile/scripts/retry-downloads.sh apps/miner/scripts/build-apk.sh --unsigned
       - name: lataris-<version>-<abi>-unsigned.apk and lataris-miner-<version>-<abi>-unsigned.apk
         if: steps.gate.outputs.enabled == 'true'
         env:

@@ -53,6 +53,25 @@ The app has no listener at all: the page's calls reach the service as function c
 - No walletd change was needed: the bridge presents the loopback names walletd already accepts, and only
   calls from this app's own window reach the bridge.
 
+## What the app connects to
+
+- **The light client** (Rust) connects to Lataris nodes over the peer-to-peer protocol, and to nothing else
+  (`docs/LIGHT.md`). As an offline signer it is not started, and the app connects to nothing (below).
+- **The WebView connects to nothing.** The page's files come from the app and its calls are function calls (above),
+  so the WebView needs no network. Left alone, Android's WebView still makes requests of its own: it asks Google's
+  autofill service (`content-autofill.googleapis.com`) about the fields of every form it shows, the wallet
+  password's form included, over a connection that belongs to the app. The emulator test found this in the offline
+  signer. `MainActivity` therefore gives the WebView a proxy address on the phone itself where nothing listens
+  (`127.0.0.1:9`, with no direct way as a second choice), before the WebView exists: every request of its own
+  fails there and nothing leaves the phone. A WebView older than version 72 takes no proxy; the app then logs
+  that its requests are not blocked.
+- **What this does not cover:** other apps and Android itself (Google Play services, the WebView's own update
+  service) use the network under their own names, whatever this app does. Flight mode is the only way to stop
+  those, which is why the offline signer recommends it.
+- **Tested** on the emulator: after a wallet is made (its password form shown and filled) every socket of the
+  app goes to its nodes; in the offline signer the app holds no socket at all.
+- **Lataris Miner** gives its WebView the same proxy address: only the miner's own code connects, to its node.
+
 ## Networks
 
 | | |

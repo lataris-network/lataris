@@ -442,8 +442,8 @@ jobs:
         env:
           LATARIS_ONLY_X86_64: "1"
         run: |
-          scripts/heavy.sh apps/mobile/scripts/build-apk.sh --debug-sign
-          scripts/heavy.sh apps/mobile/scripts/build-apk.sh --smoke 10.0.2.2:38601,10.0.2.2:38602
+          scripts/heavy.sh apps/mobile/scripts/retry-downloads.sh apps/mobile/scripts/build-apk.sh --debug-sign
+          scripts/heavy.sh apps/mobile/scripts/retry-downloads.sh apps/mobile/scripts/build-apk.sh --smoke 10.0.2.2:38601,10.0.2.2:38602
       - name: APK checks (apps/mobile/scripts/check-apk.sh)
         run: |
           apps/mobile/scripts/check-apk.sh apps/mobile/out/lataris-x86_64.apk --debug-signed
@@ -637,8 +637,8 @@ jobs:
         env:
           LATARIS_ONLY_X86_64: "1"
         run: |
-          scripts/heavy.sh apps/miner/scripts/build-apk.sh --debug-sign
-          scripts/heavy.sh apps/miner/scripts/build-apk.sh --smoke 10.0.2.2:38701
+          scripts/heavy.sh apps/mobile/scripts/retry-downloads.sh apps/miner/scripts/build-apk.sh --debug-sign
+          scripts/heavy.sh apps/mobile/scripts/retry-downloads.sh apps/miner/scripts/build-apk.sh --smoke 10.0.2.2:38701
       - name: APK checks (apps/mobile/scripts/check-apk.sh)
         run: |
           apps/mobile/scripts/check-apk.sh apps/miner/out/lataris-miner-x86_64.apk --debug-signed
