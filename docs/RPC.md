@@ -221,7 +221,7 @@ or the node's own addresses.
 | `getnetworkinfo` | | subversion, protocolversion, localaddress, connections, connections_in, connections_out, networkactive, totalbytessent, totalbytesrecv, p2p_fingerprint (this node's identity, for others to pin, [P2P-16]), proxy (the SOCKS5 proxy outbound connections go through, or null, [P2P-21]), onlynet (the networks dialled, `[]` for all, [P2P-26]), onionaddress (the `--onionbind` listener, or null, [P2P-27]), asmap (the loaded AS map's SHA-256, its `sha256` line, or null, [P2P-28]) |
 | `setnetworkactive` | state | the new state; `false` drops every peer and refuses new ones |
 | `addnode` | addr (`ip:port`, or an onion or I2P `name[:port]`, [P2P-22]), `add`\|`remove`\|`onetry` | `null`; `add` keeps reconnecting (every 2 s). An address on a network `--onlynet` leaves out: error −8 ([P2P-26]) |
-| `getaddednodeinfo` | | `[{addednode, connected}]` |
+| `getaddednodeinfo` | | `[{addednode, connected}]`; a pinned address is `connected` only once the node's own connection to it has proved the pinned identity ([P2P-16]) |
 | `disconnectnode` | addr, or `""` and node id | `null` |
 | `setban` | ip, `add`\|`remove`, bantime=86400 s, absolute=false | `null` |
 | `listbanned` | | `[{address, banned_until}]` (bans and misbehaviour discouragements) |

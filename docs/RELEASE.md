@@ -192,7 +192,7 @@ the SHA-256 the Tauri CLI's bundler checks, so the build downloads nothing.
 - **The installer** (`apps/desktop/scripts/bundle-windows.sh`): the three programs and the web wallet are
   staged byte for byte from the zip, and the Tauri CLI builds the app for `x86_64-pc-windows-gnu` and the
   NSIS installer from the repository's template, `apps/desktop/src-tauri/windows/installer.nsi`
-  (tauri-bundler 2.11.0's, with five marked changes: `SetDateSave off`, so it stores no file dates; a
+  (tauri-bundler 2.11.1's, with five marked changes: `SetDateSave off`, so it stores no file dates; a
   per-user installation in `%LOCALAPPDATA%\Programs\Lataris`; the Restart Manager macros from
   `windows/RestartManager.nsh`, which NSIS 3.08 lacks; and the install folders created in a sorted order,
   where the bundler's own list comes from a hash set in a different order each run; and the uninstaller deleting `bin\ltr-miner.exe` and its `.part`, which the app copies there when the person chooses the miner). It installs per user (`installMode: currentUser`),

@@ -750,6 +750,9 @@ and deletes the users of services the machine no longer runs. `lataris-cli rpcau
 password and its line for a user of the operator's own.
 
 ## The Docker variant
+A single node, without this kit, from the published release's signed image: `docs/DOCKER.md`. What follows is the kit's own
+Docker variant, for the roles of a public service.
+
 Every role is also a profile of `contrib/deploy/roles.compose.yml`, built from the checked-out commit by
 `contrib/deploy/Dockerfile` (no release keys needed; the operator trusts the checkout instead of signatures).
 ```sh

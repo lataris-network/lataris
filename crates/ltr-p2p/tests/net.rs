@@ -1162,6 +1162,272 @@ async fn a_man_in_the_middle_is_caught_by_pinning_and_visible_without_it() {
     }
 }
 
+/// A peer driven by hand over the encrypted transport ([P2P-12]).
+struct RawV2 {
+    read: tokio::net::tcp::OwnedReadHalf,
+    write: tokio::net::tcp::OwnedWriteHalf,
+    send: ltr_p2p::transport::PacketCipher,
+    recv: ltr_p2p::transport::PacketCipher,
+    session_id: [u8; 32],
+}
+
+impl RawV2 {
+    async fn connect(from: [u8; 4], to: SocketAddr) -> Self {
+        use ltr_p2p::transport::{Initiator, InitiatorSecrets, REPLY_LEN};
+        let mut raw = Raw::connect(from, to).await;
+        let init = Initiator::new(MAGIC, &InitiatorSecrets::random().unwrap());
+        raw.stream.write_all(init.hello()).await.unwrap();
+        let mut reply = vec![0u8; REPLY_LEN];
+        raw.stream.read_exact(&mut reply).await.unwrap();
+        let s = init.finish(&reply).unwrap();
+        let (read, write) = raw.stream.into_split();
+        Self {
+            read,
+            write,
+            send: s.send,
+            recv: s.recv,
+            session_id: s.session_id,
+        }
+    }
+
+    async fn send(&mut self, m: &Message) {
+        let packet = self.send.seal_frame(&frame(MAGIC, m)).unwrap();
+        let _ = self.write.write_all(&packet).await;
+    }
+
+    /// The next message, or `None` if the connection closed or nothing came in `secs`.
+    async fn recv(&mut self, secs: u64) -> Option<Message> {
+        let r = tokio::time::timeout(
+            Duration::from_secs(secs),
+            ltr_p2p::transport::read_packet(&mut self.read, &mut self.recv),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        r.message.ok().flatten()
+    }
+
+    /// The `authreq` a dialler that pinned `fp` sends ([P2P-16] 1).
+    fn authreq(&self, fp: &ltr_p2p::identity::Fingerprint) -> Message {
+        Message::AuthReq(ltr_p2p::identity::request_for(&self.session_id, fp))
+    }
+}
+
+/// The seconds since `t`, rounded up: what a bucket can have refilled in that time is at most its rate
+/// times this.
+fn whole_seconds_since(t: Instant) -> u32 {
+    u32::try_from(t.elapsed().as_millis().div_ceil(1_000)).unwrap()
+}
+
+/// Ask `to` for the proof of the identity `fp` once from each address of `from`, each time on a new
+/// connection: how many got the proof, how many were closed unanswered, and how many were answered
+/// "not me" (an empty `auth`).
+async fn ask_for_proofs(
+    to: SocketAddr,
+    fp: ltr_p2p::identity::Fingerprint,
+    from: Vec<[u8; 4]>,
+) -> (u32, u32, u32) {
+    let (mut proved, mut closed, mut denied) = (0, 0, 0);
+    for ip in from {
+        let mut raw = RawV2::connect(ip, to).await;
+        raw.send(&raw.authreq(&fp)).await;
+        match raw.recv(10).await {
+            Some(Message::Auth(a)) if !a.is_empty() => proved += 1,
+            Some(Message::Auth(_)) => denied += 1,
+            None => closed += 1,
+            Some(m) => panic!("unexpected {}", m.command()),
+        }
+    }
+    (proved, closed, denied)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn authentication_answers_are_limited_and_a_refused_dialler_is_closed_not_denied() {
+    // covers: [P2P-16]
+    let n = TestNode::start(|_| {});
+    let c = TestNode::start(|_| {});
+    c.connect(&n);
+    wait_for("a peer", 30, || handshaken(&n).len() == 1).await;
+    let (fp, to) = (n.p2p.fingerprint(), n.addr());
+
+    // One network group (each loopback address is one, [P2P-9]) asks 60 times with the public
+    // fingerprint: it gets its burst of 10, then about one a second.
+    let started = Instant::now();
+    let (proved, closed, denied) = ask_for_proofs(to, fp, vec![[127, 0, 0, 2]; 60]).await;
+    let secs = whole_seconds_since(started);
+    assert!(
+        (1..=10 + secs).contains(&proved),
+        "{proved} proofs for one group in {secs} s"
+    );
+    // A refused request is closed: never "not me", which would tell a phone that the seed is someone else.
+    assert_eq!((closed, denied), (60 - proved, 0));
+
+    // 19 other groups ask 8 times each, within their own bursts: together they get the ceiling's burst
+    // of 50, then about twenty a second. Meanwhile a block from the honest peer is processed as usual.
+    let from: Vec<[u8; 4]> = (0..8)
+        .flat_map(|_| (3..=21).map(|i| [127, 0, 0, i]))
+        .collect();
+    let started = Instant::now();
+    let flood = tokio::spawn(ask_for_proofs(to, fp, from));
+    c.mine(1);
+    wait_for("the block during the flood", 15, || n.tip() == c.tip()).await;
+    let (proved, closed, denied) = flood.await.unwrap();
+    let secs = whole_seconds_since(started);
+    assert!(
+        (1..=50 + 20 * secs).contains(&proved),
+        "{proved} proofs for 19 groups in {secs} s"
+    );
+    assert_eq!((closed, denied), (152 - proved, 0));
+    assert!(handshaken(&n).iter().all(|p| p.score == 0));
+
+    // An honest pinned dial from yet another group gets through: refused dials would only make it try
+    // again once the ceiling has refilled.
+    let a = TestNode::start(pinned(&n, fp));
+    a.connect(&n);
+    wait_for("the pinned dial to authenticate", 30, || {
+        handshaken(&a).iter().any(|p| p.authenticated)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn authreq_is_answered_only_as_the_first_message() {
+    // covers: [P2P-16]
+    let n = TestNode::start(|_| {});
+    let fp = n.p2p.fingerprint();
+    // `sendaddrnet` costs nothing before the handshake, a `ping` 10 ([P2P-2]); the late `authreq` 10.
+    for (i, (first, score)) in [(Message::SendAddrV2, 10), (Message::Ping(1), 20)]
+        .iter()
+        .enumerate()
+    {
+        let from = [127, 0, 0, 2 + u8::try_from(i).unwrap()];
+        let mut raw = RawV2::connect(from, n.addr()).await;
+        raw.send(first).await;
+        raw.send(&raw.authreq(&fp)).await;
+        let got = raw.recv(3).await;
+        assert!(
+            !matches!(got, Some(Message::Auth(_))),
+            "after {}: {got:?}",
+            first.command()
+        );
+        wait_for("the score", 10, || score_of(&n, from) == Some(*score)).await;
+    }
+    // As the first message it is answered.
+    let mut raw = RawV2::connect([127, 0, 0, 4], n.addr()).await;
+    raw.send(&raw.authreq(&fp)).await;
+    assert!(matches!(raw.recv(10).await, Some(Message::Auth(a)) if !a.is_empty()));
+}
+
+/// A raw peer from `from` that completes the handshake with `n`, claiming to listen on `port` and
+/// sending `nonce` in its `version` ([P2P-2]).
+async fn impostor(from: [u8; 4], n: &TestNode, port: u16, nonce: u64) -> Raw {
+    let mut raw = Raw::connect(from, n.addr()).await;
+    let Message::Version(mut v) = Raw::version(nonce) else {
+        unreachable!()
+    };
+    v.listen_port = port;
+    raw.send(&Message::Version(v)).await;
+    let mut got = (false, false);
+    while got != (true, true) {
+        match raw.recv(10).await {
+            Some(Message::Version(_)) => got.0 = true,
+            Some(Message::Verack) => got.1 = true,
+            Some(_) => {}
+            None => break,
+        }
+    }
+    raw.send(&Message::Verack).await;
+    raw
+}
+
+/// The handshaken outbound connections of `n` to `to` that proved the pinned identity.
+fn authenticated_to(n: &TestNode, to: SocketAddr) -> Vec<ltr_p2p::PeerInfo> {
+    handshaken(n)
+        .into_iter()
+        .filter(|p| !p.inbound && p.addr == to && p.authenticated)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_inbound_connection_from_a_pinned_peers_ip_never_stands_in_for_it() {
+    // covers: [P2P-16] [P2P-2]
+    let b = on_ip(2, |_| {});
+    let a = TestNode::start(pinned(&b, b.p2p.fingerprint()));
+    // Before a dials, someone at b's IP connects to a, claiming b's port, and finishes the handshake.
+    let raw = impostor([127, 0, 0, 2], &a, b.addr().port(), u64::MAX).await;
+    wait_for("the impostor's handshake", 10, || {
+        handshaken(&a).iter().any(|p| p.inbound)
+    })
+    .await;
+    a.p2p.add_node(b.addr(), AddNode::Add).unwrap().unwrap();
+    // a still dials b and b proves itself; until then `getaddednodeinfo` does not call b connected.
+    wait_for("an authenticated connection to b", 30, || {
+        let added = a.p2p.added_nodes().unwrap();
+        let up = !authenticated_to(&a, b.addr()).is_empty();
+        assert_eq!(added.len(), 1);
+        assert!(
+            !added[0].1 || up,
+            "connected without proof: {:?}",
+            a.p2p.peers().unwrap()
+        );
+        up
+    })
+    .await;
+    assert!(a.p2p.added_nodes().unwrap()[0].1);
+    drop(raw);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_young_pinned_connection_is_never_closed_as_a_duplicate() {
+    // covers: [P2P-16] [P2P-2]
+    let b = on_ip(2, |_| {});
+    let a = TestNode::start(pinned(&b, b.p2p.fingerprint()));
+    a.connect(&b);
+    wait_for("the pinned connection", 30, || {
+        !authenticated_to(&a, b.addr()).is_empty()
+    })
+    .await;
+    let ours = authenticated_to(&a, b.addr())[0].id;
+    // Within the simultaneous-dial window, someone at b's IP claims b's port with the largest nonce.
+    let mut raw = impostor([127, 0, 0, 2], &a, b.addr().port(), u64::MAX).await;
+    assert!(raw.closed_within(5).await, "the impostor is the one closed");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let now: Vec<_> = authenticated_to(&a, b.addr())
+        .iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(now, [ours], "{:?}", a.p2p.peers().unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_simultaneous_dial_keeps_the_pinned_connection() {
+    // covers: [P2P-16] [P2P-2]
+    for round in 0..5 {
+        let b = on_ip(2, |_| {});
+        let a = TestNode::start(pinned(&b, b.p2p.fingerprint()));
+        a.connect(&b);
+        b.connect(&a);
+        wait_for("a handshake", 30, || {
+            !handshaken(&a).is_empty() && !handshaken(&b).is_empty()
+        })
+        .await;
+        // Give the tie-break time to act, and a lost pinned connection time to come back if it would.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let kept = authenticated_to(&a, b.addr());
+        assert_eq!(kept.len(), 1, "round {round}: {:?}", a.p2p.peers().unwrap());
+        // It stays.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(
+            authenticated_to(&a, b.addr())
+                .iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>(),
+            [kept[0].id],
+            "round {round}"
+        );
+    }
+}
+
 fn bytes_from(n: &TestNode, from: &TestNode) -> u64 {
     let port = from.addr().port();
     n.p2p

@@ -1,0 +1,45 @@
+manifestVersion: 1
+id: lataris-node
+storage:
+  dataRoot: data
+category: crypto
+name: Lataris Node
+icon: https://raw.githubusercontent.com/lataris-network/lataris/main/contrib/umbrel/lataris-node/icon.png
+version: "0.1.1"
+tagline: A full node of the Lataris network, with its block explorer
+description: >-
+  For Umbrel on x86-64 hardware only: the node's programs are built for x86-64, and the release has none for 64-bit ARM (Raspberry Pi).
+
+
+  Run your own full node of the Lataris network. It checks every block and every transaction itself, relays them to other nodes, and keeps the whole chain on this device. The app opens the block explorer of your own node: a page that shows the chain, the mempool and the network as your node sees them, without asking anyone else.
+
+
+  To let other nodes connect to yours, forward TCP port 47333 on your router to this device. Without it the node still syncs and works, but makes outgoing connections only.
+
+
+  The app does not mine and holds no wallet, so no coins are kept on this device. Syncing the chain takes a while the first time, and the explorer fills in as the node catches up.
+releaseNotes: ""
+developer: The Lataris developers
+website: https://lataris.com
+dependencies: []
+repo: https://github.com/lataris-network/lataris
+support: https://github.com/lataris-network/lataris/issues
+port: 47335
+gallery: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""
+backupIgnore:
+  - data/node/main/blocks/*
+  - data/node/main/indexes/*
+  - data/node/main/explorer/*
+  - data/node/main/chain.redb
+  - data/node/main/txindex.redb
+  - data/node/main/blockfilter.redb
+  - data/node/main/utxo.dat
+  - data/node/main/mempool.dat
+  - data/node/main/fee_estimates.dat
+  - data/node/main/.cookie
+  - data/node/main/.lock
+submitter: The Lataris developers
+submission: https://github.com/lataris-network/lataris/tree/main/contrib/umbrel

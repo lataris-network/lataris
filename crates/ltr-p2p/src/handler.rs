@@ -171,6 +171,8 @@ pub(crate) struct Handler {
     presync_secret: crate::presync::Secret,
     /// What peers may make this node hash ([P2P-30]).
     pow_budget: crate::powbudget::PowBudget,
+    /// How often this node proves its identity to peers that ask ([P2P-16] 2).
+    auth_budget: crate::authbudget::AuthBudget,
     total_sent: u64,
     total_recv: u64,
     /// The network's payload caps ([P2P-1]).
@@ -317,6 +319,7 @@ impl Handler {
                 ),
                 now,
             ),
+            auth_budget: crate::authbudget::AuthBudget::new(now),
             total_sent: 0,
             total_recv: 0,
             limits,
@@ -537,6 +540,7 @@ impl Handler {
             self.maintain_connections(now);
             self.retry_pow_deferred(now);
             self.pow_budget.sweep(now);
+            self.auth_budget.sweep(now);
             self.schedule_downloads();
             self.orphans.sweep(now, None);
             self.txs_requested
@@ -806,11 +810,26 @@ impl Handler {
             .flat_map(|p| [Some(p.addr), p.listen_addr()])
             .flatten()
             .collect();
+        // [P2P-16]: a pinned address is connected only through this node's own connection to it (pinned
+        // outbound connections are the ones with a pin), which proves the peer's identity before anything
+        // else. An inbound connection from the pinned peer's IP that claims its port proved nothing: it
+        // may be anyone at that IP or on the path, and must not stop the pinned dial.
+        let pinned_up: HashSet<SocketAddr> = self
+            .peers
+            .values()
+            .filter(|p| p.pin.is_some())
+            .map(|p| p.addr)
+            .collect();
         let retry = self.config.timing.retry;
         let mut dials = Vec::new();
         for a in &mut self.added {
+            let up = if self.config.pins.contains_key(&a.addr) {
+                pinned_up.contains(&a.addr)
+            } else {
+                connected.contains(&a.addr)
+            };
             if a.next_try <= now
-                && !connected.contains(&a.addr)
+                && !up
                 && !self.dialing.contains_key(&a.addr)
                 && crate::onlynet::allows(&self.config.onlynet, &a.addr)
             {
@@ -1208,6 +1227,11 @@ impl Handler {
         command: &str,
         message: Result<Option<Message>, DecodeError>,
     ) {
+        // Whatever it is, even a command this node ignores: only the first may be `authreq`.
+        let first = self
+            .peers
+            .get_mut(&id)
+            .is_some_and(|p| !std::mem::replace(&mut p.processed_any, true));
         let msg = match message {
             Ok(Some(m)) => m,
             // A known command the reader did not decode: it came before the peer's `verack`
@@ -1247,7 +1271,7 @@ impl Handler {
         match msg {
             Message::Version(v) => self.on_version(id, v),
             Message::Verack => self.on_verack(id),
-            Message::AuthReq(r) => self.on_authreq(id, &r),
+            Message::AuthReq(r) => self.on_authreq(id, &r, first),
             Message::Auth(a) => self.on_auth(id, &a),
             Message::SendAddrV2 => {
                 // Only during the handshake ([P2P-22] 2); later it is ignored.
@@ -1353,7 +1377,8 @@ impl Handler {
     }
 
     /// [P2P-2] *Simultaneous dials*: `id` is inbound and sent `v`. If we are also dialing the same node,
-    /// keep the connection whose dialer chose the larger nonce. Returns whether `id` was closed.
+    /// keep the connection whose dialer chose the larger nonce, unless one of them is a pinned dial
+    /// ([P2P-16]), which is never closed this way. Returns whether `id` was closed.
     fn resolve_simultaneous_dial(&mut self, id: PeerId, v: &Version) -> bool {
         let Some(p) = self.peers.get(&id) else {
             return false;
@@ -1362,9 +1387,10 @@ impl Handler {
             return false;
         }
         let theirs = SocketAddr::new(p.addr.ip(), v.listen_port);
+        let pinned_in = p.proved_identity;
         let window = self.config.timing.handshake;
         let now = Instant::now();
-        let Some((ours, our_nonce, young)) = self
+        let Some((ours, our_nonce, young, pinned_out)) = self
             .peers
             .values()
             .find(|q| q.id != id && q.kind != ConnKind::Inbound && q.addr == theirs)
@@ -1373,12 +1399,23 @@ impl Handler {
                     q.id,
                     q.local_nonce,
                     now.duration_since(q.connected_at) < window,
+                    q.pin.is_some(),
                 )
             })
         else {
             return false;
         };
-        let (close_inbound, close_outbound) = if young {
+        // A pinned dial is the connection that proves who the peer is, so it is never the one closed,
+        // whatever the nonces (an attacker at the peer's IP or on the path could send the largest).
+        // - Ours (we pinned the peer): the inbound one goes; it proved nothing, whoever sent it.
+        // - The peer's (it asked us for the proof): neither goes here. The peer, having dialled us as
+        //   a pinned peer, closes its side of the other connection by the rule above, so both ends keep
+        //   the pinned one, as the nonce rule keeps both ends in agreement.
+        // - Both (each pinned the other, or someone at the pinned peer's IP who asked for our proof):
+        //   both stay; the inbound one never counts as the pinned peer ([`Self::maintain_connections`]).
+        let (close_inbound, close_outbound) = if pinned_out || pinned_in {
+            (pinned_out && !pinned_in, false)
+        } else if young {
             (v.nonce <= our_nonce, v.nonce >= our_nonce)
         } else {
             (true, false)
@@ -1399,24 +1436,43 @@ impl Handler {
         close_inbound
     }
 
-    /// [P2P-16] 2: answer an authentication request, the first message of an inbound v2 connection.
-    fn on_authreq(&mut self, id: PeerId, request: &[u8; 32]) {
-        let Some(p) = self.peers.get_mut(&id) else {
+    /// [P2P-16] 2: answer an authentication request, the `first` message of an inbound v2 connection
+    /// (anywhere else it is a protocol violation, [P2P-16] 4).
+    /// A proof is a signature made on this thread for anyone who knows the (public) fingerprint, so
+    /// proofs are metered per network group and overall ([`crate::authbudget`]). Over the limit the
+    /// connection is closed without an answer: the dialler takes that as a failed dial and tries again
+    /// later. An empty `auth` would tell it that this is not the node it pinned.
+    fn on_authreq(&mut self, id: PeerId, request: &[u8; 32], first: bool) {
+        let Some(p) = self.peers.get(&id) else {
             return;
         };
         let session = match p.transport {
             Some(io::Transport::V2 { session_id }) => Some(session_id),
             _ => None,
         };
-        match session {
-            Some(sid) if p.kind == ConnKind::Inbound && p.version.is_none() && !p.auth_answered => {
-                p.auth_answered = true;
-                let answer = self.identity.answer(&sid, request);
-                tracing::debug!(peer = id, proved = !answer.is_empty(), "authreq answered");
-                p.send(&Message::Auth(answer));
-            }
-            _ => self.misbehave(id, 10, "unexpected authreq"),
+        let Some(sid) = session.filter(|_| first && p.kind == ConnKind::Inbound) else {
+            self.misbehave(id, 10, "unexpected authreq");
+            return;
+        };
+        // A request for another fingerprint costs one hash and gets the empty answer at once.
+        let asked = self.identity.is_asked(&sid, request);
+        let group = self.peer_group(p);
+        let allowed = !asked || self.auth_budget.take(&group, Instant::now());
+        let Some(p) = self.peers.get_mut(&id) else {
+            return;
+        };
+        if !allowed {
+            tracing::debug!(
+                peer = id,
+                "authreq over the answer budget: connection closed"
+            );
+            p.drop_with("authentication answers are over their limit; try again later ([P2P-16])");
+            return;
         }
+        let answer = self.identity.answer(&sid, request);
+        p.proved_identity = !answer.is_empty();
+        tracing::debug!(peer = id, proved = !answer.is_empty(), "authreq answered");
+        p.send(&Message::Auth(answer));
     }
 
     /// [P2P-16] 3: check the answer of a pinned peer.
@@ -1792,14 +1848,20 @@ impl Handler {
         Ok(())
     }
 
+    /// Each added address and whether it is connected. A pinned one is connected only once this node's
+    /// own connection to it has proved the pinned identity ([P2P-16]).
     pub(crate) fn added_nodes(&self) -> Vec<(SocketAddr, bool)> {
         self.added
             .iter()
             .map(|a| {
-                let connected = self
-                    .peers
-                    .values()
-                    .any(|p| p.addr == a.addr || p.listen_addr() == Some(a.addr));
+                let pinned = self.config.pins.contains_key(&a.addr);
+                let connected = self.peers.values().any(|p| {
+                    if pinned {
+                        p.pin.is_some() && p.addr == a.addr && p.authenticated
+                    } else {
+                        p.addr == a.addr || p.listen_addr() == Some(a.addr)
+                    }
+                });
                 (a.addr, connected)
             })
             .collect()

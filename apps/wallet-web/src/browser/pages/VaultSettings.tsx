@@ -1,7 +1,7 @@
 // Settings of the browser wallet: auto-lock, storage, the wallet file, the password, the recovery card,
 // removing the wallet from this browser, and About.
 
-import { Field, formatNumber, Hash, Ledger, networkLabel, Status, ThemeSwitch, useAnnounce } from "@ltr/ui-kit";
+import { Field, formatNumber, Hash, Ledger, networkLabel, passwordInput, Status, ThemeSwitch, useAnnounce } from "@ltr/ui-kit";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import { Link } from "react-router";
 import { WalletLanguageMenu } from "../../i18n/language";
@@ -240,7 +240,7 @@ function ChangePassword() {
         label={t("vaultsettings.current_password")}
         error={tried && !old ? t("vaultsettings.enter_the_current_password") : error}
       >
-        {(p) => <input {...p} type="password" autoComplete="current-password" value={old} onChange={(e) => setOld(e.target.value)} />}
+        {(p) => <input {...p} {...passwordInput("current-password")} type="password" value={old} onChange={(e) => setOld(e.target.value)} />}
       </Field>
       <Field
         id={`${id}-new`}
@@ -248,10 +248,10 @@ function ChangePassword() {
         hint={t("vaultsettings.at_least_10_characters_nobody_can_reset")}
         error={tried ? errors.password : null}
       >
-        {(p) => <input {...p} type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} />}
+        {(p) => <input {...p} {...passwordInput("new-password")} type="password" value={pw} onChange={(e) => setPw(e.target.value)} />}
       </Field>
       <Field id={`${id}-again`} label={t("vaultsettings.type_it_again")} error={tried ? errors.confirm : null}>
-        {(p) => <input {...p} type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />}
+        {(p) => <input {...p} {...passwordInput("new-password")} type="password" value={again} onChange={(e) => setAgain(e.target.value)} />}
       </Field>
       {done && <p role="status">{t("vaultsettings.the_password_is_changed")}</p>}
       <div className="actions">

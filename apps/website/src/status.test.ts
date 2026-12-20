@@ -10,6 +10,7 @@ import {
   announceKey,
   DEFAULT_STATUS_URL,
   detailFacts,
+  EXPECTED_SERVICES,
   fetchStatus,
   formatAgo,
   isStale,
@@ -348,8 +349,41 @@ describe("the page, drawn in each state", () => {
     const html = draw({ kind: "loading" }, T);
     const t = htmlText(html);
     expect(plate(html)).toBe("Loading the latest check…");
-    expect(html).not.toContain("<table");
-    expect(t).not.toMatch(/All services|Working/);
+    // Neither the plate nor the table says a state (the section of what is checked names them in words).
+    expect(t).not.toMatch(/All services are|Working|Some services|A service is/);
+    expect(htmlText(/<table[\s\S]*<\/table>/.exec(html)?.[0] ?? "")).not.toMatch(/Working|Degraded|Down/);
+    expect(html).not.toContain("<time");
+  });
+
+  it("loading: holds the room of the loaded table, as bars, so what arrives moves nothing below it", () => {
+    const html = draw({ kind: "loading" }, T);
+    const loaded = draw({ kind: "file", file: file() }, T);
+    const part = (h: string, tag: string) => new RegExp(`<${tag}[ >][\\s\\S]*?</${tag}>`).exec(h)?.[0] ?? "";
+    // The same section, the same columns in the same words, a row of bars for each service the public file lists.
+    expect(html).toMatch(/<section class="section section-pending" aria-labelledby="services-h" aria-hidden="true" id="services">/);
+    expect(htmlText(html)).toContain("Services");
+    expect(part(html, "thead")).toBe(part(loaded, "thead"));
+    expect(part(html, "tbody").match(/<tr[ >]/g)).toHaveLength(EXPECTED_SERVICES);
+    expect(html.match(/class="pending-bar /g)).toHaveLength(EXPECTED_SERVICES * 4);
+    // A bar says nothing: no word, no number, no date, and nothing a screen reader would read out.
+    expect(htmlText(part(html, "tbody"))).toBe("");
+    expect(html.match(/class="pending-bar [^"]*" aria-hidden="true"/g)).toHaveLength(EXPECTED_SERVICES * 4);
+    expect(html).toMatch(/<caption[^>]*>Services at the last check, …\u2007+<\/caption>/);
+    // The page keeps its place for the plate on the masthead and for the incident-free layout below the table.
+    expect(html).toContain('class="article status-page"');
+    expect(html.indexOf('id="services"')).toBeLessThan(html.indexOf('id="checks"'));
+  });
+
+  it("is a section of bars only while loading: the loaded and stale tables are for everyone", () => {
+    for (const r of [{ kind: "file", file: file() }, { kind: "file", file: down }] as StatusResult[]) {
+      for (const now of [T, T + 3600]) {
+        const html = draw(r, now);
+        expect(html).not.toContain("pending-bar");
+        expect(html).not.toContain("section-pending");
+        expect(html).toMatch(/<section class="section" aria-labelledby="services-h" id="services">/);
+      }
+    }
+    expect(draw({ kind: "nodata" }, T)).not.toContain('id="services"');
   });
 
   it("has one polite live region, which carries only what it is given", () => {

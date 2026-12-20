@@ -241,6 +241,19 @@ who had not written it. What was found, where the fix is tested, and what remain
 | A payout repeated after a timeout could pay twice | low | `x1_*`, `a_payment_repeated_under_its_request_id_pays_once` | only with a `request_id`; a restore from words forgets the ids |
 | Late blocks counted against an honest miner; a reorganisation verified every waiting signature again; the faucet's challenge slots; a Windows install folder open to others; signed lists of two dates mixed; GitHub settings; the website's language menu | low | `ltr-p2p` and `ltr-light`, `sigcache.rs`, `bins/ltr-faucet/tests/faucet.rs`, `windows-smoke`, `scripts/release_test.sh`, `scripts/github_settings_check.sh`, `apps/website/src/i18n.test.ts` | – |
 
-Not read in depth: the cryptography of the encrypted transport, the Ethereum swap contract and engine, the parsing of
-Bitcoin data, the RandomX C++ code, reindexing and snapshot loading, webhook delivery, and the generated Android code
-of the wallet app. Reading code does not prove that it is secure.
+Not read in depth: the Ethereum swap contract and engine, the parsing of Bitcoin data, the RandomX C++ code,
+reindexing and snapshot loading, and the generated Android code of the wallet app. The encrypted transport and
+webhook delivery were read on 2026-12-20 (below). Reading code does not prove that it is secure.
+
+### The second reading of 2026-12-20
+Parts of the code were read again by reviewers who had not read them before, each finding traced from an
+attacker's entry to its effect. A row is added for each finding as its fix is made, in the same columns as above.
+
+| Finding | Severity | Test of the fix | What remains |
+|---|---|---|---|
+| Anyone who knew a node's fingerprint (public for a seed) could make it sign an authentication answer (1.3 ms) on its one message thread for every connection: about 770 a second kept that thread busy and stalled blocks and light clients | medium | `authentication_answers_are_limited_and_a_refused_dialler_is_closed_not_denied` in `crates/ltr-p2p/tests/net.rs`, `authbudget.rs` | an attacker in 20 or more network groups can keep honest authentication refused, not stall the node (`docs/KNOWN_ISSUES.md`) |
+| An `authreq` was answered after other messages, not only as the first ([P2P-16] 4) | note | `authreq_is_answered_only_as_the_first_message` | – |
+| An inbound connection from a pinned peer's IP that claimed its port counted as the pinned peer: the node never dialled the real one, `getaddednodeinfo` said connected, and the largest nonce closed a young authenticated pinned connection | low | `an_inbound_connection_from_a_pinned_peers_ip_never_stands_in_for_it`, `a_young_pinned_connection_is_never_closed_as_a_duplicate`, `a_simultaneous_dial_keeps_the_pinned_connection` | when two nodes pin each other, a simultaneous dial leaves both connections up |
+| An identity file readable by other users was used as it was | note | `a_copied_identity_file_readable_by_others_is_made_private` in `crates/ltr-p2p/src/identity.rs` | a file of another user is only warned about |
+| With an encrypted wallet database, the webhook folder keeps whole invoices (address, label, message, txids) in plain text; the docs said only amounts and states | low | none: documentation (`docs/WALLET.md`) | the files stay in plain text, so that retries send the same signed body (`docs/KNOWN_ISSUES.md`) |
+| A webhook over plain `http://` to a public host sends invoice data unencrypted, without a word | note | `plain_http_to_a_host_that_may_be_public_is_warned_about` in `bins/ltr-walletd/src/webhook/target.rs` | warned about in the log and `getwebhookinfo`, not refused (a receiver on the LAN is a fair use) |

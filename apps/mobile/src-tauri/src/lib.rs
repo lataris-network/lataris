@@ -39,6 +39,10 @@ use screen::Screen;
 use serde::Serialize;
 use tauri::Manager;
 
+/// The script that takes WebRTC out of the page and its frames (`src/no_webrtc.js`, which says why and what it does
+/// not cover). Lataris Miner includes the same file.
+const NO_WEBRTC: &str = include_str!("no_webrtc.js");
+
 /// One start of the wallet service on one network: the bridge to it, or why there is none.
 struct Live {
     /// The target the service was started on.
@@ -790,6 +794,31 @@ fn biometric_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         .build()
 }
 
+/// Whether the app's one window may load `url`: only the app's own pages (and the blank page).
+///
+/// On Android the app's pages are served from `http://tauri.localhost/` (`tauri://localhost/` on a computer). Without
+/// this guard a link, or a script in the page, could replace the wallet with any page: the app has one window and
+/// its `WebView` has no network (docs/ANDROID.md, "What the app connects to"), so the person would be left with an
+/// error page until Back, and a page served by another app on the phone (`http://localhost:<port>`, which any app
+/// can serve) could pose as the wallet. Nothing is opened for the phone's browser either: a link the page shows is
+/// shown as text to copy instead (`apps/wallet-web/src/pages/GetTestCoins.tsx`). The app's host is matched whole,
+/// so `tauri.localhost.example`, a user name before the host, a port and the other `*.localhost` names the app
+/// serves (`ipc.localhost`) are all refused. Lataris Miner's window has a guard of its own (`apps/miner/src-tauri`).
+pub fn page_may_load(url: &tauri::Url) -> bool {
+    match url.scheme() {
+        "tauri" => {
+            url.host_str() == Some("localhost") && url.port().is_none() && url.username().is_empty()
+        }
+        "http" | "https" => {
+            url.host_str() == Some("tauri.localhost")
+                && url.port().is_none()
+                && url.username().is_empty()
+        }
+        "about" => url.as_str() == "about:blank",
+        _ => false,
+    }
+}
+
 /// The app's entry (Android calls it through the generated activity).
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -840,7 +869,14 @@ pub fn run() {
                 "main",
                 tauri::WebviewUrl::App("index.html".into()),
             )
+            // WebRTC's UDP does not go through the WebView's proxy cut-off (MainActivity.kt), so its entry points are
+            // taken away before the page's scripts run, and in sub-frames too where the platform allows it (this
+            // says "all frames"; the shim below says "main frame". wry's Android code ignores that difference and
+            // hands both to the WebView for every frame: see the notes in no_webrtc.js).
+            .initialization_script_for_all_frames(NO_WEBRTC)
             .initialization_script(shim.as_str())
+            // The page never leaves the app: see `page_may_load`.
+            .on_navigation(page_may_load)
             // Every page load (a reload, a page that crashed and came back) starts protected, before the page
             // can say anything.
             .on_page_load(|window, payload| {
@@ -894,6 +930,59 @@ mod tests {
             };
             start_with(files, &pinned, bridge::tests::quick())
         })
+    }
+
+    fn url(text: &str) -> tauri::Url {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn the_window_loads_the_apps_own_pages() {
+        for own in [
+            "http://tauri.localhost/",
+            "http://tauri.localhost/index.html",
+            "http://tauri.localhost/#token=0000",
+            "https://tauri.localhost/swap?x=1",
+            "tauri://localhost/",
+            "about:blank",
+        ] {
+            assert!(page_may_load(&url(own)), "{own}");
+        }
+    }
+
+    #[test]
+    fn the_window_never_leaves_the_app() {
+        for other in [
+            // What the page links to (the faucet, the download page) and any other site.
+            "https://faucet.lataris.com/?address=tlt1pqurswpc8",
+            "https://lataris.com/download",
+            "http://example.org/",
+            // Pages served on the phone itself: another app's server, the app's own other names.
+            "http://localhost:8080/",
+            "http://127.0.0.1:47534/",
+            "http://[::1]/",
+            "http://ipc.localhost/api",
+            "http://asset.localhost/x",
+            // A name that only starts like the app's, a user name before the host, a port.
+            "http://tauri.localhost.example.org/",
+            "http://tauri.localhost@example.org/",
+            "https://tauri.localhost:8443/",
+            "http://tauri.localhost:80@example.org/",
+            "tauri://localhost:8080/",
+            "tauri://example.org/",
+            // Other kinds of address.
+            "data:text/html,<p>wallet</p>",
+            "file:///data/data/org.lataris.wallet/files/network.json",
+            "content://com.android.providers.media/external/images",
+            "intent://scan/#Intent;scheme=zxing;end",
+            "javascript:alert(1)",
+            "lataris:tlt1pqurswpc8?amount=1",
+            "about:srcdoc",
+            "blob:http://tauri.localhost/0e1d",
+            "ftp://tauri.localhost/",
+        ] {
+            assert!(!page_may_load(&url(other)), "{other}");
+        }
     }
 
     #[test]

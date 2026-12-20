@@ -1,6 +1,6 @@
 // Unlock with fingerprint or face (Android app only; src/biometric.ts): the unlock screen's button and Settings'
 // section. Outside the app both render nothing.
-import { Field, useAnnounce } from "@ltr/ui-kit";
+import { Field, passwordInput, useAnnounce } from "@ltr/ui-kit";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
 import {
@@ -181,7 +181,7 @@ export function BiometricSettings() {
                 <form className="form" onSubmit={(e) => void turnOn(e)} noValidate>
                   <Field id={`${id}-pw`} label={t("common.wallet_password")} error={message}>
                     {(p) => (
-                      <input {...p} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+                      <input {...p} {...passwordInput("current-password")} type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
                     )}
                   </Field>
                   <div className="actions">

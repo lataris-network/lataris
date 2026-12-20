@@ -117,3 +117,12 @@ fieldset.recipient > legend {
 .amount-exact {
   font-variant-numeric: tabular-nums;
 }
+
+/* "Get test coins" in the Android app (pages/GetTestCoins.tsx): the faucet's address to copy, on a line of its own
+   beside the buttons, instead of a link the app cannot follow. */
+.faucet-text {
+  display: grid;
+  gap: var(--s-1);
+  flex: 1 1 100%;
+  min-width: 0;
+}

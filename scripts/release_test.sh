@@ -868,15 +868,23 @@ unpinned="$(grep -oE 'apt-get install -y --no-install-recommends [^;]*' <<<"$joi
 
 # The Windows release: the image carries the windows-gnu target, MinGW and NSIS, and tauri's NSIS plugin
 # ahead of time, with the exact hashes the Tauri CLI's bundler checks before it would download one
-# (tauri-bundler 2.11.0, src/bundle/windows/nsis/mod.rs, NSIS_PLUGINS; the bundler of @tauri-apps/cli 2.13.0).
-# A new CLI may pin another plugin: then these values, and the Dockerfile's, follow its NSIS_PLUGINS.
+# (tauri-bundler 2.11.1, src/bundle/windows/nsis/mod.rs, NSIS_PLUGINS; the bundler of @tauri-apps/cli 2.13.1;
+# its NSIS_PLUGINS is the same as tauri-bundler 2.11.0's, the bundler of the CLI 2.13.0: read in tauri-apps/tauri
+# at commit e8a7986, the one npm names as the CLI 2.13.1's gitHead).
+# A new CLI may pin another plugin: then these values, and the Dockerfile's, follow its NSIS_PLUGINS. It may
+# also change the bundler's NSIS template and the files it includes (includes/*.nsh, which the bundler gives
+# the installer as they are): the repository's template, windows/installer.nsi, is then taken again from
+# the new bundler, its changes repeated (the header of that file), or the installer no longer compiles.
 cli_version="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["devDependencies"]["@tauri-apps/cli"])' \
   "$ROOT/apps/desktop/package.json")"
-if [ "$cli_version" = 2.13.0 ]; then
-  ok "the Tauri CLI is 2.13.0 (tauri-bundler 2.11.0, nsis_tauri_utils 0.6.1)"
+if [ "$cli_version" = 2.13.1 ]; then
+  ok "the Tauri CLI is 2.13.1 (tauri-bundler 2.11.1, nsis_tauri_utils 0.6.1)"
 else
-  bad "the Tauri CLI is $cli_version: check its bundler's NSIS_PLUGINS and update the image's LATARIS_NSIS_TAURI_UTILS_* and this test"
+  bad "the Tauri CLI is $cli_version: check its bundler's NSIS_PLUGINS and update the image's LATARIS_NSIS_TAURI_UTILS_* and this test, and take its bundler's NSIS template again (windows/installer.nsi)"
 fi
+grep -qF "template of tauri-bundler 2.11.1 (the bundler of @tauri-apps/cli 2.13.1;" "$nsi" &&
+  ok "installer.nsi is the template of the CLI's bundler (tauri-bundler 2.11.1), which also supplies the files it includes" ||
+  bad "installer.nsi is not the template of the CLI 2.13.1's bundler (tauri-bundler 2.11.1): its header says another"
 for pair in \
   LATARIS_NSIS_TAURI_UTILS_VERSION=0.6.1 \
   LATARIS_NSIS_TAURI_UTILS_SHA256=83aede92017ac290a7f2bd606b01950cab2c0e88093d5f2dc9d2ae83bd94db96 \

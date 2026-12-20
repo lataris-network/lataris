@@ -1,4 +1,4 @@
-import { Amount, BoxNumber, Card, CopyButton, ErrorMessage, Field, Figure, Hash, Ledger, Loading, withNetworkNames } from "@ltr/ui-kit";
+import { Amount, BoxNumber, Card, CopyButton, ErrorMessage, Field, Figure, Hash, Ledger, Loading, passwordInput, withNetworkNames } from "@ltr/ui-kit";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { ApiError, Code } from "../api";
@@ -58,12 +58,12 @@ export function NewPassword({
         error={errors.password}
       >
         {(p) => (
-          <input {...p} type="password" autoComplete="new-password" value={value} onChange={(e) => onChange(e.target.value)} />
+          <input {...p} {...passwordInput("new-password")} type="password" value={value} onChange={(e) => onChange(e.target.value)} />
         )}
       </Field>
       <Field id={`${id}-confirm`} label={t("common.type_it_again")} error={errors.confirm}>
         {(p) => (
-          <input {...p} type="password" autoComplete="new-password" value={confirm} onChange={(e) => onConfirm(e.target.value)} />
+          <input {...p} {...passwordInput("new-password")} type="password" value={confirm} onChange={(e) => onConfirm(e.target.value)} />
         )}
       </Field>
     </>
@@ -120,8 +120,8 @@ export function UnlockFields({
         {(p) => (
           <input
             {...p}
+            {...passwordInput("current-password")}
             type="password"
-            autoComplete="current-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />

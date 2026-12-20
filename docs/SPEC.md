@@ -498,7 +498,11 @@ checked before allocation ([SER-4]).
   the node's outbound connections opened less than 30 s ago, the node keeps the connection whose dialer sent the
   larger `version` nonce and closes the other. Both ends know both nonces and so close the same connection.
   Equal nonces close both. An older outbound connection is never closed this way. In that case the inbound one is
-  closed, so another connection from the same IP cannot push out an established peer.
+  closed, so another connection from the same IP cannot push out an established peer. A pinned dial ([P2P-16])
+  is never closed this way either, whatever the nonces: a node whose outbound connection is its own pinned dial
+  closes the inbound one, which proved nothing; a node whose inbound peer asked it for its proof (dialled it as
+  a pinned peer) closes neither, and that peer closes the other connection by the same rule. When both are
+  pinned dials (each node pinned the other), both stay.
 - **[P2P-3]** Liveness. After the handshake each side sends `ping` every **60 s** and answers every `ping` with a
   `pong` carrying the same nonce. A peer that has not answered a `ping` within **120 s**, or sent nothing for
   **20 min**, is disconnected.
@@ -676,10 +680,17 @@ checked before allocation ([SER-4]).
      own fingerprint. If they match it answers `auth` = `pk (1,952) ‖ ML-DSA-65 signature (3,309)` over
      `session_id`, with context string `"LATARIS/p2p/auth/v1"`; otherwise it answers an empty `auth`. Either
      way it then continues the handshake ([P2P-2]). Whoever does not already know the fingerprint learns nothing
-     from the answer: the request hides it, and a mismatch reveals only that it was wrong.
+     from the answer: the request hides it, and a mismatch reveals only that it was wrong. Signing costs the
+     answering node about 1.3 ms for anyone who knows its fingerprint, so a node may limit how often it answers
+     (node policy, not a protocol rule; this node's limits are in `crates/ltr-p2p/src/authbudget.rs`). A request
+     over the limit gets no answer and the connection is closed, which the dialler treats as a failed dial;
+     it is never answered with an empty `auth`, which would say that this is not the pinned node.
   3. The dialler requires `auth` before the peer's `version`: an empty `auth`, a public key whose fingerprint is
      not the pinned one, or a signature that fails closes the connection, and so does a `version` first.
   4. `authreq` anywhere else (on v1, not first, or twice) and `auth` unrequested are protocol violations.
+  5. A pinned address counts as connected, for redialling it and for `getaddednodeinfo`, only through the
+     node's own connection to it once that connection has proved the identity. An inbound connection from the
+     pinned peer's IP that claims its listening port proves nothing and never stands in for it.
   An attacker in the middle runs a separate key exchange with each side, so the two session ids differ: the
   pinned node signs its own session id, which does not verify against the dialler's.
 - **[P2P-17]** Compact block relay (protocol version 2, ADR 0012). A one-minute block is up to

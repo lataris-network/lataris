@@ -1,7 +1,7 @@
 // Open a wallet file (.ltw): the file's password, a new password for this browser, then the scan, as in a
 // restore. A wallet file can be guessed at offline, which the page says.
 
-import { Field } from "@ltr/ui-kit";
+import { Field, passwordInput, secretInput } from "@ltr/ui-kit";
 import { type FormEvent, useId, useState } from "react";
 import { useNavigate } from "react-router";
 import { t } from "../../i18n/t";
@@ -102,7 +102,7 @@ export function OpenFile() {
                 label={t("openfile.the_files_password")}
                 error={tried && !filePw ? t("openfile.enter_the_files_password") : null}
               >
-                {(p) => <input {...p} type="password" autoComplete="off" value={filePw} onChange={(e) => setFilePw(e.target.value)} />}
+                {(p) => <input {...p} {...secretInput} type="password" value={filePw} onChange={(e) => setFilePw(e.target.value)} />}
               </Field>
               <Field
                 id={`${id}-pw`}
@@ -110,11 +110,11 @@ export function OpenFile() {
                 hint={t("openfile.at_least_10_characters_it_unlocks_the")}
                 error={tried ? errors.password : null}
               >
-                {(p) => <input {...p} type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} />}
+                {(p) => <input {...p} {...passwordInput("new-password")} type="password" value={pw} onChange={(e) => setPw(e.target.value)} />}
               </Field>
               <Field id={`${id}-again`} label={t("openfile.type_it_again")} error={tried ? errors.confirm : null}>
                 {(p) => (
-                  <input {...p} type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
+                  <input {...p} {...passwordInput("new-password")} type="password" value={again} onChange={(e) => setAgain(e.target.value)} />
                 )}
               </Field>
               {error && (

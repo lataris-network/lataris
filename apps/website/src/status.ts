@@ -32,6 +32,10 @@ const DAY = 24 * HOUR;
 export const STALE_AFTER_SECS = 5 * MINUTE;
 /** How often the page asks again while it is visible. */
 export const REFRESH_MS = 60_000;
+/** How many services the public status file lists (the website, the explorer, the web wallet, a seed node). Until
+ * the first file arrives the page holds the room of this many rows, so the table that replaces them moves
+ * nothing below it; a file with more or fewer rows moves what follows by the difference. */
+export const EXPECTED_SERVICES = 4;
 /** How long one fetch may take, answer included. */
 export const FETCH_TIMEOUT_MS = 10_000;
 /** A status file is a few hundred bytes; anything this large is not one. */

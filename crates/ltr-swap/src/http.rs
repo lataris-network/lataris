@@ -5,6 +5,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use rustls::crypto::CryptoProvider;
+
 use crate::error::{Result, SwapError};
 
 /// Largest response body read.
@@ -120,6 +122,35 @@ pub fn check_url(url: &str, allow_plain_loopback: bool) -> Result<()> {
     }
 }
 
+/// The `ring` provider, built by name: the one provider this workspace enables. rustls 0.23.48
+/// marks its constructor deprecated because `ring` has no post-quantum key exchange, and rustls
+/// 0.23.49 deprecates the `builder()` calls that picked it up by themselves, so a provider has to
+/// be named in code, and this is the one place in this workspace that names one. The choice is
+/// `ring`'s all the same: it keeps `aws-lc` (C code built with `cmake`) out of the build, the
+/// Windows cross-build included, as the desktop app's update check does too. `expect`, not
+/// `allow`: the build stops the day rustls lifts the deprecation, and this note is reread.
+#[expect(
+    deprecated,
+    reason = "ring has no post-quantum key exchange; the alternative is aws-lc, built from C with cmake"
+)]
+fn ring_provider() -> CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+/// The TLS crypto provider every HTTPS client of this workspace uses (this one's ureq agent and
+/// `ltr-walletd`'s webhook client): rustls's process default when one is installed, otherwise
+/// `ring` installed as that default now, once, so that anything else in the process which asks
+/// rustls for its default gets the same provider.
+pub fn tls_provider() -> Arc<CryptoProvider> {
+    if let Some(installed) = CryptoProvider::get_default() {
+        return Arc::clone(installed);
+    }
+    // `Err` means another thread installed a provider between the check and here: that one is
+    // the default, and it is the one read back below.
+    let _ = ring_provider().install_default();
+    CryptoProvider::get_default().map_or_else(|| Arc::new(ring_provider()), Arc::clone)
+}
+
 /// [`Http`] over ureq and rustls.
 pub struct UreqHttp {
     agent: ureq::Agent,
@@ -129,16 +160,13 @@ pub struct UreqHttp {
 impl UreqHttp {
     /// A client; `allow_plain_loopback` permits `http://127.0.0.1…` (local chains).
     pub fn new(allow_plain_loopback: bool) -> Arc<Self> {
-        // rustls installs its process default on first use: the ring provider, the only one this
-        // workspace enables (as walletd's TLS client relies on).
-        let _ = rustls::ClientConfig::builder();
-        let mut tls = ureq::tls::TlsConfig::builder()
+        // The ring provider, installed as rustls's process default if none is yet (walletd's TLS
+        // client takes the same one), handed to ureq by name: ureq here has no provider of its own.
+        let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::Rustls)
-            .root_certs(ureq::tls::RootCerts::WebPki);
-        if let Some(p) = rustls::crypto::CryptoProvider::get_default() {
-            tls = tls.unversioned_rustls_crypto_provider(p.clone());
-        }
-        let tls = tls.build();
+            .root_certs(ureq::tls::RootCerts::WebPki)
+            .unversioned_rustls_crypto_provider(tls_provider())
+            .build();
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             // A redirect is never followed: it could leave HTTPS, or carry the RPC password
@@ -294,6 +322,29 @@ impl JsonRpc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tls_provider_is_ring_and_the_process_default() {
+        let suites = |p: &CryptoProvider| {
+            p.cipher_suites
+                .iter()
+                .map(rustls::SupportedCipherSuite::suite)
+                .collect::<Vec<_>>()
+        };
+        let first = tls_provider();
+        // The full ring suites: TLS 1.3 and TLS 1.2.
+        let ring: Vec<_> = rustls::crypto::ring::ALL_CIPHER_SUITES
+            .iter()
+            .map(rustls::SupportedCipherSuite::suite)
+            .collect();
+        assert_eq!(suites(&first), ring);
+        // Installed as the process default, the same one again on every call.
+        let default = CryptoProvider::get_default().expect("a default is installed");
+        assert!(Arc::ptr_eq(default, &first));
+        assert!(Arc::ptr_eq(&tls_provider(), &first));
+        // A client built from it works without any process-default lookup of its own.
+        let _agent = UreqHttp::new(false);
+    }
 
     #[test]
     fn only_https_or_allowed_loopback() {

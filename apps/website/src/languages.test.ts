@@ -247,7 +247,8 @@ const FINAL: Readonly<Record<Exclude<Locale, "en">, { word: string; never: strin
   fr: { word: "définitif|définitive", never: "jamais|ne |pas " },
   de: { word: "endgültig", never: "nie|nicht|kein" },
   "zh-CN": { word: "最终", never: "从不|绝不|不会|不" },
-  ja: { word: "最終|確定済み|ファイナル", never: "ありません|ません|決して|ない" },
+  // 最終チェック is "the last check" (the status page's captions), not finality.
+  ja: { word: "最終(?!チェック)|確定済み|ファイナル", never: "ありません|ません|決して|ない" },
   it: { word: "definitiv", never: "mai|non " },
   tr: { word: "kesin|nihai", never: "asla|hiçbir|değil|etmez" },
   ko: { word: "최종|확정", never: "않|절대|아닙|없" },

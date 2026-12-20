@@ -23,6 +23,12 @@ use ltr_primitives::Network;
 use settings::Settings;
 use tauri::Manager;
 
+/// The script that takes WebRTC out of the page and its frames, the wallet app's own file
+/// (`apps/mobile/src-tauri/src/no_webrtc.js`, which says why and what it does not cover): the miner's `WebView` is cut
+/// off from the network by the same proxy address, and WebRTC's UDP does not go through it. The page has no use for
+/// WebRTC, so one file serves both apps.
+const NO_WEBRTC: &str = include_str!("../../../mobile/src-tauri/src/no_webrtc.js");
+
 /// The identifier the page uses for `network`.
 pub const fn network_id(network: Network) -> &'static str {
     match network {
@@ -306,6 +312,9 @@ pub fn run() {
                 "main",
                 tauri::WebviewUrl::App("index.html".into()),
             )
+            // WebRTC's UDP does not go through the WebView's proxy cut-off (MainActivity.kt): its entry points are
+            // taken away before the page's scripts run, in every frame the WebView gives a document-start script to.
+            .initialization_script_for_all_frames(NO_WEBRTC)
             // The page never leaves the app: a link to the explorer goes through `miner_open_block`.
             .on_navigation(|url| matches!(url.scheme(), "tauri" | "about" | "data") || url.host_str() == Some("tauri.localhost") || url.host_str() == Some("localhost"));
             // The smoke build's test driver talks to the page over the WebView's debugging port.

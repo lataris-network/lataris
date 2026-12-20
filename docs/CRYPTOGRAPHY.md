@@ -14,32 +14,32 @@ HEAD requests with 404, so those were checked with GET).
 
 | Primitive | Used for | Crate (version) |
 |---|---|---|
-| ML-DSA-65 (FIPS 204) | transaction signatures, the keys of every wallet | `ml-dsa` 0.1.2 |
+| ML-DSA-65 (FIPS 204) | transaction signatures, the keys of every wallet | `ml-dsa` 0.1.3 |
 | SLH-DSA-SHA2-128s (FIPS 205) | P2SLH and hybrid outputs (regtest only) | `slh-dsa` 0.2.0 |
-| ML-KEM-768 (FIPS 203) with X25519 | key exchange of the encrypted peer-to-peer transport | `ml-kem` 0.3.4, `x25519-dalek` 3.0.0 |
+| ML-KEM-768 (FIPS 203) with X25519 | key exchange of the encrypted peer-to-peer transport | `ml-kem` 0.3.7, `x25519-dalek` 3.0.0 |
 | SHA-256 (FIPS 180-4) and SHA-512 | hashes, ids, merkle trees, key derivation | `sha2` 0.11.3 |
 | Argon2id (RFC 9106) | the key of the wallet file | `argon2` 0.6.0 |
 | XChaCha20-Poly1305 | the wallet file and the sealed wallet database | `chacha20poly1305` 0.11.0 |
 | ChaCha20-Poly1305 (RFC 8439) | packets of the peer-to-peer transport | `chacha20poly1305` 0.11.0 |
 | BIP-39 word list | the 24 recovery words | none (the list is in the source) |
 | RandomX | proof of work | vendored C++ (v2.0.1), no crate |
-| TLS | outgoing HTTPS | `rustls` 0.23.48, `ring` 0.17.14 |
+| TLS | outgoing HTTPS | `rustls` 0.23.49, `ring` 0.17.14 |
 | HKDF, HMAC, PBKDF2, SHA-3 | key schedule, authentication, seed stretching | `hkdf` 0.13.0, `hmac` 0.13.0, `pbkdf2` 0.13.0, `sha3` 0.12.0 |
 | secp256k1, RIPEMD-160, Ed25519 | the swap maker's Bitcoin keys; release-key signatures | `k256` 0.14.0, `ripemd` 0.2.0, `ssh-key` 0.7.0 (desktop) |
-| Tauri | the desktop and Android app shell | `tauri` 2.13.0 |
+| Tauri | the desktop and Android app shell | `tauri` 2.13.1 |
 
 ## ML-DSA (FIPS 204)
 
 - **Used for.** Every transaction input is authorised by an ML-DSA-65 signature, in pure mode, with hedged
   signing, the context string `LATARIS/tx/v1` and strict decoding (SPEC [LOCK-2], [SIG-2], [SIG-4], ADR 0002).
   Wallet keys are made from the 24 recovery words with hardened derivation (ADR 0008).
-- **Crate.** `ml-dsa` 0.1.2 (RustCrypto, before version 1.0); 0.1.3 in the desktop and Android apps. The
+- **Crate.** `ml-dsa` 0.1.3 (RustCrypto, before version 1.0), in every lock file. The
   differential tests and the fuzz target `mldsa` compare it with `fips204` 0.5.0, a second implementation. The
   NIST ACVP vectors for ML-DSA-65 are in `testdata/acvp/`.
 - **Standard.** [FIPS 204, Module-Lattice-Based Digital Signature Standard](https://csrc.nist.gov/pubs/fips/204/final)
   ([PDF](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf)).
 - **Project.** [RustCrypto/signatures, `ml-dsa`](https://github.com/RustCrypto/signatures/tree/master/ml-dsa),
-  [documentation](https://docs.rs/ml-dsa/0.1.2); security page:
+  [documentation](https://docs.rs/ml-dsa/0.1.3); security page:
   [RustCrypto/signatures security policy](https://github.com/RustCrypto/signatures/security/policy).
 
 ## SLH-DSA (FIPS 205)
@@ -61,12 +61,12 @@ HEAD requests with 404, so those were checked with GET).
 - **Used for.** The version 2 peer-to-peer transport opens with a hybrid key exchange: ML-KEM-768 and X25519
   together, so the session keys hold while either one does (SPEC [P2P-12], ADR 0009). The two shared secrets
   go into an HKDF-SHA256 key schedule.
-- **Crates.** `ml-kem` 0.3.4 (0.3.7 in the Android app), `x25519-dalek` 3.0.0 on `curve25519-dalek` 5.1.0. ML-KEM
+- **Crates.** `ml-kem` 0.3.7, `x25519-dalek` 3.0.0 on `curve25519-dalek` 5.1.0. ML-KEM
   is checked against the NIST ACVP vectors in `testdata/acvp/`.
 - **Standards.** [FIPS 203, Module-Lattice-Based Key-Encapsulation Mechanism Standard](https://csrc.nist.gov/pubs/fips/203/final)
   ([PDF](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.203.pdf)); [RFC 7748, Elliptic Curves for Security](https://www.rfc-editor.org/rfc/rfc7748).
 - **Projects.** [RustCrypto/KEMs, `ml-kem`](https://github.com/RustCrypto/KEMs/tree/master/ml-kem),
-  [documentation](https://docs.rs/ml-kem/0.3.4) (the repository publishes no security policy);
+  [documentation](https://docs.rs/ml-kem/0.3.7) (the repository publishes no security policy);
   [curve25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek) (the repository publishes no
   security policy), [`x25519-dalek` documentation](https://docs.rs/x25519-dalek/3.0.0).
 
@@ -154,10 +154,16 @@ HEAD requests with 404, so those were checked with GET).
   `webpki-roots` 1.0.12 and `rustls-webpki` 0.103.17). The nodes, the explorer and the wallet service serve plain
   HTTP on the loopback address by default; a reverse proxy holds the TLS certificate of a public service. No consensus rule
   depends on TLS.
-- **Crates.** `rustls` 0.23.48 with its `ring` provider only (no aws-lc), and `ring` 0.17.14, which rustls uses
-  for the TLS 1.2 and 1.3 primitives. Lataris does not call `ring` itself.
+- **Crates.** `rustls` 0.23.49 with its `ring` provider only (no aws-lc), and `ring` 0.17.14, which rustls uses
+  for the TLS 1.2 and 1.3 primitives. Lataris does not call `ring` itself. rustls 0.23.48 marks its `ring`
+  provider deprecated, because `ring` has no post-quantum key exchange, and 0.23.49 deprecates the
+  constructors that picked the process default provider by themselves; the code names the provider (once in
+  `crates/ltr-swap`, which `ltr-walletd` uses too, and once in the desktop app's update check), with an
+  `#[expect(deprecated)]` that stops the build the day rustls lifts the deprecation. `ring` stays because it
+  keeps `aws-lc`, C code built with `cmake`, out of the build, the Windows cross-build included; no consensus
+  rule depends on TLS.
 - **Standard.** TLS 1.2 and 1.3, as implemented by rustls.
-- **Project.** [rustls](https://github.com/rustls/rustls), [documentation](https://docs.rs/rustls/0.23.48);
+- **Project.** [rustls](https://github.com/rustls/rustls), [documentation](https://docs.rs/rustls/0.23.49);
   security page: [rustls security policy](https://github.com/rustls/rustls/security/policy).
   [ring](https://github.com/briansmith/ring), [documentation](https://docs.rs/ring/0.17.14); security page:
   [ring security policy](https://github.com/briansmith/ring/security/policy).
@@ -190,8 +196,8 @@ targets compare against.
   library. It is listed because it decides what the web view may do: which commands the page can call, which
   files and origins it can reach. The wallet's keys and encryption stay in Lataris's own Rust code
   (`crates/ltr-wallet`), not in the page.
-- **Crate.** `tauri` 2.13.0 in the desktop and the Android lock files.
-- **Project.** [Tauri](https://github.com/tauri-apps/tauri), [documentation](https://docs.rs/tauri/2.13.0),
+- **Crate.** `tauri` 2.13.1 in the desktop and the Android lock files.
+- **Project.** [Tauri](https://github.com/tauri-apps/tauri), [documentation](https://docs.rs/tauri/2.13.1),
   [Tauri security documentation](https://v2.tauri.app/security/); security page:
   [Tauri security policy](https://github.com/tauri-apps/tauri/security/policy).
 

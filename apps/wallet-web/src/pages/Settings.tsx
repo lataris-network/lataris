@@ -1,4 +1,4 @@
-import { Field, Hash, Ledger, ThemeSwitch, useAnnounce } from "@ltr/ui-kit";
+import { Field, Hash, Ledger, passwordInput, secretInput, ThemeSwitch, useAnnounce } from "@ltr/ui-kit";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ChangeEvent, type FormEvent, useEffect, useId, useState } from "react";
 import { Link } from "react-router";
@@ -18,7 +18,7 @@ import { checkNewPassword, errorText, NewPassword, Section } from "./common";
 import { WalletLanguageMenu } from "../i18n/language";
 import { t } from "../i18n/t";
 
-function ChangePassword() {
+export function ChangePassword() {
   const announce = useAnnounce();
   const client = useQueryClient();
   const id = useId();
@@ -53,7 +53,7 @@ function ChangePassword() {
     <form className="form" onSubmit={(e) => void submit(e)} noValidate>
       <Field id={`${id}-old`} label={t("settings.current_password")} error={tried && !old ? t("settings.enter_the_current_password") : error}>
         {(p) => (
-          <input {...p} type="password" autoComplete="current-password" value={old} onChange={(e) => setOld(e.target.value)} />
+          <input {...p} {...passwordInput("current-password")} type="password" value={old} onChange={(e) => setOld(e.target.value)} />
         )}
       </Field>
       <NewPassword label={t("settings.new_password")} value={pw} confirm={again} onChange={setPw} onConfirm={setAgain} errors={tried ? errors : {}} />
@@ -62,6 +62,30 @@ function ChangePassword() {
         <button type="submit" className="button-secondary">{t("settings.change_password")}</button>
       </div>
     </form>
+  );
+}
+
+/** The word fields of the paper-copy check: one text field for each word asked (`positions`, 1-based). Words are typed
+ * here, so each field is `secretInput` (src/secretfields.test.ts renders it). */
+export function PaperCopyWords({
+  id,
+  positions,
+  answers,
+  onAnswer,
+}: {
+  id: string;
+  positions: number[];
+  answers: string[];
+  onAnswer: (i: number, value: string) => void;
+}) {
+  return (
+    <>
+      {positions.map((pos, i) => (
+        <Field key={pos} id={`${id}-w${pos}`} label={t("settings.word_pos", { pos })}>
+          {(p) => <input {...p} {...secretInput} value={answers[i] ?? ""} onChange={(e) => onAnswer(i, e.target.value)} />}
+        </Field>
+      ))}
+    </>
   );
 }
 
@@ -125,23 +149,10 @@ function CheckWords() {
   return (
     <SecretScreen>
     <form className="form" onSubmit={(e) => void submit(e)} noValidate>
-      {positions.map((pos, i) => (
-        <Field key={pos} id={`${id}-w${pos}`} label={t("settings.word_pos", { pos })}>
-          {(p) => (
-            <input
-              {...p}
-              autoComplete="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              value={answers[i] ?? ""}
-              onChange={(e) => setAnswers(answers.map((a, j) => (j === i ? e.target.value : a)))}
-            />
-          )}
-        </Field>
-      ))}
+      <PaperCopyWords id={id} positions={positions} answers={answers} onAnswer={(i, v) => setAnswers(answers.map((a, j) => (j === i ? v : a)))} />
       <Field id={`${id}-pw`} label={t("settings.wallet_password")} error={error}>
         {(p) => (
-          <input {...p} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <input {...p} {...passwordInput("current-password")} type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
         )}
       </Field>
       <div className="actions">
@@ -242,7 +253,7 @@ function LookFurther() {
       {info.locked && !scanning && (
         <Field id={`${id}-pw`} label={t("settings.wallet_password")} hint={t("settings.the_wallet_is_unlocked_for_five")}>
           {(p) => (
-            <input {...p} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+            <input {...p} {...passwordInput("current-password")} type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
           )}
         </Field>
       )}

@@ -606,6 +606,42 @@ const walletRpc = (method, params = []) =>
 const go = (p) =>
   ev(`(history.pushState({}, '', ${JSON.stringify(p)}), dispatchEvent(new PopStateEvent('popstate')), location.pathname)`);
 
+/**
+ * The page has no WebRTC (src-tauri/src/no_webrtc.js, docs/ANDROID.md, "What the app connects to"): the WebView's proxy
+ * cut-off does not stop WebRTC's UDP, so the app takes the entry points away before the page's scripts run. The page
+ * itself must not have `RTCPeerConnection` and must not be able to make one, and the camera's `getUserMedia`, which the
+ * QR scanner uses, must still be there. A fresh frame made by a script is read too: Android does not say whether a
+ * document-start script runs in such a frame, so what it finds is reported, and it fails nothing (a gap the docs name).
+ */
+async function pageHasNoWebRtc(where) {
+  const seen = await ev(`(() => {
+    const names = ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', 'RTCSessionDescription', 'RTCIceCandidate'];
+    const left = (w) => names.filter((n) => typeof w[n] !== 'undefined');
+    let constructs = false;
+    try {
+      new RTCPeerConnection({ iceServers: [{ urls: 'stun:127.0.0.1:3478' }] }).close();
+      constructs = true;
+    } catch {}
+    const frame = document.createElement('iframe');
+    frame.style.display = 'none';
+    document.body.append(frame);
+    const inFrame = left(frame.contentWindow);
+    frame.remove();
+    return {
+      type: typeof RTCPeerConnection,
+      left: left(window),
+      constructs,
+      inFrame,
+      camera: typeof navigator.mediaDevices?.getUserMedia,
+    };
+  })()`);
+  check(`the page has no WebRTC: RTCPeerConnection is undefined and cannot be constructed (${where})`,
+    seen.type === "undefined" && seen.left.length === 0 && !seen.constructs, JSON.stringify(seen));
+  check(`the camera's getUserMedia is still there (${where})`, seen.camera === "function", JSON.stringify(seen));
+  if (seen.inFrame.length === 0) check(`a new empty frame has no WebRTC either (${where})`, true, "the document-start script ran in it");
+  else notChecked(`a new empty frame has no WebRTC either (${where})`, `known gap: the frame still has ${seen.inFrame.join(", ")} (docs/ANDROID.md says a frame a script makes is not shown to be covered)`);
+}
+
 // -------------------------------------------------------------------------------------------- the run
 
 const results = [];
@@ -708,6 +744,7 @@ async function main() {
   const listeners = tcp.split("\n").filter((l) => /^\s*\d+:\s/.test(l)).map((l) => l.trim().split(/\s+/))
     .filter((f) => f[3] === "0A" && f[7] === uid);
   check("the app listens on no port", listeners.length === 0, `uid ${uid}, listeners ${JSON.stringify(listeners)}`);
+  await pageHasNoWebRtc("first screen");
 
   // Biometric unlock's phone side: the Kotlin plugin (kept by R8) answers through the app's command. The emulator has
   // the sensor and no fingerprint enrolled, so biometric unlock is not offered.
@@ -1193,6 +1230,7 @@ async function offlineSignerPhase() {
     await attach();
     await waitText(/Create a new wallet|Create a wallet/i, 120_000);
     screenshot("20-signer-first-screen");
+    await pageHasNoWebRtc("offline signer phase, first screen");
   });
 
   await signerStep("the first screen offers the offline signer", async () => {

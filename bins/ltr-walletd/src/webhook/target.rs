@@ -333,6 +333,20 @@ impl Target {
         self.allow_private
     }
 
+    /// A warning when events go over plain HTTP to a host that may be on the internet: anything but a
+    /// literal loopback, private or reserved address or `localhost`. The body (the invoice with its address,
+    /// label, message, amounts and txids) and any token in the URL then cross the network unencrypted; the
+    /// signature still stops forged events. Plain HTTP is not refused: a receiver on the same machine or LAN
+    /// is a fair use of it.
+    pub fn plaintext_warning(&self) -> Option<&'static str> {
+        let local = self.host.parse::<IpAddr>().is_ok_and(|ip| !is_public(ip))
+            || self.host == "localhost"
+            || self.host.ends_with(".localhost");
+        (self.scheme == Scheme::Http && !local).then_some(
+            "the webhook URL uses plain http:// to a host that may be on the internet: invoice data (address, label, message, amounts, txids) and any token in the URL cross the network unencrypted; use https://",
+        )
+    }
+
     /// Resolve the host once, by `deadline`, and keep only the addresses the policy allows.
     fn resolve(&self, deadline: Instant) -> Result<Vec<SocketAddr>, String> {
         let (host, port) = (self.host.clone(), self.port);
@@ -405,7 +419,7 @@ impl Target {
                 // connection went to.
                 let name = ServerName::try_from(self.host.clone())
                     .map_err(|_| format!("{} is not a valid TLS server name", self.host))?;
-                let conn = rustls::ClientConnection::new(tls_config(), name)
+                let conn = rustls::ClientConnection::new(tls_config()?, name)
                     .map_err(|e| format!("TLS: {e}"))?;
                 let mut s = Tls { conn, tcp };
                 s.handshake(clock)?;
@@ -436,22 +450,24 @@ impl Target {
     }
 }
 
-/// The TLS client setup: the Mozilla root store, TLS 1.2 and 1.3, built once. The crypto provider is
-/// rustls's process default, which is the ring provider: `ring` is the only provider feature this
-/// workspace enables, and rustls installs it on first use (it panics if two were ever enabled, which the
-/// TLS tests would show). `rustls::crypto::ring::default_provider` is deprecated since 0.23.48.
-fn tls_config() -> Arc<rustls::ClientConfig> {
-    static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+/// The TLS client setup: the Mozilla root store, TLS 1.2 and 1.3, built once. The crypto provider
+/// is named in code, as rustls 0.23.49 wants (its `ClientConfig::builder()` takes the process
+/// default and is deprecated): `ltr_swap::http::tls_provider`, the `ring` provider that is also
+/// rustls's process default and the one the workspace's other HTTPS client uses, `ring` being the
+/// only provider feature enabled here.
+fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
+    static CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
             let roots = rustls::RootCertStore {
                 roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
             };
-            Arc::new(
-                rustls::ClientConfig::builder()
-                    .with_root_certificates(roots)
-                    .with_no_client_auth(),
-            )
+            rustls::ClientConfig::builder_with_provider(ltr_swap::http::tls_provider())
+                .with_safe_default_protocol_versions()
+                .map(|builder| {
+                    Arc::new(builder.with_root_certificates(roots).with_no_client_auth())
+                })
+                .map_err(|e| format!("TLS setup: {e}"))
         })
         .clone()
 }
@@ -661,6 +677,33 @@ mod tests {
     }
 
     #[test]
+    fn plain_http_to_a_host_that_may_be_public_is_warned_about() {
+        for url in [
+            "http://shop.example/hook",
+            "http://203.0.113.9.nip.io/",
+            "http://[2606:4700::1111]/",
+            "HTTP://shop.example/",
+        ] {
+            let t = Target::parse(url, false).unwrap();
+            assert!(t.plaintext_warning().is_some(), "{url}");
+        }
+        // A name may resolve to a LAN address, but nothing says so: still warned about.
+        let t = Target::parse("http://receiver.lan:8080/", true).unwrap();
+        assert!(t.plaintext_warning().is_some());
+        // TLS, or a receiver that is certainly on this machine or the LAN: no warning.
+        for (url, private) in [
+            ("https://shop.example/hook", false),
+            ("http://127.0.0.1:8080/", true),
+            ("http://192.168.1.20/hook", true),
+            ("http://[::1]/", true),
+            ("http://localhost:9000/", true),
+        ] {
+            let t = Target::parse(url, private).unwrap();
+            assert_eq!(t.plaintext_warning(), None, "{url}");
+        }
+    }
+
+    #[test]
     fn errors_never_repeat_the_url() {
         for bad in ["ftp://h/secret-token", "http://u:secret-token@h/"] {
             assert!(
@@ -719,7 +762,7 @@ mod tests {
     #[test]
     fn the_tls_setup_builds() {
         // The ring provider with its full TLS 1.3 and 1.2 suites.
-        let config = tls_config();
+        let config = tls_config().unwrap();
         let got: Vec<_> = config
             .crypto_provider()
             .cipher_suites

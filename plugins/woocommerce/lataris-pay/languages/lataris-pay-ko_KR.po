@@ -1,0 +1,621 @@
+# Copyright (C) 2026 The Lataris developers
+# This file is distributed under the GPLv2 or later.
+msgid ""
+msgstr ""
+"Project-Id-Version: Lataris Pay for WooCommerce 0.1.0\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: ko_KR\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"X-Domain: lataris-pay\n"
+
+#. Plugin Name of the plugin
+#: lataris-pay.php
+msgid "Lataris Pay for WooCommerce"
+msgstr "Lataris Pay for WooCommerce"
+
+#. Description of the plugin
+#: lataris-pay.php
+msgid "Accept LTR through your own Lataris wallet service (ltr-walletd): one payment request per order, paid only once the payment is confirmed in blocks."
+msgstr "직접 운영하는 Lataris 지갑 서비스 ltr-walletd 를 통해 LTR 결제를 받으세요. 주문마다 결제 요청이 하나씩 만들어지며, 결제가 블록에서 확인된 뒤에야 결제 완료로 처리됩니다."
+
+#: lataris-pay.php:44
+msgid "Lataris Pay needs a 64-bit PHP and has not started."
+msgstr "Lataris Pay 는 64비트 PHP가 필요하며 시작되지 않았습니다."
+
+#: src/WP/AdminBox.php:33 src/WP/PaymentBox.php:167
+msgid "Payment in LTR"
+msgstr "LTR 결제"
+
+#: src/WP/AdminBox.php:44
+msgid "This order is not paid in LTR."
+msgstr "이 주문은 LTR 로 결제되지 않습니다."
+
+#: src/WP/AdminBox.php:48
+msgid "No payment request was made for this order. The order notes say why."
+msgstr "이 주문에는 결제 요청이 만들어지지 않았습니다. 이유는 주문 메모에 나와 있습니다."
+
+#: src/WP/AdminBox.php:53
+msgid "Invoice"
+msgstr "결제 요청"
+
+#: src/WP/AdminBox.php:54 src/WP/PaymentBox.php:178
+msgid "Amount"
+msgstr "금액"
+
+#: src/WP/AdminBox.php:55 src/WP/PaymentBox.php:179
+msgid "Address"
+msgstr "주소"
+
+#: src/WP/AdminBox.php:56
+msgid "Order total"
+msgstr "주문 합계"
+
+#: src/WP/AdminBox.php:57
+msgid "Rate used"
+msgstr "적용된 환율"
+
+#: src/WP/AdminBox.php:58
+msgid "Wallet status"
+msgstr "지갑 상태"
+
+#: src/WP/AdminBox.php:58
+msgid "(late)"
+msgstr "(지연)"
+
+#: src/WP/AdminBox.php:59
+msgid "Received"
+msgstr "수신됨"
+
+#: src/WP/AdminBox.php:60
+msgid "Not yet in a block"
+msgstr "아직 블록에 없음"
+
+#: src/WP/AdminBox.php:61
+msgid "Confirmations"
+msgstr "확인"
+
+#: src/WP/AdminBox.php:62
+msgid "Last checked"
+msgstr "마지막 확인 시각"
+
+#: src/WP/AdminBox.php:74
+msgid "Check now"
+msgstr "지금 확인"
+
+#: src/WP/AdminBox.php:76
+msgid "Refunds are made by hand: send the coins from your wallet, then record the refund here. This plugin never sends coins."
+msgstr "환불은 직접 처리합니다. 지갑에서 코인을 보낸 다음 여기에 환불을 기록하세요. 이 플러그인은 코인을 절대 보내지 않습니다."
+
+#: src/WP/AdminBox.php:83
+msgid "You are not allowed to check this order."
+msgstr "이 주문을 확인할 권한이 없습니다."
+
+#: src/WP/AdminBox.php:89
+msgid "The payment request could not be checked just now: the wallet service could not be read. The details are in the WooCommerce log (source lataris-pay)."
+msgstr "지금은 결제 요청을 확인할 수 없었습니다. 지갑 서비스를 읽을 수 없었습니다. 자세한 내용은 WooCommerce 로그(소스 lataris-pay)에 있습니다."
+
+#: src/WP/BlocksSupport.php:61 src/WP/BlocksSupport.php:63 src/WP/Gateway.php:51
+msgid "Pay with LTR"
+msgstr "LTR 로 결제"
+
+#: src/WP/ConnectionPage.php:41 src/WP/ConnectionPage.php:41 src/WP/ConnectionPage.php:235
+msgid "Lataris connection"
+msgstr "Lataris 연결"
+
+#: src/WP/ConnectionPage.php:61
+msgid "You are not allowed to change the Lataris connection."
+msgstr "Lataris 연결을 변경할 권한이 없습니다."
+
+#: src/WP/ConnectionPage.php:185
+msgid "The connection settings were saved."
+msgstr "연결 설정을 저장했습니다."
+
+#: src/WP/ConnectionPage.php:187
+msgid "Not saved: the wallet service URL must be http:// or https:// with a host and an optional port, and nothing after it (for example http://127.0.0.1:47334/)."
+msgstr "저장되지 않음: 지갑 서비스 URL은 호스트와 선택 사항인 포트가 있는 http:// 또는 https:// 형식이어야 하며, 그 뒤에는 아무것도 없어야 합니다(예: http://127.0.0.1:47334/)."
+
+#: src/WP/ConnectionPage.php:189
+msgid "Not saved: plain http:// is accepted only for this computer (127.0.0.1) or a private network address. For any other address, put the wallet service behind https://."
+msgstr "저장되지 않음: 일반 http:// 는 이 컴퓨터(127.0.0.1) 또는 사설 네트워크 주소에만 허용됩니다. 그 밖의 주소에는 지갑 서비스를 https:// 뒤에 두세요."
+
+#: src/WP/ConnectionPage.php:191
+msgid "Not saved: orders are still watched on the current network (listed under Network). Their payment requests are in the current network's wallet, so after the change they are no longer checked until the network is set back. Tick \"Change the network anyway\" to confirm."
+msgstr "저장되지 않음: 주문이 아직 현재 네트워크에서 감시되고 있습니다(네트워크 아래에 나열됨). 해당 결제 요청은 현재 네트워크의 지갑에 있으므로, 변경 후에는 네트워크를 되돌리기 전까지 더 이상 확인되지 않습니다. 확인하려면 \"그래도 네트워크 변경\"을 선택하세요."
+
+#: src/WP/ConnectionPage.php:193
+msgid "Not saved: a cookie file is read only for a wallet service on this server (127.0.0.1, ::1 or localhost). For a wallet service elsewhere, paste a credential instead."
+msgstr "저장되지 않음: cookie 파일은 이 서버에 있는 지갑 서비스(127.0.0.1, ::1 또는 localhost)에 대해서만 읽습니다. 다른 곳에 있는 지갑 서비스에는 대신 자격 증명을 붙여넣으세요."
+
+#: src/WP/ConnectionPage.php:195
+msgid "Not saved: the cookie file must be given as a full path to the file named .cookie in the wallet folder."
+msgstr "저장되지 않음: cookie 파일은 지갑 폴더에 있는 .cookie 라는 파일의 전체 경로로 지정해야 합니다."
+
+#: src/WP/ConnectionPage.php:197
+msgid "Not saved: the credential must be written as name:password, without spaces."
+msgstr "저장되지 않음: 자격 증명은 공백 없이 name:password 형식으로 써야 합니다."
+
+#: src/WP/ConnectionPage.php:199
+msgid "Not saved: the webhook secret must be the 64 characters printed by ltr-wallet-cli invoice webhook-secret."
+msgstr "저장되지 않음: webhook 시크릿은 ltr-wallet-cli invoice webhook-secret 이 출력하는 64자여야 합니다."
+
+#: src/WP/ConnectionPage.php:201
+msgid "Connected. The wallet service is on the network chosen here and its wallet is watch-only, so it cannot spend. Webhooks are on."
+msgstr "연결되었습니다. 지갑 서비스는 여기서 선택한 네트워크에 있으며 지갑이 보기 전용이므로 지출할 수 없습니다. Webhook 이 켜져 있습니다."
+
+#: src/WP/ConnectionPage.php:203
+msgid "Connected. The wallet is watch-only, so it cannot spend. Webhooks are off: orders are still checked every minute, but payments are noticed sooner with webhooks on."
+msgstr "연결되었습니다. 지갑이 보기 전용이므로 지출할 수 없습니다. Webhook 이 꺼져 있습니다. 주문은 계속 1분마다 확인되지만, webhook 을 켜면 결제를 더 빨리 알아챕니다."
+
+#: src/WP/ConnectionPage.php:205
+msgid "Connected, and webhooks are on. This wallet holds keys: the credential stored here could spend from it while it is unlocked. Use a watch-only wallet for the shop."
+msgstr "연결되었으며 webhook 이 켜져 있습니다. 이 지갑에는 키가 있습니다. 여기에 저장된 자격 증명으로 지갑이 잠금 해제된 동안 지출할 수 있습니다. 상점에는 보기 전용 지갑을 사용하세요."
+
+#: src/WP/ConnectionPage.php:207
+msgid "Connected, but webhooks are off and this wallet holds keys: the credential stored here could spend from it while it is unlocked. Use a watch-only wallet for the shop, and turn webhooks on."
+msgstr "연결되었지만 webhook 이 꺼져 있고 이 지갑에는 키가 있습니다. 여기에 저장된 자격 증명으로 지갑이 잠금 해제된 동안 지출할 수 있습니다. 상점에는 보기 전용 지갑을 사용하고 webhook 을 켜세요."
+
+#: src/WP/ConnectionPage.php:209
+msgid "The wallet service is on another network than the one chosen here. No order will be taken until they match."
+msgstr "지갑 서비스가 여기서 선택한 네트워크와 다른 네트워크에 있습니다. 둘이 일치하기 전까지는 주문을 받지 않습니다."
+
+#: src/WP/ConnectionPage.php:211
+msgid "The wallet service is running but has no wallet loaded."
+msgstr "지갑 서비스는 실행 중이지만 불러온 지갑이 없습니다."
+
+#: src/WP/ConnectionPage.php:213
+msgid "The wallet service could not be reached at this URL. Is ltr-walletd running, and may the web server connect to it?"
+msgstr "이 URL에서 지갑 서비스에 연결할 수 없었습니다. ltr-walletd 가 실행 중이며 웹 서버가 연결할 수 있나요?"
+
+#: src/WP/ConnectionPage.php:215
+msgid "The wallet service refused the credential. If you pasted the cookie, it changes each time ltr-walletd starts: paste the new one, or read the cookie file instead."
+msgstr "지갑 서비스가 자격 증명을 거부했습니다. cookie 를 붙여넣었다면, cookie 는 ltr-walletd 가 시작될 때마다 바뀝니다. 새 cookie 를 붙여넣거나 대신 cookie 파일을 읽도록 하세요."
+
+#: src/WP/ConnectionPage.php:217
+msgid "The credential could not be read. Check the cookie file path and that the web server may read the file."
+msgstr "자격 증명을 읽을 수 없었습니다. cookie 파일 경로와 웹 서버가 해당 파일을 읽을 수 있는지 확인하세요."
+
+#: src/WP/ConnectionPage.php:219
+msgid "Set the wallet service URL first."
+msgstr "먼저 지갑 서비스 URL을 설정하세요."
+
+#: src/WP/ConnectionPage.php:221
+msgid "The webhook secret was fetched from the wallet service and stored."
+msgstr "webhook 시크릿을 지갑 서비스에서 가져와 저장했습니다."
+
+#: src/WP/ConnectionPage.php:223
+msgid "The webhook secret could not be fetched. Check the connection first."
+msgstr "webhook 시크릿을 가져올 수 없었습니다. 먼저 연결을 확인하세요."
+
+#: src/WP/ConnectionPage.php:225
+msgid "The wallet service gave an answer this plugin could not use. The details are in the WooCommerce log (source lataris-pay)."
+msgstr "지갑 서비스가 이 플러그인에서 사용할 수 없는 응답을 보냈습니다. 자세한 내용은 WooCommerce 로그(소스 lataris-pay)에 있습니다."
+
+#: src/WP/ConnectionPage.php:242
+msgid "The wallet service has a single credential, and it has every right, spending included, while the wallet is unlocked. Connect this shop to a watch-only wallet: it makes payment requests and sees payments, but holds no keys and cannot spend."
+msgstr "지갑 서비스에는 자격 증명이 하나뿐이며, 지갑이 잠금 해제된 동안에는 지출을 포함한 모든 권한이 있습니다. 이 상점을 보기 전용 지갑에 연결하세요. 보기 전용 지갑은 결제 요청을 만들고 결제를 볼 수 있지만, 키가 없으며 지출할 수 없습니다."
+
+#: src/WP/ConnectionPage.php:249
+msgid "Wallet service URL"
+msgstr "지갑 서비스 URL"
+
+#: src/WP/ConnectionPage.php:251
+msgid "Where ltr-walletd answers, normally on this computer (http://127.0.0.1:47334/ on the main network). Plain http:// is accepted only for this computer or a private network address; anything else must be https://."
+msgstr "ltr-walletd 가 응답하는 곳으로, 보통 이 컴퓨터입니다(메인 네트워크에서는 http://127.0.0.1:47334/). 일반 http:// 는 이 컴퓨터 또는 사설 네트워크 주소에만 허용되며, 그 밖의 주소는 https:// 여야 합니다."
+
+#: src/WP/ConnectionPage.php:253
+msgid "Network"
+msgstr "네트워크"
+
+#: src/WP/ConnectionPage.php:255
+msgid "Main network"
+msgstr "메인 네트워크"
+
+#: src/WP/ConnectionPage.php:256
+msgid "Test network"
+msgstr "테스트 네트워크"
+
+#: src/WP/ConnectionPage.php:257
+msgid "Local test network (regtest)"
+msgstr "로컬 테스트 네트워크(regtest)"
+
+#. translators: %s: a list of order numbers.
+#: src/WP/ConnectionPage.php:271
+#, php-format
+msgid "Orders still watched on this network: %s. If the network is changed, they are no longer checked until it is set back."
+msgstr "이 네트워크에서 아직 감시 중인 주문: %s. 네트워크를 변경하면 되돌리기 전까지 더 이상 확인되지 않습니다."
+
+#: src/WP/ConnectionPage.php:272
+msgid "Change the network anyway"
+msgstr "그래도 네트워크 변경"
+
+#: src/WP/ConnectionPage.php:276 src/WP/ConnectionPage.php:281
+msgid "Credential"
+msgstr "자격 증명"
+
+#: src/WP/ConnectionPage.php:277
+msgid "Read the cookie file each time (recommended when the web server may read it)"
+msgstr "cookie 파일을 매번 읽기(웹 서버가 읽을 수 있을 때 권장)"
+
+#: src/WP/ConnectionPage.php:278
+msgid "Cookie file path"
+msgstr "cookie 파일 경로"
+
+#: src/WP/ConnectionPage.php:279
+msgid "Store a credential here"
+msgstr "자격 증명을 여기에 저장"
+
+#: src/WP/ConnectionPage.php:281 src/WP/ConnectionPage.php:289
+msgid "Stored; leave empty to keep it"
+msgstr "저장됨. 유지하려면 비워 두세요"
+
+#: src/WP/ConnectionPage.php:281 src/WP/ConnectionPage.php:289
+msgid "Not set"
+msgstr "설정되지 않음"
+
+#: src/WP/ConnectionPage.php:283
+msgid "Forget the stored credential"
+msgstr "저장된 자격 증명 삭제"
+
+#: src/WP/ConnectionPage.php:285
+msgid "The cookie (the whole line in the wallet folder's .cookie file) changes each time ltr-walletd starts, so a stored copy stops working after a restart."
+msgstr "cookie(지갑 폴더의 .cookie 파일에 있는 한 줄 전체)는 ltr-walletd 가 시작될 때마다 바뀌므로, 저장해 둔 사본은 재시작 후 작동하지 않습니다."
+
+#: src/WP/ConnectionPage.php:288
+msgid "Webhook secret"
+msgstr "Webhook 시크릿"
+
+#: src/WP/ConnectionPage.php:291
+msgid "Forget the stored secret"
+msgstr "저장된 시크릿 삭제"
+
+#: src/WP/ConnectionPage.php:293
+msgid "Start ltr-walletd with this webhook URL:"
+msgstr "다음 webhook URL로 ltr-walletd 를 시작하세요:"
+
+#: src/WP/ConnectionPage.php:297
+msgid "Save the connection"
+msgstr "연결 저장"
+
+#: src/WP/ConnectionPage.php:300
+msgid "Checks"
+msgstr "확인 도구"
+
+#: src/WP/ConnectionPage.php:302
+msgid "Check the connection"
+msgstr "연결 확인"
+
+#: src/WP/ConnectionPage.php:303
+msgid "Fetch the webhook secret from the wallet service"
+msgstr "지갑 서비스에서 webhook 시크릿 가져오기"
+
+#: src/WP/Gateway.php:24
+msgid "LTR (Lataris)"
+msgstr "LTR (Lataris)"
+
+#: src/WP/Gateway.php:25
+msgid "Customers pay in LTR to an address from your own Lataris wallet service. An order counts as paid only once the payment is confirmed in blocks. Refunds are made by hand from your wallet: this plugin never sends coins."
+msgstr "고객은 직접 운영하는 Lataris 지갑 서비스의 주소로 LTR 결제를 합니다. 주문은 결제가 블록에서 확인된 뒤에야 결제 완료로 처리됩니다. 환불은 지갑에서 직접 처리합니다. 이 플러그인은 코인을 절대 보내지 않습니다."
+
+#: src/WP/Gateway.php:43
+msgid "Enable"
+msgstr "사용"
+
+#: src/WP/Gateway.php:45
+msgid "Offer payment in LTR at checkout"
+msgstr "결제 시 LTR 결제 제공"
+
+#: src/WP/Gateway.php:49
+msgid "Title"
+msgstr "제목"
+
+#: src/WP/Gateway.php:54
+msgid "Description"
+msgstr "설명"
+
+#: src/WP/Gateway.php:56
+msgid "After you place the order, you will see the address and the exact amount to send from your Lataris wallet."
+msgstr "주문을 하면 Lataris 지갑에서 보낼 주소와 정확한 금액이 표시됩니다."
+
+#: src/WP/Gateway.php:59
+msgid "Fixed rate"
+msgstr "고정 환율"
+
+#: src/WP/Gateway.php:63
+msgid "Used only when the shop currency is not LTR: how much of the shop currency one LTR is worth, as a decimal number (for example 0.25). The rate is stated in the shop currency at the time you save it, and is used only for orders in that currency: in any other currency (a currency switcher, an order made in another currency) payment in LTR is not offered. The rate is applied when an order is placed and stored on the order; the amount in LTR is rounded up to the smallest unit. This plugin never fetches a price from anywhere: change the rate here when you want it to change."
+msgstr "상점 통화가 LTR 이 아닐 때만 사용됩니다. 1 LTR 이 상점 통화로 얼마인지를 소수로 입력하세요(예: 0.25). 환율은 저장하는 시점의 상점 통화로 표시되며, 해당 통화의 주문에만 사용됩니다. 그 밖의 통화(통화 전환기, 다른 통화로 한 주문)에서는 LTR 결제가 제공되지 않습니다. 환율은 주문이 이루어질 때 적용되어 주문에 저장되며, LTR 금액은 가장 작은 단위로 올림됩니다. 이 플러그인은 어디에서도 가격을 가져오지 않습니다. 환율을 바꾸려면 여기에서 변경하세요."
+
+#: src/WP/Gateway.php:70
+msgid "When an order counts as paid"
+msgstr "주문이 결제 완료로 처리되는 때"
+
+#: src/WP/Gateway.php:74
+msgid "The payment must be in a block with enough confirmations and enough of the network's work on top. Choose a stricter level for larger orders. A payment that is not yet in a block never counts."
+msgstr "결제는 충분한 확인 수와 그 위에 충분한 네트워크 작업이 쌓인 블록에 있어야 합니다. 더 큰 주문에는 더 엄격한 단계를 선택하세요. 아직 블록에 없는 결제는 절대 인정되지 않습니다."
+
+#: src/WP/Gateway.php:77
+msgid "Time to pay (minutes)"
+msgstr "결제 시간(분)"
+
+#: src/WP/Gateway.php:85
+msgid "How long the customer has to send the payment, from 10 minutes to a day. An order with no payment by then is cancelled; a payment that arrives later is left for you to review. Until then an unpaid order keeps its items' stock reserved (WooCommerce reduces stock when the order goes on hold): use a short time for scarce items."
+msgstr "고객이 결제를 보낼 수 있는 시간으로, 10분에서 하루까지입니다. 그때까지 결제가 없는 주문은 취소되며, 나중에 도착한 결제는 검토하실 수 있도록 남겨 둡니다. 그때까지 미결제 주문은 상품의 재고를 확보해 둡니다(WooCommerce 는 주문이 보류 중이 될 때 재고를 줄입니다). 희소한 상품에는 짧은 시간을 사용하세요."
+
+#: src/WP/Gateway.php:98
+msgid "Small orders: about one minute of network work"
+msgstr "소규모 주문: 네트워크 작업 약 1분"
+
+#: src/WP/Gateway.php:100
+msgid "Large orders: about one hour of network work"
+msgstr "대규모 주문: 네트워크 작업 약 1시간"
+
+#: src/WP/Gateway.php:102
+msgid "Everyday orders: about ten minutes of network work (recommended)"
+msgstr "일반 주문: 네트워크 작업 약 10분(권장)"
+
+#. translators: 1: the currency the rate was set in, 2: the shop currency now.
+#: src/WP/Gateway.php:122
+#, php-format
+msgid "The fixed rate was set for %1$s, and the shop currency is now %2$s. The rate was removed: enter the rate in %2$s."
+msgstr "고정 환율이 %1$s 용으로 설정되어 있었는데 상점 통화가 이제 %2$s 입니다. 환율이 삭제되었습니다. %2$s 기준 환율을 입력하세요."
+
+#: src/WP/Gateway.php:128
+msgid "The fixed rate was not saved: write a number greater than zero with at most 8 decimals, for example 0.25."
+msgstr "고정 환율이 저장되지 않았습니다. 0보다 크고 소수점 이하 8자리까지인 숫자를 입력하세요(예: 0.25)."
+
+#: src/WP/Gateway.php:169
+msgid "The connection to your wallet service is not set up yet, so this payment method is not offered."
+msgstr "지갑 서비스 연결이 아직 설정되지 않았으므로 이 결제 수단은 제공되지 않습니다."
+
+#: src/WP/Gateway.php:169
+msgid "Set up the connection"
+msgstr "연결 설정"
+
+#: src/WP/Gateway.php:171
+msgid "Connection to the wallet service"
+msgstr "지갑 서비스 연결"
+
+#: src/WP/Gateway.php:177
+msgid "The fixed rate is not stated in the shop currency, so it is not used. Enter the rate again and save."
+msgstr "고정 환율이 상점 통화로 표시되어 있지 않으므로 사용되지 않습니다. 환율을 다시 입력하고 저장하세요."
+
+#. translators: %1$s: currency code.
+#: src/WP/Gateway.php:180
+#, php-format
+msgid "The fixed rate is stated in %1$s and is used only for orders in %1$s."
+msgstr "고정 환율은 %1$s 로 표시되어 있으며 %1$s 주문에만 사용됩니다."
+
+#: src/WP/Notes.php:38
+msgid "No payment request was made: the wallet service could not be reached. The customer was asked to try again or choose another payment method."
+msgstr "결제 요청이 만들어지지 않았습니다. 지갑 서비스에 연결할 수 없었습니다. 고객에게 다시 시도하거나 다른 결제 수단을 선택하도록 안내했습니다."
+
+#: src/WP/Notes.php:40
+msgid "No payment request was made: the wallet service refused the credential this plugin holds. Check the connection settings."
+msgstr "결제 요청이 만들어지지 않았습니다. 지갑 서비스가 이 플러그인이 가진 자격 증명을 거부했습니다. 연결 설정을 확인하세요."
+
+#: src/WP/Notes.php:42
+msgid "No payment request was made: the credential for the wallet service could not be read. Check the connection settings."
+msgstr "결제 요청이 만들어지지 않았습니다. 지갑 서비스의 자격 증명을 읽을 수 없었습니다. 연결 설정을 확인하세요."
+
+#: src/WP/Notes.php:44
+msgid "No payment request was made: the connection to the wallet service is not set up."
+msgstr "결제 요청이 만들어지지 않았습니다. 지갑 서비스 연결이 설정되지 않았습니다."
+
+#: src/WP/Notes.php:46
+msgid "No payment request was made: the wallet service answered with an error. The details are in the WooCommerce log (source lataris-pay)."
+msgstr "결제 요청이 만들어지지 않았습니다. 지갑 서비스가 오류로 응답했습니다. 자세한 내용은 WooCommerce 로그(소스 lataris-pay)에 있습니다."
+
+#: src/WP/Notes.php:48
+msgid "No payment request was made: the wallet service gave an answer this plugin could not check. The details are in the WooCommerce log (source lataris-pay)."
+msgstr "결제 요청이 만들어지지 않았습니다. 지갑 서비스가 이 플러그인에서 확인할 수 없는 응답을 보냈습니다. 자세한 내용은 WooCommerce 로그(소스 lataris-pay)에 있습니다."
+
+#. translators: 1: invoice number in the wallet, 2: amount in LTR, 3: address, 4: date and time.
+#: src/WP/Notes.php:60
+#, php-format
+msgid "Payment request %1$d made in the wallet: %2$s LTR to %3$s, open until %4$s. The order waits on hold for the payment."
+msgstr "결제 요청 %1$d 번을 지갑에서 만들었습니다: %2$s LTR, 주소 %3$s, %4$s 까지 유효합니다. 주문은 보류 중 상태로 결제를 기다립니다."
+
+#. translators: 1: amount in LTR, 2: number of confirmations.
+#: src/WP/Notes.php:79
+#, php-format
+msgid "A payment of %1$s LTR is seen. The order counts as paid once the payment is in a block with %2$d confirmations and the network work the settings ask for."
+msgstr "%1$s LTR 결제가 감지되었습니다. 결제가 확인 %2$d회의 블록에 들어가고 설정에서 요구하는 네트워크 작업에 도달하면 주문이 결제 완료로 처리됩니다."
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:82
+#, php-format
+msgid "A further payment is seen: %s LTR received in all, not all of it in a block yet."
+msgstr "추가 결제가 감지되었습니다: 총 %s LTR 을 받았으며, 아직 모두 블록에 있지는 않습니다."
+
+#. translators: 1: amount in LTR, 2: number of confirmations, 3: transaction ids.
+#: src/WP/Notes.php:85
+#, php-format
+msgid "Paid: %1$s LTR received in blocks, with %2$d confirmations and the required network work. Transactions: %3$s."
+msgstr "결제 완료: 블록에서 %1$s LTR 을 받았으며, 확인 %2$d회와 필요한 네트워크 작업에 도달했습니다. 트랜잭션: %3$s."
+
+#. translators: 1: amount in LTR, 2: number of confirmations.
+#: src/WP/Notes.php:88
+#, php-format
+msgid "The payment meets the rule for paid again: %1$s LTR in blocks, with %2$d confirmations."
+msgstr "결제가 다시 결제 완료 규칙을 충족합니다: 블록에 %1$s LTR, 확인 %2$d회."
+
+#. translators: 1: amount received in LTR, 2: amount asked for in LTR, 3: amount missing in LTR.
+#: src/WP/Notes.php:91
+#, php-format
+msgid "Underpaid: %1$s LTR of %2$s LTR received in blocks. The customer is asked to send the remaining %3$s LTR. Do not ship until the order is paid."
+msgstr "결제 부족: 블록에서 %2$s LTR 중 %1$s LTR 을 받았습니다. 고객에게 나머지 %3$s LTR 을 보내도록 안내합니다. 주문이 결제 완료될 때까지 배송하지 마세요."
+
+#: src/WP/Notes.php:93
+msgid "The payment seen earlier is no longer seen: it was replaced or dropped before it reached a block. The order waits for payment again."
+msgstr "이전에 감지된 결제가 더 이상 감지되지 않습니다. 블록에 들어가기 전에 교체되었거나 폐기되었습니다. 주문이 다시 결제를 기다립니다."
+
+#: src/WP/Notes.php:95
+msgid "The payment request expired without a payment in a block. The order was cancelled."
+msgstr "결제 요청이 블록에 결제가 없는 채로 만료되었습니다. 주문이 취소되었습니다."
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:98
+#, php-format
+msgid "Money that makes up the amount arrived after the payment request expired (%s LTR received in all). It is not counted automatically: check it in your wallet, then fulfil the order or refund the customer by hand."
+msgstr "금액을 채우는 돈이 결제 요청이 만료된 뒤에 도착했습니다(총 %s LTR 을 받음). 자동으로 인정되지 않습니다. 지갑에서 확인한 다음 주문을 처리하거나 고객에게 직접 환불하세요."
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:101
+#, php-format
+msgid "The order was edited after its payment request was made: its total no longer matches the %s LTR asked for. The payment is not counted automatically: check it in your wallet and settle the difference with the customer by hand."
+msgstr "결제 요청이 만들어진 뒤에 주문이 수정되었습니다. 주문 합계가 요청한 %s LTR 과 더 이상 일치하지 않습니다. 결제는 자동으로 인정되지 않습니다. 지갑에서 확인하고 차액을 고객과 직접 정산하세요."
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:104
+#, php-format
+msgid "A further payment came to this paid order's address (%s LTR received in all). The order is unchanged; refund the extra by hand from your wallet if needed."
+msgstr "이미 결제된 이 주문의 주소로 추가 결제가 도착했습니다(총 %s LTR 을 받음). 주문은 그대로입니다. 필요하면 초과분을 지갑에서 직접 환불하세요."
+
+#. translators: %d: number of payments.
+#: src/WP/Notes.php:107
+#, php-format
+msgid "This payment request has more than %d payments, more than this plugin reads. Check them in your wallet, then fulfil the order or refund the customer by hand."
+msgstr "이 결제 요청에는 %d 건이 넘는 결제가 있어 이 플러그인이 읽는 수를 넘습니다. 지갑에서 확인한 다음 주문을 처리하거나 고객에게 직접 환불하세요."
+
+#: src/WP/Notes.php:109
+msgid "The payment was sent before the payment request expired, but reached a block more than an hour after it. Check it in your wallet, then fulfil the order or refund the customer by hand."
+msgstr "결제는 결제 요청이 만료되기 전에 보내졌지만, 만료 후 1시간이 넘어서 블록에 들어갔습니다. 지갑에서 확인한 다음 주문을 처리하거나 고객에게 직접 환불하세요."
+
+#. translators: 1: the wallet's status word, 2: amount in LTR, 3: number of confirmations.
+#: src/WP/Notes.php:112
+#, php-format
+msgid "Do not ship: the payment no longer meets the rule for paid (the wallet now reports %1$s, %2$s LTR in blocks, %3$d confirmations). This can follow a reorganisation of the chain. The order is on hold until you decide."
+msgstr "배송하지 마세요: 결제가 더 이상 결제 완료 규칙을 충족하지 않습니다(지갑은 이제 %1$s, 블록에 %2$s LTR, 확인 %3$d회로 보고합니다). 체인 재구성 뒤에 이런 일이 생길 수 있습니다. 결정하실 때까지 주문은 보류 중입니다."
+
+#. translators: 1: the wallet's status word, 2: amount in LTR, 3: number of confirmations.
+#: src/WP/Notes.php:115
+#, php-format
+msgid "The payment request changed: the wallet now reports %1$s, %2$s LTR received, %3$d confirmations."
+msgstr "결제 요청이 변경되었습니다: 지갑은 이제 %1$s, %2$s LTR 수신, 확인 %3$d회로 보고합니다."
+
+#: src/WP/Notes.php:121
+msgid "The payment request could not be read from the wallet service, and the time this plugin watches it has passed: it is no longer checked. Check the payment in your wallet, and use \"Check now\" once the wallet service answers again."
+msgstr "지갑 서비스에서 결제 요청을 읽을 수 없었고, 이 플러그인이 결제 요청을 감시하는 시간도 지났습니다. 더 이상 확인되지 않습니다. 지갑에서 결제를 확인하고, 지갑 서비스가 다시 응답하면 \"지금 확인\"을 사용하세요."
+
+#. translators: 1: the order's network, 2: the network the shop is connected to now.
+#: src/WP/Notes.php:132
+#, php-format
+msgid "This order's payment request is on the %1$s network, and the shop's wallet connection is now set to %2$s, so it is not checked. It is checked again if the connection is set back to %1$s; otherwise check the payment in that network's wallet."
+msgstr "이 주문의 결제 요청은 %1$s 네트워크에 있고 상점의 지갑 연결은 이제 %2$s 로 설정되어 있으므로 확인되지 않습니다. 연결을 %1$s 로 되돌리면 다시 확인됩니다. 그렇지 않으면 해당 네트워크의 지갑에서 결제를 확인하세요."
+
+#: src/WP/Notes.php:137
+msgid "Do not ship: another order holds the same payment request (an order copied with its payment details?). One payment must not pay two orders, so this order is on hold and no longer checked. Check the payment in your wallet and decide by hand."
+msgstr "배송하지 마세요: 다른 주문이 같은 결제 요청을 가지고 있습니다(결제 정보와 함께 복사된 주문인가요?). 하나의 결제로 두 주문을 결제해서는 안 되므로 이 주문은 보류 중이며 더 이상 확인되지 않습니다. 지갑에서 결제를 확인하고 직접 결정하세요."
+
+#: src/WP/Notes.php:142
+msgid "The wallet service answered several times that it no longer has this payment request under its number (for example after a wallet restore), so it is no longer checked. Check the payment in your wallet."
+msgstr "지갑 서비스가 이 결제 요청을 번호로는 더 이상 가지고 있지 않다고 여러 번 응답했습니다(예: 지갑 복원 후). 그래서 더 이상 확인되지 않습니다. 지갑에서 결제를 확인하세요."
+
+#: src/WP/Notes.php:147
+msgid "The order status was left as it is, because it was changed by hand."
+msgstr "주문 상태가 직접 변경되었으므로 그대로 두었습니다."
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:157
+#, php-format
+msgid "Overpaid by %s LTR. Refund the difference by hand from your wallet if needed: this plugin never sends coins."
+msgstr "%s LTR 만큼 초과 결제되었습니다. 필요하면 차액을 지갑에서 직접 환불하세요. 이 플러그인은 코인을 절대 보내지 않습니다."
+
+#: src/WP/Orders.php:108 src/WP/Orders.php:111
+msgid "This order cannot be paid in LTR. Please choose another payment method."
+msgstr "이 주문은 LTR 로 결제할 수 없습니다. 다른 결제 수단을 선택해 주세요."
+
+#: src/WP/Orders.php:116 src/WP/Orders.php:137
+msgid "Payment in LTR is not available right now. Please try again later or choose another payment method."
+msgstr "지금은 LTR 결제를 이용할 수 없습니다. 나중에 다시 시도하거나 다른 결제 수단을 선택해 주세요."
+
+#. translators: 1: order number, 2: the shop's name. Shown in the customer's wallet as what the payment is for.
+#: src/WP/Orders.php:131
+#, php-format
+msgid "Order %1$s at %2$s"
+msgstr "%2$s 의 주문 %1$s"
+
+#: src/WP/Orders.php:187
+msgid "This order already has a payment request. Please open your order page to see it."
+msgstr "이 주문에는 이미 결제 요청이 있습니다. 주문 페이지를 열어 확인해 주세요."
+
+#: src/WP/PaymentBox.php:51
+msgid "Your payment is confirmed. Thank you."
+msgstr "결제가 확인되었습니다. 감사합니다."
+
+#: src/WP/PaymentBox.php:53
+msgid "The time to pay has run out, so the order was cancelled. If you sent a payment, please contact the shop."
+msgstr "결제 시간이 지나서 주문이 취소되었습니다. 결제를 보내셨다면 상점에 문의해 주세요."
+
+#: src/WP/PaymentBox.php:56
+msgid "The shop is reviewing this payment and will contact you."
+msgstr "상점에서 이 결제를 검토하고 있으며 연락드리겠습니다."
+
+#: src/WP/PaymentBox.php:59
+msgid "Only part of the amount arrived before the time to pay ran out. The shop will contact you."
+msgstr "결제 시간이 지나기 전에 금액의 일부만 도착했습니다. 상점에서 연락드리겠습니다."
+
+#. translators: 1: amount received in LTR, 2: amount of the order in LTR, 3: amount still to send in LTR.
+#: src/WP/PaymentBox.php:66
+#, php-format
+msgid "Part of the payment has arrived: %1$s LTR of %2$s LTR. Please send the remaining %3$s LTR to the same address."
+msgstr "결제의 일부가 도착했습니다: %2$s LTR 중 %1$s LTR. 나머지 %3$s LTR 을 같은 주소로 보내 주세요."
+
+#. translators: 1: confirmations so far, 2: confirmations needed.
+#: src/WP/PaymentBox.php:80
+#, php-format
+msgid "Your payment is in a block and is being confirmed: %1$d of %2$d confirmations."
+msgstr "결제가 블록에 들어가 확인 중입니다: 확인 %2$d회 중 %1$d회."
+
+#: src/WP/PaymentBox.php:86
+msgid "Your payment has been seen. The order is confirmed once the payment is in a block and has enough confirmations."
+msgstr "결제가 감지되었습니다. 결제가 블록에 들어가고 충분한 확인을 받으면 주문이 확정됩니다."
+
+#: src/WP/PaymentBox.php:89
+msgid "The time to pay has run out. The order is being checked one last time."
+msgstr "결제 시간이 지났습니다. 주문을 마지막으로 한 번 더 확인하고 있습니다."
+
+#: src/WP/PaymentBox.php:93
+msgid "Waiting for your payment. Send exactly the amount below to the address below before the time shown."
+msgstr "결제를 기다리고 있습니다. 아래 금액을 정확히, 표시된 시간 전에 아래 주소로 보내 주세요."
+
+#: src/WP/PaymentBox.php:171
+msgid "QR code of the payment request"
+msgstr "결제 요청 QR 코드"
+
+#: src/WP/PaymentBox.php:180
+msgid "Pay before"
+msgstr "결제 기한"
+
+#: src/WP/PaymentBox.php:182
+msgid "Open in your wallet"
+msgstr "지갑에서 열기"
+
+#: src/WP/PaymentBox.php:184
+msgid "Send the exact amount in one payment if you can. This page updates by itself."
+msgstr "가능하면 정확한 금액을 한 번에 보내 주세요. 이 페이지는 자동으로 갱신됩니다."
+
+#. translators: 1: amount in LTR, 2: address, 3: date and time.
+#: src/WP/PaymentBox.php:213
+#, php-format
+msgid "To pay, send exactly %1$s LTR to %2$s before %3$s. Your order page shows the payment as it arrives."
+msgstr "결제하려면 %3$s 전에 %2$s 로 정확히 %1$s LTR 을 보내세요. 주문 페이지에는 결제가 도착하는 대로 표시됩니다."
+
+#. translators: %s: a WooCommerce version number.
+#: src/WP/Plugin.php:62
+#, php-format
+msgid "Lataris Pay for WooCommerce needs WooCommerce %s or later and is not running. Update WooCommerce to take LTR payments."
+msgstr "Lataris Pay for WooCommerce 는 WooCommerce %s 이상이 필요하며 실행되지 않고 있습니다. LTR 결제를 받으려면 WooCommerce 를 업데이트하세요."
+
+#: src/WP/Plugin.php:90
+msgid "Lataris (LTR)"
+msgstr "Lataris (LTR)"
+
+#: src/WP/Plugin.php:125
+msgid "Settings"
+msgstr "설정"
+
+#: src/WP/Plugin.php:126
+msgid "Connection"
+msgstr "연결"

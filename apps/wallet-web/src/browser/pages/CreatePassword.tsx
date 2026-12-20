@@ -2,13 +2,12 @@
 // "Advanced"; and where the wallet lives. On the tap: ask the browser to keep the data
 // (`navigator.storage.persist()` needs the user's gesture), then seal the checked words under the password.
 
-import { Field, Icon } from "@ltr/ui-kit";
+import { Field, Icon, passwordInput, secretInput } from "@ltr/ui-kit";
 import { type FormEvent, useId, useRef, useState } from "react";
 import { t } from "../../i18n/t";
 import { checkNewPassword } from "../../pages/common";
 import { useBrowserTitle, useFocusHeading, useOnboarding, vaultErrorText } from "../BrowserLayout";
 import { useVault } from "../vault";
-import { secretInput } from "./CreateCheck";
 import { CreateSteps } from "./CreateWords";
 
 /** The line that says what the wallet service sees (the design record's, word for word). */
@@ -79,11 +78,11 @@ export function CreatePassword({ onCreated }: { onCreated: (persisted: boolean |
               hint={t("createpassword.at_least_10_characters_it_unlocks_the")}
               error={tried ? errors.password : null}
             >
-              {(p) => <input {...p} type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} />}
+              {(p) => <input {...p} {...passwordInput("new-password")} type="password" value={pw} onChange={(e) => setPw(e.target.value)} />}
             </Field>
             <Field id={`${id}-again`} label={t("createpassword.type_it_again")} error={tried ? errors.confirm : null}>
               {(p) => (
-                <input {...p} type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
+                <input {...p} {...passwordInput("new-password")} type="password" value={again} onChange={(e) => setAgain(e.target.value)} />
               )}
             </Field>
             <details ref={advanced} className="advanced">

@@ -1,0 +1,47 @@
+/* Lataris Pay: the payment box. Inherits the theme's fonts and colours; the QR code keeps its own white field. */
+.ltrpay-box {
+	margin: 1.5em 0;
+	padding: 1em 1.25em;
+	border: 1px solid currentColor;
+	border-radius: 4px;
+}
+.ltrpay-box h2 {
+	margin-top: 0;
+}
+.ltrpay-message {
+	font-weight: 600;
+}
+.ltrpay-details {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 1.25em;
+	align-items: flex-start;
+}
+.ltrpay-qr {
+	flex: 0 0 auto;
+	width: 220px;
+	max-width: 100%;
+	background: #fff;
+}
+.ltrpay-qr svg {
+	display: block;
+	width: 100%;
+	height: auto;
+}
+.ltrpay-fields {
+	flex: 1 1 260px;
+	margin: 0;
+}
+.ltrpay-fields dt {
+	font-weight: 600;
+}
+.ltrpay-fields dd {
+	margin: 0 0 0.75em;
+}
+.ltrpay-copy {
+	user-select: all;
+	-webkit-user-select: all;
+}
+.ltrpay-address {
+	word-break: break-all;
+}

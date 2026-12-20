@@ -1,0 +1,88 @@
+# A Lataris full node on the main network, from the signed release's image (docs/DOCKER.md).
+#   docker compose up -d
+#   docker compose exec node lataris-cli getblockchaininfo
+#   docker compose down            (add -v to delete the chain data too)
+#
+# What it runs: latarisd, the node, as the user 10001:10001 with a read-only root file system and no
+# capability. It listens for peers on 47333 (published on all addresses of the host: the node helps the
+# network by taking inbound connections; Docker's published ports pass the host firewall's input rules, so
+# close it with LTR_P2P_PORT or take the `ports:` line out to run an outbound-only node). The RPC listens on
+# the container's loopback only: nothing else is published. Nothing here mines.
+# Peers: the DNS seeds the node knows; a lataris.toml in the data volume (/data/lataris.toml) adds settings.
+#
+# Optional, off by default:
+#   docker compose --profile testnet up -d     a second node, on the testnet (its own volume, port 47433)
+#   docker compose --profile wallet up -d      the wallet service of the main-network node (below)
+# The block explorer of the node is the two commented lines marked "explorer".
+# The image's tag moves with each patch of the release: `docker compose pull && docker compose up -d` updates.
+# Pin 0.1.1-p<patch> or the image's digest to stay on one build.
+name: lataris
+
+x-node: &node
+  image: ghcr.io/lataris-network/lataris:0.1.1
+  restart: unless-stopped
+  init: true
+  # latarisd saves its state on SIGTERM; give it time before Docker kills it.
+  stop_grace_period: 2m
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  ulimits:
+    nofile: { soft: 65536, hard: 65536 }
+
+services:
+  node:
+    <<: *node
+    environment:
+      LTR_NETWORK: main
+      # LTR_EXPLORER: "1"                      # explorer: also run the block explorer of this node (page on port 47335)
+    volumes:
+      - node-data:/data
+    ports:
+      - "${LTR_P2P_PORT:-47333}:47333"
+      # - "127.0.0.1:47335:47335"              # explorer: reachable from this machine only; it has no login
+    # To use the RPC from this machine, open it inside the container and publish it on the host's loopback:
+    #   command: [latarisd, --rpcbind=0.0.0.0, --allow-nonloopback-rpc]
+    #   ports: add "127.0.0.1:47332:47332"
+    # The RPC controls the node: its cookie (/data/main/.cookie) is the password, and a port open on a network
+    # is open to everyone on it.
+
+  node-testnet:
+    <<: *node
+    profiles: [testnet]
+    environment:
+      LTR_NETWORK: testnet
+    volumes:
+      - testnet-data:/data
+    ports:
+      - "${LTR_TESTNET_P2P_PORT:-47433}:47433"
+
+  # The wallet service (docs/WALLET.md) of the node above. It shares the node's network, so it reaches the RPC
+  # on the container's loopback, and it reads the node's cookie from the node's volume (read-only). It
+  # publishes nothing: use it with `docker compose exec wallet ltr-wallet-cli ...`. The wallet file is in its
+  # own volume; the recovery words it prints are the only copy of the coins.
+  wallet:
+    <<: *node
+    profiles: [wallet]
+    network_mode: "service:node"
+    depends_on:
+      node: { condition: service_healthy }
+    command: [ltr-walletd]
+    environment:
+      LTR_NETWORK: main
+      LTR_NODE_COOKIE: /node/main/.cookie
+    volumes:
+      - wallet-data:/data
+      - node-data:/node:ro
+    healthcheck:
+      # The service's port (the node's RPC port plus 2), on the shared loopback.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/47334"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+volumes:
+  node-data: {}
+  testnet-data: {}
+  wallet-data: {}

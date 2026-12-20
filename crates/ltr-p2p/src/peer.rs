@@ -148,8 +148,11 @@ pub(crate) struct Peer {
     pub pin: Option<crate::identity::Fingerprint>,
     /// The pinned peer proved its identity.
     pub authenticated: bool,
-    /// Inbound: an `authreq` was answered.
-    pub auth_answered: bool,
+    /// A message from the peer was processed: `authreq` is answered only as the first ([P2P-16] 2).
+    pub processed_any: bool,
+    /// Inbound: the peer asked this node for the proof of its identity and got it ([P2P-16] 2), so it
+    /// dialled this node as a pinned peer.
+    pub proved_identity: bool,
     /// The peer sent `sendcmpct` ([P2P-17]); `Some(true)`: it wants new blocks pushed as
     /// `cmpctblock` at once.
     pub cmpct: Option<bool>,
@@ -230,7 +233,8 @@ impl Peer {
             transport: None,
             pin: None,
             authenticated: false,
-            auth_answered: false,
+            processed_any: false,
+            proved_identity: false,
             cmpct: None,
             asked_high_bandwidth: false,
             held: VecDeque::new(),

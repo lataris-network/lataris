@@ -1,7 +1,7 @@
 // Unlock (wallet-unlock comp): one password field and one key tag. From `closed` it opens the wallet;
 // from `view` (route /unlock) it allows signing. After too many wrong passwords the wait counts down here.
 
-import { Field } from "@ltr/ui-kit";
+import { Field, passwordInput } from "@ltr/ui-kit";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { t } from "../../i18n/t";
@@ -79,8 +79,8 @@ export function VaultUnlock() {
               {(p) => (
                 <input
                   {...p}
+                  {...passwordInput("current-password")}
                   type="password"
-                  autoComplete="current-password"
                   autoFocus
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}

@@ -1,0 +1,621 @@
+# Copyright (C) 2026 The Lataris developers
+# This file is distributed under the GPLv2 or later.
+msgid ""
+msgstr ""
+"Project-Id-Version: Lataris Pay for WooCommerce 0.1.0\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: es_ES\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"X-Domain: lataris-pay\n"
+
+#. Plugin Name of the plugin
+#: lataris-pay.php
+msgid "Lataris Pay for WooCommerce"
+msgstr "Lataris Pay for WooCommerce"
+
+#. Description of the plugin
+#: lataris-pay.php
+msgid "Accept LTR through your own Lataris wallet service (ltr-walletd): one payment request per order, paid only once the payment is confirmed in blocks."
+msgstr "Acepta LTR mediante tu propio servicio de billetera de Lataris (ltr-walletd): una solicitud de pago por pedido, pagada solo cuando el pago está confirmado en bloques."
+
+#: lataris-pay.php:44
+msgid "Lataris Pay needs a 64-bit PHP and has not started."
+msgstr "Lataris Pay necesita un PHP de 64 bits y no se ha iniciado."
+
+#: src/WP/AdminBox.php:33 src/WP/PaymentBox.php:167
+msgid "Payment in LTR"
+msgstr "Pago en LTR"
+
+#: src/WP/AdminBox.php:44
+msgid "This order is not paid in LTR."
+msgstr "Este pedido no se paga en LTR."
+
+#: src/WP/AdminBox.php:48
+msgid "No payment request was made for this order. The order notes say why."
+msgstr "No se creó ninguna solicitud de pago para este pedido. Las notas del pedido explican el motivo."
+
+#: src/WP/AdminBox.php:53
+msgid "Invoice"
+msgstr "Solicitud de pago"
+
+#: src/WP/AdminBox.php:54 src/WP/PaymentBox.php:178
+msgid "Amount"
+msgstr "Importe"
+
+#: src/WP/AdminBox.php:55 src/WP/PaymentBox.php:179
+msgid "Address"
+msgstr "Dirección"
+
+#: src/WP/AdminBox.php:56
+msgid "Order total"
+msgstr "Total del pedido"
+
+#: src/WP/AdminBox.php:57
+msgid "Rate used"
+msgstr "Tasa usada"
+
+#: src/WP/AdminBox.php:58
+msgid "Wallet status"
+msgstr "Estado de la billetera"
+
+#: src/WP/AdminBox.php:58
+msgid "(late)"
+msgstr "(tardío)"
+
+#: src/WP/AdminBox.php:59
+msgid "Received"
+msgstr "Recibido"
+
+#: src/WP/AdminBox.php:60
+msgid "Not yet in a block"
+msgstr "Aún no está en un bloque"
+
+#: src/WP/AdminBox.php:61
+msgid "Confirmations"
+msgstr "Confirmaciones"
+
+#: src/WP/AdminBox.php:62
+msgid "Last checked"
+msgstr "Última comprobación"
+
+#: src/WP/AdminBox.php:74
+msgid "Check now"
+msgstr "Comprobar ahora"
+
+#: src/WP/AdminBox.php:76
+msgid "Refunds are made by hand: send the coins from your wallet, then record the refund here. This plugin never sends coins."
+msgstr "Los reembolsos se hacen a mano: envía las monedas desde tu billetera y luego registra el reembolso aquí. Este plugin nunca envía monedas."
+
+#: src/WP/AdminBox.php:83
+msgid "You are not allowed to check this order."
+msgstr "No tienes permiso para comprobar este pedido."
+
+#: src/WP/AdminBox.php:89
+msgid "The payment request could not be checked just now: the wallet service could not be read. The details are in the WooCommerce log (source lataris-pay)."
+msgstr "La solicitud de pago no se pudo comprobar en este momento: no se pudo leer el servicio de billetera. Los detalles están en el registro de WooCommerce (origen lataris-pay)."
+
+#: src/WP/BlocksSupport.php:61 src/WP/BlocksSupport.php:63 src/WP/Gateway.php:51
+msgid "Pay with LTR"
+msgstr "Pagar con LTR"
+
+#: src/WP/ConnectionPage.php:41 src/WP/ConnectionPage.php:41 src/WP/ConnectionPage.php:235
+msgid "Lataris connection"
+msgstr "Conexión con Lataris"
+
+#: src/WP/ConnectionPage.php:61
+msgid "You are not allowed to change the Lataris connection."
+msgstr "No tienes permiso para cambiar la conexión con Lataris."
+
+#: src/WP/ConnectionPage.php:185
+msgid "The connection settings were saved."
+msgstr "Los ajustes de la conexión se guardaron."
+
+#: src/WP/ConnectionPage.php:187
+msgid "Not saved: the wallet service URL must be http:// or https:// with a host and an optional port, and nothing after it (for example http://127.0.0.1:47334/)."
+msgstr "No se guardó: la URL del servicio de billetera debe ser http:// o https:// con un host y un puerto opcional, y nada después (por ejemplo http://127.0.0.1:47334/)."
+
+#: src/WP/ConnectionPage.php:189
+msgid "Not saved: plain http:// is accepted only for this computer (127.0.0.1) or a private network address. For any other address, put the wallet service behind https://."
+msgstr "No se guardó: el http:// sin cifrar solo se acepta para este equipo (127.0.0.1) o una dirección de red privada. Para cualquier otra dirección, pon el servicio de billetera detrás de https://."
+
+#: src/WP/ConnectionPage.php:191
+msgid "Not saved: orders are still watched on the current network (listed under Network). Their payment requests are in the current network's wallet, so after the change they are no longer checked until the network is set back. Tick \"Change the network anyway\" to confirm."
+msgstr "No se guardó: aún se vigilan pedidos en la red actual (listados en Red). Sus solicitudes de pago están en la billetera de la red actual, así que tras el cambio ya no se comprueban hasta que se restablezca la red. Marca \"Cambiar la red de todos modos\" para confirmar."
+
+#: src/WP/ConnectionPage.php:193
+msgid "Not saved: a cookie file is read only for a wallet service on this server (127.0.0.1, ::1 or localhost). For a wallet service elsewhere, paste a credential instead."
+msgstr "No se guardó: un archivo cookie se lee solo para un servicio de billetera en este servidor (127.0.0.1, ::1 o localhost). Para un servicio de billetera en otro lugar, pega una credencial en su lugar."
+
+#: src/WP/ConnectionPage.php:195
+msgid "Not saved: the cookie file must be given as a full path to the file named .cookie in the wallet folder."
+msgstr "No se guardó: el archivo cookie debe indicarse con la ruta completa del archivo llamado .cookie en la carpeta de la billetera."
+
+#: src/WP/ConnectionPage.php:197
+msgid "Not saved: the credential must be written as name:password, without spaces."
+msgstr "No se guardó: la credencial debe escribirse como name:password, sin espacios."
+
+#: src/WP/ConnectionPage.php:199
+msgid "Not saved: the webhook secret must be the 64 characters printed by ltr-wallet-cli invoice webhook-secret."
+msgstr "No se guardó: el secreto del webhook debe ser los 64 caracteres que imprime ltr-wallet-cli invoice webhook-secret."
+
+#: src/WP/ConnectionPage.php:201
+msgid "Connected. The wallet service is on the network chosen here and its wallet is watch-only, so it cannot spend. Webhooks are on."
+msgstr "Conectado. El servicio de billetera está en la red elegida aquí y su billetera es de solo lectura, así que no puede gastar. Los webhooks están activados."
+
+#: src/WP/ConnectionPage.php:203
+msgid "Connected. The wallet is watch-only, so it cannot spend. Webhooks are off: orders are still checked every minute, but payments are noticed sooner with webhooks on."
+msgstr "Conectado. La billetera es de solo lectura, así que no puede gastar. Los webhooks están desactivados: los pedidos se siguen comprobando cada minuto, pero los pagos se detectan antes con los webhooks activados."
+
+#: src/WP/ConnectionPage.php:205
+msgid "Connected, and webhooks are on. This wallet holds keys: the credential stored here could spend from it while it is unlocked. Use a watch-only wallet for the shop."
+msgstr "Conectado, y los webhooks están activados. Esta billetera contiene claves: la credencial guardada aquí podría gastar de ella mientras esté desbloqueada. Usa una billetera de solo lectura para la tienda."
+
+#: src/WP/ConnectionPage.php:207
+msgid "Connected, but webhooks are off and this wallet holds keys: the credential stored here could spend from it while it is unlocked. Use a watch-only wallet for the shop, and turn webhooks on."
+msgstr "Conectado, pero los webhooks están desactivados y esta billetera contiene claves: la credencial guardada aquí podría gastar de ella mientras esté desbloqueada. Usa una billetera de solo lectura para la tienda y activa los webhooks."
+
+#: src/WP/ConnectionPage.php:209
+msgid "The wallet service is on another network than the one chosen here. No order will be taken until they match."
+msgstr "El servicio de billetera está en una red distinta de la elegida aquí. No se aceptará ningún pedido hasta que coincidan."
+
+#: src/WP/ConnectionPage.php:211
+msgid "The wallet service is running but has no wallet loaded."
+msgstr "El servicio de billetera está en funcionamiento, pero no tiene ninguna billetera cargada."
+
+#: src/WP/ConnectionPage.php:213
+msgid "The wallet service could not be reached at this URL. Is ltr-walletd running, and may the web server connect to it?"
+msgstr "No se pudo contactar con el servicio de billetera en esta URL. ¿Está en ejecución ltr-walletd y puede conectarse a él el servidor web?"
+
+#: src/WP/ConnectionPage.php:215
+msgid "The wallet service refused the credential. If you pasted the cookie, it changes each time ltr-walletd starts: paste the new one, or read the cookie file instead."
+msgstr "El servicio de billetera rechazó la credencial. Si pegaste la cookie, cambia cada vez que se inicia ltr-walletd: pega la nueva, o lee el archivo cookie en su lugar."
+
+#: src/WP/ConnectionPage.php:217
+msgid "The credential could not be read. Check the cookie file path and that the web server may read the file."
+msgstr "No se pudo leer la credencial. Comprueba la ruta del archivo cookie y que el servidor web pueda leer el archivo."
+
+#: src/WP/ConnectionPage.php:219
+msgid "Set the wallet service URL first."
+msgstr "Primero indica la URL del servicio de billetera."
+
+#: src/WP/ConnectionPage.php:221
+msgid "The webhook secret was fetched from the wallet service and stored."
+msgstr "El secreto del webhook se obtuvo del servicio de billetera y se guardó."
+
+#: src/WP/ConnectionPage.php:223
+msgid "The webhook secret could not be fetched. Check the connection first."
+msgstr "No se pudo obtener el secreto del webhook. Comprueba primero la conexión."
+
+#: src/WP/ConnectionPage.php:225
+msgid "The wallet service gave an answer this plugin could not use. The details are in the WooCommerce log (source lataris-pay)."
+msgstr "El servicio de billetera dio una respuesta que este plugin no pudo usar. Los detalles están en el registro de WooCommerce (origen lataris-pay)."
+
+#: src/WP/ConnectionPage.php:242
+msgid "The wallet service has a single credential, and it has every right, spending included, while the wallet is unlocked. Connect this shop to a watch-only wallet: it makes payment requests and sees payments, but holds no keys and cannot spend."
+msgstr "El servicio de billetera tiene una sola credencial, y tiene todos los derechos, incluido gastar, mientras la billetera esté desbloqueada. Conecta esta tienda a una billetera de solo lectura: crea solicitudes de pago y ve los pagos, pero no contiene claves y no puede gastar."
+
+#: src/WP/ConnectionPage.php:249
+msgid "Wallet service URL"
+msgstr "URL del servicio de billetera"
+
+#: src/WP/ConnectionPage.php:251
+msgid "Where ltr-walletd answers, normally on this computer (http://127.0.0.1:47334/ on the main network). Plain http:// is accepted only for this computer or a private network address; anything else must be https://."
+msgstr "Donde responde ltr-walletd, normalmente en este equipo (http://127.0.0.1:47334/ en la red principal). El http:// sin cifrar solo se acepta para este equipo o una dirección de red privada; cualquier otra debe ser https://."
+
+#: src/WP/ConnectionPage.php:253
+msgid "Network"
+msgstr "Red"
+
+#: src/WP/ConnectionPage.php:255
+msgid "Main network"
+msgstr "Red principal"
+
+#: src/WP/ConnectionPage.php:256
+msgid "Test network"
+msgstr "Red de prueba"
+
+#: src/WP/ConnectionPage.php:257
+msgid "Local test network (regtest)"
+msgstr "Red de prueba local (regtest)"
+
+#. translators: %s: a list of order numbers.
+#: src/WP/ConnectionPage.php:271
+#, php-format
+msgid "Orders still watched on this network: %s. If the network is changed, they are no longer checked until it is set back."
+msgstr "Pedidos que aún se vigilan en esta red: %s. Si se cambia la red, ya no se comprueban hasta que se restablezca."
+
+#: src/WP/ConnectionPage.php:272
+msgid "Change the network anyway"
+msgstr "Cambiar la red de todos modos"
+
+#: src/WP/ConnectionPage.php:276 src/WP/ConnectionPage.php:281
+msgid "Credential"
+msgstr "Credencial"
+
+#: src/WP/ConnectionPage.php:277
+msgid "Read the cookie file each time (recommended when the web server may read it)"
+msgstr "Leer el archivo cookie cada vez (recomendado cuando el servidor web puede leerlo)"
+
+#: src/WP/ConnectionPage.php:278
+msgid "Cookie file path"
+msgstr "Ruta del archivo cookie"
+
+#: src/WP/ConnectionPage.php:279
+msgid "Store a credential here"
+msgstr "Guardar una credencial aquí"
+
+#: src/WP/ConnectionPage.php:281 src/WP/ConnectionPage.php:289
+msgid "Stored; leave empty to keep it"
+msgstr "Guardada; déjalo vacío para conservarla"
+
+#: src/WP/ConnectionPage.php:281 src/WP/ConnectionPage.php:289
+msgid "Not set"
+msgstr "Sin definir"
+
+#: src/WP/ConnectionPage.php:283
+msgid "Forget the stored credential"
+msgstr "Olvidar la credencial guardada"
+
+#: src/WP/ConnectionPage.php:285
+msgid "The cookie (the whole line in the wallet folder's .cookie file) changes each time ltr-walletd starts, so a stored copy stops working after a restart."
+msgstr "La cookie (la línea completa del archivo .cookie de la carpeta de la billetera) cambia cada vez que se inicia ltr-walletd, así que una copia guardada deja de funcionar tras un reinicio."
+
+#: src/WP/ConnectionPage.php:288
+msgid "Webhook secret"
+msgstr "Secreto del webhook"
+
+#: src/WP/ConnectionPage.php:291
+msgid "Forget the stored secret"
+msgstr "Olvidar el secreto guardado"
+
+#: src/WP/ConnectionPage.php:293
+msgid "Start ltr-walletd with this webhook URL:"
+msgstr "Inicia ltr-walletd con esta URL de webhook:"
+
+#: src/WP/ConnectionPage.php:297
+msgid "Save the connection"
+msgstr "Guardar la conexión"
+
+#: src/WP/ConnectionPage.php:300
+msgid "Checks"
+msgstr "Comprobaciones"
+
+#: src/WP/ConnectionPage.php:302
+msgid "Check the connection"
+msgstr "Comprobar la conexión"
+
+#: src/WP/ConnectionPage.php:303
+msgid "Fetch the webhook secret from the wallet service"
+msgstr "Obtener el secreto del webhook del servicio de billetera"
+
+#: src/WP/Gateway.php:24
+msgid "LTR (Lataris)"
+msgstr "LTR (Lataris)"
+
+#: src/WP/Gateway.php:25
+msgid "Customers pay in LTR to an address from your own Lataris wallet service. An order counts as paid only once the payment is confirmed in blocks. Refunds are made by hand from your wallet: this plugin never sends coins."
+msgstr "Los clientes pagan en LTR a una dirección de tu propio servicio de billetera de Lataris. Un pedido cuenta como pagado solo cuando el pago está confirmado en bloques. Los reembolsos se hacen a mano desde tu billetera: este plugin nunca envía monedas."
+
+#: src/WP/Gateway.php:43
+msgid "Enable"
+msgstr "Activar"
+
+#: src/WP/Gateway.php:45
+msgid "Offer payment in LTR at checkout"
+msgstr "Ofrecer el pago en LTR al finalizar la compra"
+
+#: src/WP/Gateway.php:49
+msgid "Title"
+msgstr "Título"
+
+#: src/WP/Gateway.php:54
+msgid "Description"
+msgstr "Descripción"
+
+#: src/WP/Gateway.php:56
+msgid "After you place the order, you will see the address and the exact amount to send from your Lataris wallet."
+msgstr "Después de hacer el pedido, verás la dirección y el importe exacto que debes enviar desde tu billetera para Lataris."
+
+#: src/WP/Gateway.php:59
+msgid "Fixed rate"
+msgstr "Tasa fija"
+
+#: src/WP/Gateway.php:63
+msgid "Used only when the shop currency is not LTR: how much of the shop currency one LTR is worth, as a decimal number (for example 0.25). The rate is stated in the shop currency at the time you save it, and is used only for orders in that currency: in any other currency (a currency switcher, an order made in another currency) payment in LTR is not offered. The rate is applied when an order is placed and stored on the order; the amount in LTR is rounded up to the smallest unit. This plugin never fetches a price from anywhere: change the rate here when you want it to change."
+msgstr "Se usa solo cuando la moneda de la tienda no es LTR: cuánto de la moneda de la tienda vale un LTR, como número decimal (por ejemplo 0.25). La tasa se expresa en la moneda de la tienda en el momento en que la guardas, y se usa solo para pedidos en esa moneda: en cualquier otra moneda (un conmutador de monedas, un pedido hecho en otra moneda) no se ofrece el pago en LTR. La tasa se aplica cuando se hace un pedido y se guarda en el pedido; el importe en LTR se redondea hacia arriba a la unidad más pequeña. Este plugin nunca obtiene un precio de ningún sitio: cambia la tasa aquí cuando quieras que cambie."
+
+#: src/WP/Gateway.php:70
+msgid "When an order counts as paid"
+msgstr "Cuándo cuenta un pedido como pagado"
+
+#: src/WP/Gateway.php:74
+msgid "The payment must be in a block with enough confirmations and enough of the network's work on top. Choose a stricter level for larger orders. A payment that is not yet in a block never counts."
+msgstr "El pago debe estar en un bloque con suficientes confirmaciones y suficiente trabajo de la red encima. Elige un nivel más estricto para los pedidos más grandes. Un pago que aún no está en un bloque nunca cuenta."
+
+#: src/WP/Gateway.php:77
+msgid "Time to pay (minutes)"
+msgstr "Tiempo para pagar (minutos)"
+
+#: src/WP/Gateway.php:85
+msgid "How long the customer has to send the payment, from 10 minutes to a day. An order with no payment by then is cancelled; a payment that arrives later is left for you to review. Until then an unpaid order keeps its items' stock reserved (WooCommerce reduces stock when the order goes on hold): use a short time for scarce items."
+msgstr "Cuánto tiempo tiene el cliente para enviar el pago, de 10 minutos a un día. Un pedido sin pago para entonces se cancela; un pago que llega más tarde se deja para que lo revises. Hasta entonces, un pedido sin pagar mantiene reservado el stock de sus artículos (WooCommerce reduce el stock cuando el pedido pasa a en espera): usa un tiempo corto para artículos escasos."
+
+#: src/WP/Gateway.php:98
+msgid "Small orders: about one minute of network work"
+msgstr "Pedidos pequeños: alrededor de un minuto de trabajo de la red"
+
+#: src/WP/Gateway.php:100
+msgid "Large orders: about one hour of network work"
+msgstr "Pedidos grandes: alrededor de una hora de trabajo de la red"
+
+#: src/WP/Gateway.php:102
+msgid "Everyday orders: about ten minutes of network work (recommended)"
+msgstr "Pedidos habituales: alrededor de diez minutos de trabajo de la red (recomendado)"
+
+#. translators: 1: the currency the rate was set in, 2: the shop currency now.
+#: src/WP/Gateway.php:122
+#, php-format
+msgid "The fixed rate was set for %1$s, and the shop currency is now %2$s. The rate was removed: enter the rate in %2$s."
+msgstr "La tasa fija se definió para %1$s, y la moneda de la tienda ahora es %2$s. Se eliminó la tasa: introduce la tasa en %2$s."
+
+#: src/WP/Gateway.php:128
+msgid "The fixed rate was not saved: write a number greater than zero with at most 8 decimals, for example 0.25."
+msgstr "No se guardó la tasa fija: escribe un número mayor que cero con como máximo 8 decimales, por ejemplo 0.25."
+
+#: src/WP/Gateway.php:169
+msgid "The connection to your wallet service is not set up yet, so this payment method is not offered."
+msgstr "La conexión con tu servicio de billetera aún no está configurada, así que este método de pago no se ofrece."
+
+#: src/WP/Gateway.php:169
+msgid "Set up the connection"
+msgstr "Configurar la conexión"
+
+#: src/WP/Gateway.php:171
+msgid "Connection to the wallet service"
+msgstr "Conexión con el servicio de billetera"
+
+#: src/WP/Gateway.php:177
+msgid "The fixed rate is not stated in the shop currency, so it is not used. Enter the rate again and save."
+msgstr "La tasa fija no está expresada en la moneda de la tienda, así que no se usa. Introduce la tasa de nuevo y guarda."
+
+#. translators: %1$s: currency code.
+#: src/WP/Gateway.php:180
+#, php-format
+msgid "The fixed rate is stated in %1$s and is used only for orders in %1$s."
+msgstr "La tasa fija está expresada en %1$s y se usa solo para pedidos en %1$s."
+
+#: src/WP/Notes.php:38
+msgid "No payment request was made: the wallet service could not be reached. The customer was asked to try again or choose another payment method."
+msgstr "No se creó ninguna solicitud de pago: no se pudo contactar con el servicio de billetera. Se pidió al cliente que lo intentara de nuevo o eligiera otro método de pago."
+
+#: src/WP/Notes.php:40
+msgid "No payment request was made: the wallet service refused the credential this plugin holds. Check the connection settings."
+msgstr "No se creó ninguna solicitud de pago: el servicio de billetera rechazó la credencial que tiene este plugin. Comprueba los ajustes de la conexión."
+
+#: src/WP/Notes.php:42
+msgid "No payment request was made: the credential for the wallet service could not be read. Check the connection settings."
+msgstr "No se creó ninguna solicitud de pago: no se pudo leer la credencial del servicio de billetera. Comprueba los ajustes de la conexión."
+
+#: src/WP/Notes.php:44
+msgid "No payment request was made: the connection to the wallet service is not set up."
+msgstr "No se creó ninguna solicitud de pago: la conexión con el servicio de billetera no está configurada."
+
+#: src/WP/Notes.php:46
+msgid "No payment request was made: the wallet service answered with an error. The details are in the WooCommerce log (source lataris-pay)."
+msgstr "No se creó ninguna solicitud de pago: el servicio de billetera respondió con un error. Los detalles están en el registro de WooCommerce (origen lataris-pay)."
+
+#: src/WP/Notes.php:48
+msgid "No payment request was made: the wallet service gave an answer this plugin could not check. The details are in the WooCommerce log (source lataris-pay)."
+msgstr "No se creó ninguna solicitud de pago: el servicio de billetera dio una respuesta que este plugin no pudo comprobar. Los detalles están en el registro de WooCommerce (origen lataris-pay)."
+
+#. translators: 1: invoice number in the wallet, 2: amount in LTR, 3: address, 4: date and time.
+#: src/WP/Notes.php:60
+#, php-format
+msgid "Payment request %1$d made in the wallet: %2$s LTR to %3$s, open until %4$s. The order waits on hold for the payment."
+msgstr "Solicitud de pago %1$d creada en la billetera: %2$s LTR a %3$s, abierta hasta %4$s. El pedido queda en espera del pago."
+
+#. translators: 1: amount in LTR, 2: number of confirmations.
+#: src/WP/Notes.php:79
+#, php-format
+msgid "A payment of %1$s LTR is seen. The order counts as paid once the payment is in a block with %2$d confirmations and the network work the settings ask for."
+msgstr "Se detecta un pago de %1$s LTR. El pedido cuenta como pagado cuando el pago esté en un bloque con %2$d confirmaciones y el trabajo de la red que piden los ajustes."
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:82
+#, php-format
+msgid "A further payment is seen: %s LTR received in all, not all of it in a block yet."
+msgstr "Se detecta otro pago: %s LTR recibidos en total, no todos en un bloque todavía."
+
+#. translators: 1: amount in LTR, 2: number of confirmations, 3: transaction ids.
+#: src/WP/Notes.php:85
+#, php-format
+msgid "Paid: %1$s LTR received in blocks, with %2$d confirmations and the required network work. Transactions: %3$s."
+msgstr "Pagado: %1$s LTR recibidos en bloques, con %2$d confirmaciones y el trabajo de la red requerido. Transacciones: %3$s."
+
+#. translators: 1: amount in LTR, 2: number of confirmations.
+#: src/WP/Notes.php:88
+#, php-format
+msgid "The payment meets the rule for paid again: %1$s LTR in blocks, with %2$d confirmations."
+msgstr "El pago vuelve a cumplir la regla de pagado: %1$s LTR en bloques, con %2$d confirmaciones."
+
+#. translators: 1: amount received in LTR, 2: amount asked for in LTR, 3: amount missing in LTR.
+#: src/WP/Notes.php:91
+#, php-format
+msgid "Underpaid: %1$s LTR of %2$s LTR received in blocks. The customer is asked to send the remaining %3$s LTR. Do not ship until the order is paid."
+msgstr "Pago insuficiente: %1$s LTR de %2$s LTR recibidos en bloques. Se pide al cliente que envíe los %3$s LTR restantes. No envíes el pedido hasta que esté pagado."
+
+#: src/WP/Notes.php:93
+msgid "The payment seen earlier is no longer seen: it was replaced or dropped before it reached a block. The order waits for payment again."
+msgstr "El pago detectado antes ya no se detecta: fue reemplazado o descartado antes de llegar a un bloque. El pedido vuelve a esperar el pago."
+
+#: src/WP/Notes.php:95
+msgid "The payment request expired without a payment in a block. The order was cancelled."
+msgstr "La solicitud de pago venció sin un pago en un bloque. El pedido se canceló."
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:98
+#, php-format
+msgid "Money that makes up the amount arrived after the payment request expired (%s LTR received in all). It is not counted automatically: check it in your wallet, then fulfil the order or refund the customer by hand."
+msgstr "Llegó dinero que completa el importe después de que venciera la solicitud de pago (%s LTR recibidos en total). No se cuenta automáticamente: compruébalo en tu billetera y luego cumple el pedido o reembolsa al cliente a mano."
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:101
+#, php-format
+msgid "The order was edited after its payment request was made: its total no longer matches the %s LTR asked for. The payment is not counted automatically: check it in your wallet and settle the difference with the customer by hand."
+msgstr "El pedido se editó después de crear su solicitud de pago: su total ya no coincide con los %s LTR solicitados. El pago no se cuenta automáticamente: compruébalo en tu billetera y resuelve la diferencia con el cliente a mano."
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:104
+#, php-format
+msgid "A further payment came to this paid order's address (%s LTR received in all). The order is unchanged; refund the extra by hand from your wallet if needed."
+msgstr "Llegó otro pago a la dirección de este pedido pagado (%s LTR recibidos en total). El pedido no cambia; reembolsa el exceso a mano desde tu billetera si hace falta."
+
+#. translators: %d: number of payments.
+#: src/WP/Notes.php:107
+#, php-format
+msgid "This payment request has more than %d payments, more than this plugin reads. Check them in your wallet, then fulfil the order or refund the customer by hand."
+msgstr "Esta solicitud de pago tiene más de %d pagos, más de los que lee este plugin. Compruébalos en tu billetera y luego cumple el pedido o reembolsa al cliente a mano."
+
+#: src/WP/Notes.php:109
+msgid "The payment was sent before the payment request expired, but reached a block more than an hour after it. Check it in your wallet, then fulfil the order or refund the customer by hand."
+msgstr "El pago se envió antes de que venciera la solicitud de pago, pero llegó a un bloque más de una hora después. Compruébalo en tu billetera y luego cumple el pedido o reembolsa al cliente a mano."
+
+#. translators: 1: the wallet's status word, 2: amount in LTR, 3: number of confirmations.
+#: src/WP/Notes.php:112
+#, php-format
+msgid "Do not ship: the payment no longer meets the rule for paid (the wallet now reports %1$s, %2$s LTR in blocks, %3$d confirmations). This can follow a reorganisation of the chain. The order is on hold until you decide."
+msgstr "No envíes el pedido: el pago ya no cumple la regla de pagado (la billetera informa ahora %1$s, %2$s LTR en bloques, %3$d confirmaciones). Esto puede ocurrir tras una reorganización de la cadena. El pedido está en espera hasta que decidas."
+
+#. translators: 1: the wallet's status word, 2: amount in LTR, 3: number of confirmations.
+#: src/WP/Notes.php:115
+#, php-format
+msgid "The payment request changed: the wallet now reports %1$s, %2$s LTR received, %3$d confirmations."
+msgstr "La solicitud de pago cambió: la billetera informa ahora %1$s, %2$s LTR recibidos, %3$d confirmaciones."
+
+#: src/WP/Notes.php:121
+msgid "The payment request could not be read from the wallet service, and the time this plugin watches it has passed: it is no longer checked. Check the payment in your wallet, and use \"Check now\" once the wallet service answers again."
+msgstr "No se pudo leer la solicitud de pago del servicio de billetera, y el tiempo durante el cual este plugin la vigila ha pasado: ya no se comprueba. Comprueba el pago en tu billetera y usa \"Comprobar ahora\" cuando el servicio de billetera vuelva a responder."
+
+#. translators: 1: the order's network, 2: the network the shop is connected to now.
+#: src/WP/Notes.php:132
+#, php-format
+msgid "This order's payment request is on the %1$s network, and the shop's wallet connection is now set to %2$s, so it is not checked. It is checked again if the connection is set back to %1$s; otherwise check the payment in that network's wallet."
+msgstr "La solicitud de pago de este pedido está en la red %1$s, y la conexión de billetera de la tienda está ahora configurada en %2$s, así que no se comprueba. Se comprobará de nuevo si la conexión se vuelve a poner en %1$s; si no, comprueba el pago en la billetera de esa red."
+
+#: src/WP/Notes.php:137
+msgid "Do not ship: another order holds the same payment request (an order copied with its payment details?). One payment must not pay two orders, so this order is on hold and no longer checked. Check the payment in your wallet and decide by hand."
+msgstr "No envíes el pedido: otro pedido tiene la misma solicitud de pago (¿un pedido copiado con sus datos de pago?). Un pago no debe pagar dos pedidos, así que este pedido está en espera y ya no se comprueba. Comprueba el pago en tu billetera y decide a mano."
+
+#: src/WP/Notes.php:142
+msgid "The wallet service answered several times that it no longer has this payment request under its number (for example after a wallet restore), so it is no longer checked. Check the payment in your wallet."
+msgstr "El servicio de billetera respondió varias veces que ya no tiene esta solicitud de pago con su número (por ejemplo, tras restaurar la billetera), así que ya no se comprueba. Comprueba el pago en tu billetera."
+
+#: src/WP/Notes.php:147
+msgid "The order status was left as it is, because it was changed by hand."
+msgstr "El estado del pedido se dejó como está, porque se cambió a mano."
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:157
+#, php-format
+msgid "Overpaid by %s LTR. Refund the difference by hand from your wallet if needed: this plugin never sends coins."
+msgstr "Pagado de más por %s LTR. Reembolsa la diferencia a mano desde tu billetera si hace falta: este plugin nunca envía monedas."
+
+#: src/WP/Orders.php:108 src/WP/Orders.php:111
+msgid "This order cannot be paid in LTR. Please choose another payment method."
+msgstr "Este pedido no se puede pagar en LTR. Elige otro método de pago."
+
+#: src/WP/Orders.php:116 src/WP/Orders.php:137
+msgid "Payment in LTR is not available right now. Please try again later or choose another payment method."
+msgstr "El pago en LTR no está disponible en este momento. Inténtalo de nuevo más tarde o elige otro método de pago."
+
+#. translators: 1: order number, 2: the shop's name. Shown in the customer's wallet as what the payment is for.
+#: src/WP/Orders.php:131
+#, php-format
+msgid "Order %1$s at %2$s"
+msgstr "Pedido %1$s en %2$s"
+
+#: src/WP/Orders.php:187
+msgid "This order already has a payment request. Please open your order page to see it."
+msgstr "Este pedido ya tiene una solicitud de pago. Abre la página de tu pedido para verla."
+
+#: src/WP/PaymentBox.php:51
+msgid "Your payment is confirmed. Thank you."
+msgstr "Tu pago está confirmado. Gracias."
+
+#: src/WP/PaymentBox.php:53
+msgid "The time to pay has run out, so the order was cancelled. If you sent a payment, please contact the shop."
+msgstr "El tiempo para pagar se agotó, así que el pedido se canceló. Si enviaste un pago, ponte en contacto con la tienda."
+
+#: src/WP/PaymentBox.php:56
+msgid "The shop is reviewing this payment and will contact you."
+msgstr "La tienda está revisando este pago y se pondrá en contacto contigo."
+
+#: src/WP/PaymentBox.php:59
+msgid "Only part of the amount arrived before the time to pay ran out. The shop will contact you."
+msgstr "Solo llegó una parte del importe antes de que se agotara el tiempo para pagar. La tienda se pondrá en contacto contigo."
+
+#. translators: 1: amount received in LTR, 2: amount of the order in LTR, 3: amount still to send in LTR.
+#: src/WP/PaymentBox.php:66
+#, php-format
+msgid "Part of the payment has arrived: %1$s LTR of %2$s LTR. Please send the remaining %3$s LTR to the same address."
+msgstr "Ha llegado una parte del pago: %1$s LTR de %2$s LTR. Envía los %3$s LTR restantes a la misma dirección."
+
+#. translators: 1: confirmations so far, 2: confirmations needed.
+#: src/WP/PaymentBox.php:80
+#, php-format
+msgid "Your payment is in a block and is being confirmed: %1$d of %2$d confirmations."
+msgstr "Tu pago está en un bloque y se está confirmando: %1$d de %2$d confirmaciones."
+
+#: src/WP/PaymentBox.php:86
+msgid "Your payment has been seen. The order is confirmed once the payment is in a block and has enough confirmations."
+msgstr "Se ha detectado tu pago. El pedido se confirma cuando el pago está en un bloque y tiene suficientes confirmaciones."
+
+#: src/WP/PaymentBox.php:89
+msgid "The time to pay has run out. The order is being checked one last time."
+msgstr "El tiempo para pagar se agotó. El pedido se está comprobando por última vez."
+
+#: src/WP/PaymentBox.php:93
+msgid "Waiting for your payment. Send exactly the amount below to the address below before the time shown."
+msgstr "Esperando tu pago. Envía exactamente el importe indicado abajo a la dirección indicada abajo antes de la hora mostrada."
+
+#: src/WP/PaymentBox.php:171
+msgid "QR code of the payment request"
+msgstr "Código QR de la solicitud de pago"
+
+#: src/WP/PaymentBox.php:180
+msgid "Pay before"
+msgstr "Pagar antes de"
+
+#: src/WP/PaymentBox.php:182
+msgid "Open in your wallet"
+msgstr "Abrir en tu billetera"
+
+#: src/WP/PaymentBox.php:184
+msgid "Send the exact amount in one payment if you can. This page updates by itself."
+msgstr "Envía el importe exacto en un solo pago si puedes. Esta página se actualiza sola."
+
+#. translators: 1: amount in LTR, 2: address, 3: date and time.
+#: src/WP/PaymentBox.php:213
+#, php-format
+msgid "To pay, send exactly %1$s LTR to %2$s before %3$s. Your order page shows the payment as it arrives."
+msgstr "Para pagar, envía exactamente %1$s LTR a %2$s antes de %3$s. La página de tu pedido muestra el pago a medida que llega."
+
+#. translators: %s: a WooCommerce version number.
+#: src/WP/Plugin.php:62
+#, php-format
+msgid "Lataris Pay for WooCommerce needs WooCommerce %s or later and is not running. Update WooCommerce to take LTR payments."
+msgstr "Lataris Pay for WooCommerce necesita WooCommerce %s o posterior y no se está ejecutando. Actualiza WooCommerce para aceptar pagos en LTR."
+
+#: src/WP/Plugin.php:90
+msgid "Lataris (LTR)"
+msgstr "Lataris (LTR)"
+
+#: src/WP/Plugin.php:125
+msgid "Settings"
+msgstr "Ajustes"
+
+#: src/WP/Plugin.php:126
+msgid "Connection"
+msgstr "Conexión"

@@ -46,10 +46,18 @@ export function formatUnitL(locale: Locale, value: number, unit: "second" | "min
 
 const UTC_DATE = { timeZone: "UTC", year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short" } as const;
 
-/** A date and minute in UTC (the design shows UTC everywhere): `"7 Dec 2026, 16:42 UTC"` in English. */
+/**
+ * A date and minute in UTC (the design shows UTC everywhere): `"7 Dec 2026, 16:42 UTC"` in English. The zone is
+ * written `UTC` in every language: engines name it differently by their own data (`TU`, `GMT`, a word), and a page
+ * drawn when the site is built must read the same as the one the browser draws.
+ */
 export function formatDateL(locale: Locale, unixSeconds: number): string {
   const f = memo(`d:${locale}`, () => new Intl.DateTimeFormat(`${locale}-u-ca-gregory-nu-latn`, UTC_DATE));
-  return f.format(new Date(unixSeconds * 1000)).replace(/ /g, " ");
+  const parts = f.formatToParts(new Date(unixSeconds * 1000));
+  return parts
+    .map((part) => (part.type === "timeZoneName" ? "UTC" : part.value))
+    .join("")
+    .replace(/ /g, " ");
 }
 
 /**

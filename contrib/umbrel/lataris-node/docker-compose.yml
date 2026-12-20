@@ -1,0 +1,35 @@
+# The Lataris node app for umbrelOS (contrib/umbrel/README.md): the node and its block explorer in one container of
+# the release image (docs/DOCKER.md), behind Umbrel's own login (app_proxy). The explorer's API has no login of
+# its own, so its port is never published: only app_proxy reaches it. Only the peer-to-peer port is published.
+services:
+  app_proxy:
+    environment:
+      # <app-id>_<service-name>_1
+      APP_HOST: lataris-node_node_1
+      APP_PORT: 47335
+
+  node:
+    # Pinned by tag and digest of the image's manifest (contrib/docker/pin-image.sh sets both). amd64 only.
+    image: ghcr.io/lataris-network/lataris:0.1.1-p5@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    # The user Umbrel owns the app's data folder with; the image works as any user id.
+    user: "1000:1000"
+    init: true
+    restart: on-failure
+    # latarisd saves its state on SIGTERM.
+    stop_grace_period: 2m
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      LTR_NETWORK: main
+      # The explorer of this node beside it (contrib/docker/entrypoint.sh), on its network's own port.
+      LTR_EXPLORER: "1"
+      LTR_EXPLORER_PORT: "47335"
+    volumes:
+      - ${APP_DATA_DIR}/data/node:/data
+    ports:
+      - "47333:47333/tcp"

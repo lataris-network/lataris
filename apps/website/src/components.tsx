@@ -196,11 +196,15 @@ export function Section({
   id,
   title,
   className,
+  pending = false,
   children,
 }: {
   id: string;
   title: string;
   className?: string;
+  /** The section holds the room of content that is still on its way (a table of the live status): hidden
+   * from assistive technology until the content is there, and from a reader without a script. */
+  pending?: boolean;
   children: ReactNode;
 }) {
   type Run = { wide: ReactNode } | { main: ReactNode[]; side: ReactNode[] };
@@ -221,7 +225,12 @@ export function Section({
     (side ? last.side : last.main).push(c);
   }
   return (
-    <section className={className ? `section ${className}` : "section"} aria-labelledby={`${id}-h`} id={id}>
+    <section
+      className={["section", className, pending ? "section-pending" : ""].filter(Boolean).join(" ")}
+      aria-labelledby={`${id}-h`}
+      {...(pending ? { "aria-hidden": true } : {})}
+      id={id}
+    >
       <span className="box-number section-number" aria-hidden="true" />
       <div className="grid-12 section-grid">
         <h2 id={`${id}-h`}>{title}</h2>

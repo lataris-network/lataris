@@ -1,4 +1,4 @@
-import { CopyButton, Field, useAnnounce } from "@ltr/ui-kit";
+import { CopyButton, Field, passwordInput, useAnnounce } from "@ltr/ui-kit";
 import { type FormEvent, useId, useState } from "react";
 import { ApiError, wallet } from "../api";
 import { MAX_MESSAGE_BYTES, messageBytes } from "../health";
@@ -67,8 +67,8 @@ function SignMessage({ locked }: { locked: boolean }) {
           {(p) => (
             <input
               {...p}
+              {...passwordInput("current-password")}
               type="password"
-              autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />

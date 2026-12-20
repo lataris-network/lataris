@@ -1,0 +1,185 @@
+# The node image (docs/DOCKER.md): ghcr.io/lataris-network/lataris, built from the files of the published release,
+# not from source. Started by hand. It downloads release v0.1.1 from GitHub, checks it as `scripts/release.sh --verify`
+# does (every file against SHA256SUMS, two valid signatures by distinct keys of contrib/release-signers), builds the
+# image from the signed Linux tarball (contrib/docker/build.sh) and runs contrib/docker/test.sh against it. Only with
+# the input `push` set does a second job, with the permissions publishing needs and no others, log in to ghcr.io
+# with this workflow's own token, push the tested image under its tags, and attest the pushed digest (GitHub's
+# artifact attestation, a SLSA build provenance signed through Sigstore, which anyone checks with
+# `gh attestation verify`).
+#
+# Tags: 0.1.1 and latest move with each patch of the release (the files of 0.1.1 are replaced in place,
+# docs/RELEASE.md); 0.1.1-p<patch> and 0.1.1-<first 12 hex of the commit> never move: the workflow stops when the
+# patch tag exists, and leaves an existing commit tag where it is.
+# Actions are pinned by commit SHA; the comment beside each names the release it was taken from.
+name: image
+
+on:
+  workflow_dispatch:
+    inputs:
+      push:
+        description: "Publish the image to ghcr.io/lataris-network/lataris (false: build and test only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One publication at a time: two runs would race for the same tags.
+concurrency:
+  group: image
+  cancel-in-progress: false
+
+env:
+  # The release whose files the image is made of, and where the image goes.
+  RELEASE_TAG: v0.1.1
+  RELEASE_REPO: lataris-network/lataris
+  IMAGE: ghcr.io/lataris-network/lataris
+
+jobs:
+  build:
+    name: build the image from the verified release, and test it
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      patch: ${{ steps.release.outputs.patch }}
+      commit: ${{ steps.release.outputs.commit }}
+      image_id: ${{ steps.release.outputs.image_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: download the release's files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir release
+          gh release download "$RELEASE_TAG" -R "$RELEASE_REPO" --dir release
+          ls -l release
+      # Verifies the release (scripts/release.sh --verify, against contrib/release-signers of this checkout), stages
+      # the files the image needs and builds it, with the release's version, commit, date and patch as labels.
+      - name: verify the release and build the image
+        run: contrib/docker/build.sh --tag lataris-node:ci release
+      - name: the release's own numbers
+        id: release
+        run: |
+          set -euo pipefail
+          field() { sed -n "s/^$1: //p" release/RELEASE.txt; }
+          version="$(field version)"
+          patch="$(field patch)"
+          commit="$(field commit)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$patch" =~ ^[0-9]+$ ]]
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          [ "v$version" = "$RELEASE_TAG" ] || { echo "RELEASE.txt says version $version, not $RELEASE_TAG" >&2; exit 1; }
+          {
+            echo "version=$version"
+            echo "patch=$patch"
+            echo "commit=$commit"
+            echo "image_id=$(docker image inspect --format '{{.Id}}' lataris-node:ci)"
+          } >>"$GITHUB_OUTPUT"
+      - name: test the image
+        run: contrib/docker/test.sh lataris-node:ci
+      - name: save the tested image
+        if: ${{ inputs.push }}
+        run: docker save lataris-node:ci --output image.tar
+      - name: keep the tested image for the publishing job
+        if: ${{ inputs.push }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: node-image
+          path: image.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
+  push:
+    name: push the tested image and attest it
+    needs: build
+    if: ${{ inputs.push }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # What publishing needs, in this job only: the registry (packages), and the attestation (the OIDC token that
+    # asks Sigstore for the signing certificate, and the right to store the attestation). artifact-metadata is
+    # not given: the attest step makes no storage record (create-storage-record: false).
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: only this repository publishes the image
+        run: |
+          [ "$GITHUB_REPOSITORY" = "$RELEASE_REPO" ] || { echo "$GITHUB_REPOSITORY is not $RELEASE_REPO: it does not publish $IMAGE" >&2; exit 1; }
+      - name: fetch the tested image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: node-image
+      - name: load it, and check it is the image that was tested
+        env:
+          TESTED_ID: ${{ needs.build.outputs.image_id }}
+        run: |
+          set -euo pipefail
+          docker load --input image.tar
+          [ "$(docker image inspect --format '{{.Id}}' lataris-node:ci)" = "$TESTED_ID" ] || { echo "the loaded image is not the tested one" >&2; exit 1; }
+      - name: log in to ghcr.io with this workflow's token
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: push the tags
+        id: push
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          PATCH: ${{ needs.build.outputs.patch }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          set -euo pipefail
+          patch_tag="$VERSION-p$PATCH"
+          commit_tag="$VERSION-${COMMIT:0:12}"
+          exists() { docker buildx imagetools inspect "$IMAGE:$1" >/dev/null 2>&1; }
+          # 0.1.1-p<patch> and 0.1.1-<commit> do not move.
+          if exists "$patch_tag"; then
+            echo "$IMAGE:$patch_tag is already published, and a patch tag never moves: take it as it is, or publish the next patch" >&2
+            exit 1
+          fi
+          tags=("$VERSION" "$patch_tag")
+          if exists "$commit_tag"; then
+            echo "::notice::$IMAGE:$commit_tag exists (an earlier patch of the same commit) and stays where it is"
+          else
+            tags+=("$commit_tag")
+          fi
+          tags+=(latest)
+          digest=""
+          for tag in "${tags[@]}"; do
+            docker tag lataris-node:ci "$IMAGE:$tag"
+            docker push "$IMAGE:$tag" | tee push.log
+            d="$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' push.log | tail -n 1)"
+            [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no digest in the push of $tag" >&2; exit 1; }
+            [ -z "$digest" ] || [ "$d" = "$digest" ] || { echo "the push of $tag gave $d, not $digest" >&2; exit 1; }
+            digest="$d"
+          done
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+          {
+            echo "### Published"
+            echo
+            echo "- Image: \`$IMAGE@$digest\`"
+            echo "- Tags: ${tags[*]}"
+            echo "- To pin the Umbrel and Start9 packages to it: \`contrib/docker/pin-image.sh $patch_tag $digest\`"
+          } >>"$GITHUB_STEP_SUMMARY"
+      - name: attest the pushed digest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      # The same check a user runs (docs/DOCKER.md, "Verifying the image"), against the digest just pushed.
+      - name: check the attestation as a user does
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$RELEASE_REPO"
+      - name: log out of ghcr.io
+        if: ${{ always() }}
+        run: docker logout ghcr.io

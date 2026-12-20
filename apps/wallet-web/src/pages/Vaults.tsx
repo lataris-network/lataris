@@ -1,4 +1,4 @@
-import { Amount, Card, Field, formatNumber, Hash, Ledger, useAnnounce } from "@ltr/ui-kit";
+import { Amount, Card, Field, formatNumber, Hash, Ledger, passwordInput, useAnnounce } from "@ltr/ui-kit";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import { ApiError, wallet } from "../api";
@@ -40,7 +40,7 @@ const INFO_KEY = VAULT_INFO_KEY;
 function PasswordField({ id, value, onChange }: { id: string; value: string; onChange: (v: string) => void }) {
   return (
     <Field id={id} label={t("savings.wallet_password")} hint={t("vaults.the_wallet_is_unlocked_for_this")}>
-      {(p) => <input {...p} type="password" autoComplete="current-password" value={value} onChange={(e) => onChange(e.target.value)} />}
+      {(p) => <input {...p} {...passwordInput("current-password")} type="password" value={value} onChange={(e) => onChange(e.target.value)} />}
     </Field>
   );
 }

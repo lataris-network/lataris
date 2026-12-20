@@ -66,7 +66,7 @@ impl Identity {
     }
 
     /// Load `<dir>/p2pidentity.key`, creating it (mode 0600; on Windows an owner-only ACL) with a
-    /// random seed if missing.
+    /// random seed if missing. An existing file readable by others is made private first.
     pub fn load_or_create(dir: &Path) -> io::Result<Self> {
         let path = dir.join(IDENTITY_FILE);
         let mut seed = Zeroizing::new([0u8; 32]);
@@ -81,16 +81,21 @@ impl Identity {
                     )));
                 }
                 seed.copy_from_slice(&bytes);
+                make_private(&path);
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 getrandom::fill(seed.as_mut()).map_err(|e| io::Error::other(e.to_string()))?;
                 let tmp = dir.join(".p2pidentity.tmp");
+                // A temporary file left by a crash keeps its mode when opened again: start a new one.
+                match fs::remove_file(&tmp) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                    _ => {}
+                }
                 {
                     #[cfg(unix)]
                     let mut f = fs::OpenOptions::new()
                         .write(true)
-                        .create(true)
-                        .truncate(true)
+                        .create_new(true)
                         .mode(0o600)
                         .open(&tmp)?;
                     #[cfg(windows)]
@@ -113,10 +118,16 @@ impl Identity {
         &self.fingerprint
     }
 
+    /// Whether `request` asks this node, on the connection with `session_id`, for the proof of its identity
+    /// (one hash: no signing).
+    pub fn is_asked(&self, session_id: &[u8; 32], request: &[u8; 32]) -> bool {
+        request_for(session_id, &self.fingerprint) == *request
+    }
+
     /// The `auth` payload for `request` on the connection with `session_id`: the public key and a
     /// signature of the session id if the request names this node, otherwise empty.
     pub fn answer(&self, session_id: &[u8; 32], request: &[u8; 32]) -> Vec<u8> {
-        if request_for(session_id, &self.fingerprint) != *request {
+        if !self.is_asked(session_id, request) {
             return Vec::new();
         }
         match self.key.sign(session_id, AUTH_CONTEXT) {
@@ -126,6 +137,49 @@ impl Identity {
                 Vec::new()
             }
         }
+    }
+}
+
+/// Make an existing identity file readable by this user only, as the node creates it (as the wallet does
+/// with its files, `ltr_wallet::perms`): a copy restored from a backup or written by hand may be readable
+/// by other users, and whoever reads it can pass as this node to every operator who pinned it. Unix: the
+/// group and others lose every permission; Windows: the owner-only ACL unless the file has it. A file
+/// this user may not change (another user's) is left as it is, with a warning, rather than stop the node.
+fn make_private(path: &Path) {
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).and_then(|m| {
+            let mode = m.permissions().mode() & 0o7777;
+            let group_and_others = mode & 0o077;
+            if group_and_others == 0 {
+                return Ok(false);
+            }
+            fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o700)).map(|()| true)
+        })
+    };
+    #[cfg(windows)]
+    let changed = ltr_windows::private::is_owner_only(path).and_then(|private| {
+        if private {
+            Ok(false)
+        } else {
+            ltr_windows::private::restrict(path).map(|()| true)
+        }
+    });
+    #[cfg(not(any(unix, windows)))]
+    let changed: io::Result<bool> = Ok(false);
+    match changed {
+        Ok(false) => {}
+        Ok(true) => tracing::warn!(
+            file = %path.display(),
+            "the identity file was readable by other users and is now private; if someone may have copied it, \
+             delete it (a new identity is made at the next start) and give the new fingerprint to everyone who pinned this node"
+        ),
+        Err(e) => tracing::warn!(
+            file = %path.display(),
+            error = %e,
+            "the identity file may be readable by other users and could not be made private"
+        ),
     }
 }
 
@@ -233,5 +287,30 @@ mod tests {
         assert!(Identity::load_or_create(dir.path()).is_err());
         assert!(parse_fingerprint(&hex::encode(a.fingerprint())).is_ok());
         assert!(parse_fingerprint("abcd").is_err());
+    }
+
+    #[test]
+    fn a_copied_identity_file_readable_by_others_is_made_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(IDENTITY_FILE);
+        // A copy restored from a backup, or written by hand: an ordinary file.
+        fs::write(&path, [9u8; 32]).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+        let id = Identity::load_or_create(dir.path()).unwrap();
+        assert_eq!(
+            id.fingerprint(),
+            Identity::from_seed(&[9; 32]).fingerprint()
+        );
+        #[cfg(unix)]
+        {
+            let meta = fs::metadata(&path).unwrap();
+            assert_eq!(
+                std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777,
+                0o600
+            );
+        }
+        #[cfg(windows)]
+        assert!(ltr_windows::private::is_owner_only(&path).unwrap());
     }
 }

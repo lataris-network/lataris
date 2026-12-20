@@ -24,6 +24,7 @@ import {
 import {
   announceKey,
   detailFacts,
+  EXPECTED_SERVICES,
   fetchStatus,
   formatAgo,
   latencyText,
@@ -191,6 +192,29 @@ function columns(stale: boolean, x: I18n): Column<Service>[] {
   ];
 }
 
+/** A bar where a value will stand while the first check is on its way: one line tall, so a row that waits is
+ * as high as a row with its words. Decorative. */
+function Pending({ size }: { size: "short" | "long" }) {
+  return <span className={`pending-bar pending-${size}`} aria-hidden="true" />;
+}
+
+/** The table's rows before the first check has answered: the columns and rows of the loaded table, with a
+ * bar in each cell, so the page holds the room the services take and what arrives pushes nothing down. */
+const WAITING_ROWS: { key: string }[] = Array.from({ length: EXPECTED_SERVICES }, (_, i) => ({ key: `waiting-${i}` }));
+
+function waitingColumns(x: I18n): Column<{ key: string }>[] {
+  return [
+    { header: x.t("status.col.service"), cell: () => <Pending size="long" />, rowHeader: true },
+    { header: x.t("status.col.state"), cell: () => <Pending size="short" /> },
+    { header: x.t("status.col.details"), cell: () => <Pending size="long" /> },
+    { header: x.t("status.col.latency"), cell: () => <Pending size="short" />, align: "end" },
+  ];
+}
+
+/** What stands for the date in the waiting table's caption: an ellipsis, then blanks that do not break and are
+ * as wide as a date ("Dec 20, 2026, 16:20 UTC"), so the caption wraps as the loaded one does. */
+const WAITING_DATE = `…${"\u2007".repeat(20)}`;
+
 /**
  * The status page as it is drawn from a result at `now` (Unix seconds): the overall state beside the title,
  * the services in the file's order, and what is checked. `announcement` fills the polite live region.
@@ -218,6 +242,7 @@ export function StatusView({
       lede={x.t("status.lede")}
       aside={<Overall view={view} />}
       contents={false}
+      className="status-page"
     >
       <div className="visually-hidden" role="status" aria-live="polite" aria-atomic="true">
         {announcement}
@@ -234,19 +259,33 @@ export function StatusView({
         </Section>
       )}
 
-      {(view.kind === "current" || view.kind === "stale") && (
-        <Section id="services" title={x.t("status.services.title")}>
+      {view.kind !== "nodata" && (
+        <Section id="services" title={x.t("status.services.title")} pending={view.kind === "loading"}>
           <div className="stacked">
-            <Table
-              caption={
-                view.kind === "stale"
-                  ? x.t("status.services.caption.stale", { date: x.date(view.file.generatedAt) })
-                  : x.t("status.services.caption", { date: x.date(view.file.generatedAt) })
-              }
-              columns={columns(view.kind === "stale", x)}
-              rows={view.file.services}
-              rowKey={(s) => s.key}
-            />
+            {/* Each table has its own key, so the one that arrives is a new table and not the bars with words
+                written over them. A line of text that grows in place moves its left edge in a right-to-left
+                language, and layout-shift scoring counts that as a move of that many pixels. */}
+            {view.kind === "loading" ? (
+              <Table
+                key="waiting"
+                caption={x.t("status.services.caption", { date: WAITING_DATE })}
+                columns={waitingColumns(x)}
+                rows={WAITING_ROWS}
+                rowKey={(r) => r.key}
+              />
+            ) : (
+              <Table
+                key="checked"
+                caption={
+                  view.kind === "stale"
+                    ? x.t("status.services.caption.stale", { date: x.date(view.file.generatedAt) })
+                    : x.t("status.services.caption", { date: x.date(view.file.generatedAt) })
+                }
+                columns={columns(view.kind === "stale", x)}
+                rows={view.file.services}
+                rowKey={(s) => s.key}
+              />
+            )}
           </div>
         </Section>
       )}

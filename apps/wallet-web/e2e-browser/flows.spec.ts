@@ -528,10 +528,12 @@ test("persist refused: the keep-data notice comes before any receive address; in
   }
 });
 
-/** A field that no browser or manager stores, fills or corrects: the attributes of the design (§9), no name. */
+/** A field that no browser or manager stores, fills or corrects: the attributes of the design (§9), no name. They are
+ * the kit's `secretInput` (apps/ui-kit/src/secret-input.ts), whose `autocapitalize` is the standard word `none`
+ * (`off` is its older spelling, which browsers read the same). */
 async function expectGuarded(field: ReturnType<Page["locator"]>) {
   await expect(field).toHaveAttribute("autocomplete", "off");
-  await expect(field).toHaveAttribute("autocapitalize", "off");
+  await expect(field).toHaveAttribute("autocapitalize", "none");
   await expect(field).toHaveAttribute("autocorrect", "off");
   await expect(field).toHaveAttribute("spellcheck", "false");
   await expect(field).toHaveAttribute("data-1p-ignore", /.*/);

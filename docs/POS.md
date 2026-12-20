@@ -157,8 +157,8 @@ The server is the only part that holds wallet credentials. What it does:
   Caddy connects from) the till's own address is taken from the proxy's `X-Forwarded-For`, so one
   till's wrong tokens delay only that till. Without it, wrong tokens sent through the proxy delay new
   sign-ins for every till; tills already signed in are not affected either way.
-- **The wallet's credential.** `ltr-walletd` has a single credential with every right (its cookie, or
-  `--rpcuser`/`--rpcpassword`): it has no users limited to some methods. The POS server therefore holds
+- **The wallet's credential.** `ltr-walletd` has a single credential with every right (its cookie, written
+  anew at each start): it has no users limited to some methods. The POS server therefore holds
   a credential that could also spend, reveal the recovery words or stop the wallet service, and it is
   the server's allowlist that keeps tills to `createinvoice` and `getinvoice`. Whoever can run code as
   the POS server's user, or read the cookie, has the whole wallet. Run it on the wallet service's

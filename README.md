@@ -174,9 +174,9 @@ Running a node, mining, the wallet service and the RPC are in [docs/NODE.md](doc
 - [THREAT_MODEL.md](docs/THREAT_MODEL.md) and [adr/](docs/adr/): what is defended, and the architecture decisions behind it
 
 **Running it**
-- [NODE.md](docs/NODE.md), [TESTNET.md](docs/TESTNET.md), [DEVNET.md](docs/DEVNET.md), [RPC.md](docs/RPC.md)
+- [NODE.md](docs/NODE.md), [DOCKER.md](docs/DOCKER.md) (a node from a signed image), [TESTNET.md](docs/TESTNET.md), [DEVNET.md](docs/DEVNET.md), [RPC.md](docs/RPC.md)
 - [WALLET.md](docs/WALLET.md), [DESKTOP.md](docs/DESKTOP.md), [ANDROID.md](docs/ANDROID.md), [SWAPS.md](docs/SWAPS.md), [CUSTODY.md](docs/CUSTODY.md), [SIGNER.md](docs/SIGNER.md)
-- [MINING.md](docs/MINING.md), [POOL.md](docs/POOL.md), [EXPLORER.md](docs/EXPLORER.md), [POS.md](docs/POS.md), [EXCHANGES.md](docs/EXCHANGES.md)
+- [MINING.md](docs/MINING.md), [POOL.md](docs/POOL.md), [EXPLORER.md](docs/EXPLORER.md), [POS.md](docs/POS.md), [WOOCOMMERCE.md](docs/WOOCOMMERCE.md), [EXCHANGES.md](docs/EXCHANGES.md)
 - [contrib/deploy](contrib/deploy/README.md): the deployment kit for public services
 
 **Developing**

@@ -1,4 +1,4 @@
-import { Field, Icon, Panel } from "@ltr/ui-kit";
+import { Field, Icon, Panel, secretInput } from "@ltr/ui-kit";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { useNavigate } from "react-router";
@@ -81,9 +81,7 @@ export function RestorePage() {
           {(p) => (
             <textarea
               {...p}
-              autoComplete="off"
-              autoCapitalize="none"
-              spellCheck={false}
+              {...secretInput}
               value={words}
               onChange={(e) => setWords(e.target.value)}
             />
@@ -102,8 +100,8 @@ export function RestorePage() {
             {(p) => (
               <input
                 {...p}
+                {...secretInput}
                 type="password"
-                autoComplete="off"
                 value={passphrase}
                 onChange={(e) => setPassphrase(e.target.value)}
               />

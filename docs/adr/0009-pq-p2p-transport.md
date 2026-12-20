@@ -61,6 +61,11 @@ never falls back to v1.
 - ML-DSA-65, as for transactions (ADR 0002): the authentication stays post-quantum too.
 
 **Consequences.**
-- An answer is 5,261 bytes plus one signing (about 1.3 ms), on pinned connections only.
+- An answer is 5,261 bytes plus one signing (about 1.3 ms). The dialler asks for it on its pinned connections
+  only, but the answering node signs for whoever asks with its fingerprint, which is public for a seed. So a
+  node answers at most once a second per network group and 20 times a second in all (changed 2026-12-20,
+  `crates/ltr-p2p/src/authbudget.rs`: at most 2.6 % of its message thread) and closes a connection over that
+  limit. An attacker with addresses in many network groups can keep that budget spent and so deny
+  authentication to honest diallers for as long as it keeps asking; it cannot stall the node.
 - A node with v2 disabled cannot pin peers; it refuses to start with pins.
 - The identity file is a secret, like the wallet's keys: copying it lets the copy pass as the node.

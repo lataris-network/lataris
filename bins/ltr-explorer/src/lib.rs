@@ -1065,14 +1065,24 @@ mod tests {
             Err(super::ExplorerError::Busy(_))
         ));
         assert!(started.elapsed() >= std::time::Duration::from_millis(100));
-        // Room given back wakes a waiting read.
+        drop(a);
+        assert_eq!(gate.free(), 100);
+        // Room given back wakes a waiting read. This gate waits a minute, so that a slow machine, where the
+        // room is given back late, still sees the read woken and not refused.
+        let patient = super::ReadGate::new(100, std::time::Duration::from_secs(60));
+        let held = patient.reserve(60).unwrap();
+        let started = std::time::Instant::now();
         std::thread::scope(|s| {
-            let waiting = s.spawn(|| gate.reserve(60).map(|r| r.bytes));
+            let waiting = s.spawn(|| patient.reserve(60).map(|r| r.bytes));
             std::thread::sleep(std::time::Duration::from_millis(20));
-            drop(a);
+            drop(held);
             assert_eq!(waiting.join().unwrap().unwrap(), 60);
         });
-        assert_eq!(gate.free(), 100);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(30),
+            "woken, not timed out"
+        );
+        assert_eq!(patient.free(), 100);
         // A read larger than the whole room has it alone.
         let big = gate.reserve(1_000).unwrap();
         assert_eq!((big.bytes, gate.free()), (100, 0));

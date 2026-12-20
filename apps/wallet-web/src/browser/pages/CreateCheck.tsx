@@ -2,23 +2,12 @@
 // is found where it was on the previous screen. The worker holds the words and checks the answer; this
 // page never has them. What is typed is cleared on every submit.
 
-import { NodeGlyph } from "@ltr/ui-kit";
+import { NodeGlyph, secretInput } from "@ltr/ui-kit";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { t } from "../../i18n/t";
 import { useBrowserTitle, useFocusHeading, vaultErrorText } from "../BrowserLayout";
 import { useVault } from "../vault";
 import { CreateSteps } from "./CreateWords";
-
-/** What a word or a secret field carries so that no browser or manager stores, fills or corrects it:
- * no `name`, `autocomplete="off"`, no capitalising, no spelling help, and the managers' own opt-outs. */
-export const secretInput = {
-  autoComplete: "off",
-  autoCapitalize: "off",
-  autoCorrect: "off",
-  spellCheck: false,
-  "data-1p-ignore": true,
-  "data-lpignore": true,
-} as const;
 
 export function CreateCheck({ onBack, onDone }: { onBack: () => void; onDone: () => void }) {
   useBrowserTitle(t("createcheck.check_your_recovery_words"));

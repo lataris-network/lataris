@@ -1,0 +1,621 @@
+# Copyright (C) 2026 The Lataris developers
+# This file is distributed under the GPLv2 or later.
+msgid ""
+msgstr ""
+"Project-Id-Version: Lataris Pay for WooCommerce 0.1.0\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: tr_TR\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+"X-Domain: lataris-pay\n"
+
+#. Plugin Name of the plugin
+#: lataris-pay.php
+msgid "Lataris Pay for WooCommerce"
+msgstr "Lataris Pay for WooCommerce"
+
+#. Description of the plugin
+#: lataris-pay.php
+msgid "Accept LTR through your own Lataris wallet service (ltr-walletd): one payment request per order, paid only once the payment is confirmed in blocks."
+msgstr "LTR ödemelerini kendi Lataris cüzdan hizmetiniz (ltr-walletd) üzerinden kabul edin: sipariş başına bir ödeme talebi; ödeme ancak bloklarda onaylandıktan sonra ödenmiş sayılır."
+
+#: lataris-pay.php:44
+msgid "Lataris Pay needs a 64-bit PHP and has not started."
+msgstr "Lataris Pay için 64 bit PHP gerekir ve başlatılmadı."
+
+#: src/WP/AdminBox.php:33 src/WP/PaymentBox.php:167
+msgid "Payment in LTR"
+msgstr "LTR ile ödeme"
+
+#: src/WP/AdminBox.php:44
+msgid "This order is not paid in LTR."
+msgstr "Bu sipariş LTR ile ödenmiyor."
+
+#: src/WP/AdminBox.php:48
+msgid "No payment request was made for this order. The order notes say why."
+msgstr "Bu sipariş için ödeme talebi oluşturulmadı. Nedeni sipariş notlarında yazar."
+
+#: src/WP/AdminBox.php:53
+msgid "Invoice"
+msgstr "Ödeme talebi"
+
+#: src/WP/AdminBox.php:54 src/WP/PaymentBox.php:178
+msgid "Amount"
+msgstr "Tutar"
+
+#: src/WP/AdminBox.php:55 src/WP/PaymentBox.php:179
+msgid "Address"
+msgstr "Adres"
+
+#: src/WP/AdminBox.php:56
+msgid "Order total"
+msgstr "Sipariş toplamı"
+
+#: src/WP/AdminBox.php:57
+msgid "Rate used"
+msgstr "Kullanılan kur"
+
+#: src/WP/AdminBox.php:58
+msgid "Wallet status"
+msgstr "Cüzdan durumu"
+
+#: src/WP/AdminBox.php:58
+msgid "(late)"
+msgstr "(geç)"
+
+#: src/WP/AdminBox.php:59
+msgid "Received"
+msgstr "Alınan"
+
+#: src/WP/AdminBox.php:60
+msgid "Not yet in a block"
+msgstr "Henüz bir blokta değil"
+
+#: src/WP/AdminBox.php:61
+msgid "Confirmations"
+msgstr "Onaylar"
+
+#: src/WP/AdminBox.php:62
+msgid "Last checked"
+msgstr "Son kontrol"
+
+#: src/WP/AdminBox.php:74
+msgid "Check now"
+msgstr "Şimdi kontrol et"
+
+#: src/WP/AdminBox.php:76
+msgid "Refunds are made by hand: send the coins from your wallet, then record the refund here. This plugin never sends coins."
+msgstr "İadeler elle yapılır: coinleri cüzdanınızdan gönderin, ardından iadeyi buraya kaydedin. Bu eklenti hiçbir zaman coin göndermez."
+
+#: src/WP/AdminBox.php:83
+msgid "You are not allowed to check this order."
+msgstr "Bu siparişi kontrol etme izniniz yok."
+
+#: src/WP/AdminBox.php:89
+msgid "The payment request could not be checked just now: the wallet service could not be read. The details are in the WooCommerce log (source lataris-pay)."
+msgstr "Ödeme talebi şu anda kontrol edilemedi: cüzdan hizmeti okunamadı. Ayrıntılar WooCommerce günlüğünde (kaynak lataris-pay)."
+
+#: src/WP/BlocksSupport.php:61 src/WP/BlocksSupport.php:63 src/WP/Gateway.php:51
+msgid "Pay with LTR"
+msgstr "LTR ile öde"
+
+#: src/WP/ConnectionPage.php:41 src/WP/ConnectionPage.php:41 src/WP/ConnectionPage.php:235
+msgid "Lataris connection"
+msgstr "Lataris bağlantısı"
+
+#: src/WP/ConnectionPage.php:61
+msgid "You are not allowed to change the Lataris connection."
+msgstr "Lataris bağlantısını değiştirme izniniz yok."
+
+#: src/WP/ConnectionPage.php:185
+msgid "The connection settings were saved."
+msgstr "Bağlantı ayarları kaydedildi."
+
+#: src/WP/ConnectionPage.php:187
+msgid "Not saved: the wallet service URL must be http:// or https:// with a host and an optional port, and nothing after it (for example http://127.0.0.1:47334/)."
+msgstr "Kaydedilmedi: cüzdan hizmeti URL'si bir ana bilgisayar ve isteğe bağlı bir bağlantı noktasıyla http:// veya https:// olmalı ve ardından hiçbir şey gelmemelidir (örneğin http://127.0.0.1:47334/)."
+
+#: src/WP/ConnectionPage.php:189
+msgid "Not saved: plain http:// is accepted only for this computer (127.0.0.1) or a private network address. For any other address, put the wallet service behind https://."
+msgstr "Kaydedilmedi: düz http:// yalnızca bu bilgisayar (127.0.0.1) veya özel bir ağ adresi için kabul edilir. Başka herhangi bir adres için cüzdan hizmetini https:// arkasına koyun."
+
+#: src/WP/ConnectionPage.php:191
+msgid "Not saved: orders are still watched on the current network (listed under Network). Their payment requests are in the current network's wallet, so after the change they are no longer checked until the network is set back. Tick \"Change the network anyway\" to confirm."
+msgstr "Kaydedilmedi: siparişler hâlâ geçerli ağda izleniyor (Ağ altında listelenir). Ödeme talepleri geçerli ağın cüzdanındadır, bu yüzden değişiklikten sonra ağ geri alınana kadar artık kontrol edilmezler. Onaylamak için \"Ağı yine de değiştir\" kutusunu işaretleyin."
+
+#: src/WP/ConnectionPage.php:193
+msgid "Not saved: a cookie file is read only for a wallet service on this server (127.0.0.1, ::1 or localhost). For a wallet service elsewhere, paste a credential instead."
+msgstr "Kaydedilmedi: cookie dosyası yalnızca bu sunucudaki bir cüzdan hizmeti için okunur (127.0.0.1, ::1 veya localhost). Başka yerdeki bir cüzdan hizmeti için bunun yerine bir kimlik bilgisi yapıştırın."
+
+#: src/WP/ConnectionPage.php:195
+msgid "Not saved: the cookie file must be given as a full path to the file named .cookie in the wallet folder."
+msgstr "Kaydedilmedi: cookie dosyası, cüzdan klasöründeki .cookie adlı dosyanın tam yolu olarak verilmelidir."
+
+#: src/WP/ConnectionPage.php:197
+msgid "Not saved: the credential must be written as name:password, without spaces."
+msgstr "Kaydedilmedi: kimlik bilgisi boşluksuz olarak name:password biçiminde yazılmalıdır."
+
+#: src/WP/ConnectionPage.php:199
+msgid "Not saved: the webhook secret must be the 64 characters printed by ltr-wallet-cli invoice webhook-secret."
+msgstr "Kaydedilmedi: webhook gizli anahtarı, ltr-wallet-cli invoice webhook-secret komutunun yazdırdığı 64 karakter olmalıdır."
+
+#: src/WP/ConnectionPage.php:201
+msgid "Connected. The wallet service is on the network chosen here and its wallet is watch-only, so it cannot spend. Webhooks are on."
+msgstr "Bağlandı. Cüzdan hizmeti burada seçilen ağda ve cüzdanı yalnızca izleme cüzdanı olduğundan harcama yapamaz. Webhook'lar açık."
+
+#: src/WP/ConnectionPage.php:203
+msgid "Connected. The wallet is watch-only, so it cannot spend. Webhooks are off: orders are still checked every minute, but payments are noticed sooner with webhooks on."
+msgstr "Bağlandı. Cüzdan yalnızca izleme cüzdanı olduğundan harcama yapamaz. Webhook'lar kapalı: siparişler yine her dakika kontrol edilir, ancak webhook'lar açıkken ödemeler daha erken fark edilir."
+
+#: src/WP/ConnectionPage.php:205
+msgid "Connected, and webhooks are on. This wallet holds keys: the credential stored here could spend from it while it is unlocked. Use a watch-only wallet for the shop."
+msgstr "Bağlandı ve webhook'lar açık. Bu cüzdan anahtar içeriyor: burada saklanan kimlik bilgisi, cüzdanın kilidi açıkken ondan harcama yapabilirdi. Mağaza için yalnızca izleme cüzdanı kullanın."
+
+#: src/WP/ConnectionPage.php:207
+msgid "Connected, but webhooks are off and this wallet holds keys: the credential stored here could spend from it while it is unlocked. Use a watch-only wallet for the shop, and turn webhooks on."
+msgstr "Bağlandı, ancak webhook'lar kapalı ve bu cüzdan anahtar içeriyor: burada saklanan kimlik bilgisi, cüzdanın kilidi açıkken ondan harcama yapabilirdi. Mağaza için yalnızca izleme cüzdanı kullanın ve webhook'ları açın."
+
+#: src/WP/ConnectionPage.php:209
+msgid "The wallet service is on another network than the one chosen here. No order will be taken until they match."
+msgstr "Cüzdan hizmeti burada seçilenden başka bir ağda. İkisi eşleşene kadar hiçbir sipariş alınmaz."
+
+#: src/WP/ConnectionPage.php:211
+msgid "The wallet service is running but has no wallet loaded."
+msgstr "Cüzdan hizmeti çalışıyor ancak yüklü bir cüzdanı yok."
+
+#: src/WP/ConnectionPage.php:213
+msgid "The wallet service could not be reached at this URL. Is ltr-walletd running, and may the web server connect to it?"
+msgstr "Cüzdan hizmetine bu URL'de ulaşılamadı. ltr-walletd çalışıyor mu ve web sunucusu ona bağlanabiliyor mu?"
+
+#: src/WP/ConnectionPage.php:215
+msgid "The wallet service refused the credential. If you pasted the cookie, it changes each time ltr-walletd starts: paste the new one, or read the cookie file instead."
+msgstr "Cüzdan hizmeti kimlik bilgisini reddetti. Cookie'yi yapıştırdıysanız, ltr-walletd her başladığında değişir: yenisini yapıştırın veya bunun yerine cookie dosyasını okuyun."
+
+#: src/WP/ConnectionPage.php:217
+msgid "The credential could not be read. Check the cookie file path and that the web server may read the file."
+msgstr "Kimlik bilgisi okunamadı. Cookie dosyası yolunu ve web sunucusunun dosyayı okuyabildiğini kontrol edin."
+
+#: src/WP/ConnectionPage.php:219
+msgid "Set the wallet service URL first."
+msgstr "Önce cüzdan hizmeti URL'sini ayarlayın."
+
+#: src/WP/ConnectionPage.php:221
+msgid "The webhook secret was fetched from the wallet service and stored."
+msgstr "Webhook gizli anahtarı cüzdan hizmetinden alındı ve saklandı."
+
+#: src/WP/ConnectionPage.php:223
+msgid "The webhook secret could not be fetched. Check the connection first."
+msgstr "Webhook gizli anahtarı alınamadı. Önce bağlantıyı kontrol edin."
+
+#: src/WP/ConnectionPage.php:225
+msgid "The wallet service gave an answer this plugin could not use. The details are in the WooCommerce log (source lataris-pay)."
+msgstr "Cüzdan hizmeti, bu eklentinin kullanamadığı bir yanıt verdi. Ayrıntılar WooCommerce günlüğünde (kaynak lataris-pay)."
+
+#: src/WP/ConnectionPage.php:242
+msgid "The wallet service has a single credential, and it has every right, spending included, while the wallet is unlocked. Connect this shop to a watch-only wallet: it makes payment requests and sees payments, but holds no keys and cannot spend."
+msgstr "Cüzdan hizmetinin tek bir kimlik bilgisi vardır ve cüzdanın kilidi açıkken harcama dahil her yetkiye sahiptir. Bu mağazayı yalnızca izleme cüzdanına bağlayın: ödeme talepleri oluşturur ve ödemeleri görür, ancak anahtar içermez ve harcama yapamaz."
+
+#: src/WP/ConnectionPage.php:249
+msgid "Wallet service URL"
+msgstr "Cüzdan hizmeti URL'si"
+
+#: src/WP/ConnectionPage.php:251
+msgid "Where ltr-walletd answers, normally on this computer (http://127.0.0.1:47334/ on the main network). Plain http:// is accepted only for this computer or a private network address; anything else must be https://."
+msgstr "ltr-walletd hizmetinin yanıt verdiği yer, normalde bu bilgisayar (ana ağda http://127.0.0.1:47334/). Düz http:// yalnızca bu bilgisayar veya özel bir ağ adresi için kabul edilir; başka her adres https:// olmalıdır."
+
+#: src/WP/ConnectionPage.php:253
+msgid "Network"
+msgstr "Ağ"
+
+#: src/WP/ConnectionPage.php:255
+msgid "Main network"
+msgstr "Ana ağ"
+
+#: src/WP/ConnectionPage.php:256
+msgid "Test network"
+msgstr "Test ağı"
+
+#: src/WP/ConnectionPage.php:257
+msgid "Local test network (regtest)"
+msgstr "Yerel test ağı (regtest)"
+
+#. translators: %s: a list of order numbers.
+#: src/WP/ConnectionPage.php:271
+#, php-format
+msgid "Orders still watched on this network: %s. If the network is changed, they are no longer checked until it is set back."
+msgstr "Bu ağda hâlâ izlenen siparişler: %s. Ağ değiştirilirse, geri alınana kadar artık kontrol edilmezler."
+
+#: src/WP/ConnectionPage.php:272
+msgid "Change the network anyway"
+msgstr "Ağı yine de değiştir"
+
+#: src/WP/ConnectionPage.php:276 src/WP/ConnectionPage.php:281
+msgid "Credential"
+msgstr "Kimlik bilgisi"
+
+#: src/WP/ConnectionPage.php:277
+msgid "Read the cookie file each time (recommended when the web server may read it)"
+msgstr "Cookie dosyasını her seferinde oku (web sunucusu okuyabiliyorsa önerilir)"
+
+#: src/WP/ConnectionPage.php:278
+msgid "Cookie file path"
+msgstr "Cookie dosyası yolu"
+
+#: src/WP/ConnectionPage.php:279
+msgid "Store a credential here"
+msgstr "Kimlik bilgisini burada sakla"
+
+#: src/WP/ConnectionPage.php:281 src/WP/ConnectionPage.php:289
+msgid "Stored; leave empty to keep it"
+msgstr "Saklandı; korumak için boş bırakın"
+
+#: src/WP/ConnectionPage.php:281 src/WP/ConnectionPage.php:289
+msgid "Not set"
+msgstr "Ayarlanmadı"
+
+#: src/WP/ConnectionPage.php:283
+msgid "Forget the stored credential"
+msgstr "Saklanan kimlik bilgisini unut"
+
+#: src/WP/ConnectionPage.php:285
+msgid "The cookie (the whole line in the wallet folder's .cookie file) changes each time ltr-walletd starts, so a stored copy stops working after a restart."
+msgstr "Cookie (cüzdan klasöründeki .cookie dosyasının tüm satırı) ltr-walletd her başladığında değişir, bu yüzden saklanan bir kopya yeniden başlatmadan sonra çalışmaz."
+
+#: src/WP/ConnectionPage.php:288
+msgid "Webhook secret"
+msgstr "Webhook gizli anahtarı"
+
+#: src/WP/ConnectionPage.php:291
+msgid "Forget the stored secret"
+msgstr "Saklanan gizli anahtarı unut"
+
+#: src/WP/ConnectionPage.php:293
+msgid "Start ltr-walletd with this webhook URL:"
+msgstr "ltr-walletd hizmetini şu webhook URL'siyle başlatın:"
+
+#: src/WP/ConnectionPage.php:297
+msgid "Save the connection"
+msgstr "Bağlantıyı kaydet"
+
+#: src/WP/ConnectionPage.php:300
+msgid "Checks"
+msgstr "Kontroller"
+
+#: src/WP/ConnectionPage.php:302
+msgid "Check the connection"
+msgstr "Bağlantıyı kontrol et"
+
+#: src/WP/ConnectionPage.php:303
+msgid "Fetch the webhook secret from the wallet service"
+msgstr "Webhook gizli anahtarını cüzdan hizmetinden al"
+
+#: src/WP/Gateway.php:24
+msgid "LTR (Lataris)"
+msgstr "LTR (Lataris)"
+
+#: src/WP/Gateway.php:25
+msgid "Customers pay in LTR to an address from your own Lataris wallet service. An order counts as paid only once the payment is confirmed in blocks. Refunds are made by hand from your wallet: this plugin never sends coins."
+msgstr "Müşteriler, kendi Lataris cüzdan hizmetinizden alınan bir adrese LTR ile öder. Bir sipariş ancak ödeme bloklarda onaylandığında ödenmiş sayılır. İadeler cüzdanınızdan elle yapılır: bu eklenti hiçbir zaman coin göndermez."
+
+#: src/WP/Gateway.php:43
+msgid "Enable"
+msgstr "Etkinleştir"
+
+#: src/WP/Gateway.php:45
+msgid "Offer payment in LTR at checkout"
+msgstr "Ödeme sayfasında LTR ile ödemeyi sun"
+
+#: src/WP/Gateway.php:49
+msgid "Title"
+msgstr "Başlık"
+
+#: src/WP/Gateway.php:54
+msgid "Description"
+msgstr "Açıklama"
+
+#: src/WP/Gateway.php:56
+msgid "After you place the order, you will see the address and the exact amount to send from your Lataris wallet."
+msgstr "Siparişi verdikten sonra, Lataris cüzdanınızdan göndermeniz gereken adresi ve tam tutarı göreceksiniz."
+
+#: src/WP/Gateway.php:59
+msgid "Fixed rate"
+msgstr "Sabit kur"
+
+#: src/WP/Gateway.php:63
+msgid "Used only when the shop currency is not LTR: how much of the shop currency one LTR is worth, as a decimal number (for example 0.25). The rate is stated in the shop currency at the time you save it, and is used only for orders in that currency: in any other currency (a currency switcher, an order made in another currency) payment in LTR is not offered. The rate is applied when an order is placed and stored on the order; the amount in LTR is rounded up to the smallest unit. This plugin never fetches a price from anywhere: change the rate here when you want it to change."
+msgstr "Yalnızca mağaza para birimi LTR olmadığında kullanılır: bir LTR mağaza para biriminden ne kadar ediyor, ondalık sayı olarak (örneğin 0.25). Kur, kaydettiğiniz andaki mağaza para biriminde belirtilir ve yalnızca o para birimindeki siparişler için kullanılır: başka herhangi bir para biriminde (bir para birimi değiştirici, başka bir para biriminde verilmiş sipariş) LTR ile ödeme sunulmaz. Kur, sipariş verildiğinde uygulanır ve siparişe kaydedilir; LTR cinsinden tutar en küçük birime yukarı yuvarlanır. Bu eklenti hiçbir yerden fiyat çekmez: değişmesini istediğinizde kuru burada değiştirin."
+
+#: src/WP/Gateway.php:70
+msgid "When an order counts as paid"
+msgstr "Bir siparişin ne zaman ödenmiş sayıldığı"
+
+#: src/WP/Gateway.php:74
+msgid "The payment must be in a block with enough confirmations and enough of the network's work on top. Choose a stricter level for larger orders. A payment that is not yet in a block never counts."
+msgstr "Ödeme, yeterli onayı olan ve üzerinde yeterli ağ çalışması bulunan bir blokta olmalıdır. Daha büyük siparişler için daha sıkı bir düzey seçin. Henüz bir blokta olmayan ödeme asla sayılmaz."
+
+#: src/WP/Gateway.php:77
+msgid "Time to pay (minutes)"
+msgstr "Ödeme süresi (dakika)"
+
+#: src/WP/Gateway.php:85
+msgid "How long the customer has to send the payment, from 10 minutes to a day. An order with no payment by then is cancelled; a payment that arrives later is left for you to review. Until then an unpaid order keeps its items' stock reserved (WooCommerce reduces stock when the order goes on hold): use a short time for scarce items."
+msgstr "Müşterinin ödemeyi göndermek için sahip olduğu süre, 10 dakikadan bir güne kadar. O zamana kadar ödemesi gelmeyen sipariş iptal edilir; daha sonra gelen ödeme incelemeniz için bırakılır. O zamana kadar ödenmemiş bir sipariş ürünlerinin stokunu ayrılmış tutar (WooCommerce, sipariş beklemeye geçtiğinde stoku düşürür): kıt ürünler için kısa bir süre kullanın."
+
+#: src/WP/Gateway.php:98
+msgid "Small orders: about one minute of network work"
+msgstr "Küçük siparişler: yaklaşık bir dakikalık ağ çalışması"
+
+#: src/WP/Gateway.php:100
+msgid "Large orders: about one hour of network work"
+msgstr "Büyük siparişler: yaklaşık bir saatlik ağ çalışması"
+
+#: src/WP/Gateway.php:102
+msgid "Everyday orders: about ten minutes of network work (recommended)"
+msgstr "Günlük siparişler: yaklaşık on dakikalık ağ çalışması (önerilir)"
+
+#. translators: 1: the currency the rate was set in, 2: the shop currency now.
+#: src/WP/Gateway.php:122
+#, php-format
+msgid "The fixed rate was set for %1$s, and the shop currency is now %2$s. The rate was removed: enter the rate in %2$s."
+msgstr "Sabit kur %1$s için ayarlanmıştı ve mağaza para birimi artık %2$s. Kur kaldırıldı: kuru %2$s cinsinden girin."
+
+#: src/WP/Gateway.php:128
+msgid "The fixed rate was not saved: write a number greater than zero with at most 8 decimals, for example 0.25."
+msgstr "Sabit kur kaydedilmedi: sıfırdan büyük ve en çok 8 ondalık basamaklı bir sayı yazın, örneğin 0.25."
+
+#: src/WP/Gateway.php:169
+msgid "The connection to your wallet service is not set up yet, so this payment method is not offered."
+msgstr "Cüzdan hizmetinize bağlantı henüz kurulmadı, bu yüzden bu ödeme yöntemi sunulmuyor."
+
+#: src/WP/Gateway.php:169
+msgid "Set up the connection"
+msgstr "Bağlantıyı kur"
+
+#: src/WP/Gateway.php:171
+msgid "Connection to the wallet service"
+msgstr "Cüzdan hizmetine bağlantı"
+
+#: src/WP/Gateway.php:177
+msgid "The fixed rate is not stated in the shop currency, so it is not used. Enter the rate again and save."
+msgstr "Sabit kur mağaza para biriminde belirtilmediği için kullanılmaz. Kuru yeniden girin ve kaydedin."
+
+#. translators: %1$s: currency code.
+#: src/WP/Gateway.php:180
+#, php-format
+msgid "The fixed rate is stated in %1$s and is used only for orders in %1$s."
+msgstr "Sabit kur %1$s cinsinden belirtilmiştir ve yalnızca %1$s cinsinden siparişler için kullanılır."
+
+#: src/WP/Notes.php:38
+msgid "No payment request was made: the wallet service could not be reached. The customer was asked to try again or choose another payment method."
+msgstr "Ödeme talebi oluşturulmadı: cüzdan hizmetine ulaşılamadı. Müşteriden yeniden denemesi veya başka bir ödeme yöntemi seçmesi istendi."
+
+#: src/WP/Notes.php:40
+msgid "No payment request was made: the wallet service refused the credential this plugin holds. Check the connection settings."
+msgstr "Ödeme talebi oluşturulmadı: cüzdan hizmeti, bu eklentinin sahip olduğu kimlik bilgisini reddetti. Bağlantı ayarlarını kontrol edin."
+
+#: src/WP/Notes.php:42
+msgid "No payment request was made: the credential for the wallet service could not be read. Check the connection settings."
+msgstr "Ödeme talebi oluşturulmadı: cüzdan hizmeti için kimlik bilgisi okunamadı. Bağlantı ayarlarını kontrol edin."
+
+#: src/WP/Notes.php:44
+msgid "No payment request was made: the connection to the wallet service is not set up."
+msgstr "Ödeme talebi oluşturulmadı: cüzdan hizmetine bağlantı kurulmamış."
+
+#: src/WP/Notes.php:46
+msgid "No payment request was made: the wallet service answered with an error. The details are in the WooCommerce log (source lataris-pay)."
+msgstr "Ödeme talebi oluşturulmadı: cüzdan hizmeti bir hatayla yanıt verdi. Ayrıntılar WooCommerce günlüğünde (kaynak lataris-pay)."
+
+#: src/WP/Notes.php:48
+msgid "No payment request was made: the wallet service gave an answer this plugin could not check. The details are in the WooCommerce log (source lataris-pay)."
+msgstr "Ödeme talebi oluşturulmadı: cüzdan hizmeti, bu eklentinin kontrol edemediği bir yanıt verdi. Ayrıntılar WooCommerce günlüğünde (kaynak lataris-pay)."
+
+#. translators: 1: invoice number in the wallet, 2: amount in LTR, 3: address, 4: date and time.
+#: src/WP/Notes.php:60
+#, php-format
+msgid "Payment request %1$d made in the wallet: %2$s LTR to %3$s, open until %4$s. The order waits on hold for the payment."
+msgstr "%1$d numaralı ödeme talebi cüzdanda oluşturuldu: %3$s adresine %2$s LTR, %4$s tarihine kadar açık. Sipariş ödeme için beklemede kalır."
+
+#. translators: 1: amount in LTR, 2: number of confirmations.
+#: src/WP/Notes.php:79
+#, php-format
+msgid "A payment of %1$s LTR is seen. The order counts as paid once the payment is in a block with %2$d confirmations and the network work the settings ask for."
+msgstr "%1$s LTR tutarında bir ödeme görüldü. Sipariş, ödeme %2$d onaylı bir blokta olduğunda ve ayarların istediği ağ çalışması sağlandığında ödenmiş sayılır."
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:82
+#, php-format
+msgid "A further payment is seen: %s LTR received in all, not all of it in a block yet."
+msgstr "Başka bir ödeme görüldü: toplam %s LTR alındı, hepsi henüz bir blokta değil."
+
+#. translators: 1: amount in LTR, 2: number of confirmations, 3: transaction ids.
+#: src/WP/Notes.php:85
+#, php-format
+msgid "Paid: %1$s LTR received in blocks, with %2$d confirmations and the required network work. Transactions: %3$s."
+msgstr "Ödendi: bloklarda %1$s LTR alındı, %2$d onayla ve gereken ağ çalışmasıyla. İşlemler: %3$s."
+
+#. translators: 1: amount in LTR, 2: number of confirmations.
+#: src/WP/Notes.php:88
+#, php-format
+msgid "The payment meets the rule for paid again: %1$s LTR in blocks, with %2$d confirmations."
+msgstr "Ödeme yeniden ödenmiş sayılma kuralını karşılıyor: bloklarda %1$s LTR, %2$d onayla."
+
+#. translators: 1: amount received in LTR, 2: amount asked for in LTR, 3: amount missing in LTR.
+#: src/WP/Notes.php:91
+#, php-format
+msgid "Underpaid: %1$s LTR of %2$s LTR received in blocks. The customer is asked to send the remaining %3$s LTR. Do not ship until the order is paid."
+msgstr "Eksik ödeme: %2$s LTR tutarının %1$s LTR kadarı bloklarda alındı. Müşteriden kalan %3$s LTR tutarını göndermesi istendi. Sipariş ödenene kadar göndermeyin."
+
+#: src/WP/Notes.php:93
+msgid "The payment seen earlier is no longer seen: it was replaced or dropped before it reached a block. The order waits for payment again."
+msgstr "Daha önce görülen ödeme artık görülmüyor: bir bloğa ulaşmadan önce değiştirildi veya düşürüldü. Sipariş yeniden ödeme bekliyor."
+
+#: src/WP/Notes.php:95
+msgid "The payment request expired without a payment in a block. The order was cancelled."
+msgstr "Ödeme talebi, bir blokta ödeme olmadan sona erdi. Sipariş iptal edildi."
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:98
+#, php-format
+msgid "Money that makes up the amount arrived after the payment request expired (%s LTR received in all). It is not counted automatically: check it in your wallet, then fulfil the order or refund the customer by hand."
+msgstr "Tutarı tamamlayan para, ödeme talebi sona erdikten sonra geldi (toplam %s LTR alındı). Otomatik olarak sayılmaz: cüzdanınızda kontrol edin, sonra siparişi yerine getirin veya müşteriye elle iade yapın."
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:101
+#, php-format
+msgid "The order was edited after its payment request was made: its total no longer matches the %s LTR asked for. The payment is not counted automatically: check it in your wallet and settle the difference with the customer by hand."
+msgstr "Sipariş, ödeme talebi oluşturulduktan sonra düzenlendi: toplamı artık istenen %s LTR ile eşleşmiyor. Ödeme otomatik olarak sayılmaz: cüzdanınızda kontrol edin ve farkı müşteriyle elle çözün."
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:104
+#, php-format
+msgid "A further payment came to this paid order's address (%s LTR received in all). The order is unchanged; refund the extra by hand from your wallet if needed."
+msgstr "Ödenmiş bu siparişin adresine başka bir ödeme geldi (toplam %s LTR alındı). Sipariş değişmedi; gerekirse fazlayı cüzdanınızdan elle iade edin."
+
+#. translators: %d: number of payments.
+#: src/WP/Notes.php:107
+#, php-format
+msgid "This payment request has more than %d payments, more than this plugin reads. Check them in your wallet, then fulfil the order or refund the customer by hand."
+msgstr "Bu ödeme talebinde %d ödemeden fazlası var, yani bu eklentinin okuduğundan fazlası. Cüzdanınızda kontrol edin, sonra siparişi yerine getirin veya müşteriye elle iade yapın."
+
+#: src/WP/Notes.php:109
+msgid "The payment was sent before the payment request expired, but reached a block more than an hour after it. Check it in your wallet, then fulfil the order or refund the customer by hand."
+msgstr "Ödeme, ödeme talebi sona ermeden önce gönderildi, ancak ondan bir saatten fazla sonra bir bloğa ulaştı. Cüzdanınızda kontrol edin, sonra siparişi yerine getirin veya müşteriye elle iade yapın."
+
+#. translators: 1: the wallet's status word, 2: amount in LTR, 3: number of confirmations.
+#: src/WP/Notes.php:112
+#, php-format
+msgid "Do not ship: the payment no longer meets the rule for paid (the wallet now reports %1$s, %2$s LTR in blocks, %3$d confirmations). This can follow a reorganisation of the chain. The order is on hold until you decide."
+msgstr "Göndermeyin: ödeme artık ödenmiş sayılma kuralını karşılamıyor (cüzdan şimdi %1$s bildiriyor, bloklarda %2$s LTR, %3$d onay). Bu, zincirin yeniden düzenlenmesinin ardından olabilir. Siz karar verene kadar sipariş beklemede."
+
+#. translators: 1: the wallet's status word, 2: amount in LTR, 3: number of confirmations.
+#: src/WP/Notes.php:115
+#, php-format
+msgid "The payment request changed: the wallet now reports %1$s, %2$s LTR received, %3$d confirmations."
+msgstr "Ödeme talebi değişti: cüzdan şimdi %1$s bildiriyor, %2$s LTR alındı, %3$d onay."
+
+#: src/WP/Notes.php:121
+msgid "The payment request could not be read from the wallet service, and the time this plugin watches it has passed: it is no longer checked. Check the payment in your wallet, and use \"Check now\" once the wallet service answers again."
+msgstr "Ödeme talebi cüzdan hizmetinden okunamadı ve bu eklentinin onu izlediği süre geçti: artık kontrol edilmiyor. Ödemeyi cüzdanınızda kontrol edin ve cüzdan hizmeti yeniden yanıt verdiğinde \"Şimdi kontrol et\" kullanın."
+
+#. translators: 1: the order's network, 2: the network the shop is connected to now.
+#: src/WP/Notes.php:132
+#, php-format
+msgid "This order's payment request is on the %1$s network, and the shop's wallet connection is now set to %2$s, so it is not checked. It is checked again if the connection is set back to %1$s; otherwise check the payment in that network's wallet."
+msgstr "Bu siparişin ödeme talebi %1$s ağında ve mağazanın cüzdan bağlantısı artık %2$s olarak ayarlı, bu yüzden kontrol edilmiyor. Bağlantı %1$s olarak geri ayarlanırsa yeniden kontrol edilir; aksi halde ödemeyi o ağın cüzdanında kontrol edin."
+
+#: src/WP/Notes.php:137
+msgid "Do not ship: another order holds the same payment request (an order copied with its payment details?). One payment must not pay two orders, so this order is on hold and no longer checked. Check the payment in your wallet and decide by hand."
+msgstr "Göndermeyin: başka bir sipariş aynı ödeme talebine sahip (ödeme ayrıntılarıyla kopyalanmış bir sipariş mi?). Bir ödeme iki siparişi ödememelidir, bu yüzden bu sipariş beklemede ve artık kontrol edilmiyor. Ödemeyi cüzdanınızda kontrol edin ve elle karar verin."
+
+#: src/WP/Notes.php:142
+msgid "The wallet service answered several times that it no longer has this payment request under its number (for example after a wallet restore), so it is no longer checked. Check the payment in your wallet."
+msgstr "Cüzdan hizmeti, bu ödeme talebine numarasıyla artık sahip olmadığını birkaç kez yanıtladı (örneğin cüzdan geri yüklendikten sonra), bu yüzden artık kontrol edilmiyor. Ödemeyi cüzdanınızda kontrol edin."
+
+#: src/WP/Notes.php:147
+msgid "The order status was left as it is, because it was changed by hand."
+msgstr "Sipariş durumu elle değiştirildiği için olduğu gibi bırakıldı."
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:157
+#, php-format
+msgid "Overpaid by %s LTR. Refund the difference by hand from your wallet if needed: this plugin never sends coins."
+msgstr "%s LTR fazla ödendi. Gerekirse farkı cüzdanınızdan elle iade edin: bu eklenti hiçbir zaman coin göndermez."
+
+#: src/WP/Orders.php:108 src/WP/Orders.php:111
+msgid "This order cannot be paid in LTR. Please choose another payment method."
+msgstr "Bu sipariş LTR ile ödenemez. Lütfen başka bir ödeme yöntemi seçin."
+
+#: src/WP/Orders.php:116 src/WP/Orders.php:137
+msgid "Payment in LTR is not available right now. Please try again later or choose another payment method."
+msgstr "LTR ile ödeme şu anda kullanılamıyor. Lütfen daha sonra yeniden deneyin veya başka bir ödeme yöntemi seçin."
+
+#. translators: 1: order number, 2: the shop's name. Shown in the customer's wallet as what the payment is for.
+#: src/WP/Orders.php:131
+#, php-format
+msgid "Order %1$s at %2$s"
+msgstr "%2$s mağazasında %1$s numaralı sipariş"
+
+#: src/WP/Orders.php:187
+msgid "This order already has a payment request. Please open your order page to see it."
+msgstr "Bu siparişin zaten bir ödeme talebi var. Görmek için lütfen sipariş sayfanızı açın."
+
+#: src/WP/PaymentBox.php:51
+msgid "Your payment is confirmed. Thank you."
+msgstr "Ödemeniz onaylandı. Teşekkürler."
+
+#: src/WP/PaymentBox.php:53
+msgid "The time to pay has run out, so the order was cancelled. If you sent a payment, please contact the shop."
+msgstr "Ödeme süresi doldu, bu yüzden sipariş iptal edildi. Bir ödeme gönderdiyseniz lütfen mağazayla iletişime geçin."
+
+#: src/WP/PaymentBox.php:56
+msgid "The shop is reviewing this payment and will contact you."
+msgstr "Mağaza bu ödemeyi inceliyor ve sizinle iletişime geçecek."
+
+#: src/WP/PaymentBox.php:59
+msgid "Only part of the amount arrived before the time to pay ran out. The shop will contact you."
+msgstr "Ödeme süresi dolmadan önce tutarın yalnızca bir kısmı ulaştı. Mağaza sizinle iletişime geçecek."
+
+#. translators: 1: amount received in LTR, 2: amount of the order in LTR, 3: amount still to send in LTR.
+#: src/WP/PaymentBox.php:66
+#, php-format
+msgid "Part of the payment has arrived: %1$s LTR of %2$s LTR. Please send the remaining %3$s LTR to the same address."
+msgstr "Ödemenin bir kısmı ulaştı: %2$s LTR tutarının %1$s LTR kadarı. Lütfen kalan %3$s LTR tutarını aynı adrese gönderin."
+
+#. translators: 1: confirmations so far, 2: confirmations needed.
+#: src/WP/PaymentBox.php:80
+#, php-format
+msgid "Your payment is in a block and is being confirmed: %1$d of %2$d confirmations."
+msgstr "Ödemeniz bir blokta ve onaylanıyor: %2$d onaydan %1$d."
+
+#: src/WP/PaymentBox.php:86
+msgid "Your payment has been seen. The order is confirmed once the payment is in a block and has enough confirmations."
+msgstr "Ödemeniz görüldü. Ödeme bir blokta olup yeterli onaya sahip olduğunda sipariş onaylanır."
+
+#: src/WP/PaymentBox.php:89
+msgid "The time to pay has run out. The order is being checked one last time."
+msgstr "Ödeme süresi doldu. Sipariş son kez kontrol ediliyor."
+
+#: src/WP/PaymentBox.php:93
+msgid "Waiting for your payment. Send exactly the amount below to the address below before the time shown."
+msgstr "Ödemeniz bekleniyor. Aşağıdaki tutarı tam olarak, belirtilen zamandan önce aşağıdaki adrese gönderin."
+
+#: src/WP/PaymentBox.php:171
+msgid "QR code of the payment request"
+msgstr "Ödeme talebinin QR kodu"
+
+#: src/WP/PaymentBox.php:180
+msgid "Pay before"
+msgstr "Şu zamandan önce öde"
+
+#: src/WP/PaymentBox.php:182
+msgid "Open in your wallet"
+msgstr "Cüzdanınızda açın"
+
+#: src/WP/PaymentBox.php:184
+msgid "Send the exact amount in one payment if you can. This page updates by itself."
+msgstr "Mümkünse tam tutarı tek bir ödemeyle gönderin. Bu sayfa kendiliğinden güncellenir."
+
+#. translators: 1: amount in LTR, 2: address, 3: date and time.
+#: src/WP/PaymentBox.php:213
+#, php-format
+msgid "To pay, send exactly %1$s LTR to %2$s before %3$s. Your order page shows the payment as it arrives."
+msgstr "Ödemek için %3$s tarihinden önce %2$s adresine tam olarak %1$s LTR gönderin. Sipariş sayfanız ödemeyi geldikçe gösterir."
+
+#. translators: %s: a WooCommerce version number.
+#: src/WP/Plugin.php:62
+#, php-format
+msgid "Lataris Pay for WooCommerce needs WooCommerce %s or later and is not running. Update WooCommerce to take LTR payments."
+msgstr "Lataris Pay for WooCommerce için WooCommerce %s veya daha yenisi gerekir ve eklenti çalışmıyor. LTR ödemelerini almak için WooCommerce sürümünü güncelleyin."
+
+#: src/WP/Plugin.php:90
+msgid "Lataris (LTR)"
+msgstr "Lataris (LTR)"
+
+#: src/WP/Plugin.php:125
+msgid "Settings"
+msgstr "Ayarlar"
+
+#: src/WP/Plugin.php:126
+msgid "Connection"
+msgstr "Bağlantı"

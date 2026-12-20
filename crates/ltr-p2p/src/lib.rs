@@ -14,6 +14,8 @@
 pub mod addrman;
 pub mod anchors;
 pub mod asmap;
+#[cfg(feature = "node")]
+pub mod authbudget;
 pub mod banlist;
 pub mod cmpct;
 #[cfg(feature = "node")]

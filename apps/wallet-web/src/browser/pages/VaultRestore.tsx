@@ -2,14 +2,13 @@
 // asked about addresses until it has nothing more) and its result. With `?replace=1` (forgot the password)
 // the old wallet file can be saved first, and the old wallet is replaced only after the restore succeeded.
 
-import { Field, formatNumber, Icon, Status } from "@ltr/ui-kit";
+import { Field, formatNumber, Icon, passwordInput, secretInput, Status } from "@ltr/ui-kit";
 import { type FormEvent, useId, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { t } from "../../i18n/t";
 import { checkNewPassword } from "../../pages/common";
 import { useBrowserTitle, useFocusHeading, useOnboarding, vaultErrorText } from "../BrowserLayout";
 import { type Restored, type ScanProgress, useVault } from "../vault";
-import { secretInput } from "./CreateCheck";
 import { ServiceLine } from "./CreatePassword";
 import { saveWalletFile, TapAgain, toWalletFile, useWalletFile } from "./KeepData";
 import { markJustRestored } from "./Dashboard";
@@ -182,11 +181,11 @@ export function VaultRestore() {
                 hint={t("vaultrestore.at_least_10_characters_it_unlocks_the")}
                 error={tried ? errors.password : null}
               >
-                {(p) => <input {...p} type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} />}
+                {(p) => <input {...p} {...passwordInput("new-password")} type="password" value={pw} onChange={(e) => setPw(e.target.value)} />}
               </Field>
               <Field id={`${id}-again`} label={t("vaultrestore.type_it_again")} error={tried ? errors.confirm : null}>
                 {(p) => (
-                  <input {...p} type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
+                  <input {...p} {...passwordInput("new-password")} type="password" value={again} onChange={(e) => setAgain(e.target.value)} />
                 )}
               </Field>
               <details className="advanced">

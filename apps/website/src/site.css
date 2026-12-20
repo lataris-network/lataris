@@ -1615,6 +1615,39 @@ details[open] > summary {
   margin: 0;
 }
 
+/* The status page before its first check has answered (pages/Status.tsx): the page is drawn with the room its
+   loaded state takes, so what arrives replaces what waits and pushes nothing down. The masthead's plate holds
+   a label of one line over a text of two, which is what it holds at most widths once the check is in. */
+.status-page .masthead-side {
+  min-block-size: calc(var(--s-4) + var(--s-6) + 2px + (var(--lh-h3) + 2 * var(--lh-body)) * var(--t-body) + var(--s-4));
+}
+/* The services table waits as a table of bars, one line tall each. A reader without a script has no check to
+   wait for: for them the table of bars is not there. */
+.pending-bar {
+  display: inline-block;
+  vertical-align: top;
+  /* As tall as a cell's line, or as the state's lamp and word, whichever is taller. */
+  --pending-line: max(1lh, calc(var(--lh-h3) * var(--t-body)));
+  block-size: var(--pending-line);
+  inline-size: 4.5em;
+}
+.pending-bar::before {
+  content: "";
+  display: block;
+  block-size: 0.6em;
+  margin-block-start: calc((var(--pending-line) - 0.6em) / 2);
+  background: var(--c-seam);
+  border-radius: var(--r-1);
+}
+.pending-long {
+  inline-size: 8em;
+}
+@media (scripting: none) {
+  .section-pending {
+    display: none;
+  }
+}
+
 /* The status page's incident notes (pages/Status.tsx): the kit's notice plate, one per note, calm. */
 .incident-list {
   display: grid;

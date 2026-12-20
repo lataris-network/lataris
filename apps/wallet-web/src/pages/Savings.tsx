@@ -1,4 +1,4 @@
-import { Amount, Card, Digits, Field, formatNumber, Hash, Ledger, NamePlate, NBSP, Table, useAnnounce } from "@ltr/ui-kit";
+import { Amount, Card, Digits, Field, formatNumber, Hash, Ledger, NamePlate, NBSP, passwordInput, Table, useAnnounce } from "@ltr/ui-kit";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
 import { type MigrationPlan, type SavingsInfo, type SavingsKind, wallet } from "../api";
@@ -263,8 +263,8 @@ function Migrate({ info, locked, tip }: { info: SavingsInfo; locked: boolean; ti
                   {(p) => (
                     <input
                       {...p}
+                      {...passwordInput("current-password")}
                       type="password"
-                      autoComplete="current-password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                     />

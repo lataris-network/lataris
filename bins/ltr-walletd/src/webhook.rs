@@ -583,7 +583,7 @@ impl Hub {
 
     fn info(&self, dir: &Path) -> Value {
         let inner = guard(&self.inner);
-        json!({
+        let mut v = json!({
             "enabled": true,
             "origin": self.origin(),
             "allow_private": self.config.target.allow_private(),
@@ -595,7 +595,12 @@ impl Hub {
             "last_error": inner.last_error,
             "failed": self.store.failed_count(),
             "secret_file": dir.join(SECRET_FILE).display().to_string(),
-        })
+        });
+        // Plain HTTP to a host that may be on the internet: said where the operator looks.
+        if let (Some(w), Some(o)) = (self.config.target.plaintext_warning(), v.as_object_mut()) {
+            o.insert("warning".into(), w.into());
+        }
+        v
     }
 }
 

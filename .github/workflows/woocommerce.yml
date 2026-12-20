@@ -1,0 +1,118 @@
+# The WooCommerce plugin (plugins/woocommerce/lataris-pay, docs/WOOCOMMERCE.md) against real WordPress and
+# WooCommerce: its own tests and .pot check, the deterministic zip (built twice, compared), and the end-to-end
+# run plugins/woocommerce/tools/ci-e2e.sh on a local test network (regtest) with latarisd and ltr-walletd built
+# from this repository, once with WooCommerce's order tables (HPOS) and once with the posts table. By hand only.
+#
+# This workflow has not run yet: it was written without a runner to try it on. Its first runs may need
+# corrections to the end-to-end script; what it checks is listed at the top of ci-e2e.sh.
+#
+# Actions are pinned by commit SHA (the comment beside each names the release). Images are pinned by version
+# tag only, not by digest: a tag can be moved, a digest cannot, but the digests could not be looked up
+# where this was written without fetching from the registry. After the first run, pin each image as
+# name@sha256:<digest> with the digests that run pulled (docker pull prints them).
+name: woocommerce
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  HEAVY_NO_MEMGUARD: "1"
+  WP_IMAGE: wordpress:7.2.0-php8.3-apache
+  CLI_IMAGE: wordpress:cli-3.0.1-php8.3
+  DB_IMAGE: mariadb:11.8
+  WC_VERSION: 11.4.1
+
+jobs:
+  plugin:
+    name: plugin tests, zip, end to end on regtest (HPOS ${{ matrix.hpos }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        hpos: ["yes", "no"]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: the plugin's own tests, syntax of every file, the .pot file
+        if: matrix.hpos == 'yes'
+        run: |
+          php -v
+          find plugins/woocommerce -name '*.php' -print0 | xargs -0 -n1 php -l
+          php plugins/woocommerce/lataris-pay/tests/run.php
+          php plugins/woocommerce/tools/make-pot.php --check
+      # The plugin's QR encoder is its own; its tests decode with a decoder of its own too. Here an outside
+      # decoder (zbar) reads the codes for payment links of every length the shop makes.
+      - name: the plugin's QR codes read by zbar
+        if: matrix.hpos == 'yes'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q zbar-tools
+          dir="$(mktemp -d)"
+          php plugins/woocommerce/lataris-pay/tests/qr-pbm.php "$dir"
+          for txt in "$dir"/*.txt; do
+            got="$(zbarimg --raw -q "${txt%.txt}.pbm")"
+            [ "$got" = "$(cat "$txt")" ] || { echo "zbar read: $got"; echo "expected:  $(cat "$txt")"; exit 1; }
+          done
+          echo "zbar read every code"
+      - name: the installable zip, built twice with the same bytes
+        run: |
+          plugins/woocommerce/build.sh
+          first="$(sha256sum plugins/woocommerce/dist/lataris-pay-*.zip | cut -d' ' -f1)"
+          rm -rf plugins/woocommerce/dist
+          plugins/woocommerce/build.sh
+          second="$(sha256sum plugins/woocommerce/dist/lataris-pay-*.zip | cut -d' ' -f1)"
+          [ "$first" = "$second" ]
+          echo "lataris-pay zip sha256: $second" >> "$GITHUB_STEP_SUMMARY"
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustc -vV
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: woocommerce-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: woocommerce-cargo-
+      - name: latarisd and ltr-walletd (debug builds)
+        run: scripts/heavy.sh cargo build --locked -p latarisd -p ltr-walletd
+      - name: pull the pinned images
+        run: |
+          docker pull "$WP_IMAGE"
+          docker pull "$CLI_IMAGE"
+          docker pull "$DB_IMAGE"
+      - name: end to end (plugins/woocommerce/tools/ci-e2e.sh)
+        env:
+          E2E_DIR: ${{ runner.temp }}/ltrpay-e2e
+          HPOS: ${{ matrix.hpos }}
+        run: plugins/woocommerce/tools/ci-e2e.sh
+      - name: logs of a failed run
+        if: failure()
+        env:
+          E2E_DIR: ${{ runner.temp }}/ltrpay-e2e
+        run: |
+          mkdir -p "$E2E_DIR"
+          docker logs ltrpay-wp > "$E2E_DIR/wordpress.log" 2>&1 || true
+          docker logs ltrpay-db > "$E2E_DIR/mariadb.log" 2>&1 || true
+          docker exec ltrpay-wp sh -c 'cat /var/www/html/wp-content/uploads/wc-logs/*.log' > "$E2E_DIR/wc-logs.txt" 2>&1 || true
+          # The regtest wallets' cookies are throwaway, but nothing named .cookie leaves the runner.
+          find "$E2E_DIR" -name '.cookie' -delete || true
+      - name: keep the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: woocommerce-e2e-logs-hpos-${{ matrix.hpos }}
+          path: |
+            ${{ runner.temp }}/ltrpay-e2e/*.log
+            ${{ runner.temp }}/ltrpay-e2e/*.txt
+            ${{ runner.temp }}/ltrpay-e2e/*.html
+          retention-days: 14
+          if-no-files-found: warn

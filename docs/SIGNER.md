@@ -267,7 +267,7 @@ checks of section 9 that the reference passes, it passes with the same code.
   counts every input and output as the wallet's own, or not, exactly as the one shown (a database altered to show
   someone else's output as change stops here). It signs, and is locked again at once; the phone checks that the
   signed PSLT is the payment it showed before it shows it.
-- **What it returns (section 7).** The PSLT, as `LTRP/` frames of 1,000 bytes.
+- **What it returns (section 7).** The PSLT, as `LTRP/` frames of 500 bytes.
 - **Messages (section 8).** The phone does not sign messages.
 
 **The watch-only export.** The phone hands its public keys to the computer as an animated QR code. It is a format of
@@ -286,9 +286,11 @@ frame  = LTRW/<seq>/<total>/<checksum8>/<payload>
   path or key given twice (`watch_export_invalid`, `watch_export_wrong_network`).
 - The phone exports 50 (the default), 100 or 150 receive keys and as many change keys at a time, from a chosen
   index, within its 1,000, in frames of 500 or 1,000 bytes (2,000-byte frames make codes of some 3,200 characters,
-  QR version 40, too dense to offer). 150 of each is about 592 KB; 50 of each is about 198 KB, some 200 frames of
-  1,000 bytes, which at 400 ms a frame is about 80 seconds a loop. None of this has been measured with a real
-  phone and camera yet. Both screens show the network, the number of keys, both ranges and the first receive
+  QR version 40, too dense to offer). 150 of each is about 592 KB; 50 of each is about 198 KB: some 400 frames of
+  500 bytes (the default, about 160 seconds a loop at 400 ms a frame) or 200 frames of 1,000 bytes (about 80
+  seconds). The smaller frames are the default because a camera reads them far more often
+  (`apps/mobile/scripts/qrcamera.mjs` simulates one; [KNOWN_ISSUES.md](KNOWN_ISSUES.md), "Wallet"). None of this
+  has been measured with a real phone and camera yet. Both screens show the network, the number of keys, both ranges and the first receive
   address, to be compared before the computer uses the wallet.
 - Every key the export carries is checked against the seed first (review finding M5): a key read from the
   wallet's database counts only once an unlock in this process has checked it, so the export asks for the
@@ -318,7 +320,7 @@ frame  = LTRW/<seq>/<total>/<checksum8>/<payload>
   asks for the same password, so no one enters a mode they cannot leave.
 - The per-output key-path record is not used. The reserved-version refusal and message signatures are not
   implemented.
-- The signed frames are 1,000 bytes. The wallet locks after every signature and after every export.
+- The signed frames are 500 bytes. The wallet locks after every signature and after every export.
 - The export format above is the app's own; it needs no LIP because it carries [WAL-6] keys only.
 
 Tested: `apps/mobile/src-tauri/tests/offline_signer.rs`, which runs the export, a PSLT built by the computer's

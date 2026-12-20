@@ -35,7 +35,7 @@ user), `wallet.redb` from the moment it is made, and any of them without it gets
 | `.cookie` | API credentials, created on start, removed on stop, mode 0600 | yes |
 | `.lock` | held while `ltr-walletd` runs; a second instance refuses to start | no |
 | `webhook.secret` | the invoice webhooks' signing key (64 hex characters), made on first use, mode 0600 (see "Webhooks") | yes |
-| `webhooks/` | `state.json` (what was last reported per invoice), `outbox/` (events not delivered yet, one file each), `failed/` (events given up on, the newest 1,000) | no (but private: invoice amounts and payments) |
+| `webhooks/` | `state.json` (what was last reported per invoice: status and amounts), `outbox/` (events not delivered yet, one file each), `failed/` (events given up on, the newest 1,000) | no, and not encrypted with the database ([WAL-13]): each event in `outbox/` and `failed/` holds the invoice as `getinvoice` shows it, its address, payment link, label, message, amounts and txids included |
 
 Back up the **24 words** (and the passphrase if you set one). `wallet.redb` can always be rebuilt
 by a restore, which rescans from block 0.
@@ -168,8 +168,12 @@ can: a watch-only wallet or a coordinator has none, and is refused. SPEC [WAL-13
 - **What it does not protect.** Your keys are already in `wallet.ltw`; this protects your privacy, not your
   coins. A wallet migrated from plaintext leaves the old file's bytes on the disk until they are overwritten
   (the old file is deleted, not wiped; on an SSD that cannot be forced). Anyone who can run code as your user
-  while the wallet is unlocked can read it, as with the keys. `webhooks/` (invoice amounts and states) is not
-  encrypted. `ltr-wallet-cli`'s offline commands open an encrypted wallet sealed: `sign` unlocks it with the
+  while the wallet is unlocked can read it, as with the keys. `webhooks/` is not encrypted: each event waiting
+  in `webhooks/outbox/` or given up on in `webhooks/failed/` holds the invoice as `getinvoice` shows it (address,
+  payment link, label, message, amounts, txids), and `state.json` each invoice's last reported status and
+  amounts. A delivered event is deleted; one given up on stays (the newest 1,000) until you delete it, which is
+  safe: nothing reads `failed/` again. The event is kept as it was made because every retry sends the same
+  signed body, which reports the invoice as it stood when the change was found (see "Webhooks"). `ltr-wallet-cli`'s offline commands open an encrypted wallet sealed: `sign` unlocks it with the
   password before it shows what the PSLT pays (sealed, every output would look external and the change like
   tampering), and locks it again; `decode` does the same when a password is at hand (`LTR_WALLET_PASSWORD`,
   `--password-file` or a terminal), and otherwise decodes without matching outputs and says why. The other
@@ -325,7 +329,7 @@ Results give every amount twice: `"amount": "1.50000000"` and `"amount_units": 1
 | `createinvoice` | `amount`, `label`?, `message`?, `expires_in`? (seconds, default 86,400, 1 to 31,536,000) | a payment request on a fresh receive address (SPEC [WAL-8]): `id`, `address`, `uri`, `amount`, `label`, `message`, `created`, `expires`, then the status fields of `getinvoice`. The amount is at least the dust limit (5,000 units); a label also labels the address. Refused when the label and message would make `uri` longer than 4,096 bytes (the most any wallet reads): within 256 characters each, text in a non-Latin script can pass that, as one character can take 9 bytes encoded |
 | `getinvoice` | `id` | the invoice and its status now: `status` (`unpaid`, `pending`, `paid`, `underpaid`, `overpaid`, `expired`), `late`, `received`, `unconfirmed`, `confirmations`, `txids` (see "Payment requests") |
 | `listinvoices` | | every invoice as `getinvoice` gives it, newest first |
-| `getwebhookinfo` | | `enabled`; with webhooks on, `origin` (scheme, host and port only: never the path or query), `allow_private`, `pending`, `max_pending`, `next_attempt`, `delivered` (since start), `last_delivered`, `last_error`, `failed`; always `secret_file`. Not available to a browser session |
+| `getwebhookinfo` | | `enabled`; with webhooks on, `origin` (scheme, host and port only: never the path or query), `allow_private`, `warning` (only for plain `http://` to a host that may be on the internet: see "Webhooks"), `pending`, `max_pending`, `next_attempt`, `delivered` (since start), `last_delivered`, `last_error`, `failed`; always `secret_file`. Not available to a browser session |
 | `getwebhooksecret` | | `secret` (made now if there is none), `header`, `signed`: for the webhook receiver (see "Webhooks"). With webhooks running, an error if `webhook.secret` was deleted or changed since the service started (they still sign with the old one until a restart). Not available to a browser session |
 | `validateaddress` | `address` | `{valid: true, address, kind, savings, mine?, label?, chain?, index?, path?}` or `{valid: false, error}`; `kind` is `p2pqh`, `p2pqms`, `p2slh` or `p2hyb`, `savings` true for the last two (valid only where savings are active, ADR 0020); `chain`, `index` and `path` say where one of the wallet's own addresses (or savings keys) is, from the keys it holds (compare with `ltr-wallet-cli check-address` offline) |
 | `estimatefees` | | `fast`, `normal`, `slow`: `{fee_rate, blocks}` for 1, 6 and 144 blocks (each at least 1 and at least the slower one's), `estimated` (false while the node has no fee history), `spend_cost` (`fee_rate`: the normal estimate, `input_weight`: the weight of one signed P2PQH input, `amount`: what spending one output costs at that rate), `fee_cap` (`max_fee_rate`, `max_fee`: the defaults) |
@@ -1147,7 +1151,11 @@ the wallet in the directory: if you put another wallet there (a restore after de
 so neither a web page nor a browser session can send invoice data elsewhere. `http` and `https` only (TLS
 checked against the Mozilla root store, `webpki-roots`), without a user name or password in the URL. A
 loopback, private, link-local, shared (carrier-grade NAT), documentation or other reserved address is
-refused, as is `localhost`, unless `--webhook-allow-private` (a receiver on the same machine or LAN). A host
+refused, as is `localhost`, unless `--webhook-allow-private` (a receiver on the same machine or LAN). Plain
+`http://` is allowed, but to anything other than a literal loopback or private address or `localhost` the
+invoice (address, label, message, amounts, txids) and any token in the URL cross the network unencrypted:
+the service then warns in its log at start and in `getwebhookinfo` (`warning`). Use `https://` for a
+receiver on the internet; the signature still stops forged events either way. A host
 name is resolved once per attempt and the connection goes to an address from that answer that passed the
 check, so a second lookup cannot point it at a private address (DNS rebinding); the TLS certificate is
 checked against the name. Redirects are never followed: any answer other than 2xx is a failure.
@@ -1190,7 +1198,8 @@ first step), `small`, `everyday` or `large`. The id is `<wallet>-<invoice>-<sequ
 is random per wallet directory.
 
 **Delivery.** Each change is written to `webhooks/outbox/` (with what it reports) before the record of
-what was reported is updated, so a crash between the two cannot make the next change reuse its id.
+what was reported is updated, so a crash between the two cannot make the next change reuse its id. These
+files hold the whole body in plain text, also when the wallet database is encrypted ([WAL-13]).
 Events are sent one at a time, each invoice's in order. A failure (no connection, a timeout, an answer
 other than 2xx, a 4xx included) is retried after 5 s, then 10 s, 20 s and so on up to an hour between
 attempts, with the same id and the same body (a new timestamp and signature each time); after 30 attempts

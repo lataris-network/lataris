@@ -275,11 +275,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
             librsvg2-dev libayatana-appindicator3-dev libxdo-dev
-      - name: the app's source checks - the launcher icon is the brand's in every density; the signing scripts' own tests
+      - name: the app's source checks - the launcher icon is the brand's in every density; the signing scripts' own tests; the script that takes WebRTC out of both apps' pages
         run: |
           apps/mobile/scripts/icons_test.sh
           apps/mobile/scripts/signing_test.sh
           apps/miner/scripts/icons_test.sh
+          node --test apps/mobile/scripts/no_webrtc.test.mjs
       - name: Rust toolchain from rust-toolchain.toml, and the two Android targets
         run: |
           rustup toolchain install

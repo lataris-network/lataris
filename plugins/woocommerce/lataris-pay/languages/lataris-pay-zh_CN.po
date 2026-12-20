@@ -1,0 +1,621 @@
+# Copyright (C) 2026 The Lataris developers
+# This file is distributed under the GPLv2 or later.
+msgid ""
+msgstr ""
+"Project-Id-Version: Lataris Pay for WooCommerce 0.1.0\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: zh_CN\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"X-Domain: lataris-pay\n"
+
+#. Plugin Name of the plugin
+#: lataris-pay.php
+msgid "Lataris Pay for WooCommerce"
+msgstr "Lataris Pay for WooCommerce"
+
+#. Description of the plugin
+#: lataris-pay.php
+msgid "Accept LTR through your own Lataris wallet service (ltr-walletd): one payment request per order, paid only once the payment is confirmed in blocks."
+msgstr "通过您自己的 Lataris 钱包服务 ltr-walletd 接收 LTR：每个订单一个付款请求，只有付款在区块中得到确认后才算已付款。"
+
+#: lataris-pay.php:44
+msgid "Lataris Pay needs a 64-bit PHP and has not started."
+msgstr "Lataris Pay 需要 64 位 PHP，因此没有启动。"
+
+#: src/WP/AdminBox.php:33 src/WP/PaymentBox.php:167
+msgid "Payment in LTR"
+msgstr "LTR 付款"
+
+#: src/WP/AdminBox.php:44
+msgid "This order is not paid in LTR."
+msgstr "此订单不是用 LTR 支付的。"
+
+#: src/WP/AdminBox.php:48
+msgid "No payment request was made for this order. The order notes say why."
+msgstr "没有为此订单创建付款请求。订单备注中说明了原因。"
+
+#: src/WP/AdminBox.php:53
+msgid "Invoice"
+msgstr "付款请求"
+
+#: src/WP/AdminBox.php:54 src/WP/PaymentBox.php:178
+msgid "Amount"
+msgstr "金额"
+
+#: src/WP/AdminBox.php:55 src/WP/PaymentBox.php:179
+msgid "Address"
+msgstr "地址"
+
+#: src/WP/AdminBox.php:56
+msgid "Order total"
+msgstr "订单总额"
+
+#: src/WP/AdminBox.php:57
+msgid "Rate used"
+msgstr "所用汇率"
+
+#: src/WP/AdminBox.php:58
+msgid "Wallet status"
+msgstr "钱包状态"
+
+#: src/WP/AdminBox.php:58
+msgid "(late)"
+msgstr "（逾期）"
+
+#: src/WP/AdminBox.php:59
+msgid "Received"
+msgstr "已收到"
+
+#: src/WP/AdminBox.php:60
+msgid "Not yet in a block"
+msgstr "尚未进入区块"
+
+#: src/WP/AdminBox.php:61
+msgid "Confirmations"
+msgstr "确认次数"
+
+#: src/WP/AdminBox.php:62
+msgid "Last checked"
+msgstr "上次检查"
+
+#: src/WP/AdminBox.php:74
+msgid "Check now"
+msgstr "立即检查"
+
+#: src/WP/AdminBox.php:76
+msgid "Refunds are made by hand: send the coins from your wallet, then record the refund here. This plugin never sends coins."
+msgstr "退款需手动进行：从您的钱包发送币，然后在此记录退款。此插件绝不会发送币。"
+
+#: src/WP/AdminBox.php:83
+msgid "You are not allowed to check this order."
+msgstr "您无权检查此订单。"
+
+#: src/WP/AdminBox.php:89
+msgid "The payment request could not be checked just now: the wallet service could not be read. The details are in the WooCommerce log (source lataris-pay)."
+msgstr "暂时无法检查付款请求：无法读取钱包服务。详情见 WooCommerce 日志（来源 lataris-pay）。"
+
+#: src/WP/BlocksSupport.php:61 src/WP/BlocksSupport.php:63 src/WP/Gateway.php:51
+msgid "Pay with LTR"
+msgstr "用 LTR 付款"
+
+#: src/WP/ConnectionPage.php:41 src/WP/ConnectionPage.php:41 src/WP/ConnectionPage.php:235
+msgid "Lataris connection"
+msgstr "Lataris 连接"
+
+#: src/WP/ConnectionPage.php:61
+msgid "You are not allowed to change the Lataris connection."
+msgstr "您无权更改 Lataris 连接。"
+
+#: src/WP/ConnectionPage.php:185
+msgid "The connection settings were saved."
+msgstr "连接设置已保存。"
+
+#: src/WP/ConnectionPage.php:187
+msgid "Not saved: the wallet service URL must be http:// or https:// with a host and an optional port, and nothing after it (for example http://127.0.0.1:47334/)."
+msgstr "未保存：钱包服务的 URL 必须是带主机和可选端口的 http:// 或 https://，其后不能有任何内容（例如 http://127.0.0.1:47334/）。"
+
+#: src/WP/ConnectionPage.php:189
+msgid "Not saved: plain http:// is accepted only for this computer (127.0.0.1) or a private network address. For any other address, put the wallet service behind https://."
+msgstr "未保存：普通的 http:// 只接受用于本机（127.0.0.1）或私有网络地址。对于任何其他地址，请将钱包服务置于 https:// 之后。"
+
+#: src/WP/ConnectionPage.php:191
+msgid "Not saved: orders are still watched on the current network (listed under Network). Their payment requests are in the current network's wallet, so after the change they are no longer checked until the network is set back. Tick \"Change the network anyway\" to confirm."
+msgstr "未保存：订单仍在当前网络上被监视（列在“网络”下）。它们的付款请求位于当前网络的钱包中，因此更改后，在网络改回之前它们将不再被检查。勾选“仍然更改网络”以确认。"
+
+#: src/WP/ConnectionPage.php:193
+msgid "Not saved: a cookie file is read only for a wallet service on this server (127.0.0.1, ::1 or localhost). For a wallet service elsewhere, paste a credential instead."
+msgstr "未保存：只有位于此服务器上的钱包服务（127.0.0.1、::1 或 localhost）才会读取 cookie 文件。对于其他位置的钱包服务，请改为粘贴凭据。"
+
+#: src/WP/ConnectionPage.php:195
+msgid "Not saved: the cookie file must be given as a full path to the file named .cookie in the wallet folder."
+msgstr "未保存：cookie 文件必须以钱包文件夹中名为 .cookie 的文件的完整路径给出。"
+
+#: src/WP/ConnectionPage.php:197
+msgid "Not saved: the credential must be written as name:password, without spaces."
+msgstr "未保存：凭据必须写成 name:password，不含空格。"
+
+#: src/WP/ConnectionPage.php:199
+msgid "Not saved: the webhook secret must be the 64 characters printed by ltr-wallet-cli invoice webhook-secret."
+msgstr "未保存：webhook 密钥必须是 ltr-wallet-cli invoice webhook-secret 输出的 64 个字符。"
+
+#: src/WP/ConnectionPage.php:201
+msgid "Connected. The wallet service is on the network chosen here and its wallet is watch-only, so it cannot spend. Webhooks are on."
+msgstr "已连接。钱包服务位于此处选择的网络上，其钱包为观察钱包，因此无法花费。Webhook 已开启。"
+
+#: src/WP/ConnectionPage.php:203
+msgid "Connected. The wallet is watch-only, so it cannot spend. Webhooks are off: orders are still checked every minute, but payments are noticed sooner with webhooks on."
+msgstr "已连接。该钱包为观察钱包，因此无法花费。Webhook 已关闭：订单仍会每分钟检查一次，但开启 webhook 后能更早发现付款。"
+
+#: src/WP/ConnectionPage.php:205
+msgid "Connected, and webhooks are on. This wallet holds keys: the credential stored here could spend from it while it is unlocked. Use a watch-only wallet for the shop."
+msgstr "已连接，且 webhook 已开启。此钱包持有密钥：只要钱包处于解锁状态，保存在此处的凭据就可以从中花费。请为商店使用观察钱包。"
+
+#: src/WP/ConnectionPage.php:207
+msgid "Connected, but webhooks are off and this wallet holds keys: the credential stored here could spend from it while it is unlocked. Use a watch-only wallet for the shop, and turn webhooks on."
+msgstr "已连接，但 webhook 已关闭，且此钱包持有密钥：只要钱包处于解锁状态，保存在此处的凭据就可以从中花费。请为商店使用观察钱包，并开启 webhook。"
+
+#: src/WP/ConnectionPage.php:209
+msgid "The wallet service is on another network than the one chosen here. No order will be taken until they match."
+msgstr "钱包服务所在的网络与此处选择的网络不同。在两者一致之前，不会接受任何订单。"
+
+#: src/WP/ConnectionPage.php:211
+msgid "The wallet service is running but has no wallet loaded."
+msgstr "钱包服务正在运行，但没有加载钱包。"
+
+#: src/WP/ConnectionPage.php:213
+msgid "The wallet service could not be reached at this URL. Is ltr-walletd running, and may the web server connect to it?"
+msgstr "无法通过此 URL 连接到钱包服务。ltr-walletd 是否正在运行，网站服务器能否连接到它？"
+
+#: src/WP/ConnectionPage.php:215
+msgid "The wallet service refused the credential. If you pasted the cookie, it changes each time ltr-walletd starts: paste the new one, or read the cookie file instead."
+msgstr "钱包服务拒绝了凭据。如果您粘贴的是 cookie，它在每次 ltr-walletd 启动时都会改变：请粘贴新的，或改为读取 cookie 文件。"
+
+#: src/WP/ConnectionPage.php:217
+msgid "The credential could not be read. Check the cookie file path and that the web server may read the file."
+msgstr "无法读取凭据。请检查 cookie 文件路径，以及网站服务器是否可以读取该文件。"
+
+#: src/WP/ConnectionPage.php:219
+msgid "Set the wallet service URL first."
+msgstr "请先设置钱包服务 URL。"
+
+#: src/WP/ConnectionPage.php:221
+msgid "The webhook secret was fetched from the wallet service and stored."
+msgstr "已从钱包服务获取 webhook 密钥并保存。"
+
+#: src/WP/ConnectionPage.php:223
+msgid "The webhook secret could not be fetched. Check the connection first."
+msgstr "无法获取 webhook 密钥。请先检查连接。"
+
+#: src/WP/ConnectionPage.php:225
+msgid "The wallet service gave an answer this plugin could not use. The details are in the WooCommerce log (source lataris-pay)."
+msgstr "钱包服务给出了此插件无法使用的响应。详情见 WooCommerce 日志（来源 lataris-pay）。"
+
+#: src/WP/ConnectionPage.php:242
+msgid "The wallet service has a single credential, and it has every right, spending included, while the wallet is unlocked. Connect this shop to a watch-only wallet: it makes payment requests and sees payments, but holds no keys and cannot spend."
+msgstr "钱包服务只有一个凭据，在钱包解锁期间，它拥有包括花费在内的所有权限。请将此商店连接到观察钱包：它可以创建付款请求并查看付款，但不持有密钥，也无法花费。"
+
+#: src/WP/ConnectionPage.php:249
+msgid "Wallet service URL"
+msgstr "钱包服务 URL"
+
+#: src/WP/ConnectionPage.php:251
+msgid "Where ltr-walletd answers, normally on this computer (http://127.0.0.1:47334/ on the main network). Plain http:// is accepted only for this computer or a private network address; anything else must be https://."
+msgstr "ltr-walletd 响应的位置，通常在本机上（主网为 http://127.0.0.1:47334/）。普通的 http:// 只接受用于本机或私有网络地址；其他任何地址都必须是 https://。"
+
+#: src/WP/ConnectionPage.php:253
+msgid "Network"
+msgstr "网络"
+
+#: src/WP/ConnectionPage.php:255
+msgid "Main network"
+msgstr "主网"
+
+#: src/WP/ConnectionPage.php:256
+msgid "Test network"
+msgstr "测试网"
+
+#: src/WP/ConnectionPage.php:257
+msgid "Local test network (regtest)"
+msgstr "本地测试网（regtest）"
+
+#. translators: %s: a list of order numbers.
+#: src/WP/ConnectionPage.php:271
+#, php-format
+msgid "Orders still watched on this network: %s. If the network is changed, they are no longer checked until it is set back."
+msgstr "仍在此网络上被监视的订单：%s。如果更改网络，在改回之前它们将不再被检查。"
+
+#: src/WP/ConnectionPage.php:272
+msgid "Change the network anyway"
+msgstr "仍然更改网络"
+
+#: src/WP/ConnectionPage.php:276 src/WP/ConnectionPage.php:281
+msgid "Credential"
+msgstr "凭据"
+
+#: src/WP/ConnectionPage.php:277
+msgid "Read the cookie file each time (recommended when the web server may read it)"
+msgstr "每次都读取 cookie 文件（网站服务器可以读取时推荐）"
+
+#: src/WP/ConnectionPage.php:278
+msgid "Cookie file path"
+msgstr "cookie 文件路径"
+
+#: src/WP/ConnectionPage.php:279
+msgid "Store a credential here"
+msgstr "在此保存凭据"
+
+#: src/WP/ConnectionPage.php:281 src/WP/ConnectionPage.php:289
+msgid "Stored; leave empty to keep it"
+msgstr "已保存；留空以保留"
+
+#: src/WP/ConnectionPage.php:281 src/WP/ConnectionPage.php:289
+msgid "Not set"
+msgstr "未设置"
+
+#: src/WP/ConnectionPage.php:283
+msgid "Forget the stored credential"
+msgstr "忘记已保存的凭据"
+
+#: src/WP/ConnectionPage.php:285
+msgid "The cookie (the whole line in the wallet folder's .cookie file) changes each time ltr-walletd starts, so a stored copy stops working after a restart."
+msgstr "cookie（钱包文件夹中 .cookie 文件的整行内容）在每次 ltr-walletd 启动时都会改变，因此保存的副本在重启后会失效。"
+
+#: src/WP/ConnectionPage.php:288
+msgid "Webhook secret"
+msgstr "Webhook 密钥"
+
+#: src/WP/ConnectionPage.php:291
+msgid "Forget the stored secret"
+msgstr "忘记已保存的密钥"
+
+#: src/WP/ConnectionPage.php:293
+msgid "Start ltr-walletd with this webhook URL:"
+msgstr "使用此 webhook URL 启动 ltr-walletd："
+
+#: src/WP/ConnectionPage.php:297
+msgid "Save the connection"
+msgstr "保存连接"
+
+#: src/WP/ConnectionPage.php:300
+msgid "Checks"
+msgstr "检查"
+
+#: src/WP/ConnectionPage.php:302
+msgid "Check the connection"
+msgstr "检查连接"
+
+#: src/WP/ConnectionPage.php:303
+msgid "Fetch the webhook secret from the wallet service"
+msgstr "从钱包服务获取 webhook 密钥"
+
+#: src/WP/Gateway.php:24
+msgid "LTR (Lataris)"
+msgstr "LTR (Lataris)"
+
+#: src/WP/Gateway.php:25
+msgid "Customers pay in LTR to an address from your own Lataris wallet service. An order counts as paid only once the payment is confirmed in blocks. Refunds are made by hand from your wallet: this plugin never sends coins."
+msgstr "顾客用 LTR 付款到您自己的 Lataris 钱包服务提供的地址。只有付款在区块中得到确认后，订单才算已付款。退款从您的钱包手动进行：此插件绝不会发送币。"
+
+#: src/WP/Gateway.php:43
+msgid "Enable"
+msgstr "启用"
+
+#: src/WP/Gateway.php:45
+msgid "Offer payment in LTR at checkout"
+msgstr "在结账时提供 LTR 付款"
+
+#: src/WP/Gateway.php:49
+msgid "Title"
+msgstr "标题"
+
+#: src/WP/Gateway.php:54
+msgid "Description"
+msgstr "说明"
+
+#: src/WP/Gateway.php:56
+msgid "After you place the order, you will see the address and the exact amount to send from your Lataris wallet."
+msgstr "下单后，您将看到要从您的 Lataris 钱包发送的地址和确切金额。"
+
+#: src/WP/Gateway.php:59
+msgid "Fixed rate"
+msgstr "固定汇率"
+
+#: src/WP/Gateway.php:63
+msgid "Used only when the shop currency is not LTR: how much of the shop currency one LTR is worth, as a decimal number (for example 0.25). The rate is stated in the shop currency at the time you save it, and is used only for orders in that currency: in any other currency (a currency switcher, an order made in another currency) payment in LTR is not offered. The rate is applied when an order is placed and stored on the order; the amount in LTR is rounded up to the smallest unit. This plugin never fetches a price from anywhere: change the rate here when you want it to change."
+msgstr "仅在商店货币不是 LTR 时使用：1 LTR 值多少商店货币，以十进制数表示（例如 0.25）。汇率以您保存时的商店货币表示，且仅用于该货币的订单：在任何其他货币下（货币切换器、以其他货币下的订单），不提供 LTR 付款。汇率在下单时应用并保存在订单上；LTR 金额向上取整到最小单位。此插件绝不会从任何地方获取价格：想要改变汇率时，请在此更改。"
+
+#: src/WP/Gateway.php:70
+msgid "When an order counts as paid"
+msgstr "订单何时算已付款"
+
+#: src/WP/Gateway.php:74
+msgid "The payment must be in a block with enough confirmations and enough of the network's work on top. Choose a stricter level for larger orders. A payment that is not yet in a block never counts."
+msgstr "付款必须位于一个区块中，该区块要有足够的确认次数，其上要有足够的网络工作量。对较大的订单请选择更严格的级别。尚未进入区块的付款永远不计入。"
+
+#: src/WP/Gateway.php:77
+msgid "Time to pay (minutes)"
+msgstr "付款时限（分钟）"
+
+#: src/WP/Gateway.php:85
+msgid "How long the customer has to send the payment, from 10 minutes to a day. An order with no payment by then is cancelled; a payment that arrives later is left for you to review. Until then an unpaid order keeps its items' stock reserved (WooCommerce reduces stock when the order goes on hold): use a short time for scarce items."
+msgstr "顾客发送付款的时限，从 10 分钟到一天。到时仍无付款的订单会被取消；之后到达的付款会留给您审核。在此之前，未付款的订单会保留其商品的库存（WooCommerce 在订单变为暂挂时减少库存）：对稀缺商品请使用较短的时限。"
+
+#: src/WP/Gateway.php:98
+msgid "Small orders: about one minute of network work"
+msgstr "小额订单：约一分钟的网络工作量"
+
+#: src/WP/Gateway.php:100
+msgid "Large orders: about one hour of network work"
+msgstr "大额订单：约一小时的网络工作量"
+
+#: src/WP/Gateway.php:102
+msgid "Everyday orders: about ten minutes of network work (recommended)"
+msgstr "日常订单：约十分钟的网络工作量（推荐）"
+
+#. translators: 1: the currency the rate was set in, 2: the shop currency now.
+#: src/WP/Gateway.php:122
+#, php-format
+msgid "The fixed rate was set for %1$s, and the shop currency is now %2$s. The rate was removed: enter the rate in %2$s."
+msgstr "固定汇率是为 %1$s 设置的，而商店货币现在是 %2$s。汇率已删除：请输入以 %2$s 表示的汇率。"
+
+#: src/WP/Gateway.php:128
+msgid "The fixed rate was not saved: write a number greater than zero with at most 8 decimals, for example 0.25."
+msgstr "固定汇率未保存：请填写大于零且最多 8 位小数的数字，例如 0.25。"
+
+#: src/WP/Gateway.php:169
+msgid "The connection to your wallet service is not set up yet, so this payment method is not offered."
+msgstr "与您的钱包服务的连接尚未设置，因此不提供此付款方式。"
+
+#: src/WP/Gateway.php:169
+msgid "Set up the connection"
+msgstr "设置连接"
+
+#: src/WP/Gateway.php:171
+msgid "Connection to the wallet service"
+msgstr "与钱包服务的连接"
+
+#: src/WP/Gateway.php:177
+msgid "The fixed rate is not stated in the shop currency, so it is not used. Enter the rate again and save."
+msgstr "固定汇率不是以商店货币表示的，因此不会使用。请重新输入汇率并保存。"
+
+#. translators: %1$s: currency code.
+#: src/WP/Gateway.php:180
+#, php-format
+msgid "The fixed rate is stated in %1$s and is used only for orders in %1$s."
+msgstr "固定汇率以 %1$s 表示，仅用于 %1$s 的订单。"
+
+#: src/WP/Notes.php:38
+msgid "No payment request was made: the wallet service could not be reached. The customer was asked to try again or choose another payment method."
+msgstr "没有创建付款请求：无法连接到钱包服务。已请顾客重试或选择其他付款方式。"
+
+#: src/WP/Notes.php:40
+msgid "No payment request was made: the wallet service refused the credential this plugin holds. Check the connection settings."
+msgstr "没有创建付款请求：钱包服务拒绝了此插件持有的凭据。请检查连接设置。"
+
+#: src/WP/Notes.php:42
+msgid "No payment request was made: the credential for the wallet service could not be read. Check the connection settings."
+msgstr "没有创建付款请求：无法读取钱包服务的凭据。请检查连接设置。"
+
+#: src/WP/Notes.php:44
+msgid "No payment request was made: the connection to the wallet service is not set up."
+msgstr "没有创建付款请求：与钱包服务的连接尚未设置。"
+
+#: src/WP/Notes.php:46
+msgid "No payment request was made: the wallet service answered with an error. The details are in the WooCommerce log (source lataris-pay)."
+msgstr "没有创建付款请求：钱包服务返回了错误。详情见 WooCommerce 日志（来源 lataris-pay）。"
+
+#: src/WP/Notes.php:48
+msgid "No payment request was made: the wallet service gave an answer this plugin could not check. The details are in the WooCommerce log (source lataris-pay)."
+msgstr "没有创建付款请求：钱包服务给出了此插件无法核实的响应。详情见 WooCommerce 日志（来源 lataris-pay）。"
+
+#. translators: 1: invoice number in the wallet, 2: amount in LTR, 3: address, 4: date and time.
+#: src/WP/Notes.php:60
+#, php-format
+msgid "Payment request %1$d made in the wallet: %2$s LTR to %3$s, open until %4$s. The order waits on hold for the payment."
+msgstr "已在钱包中创建付款请求 %1$d：%2$s LTR，发往 %3$s，有效期至 %4$s。订单暂挂，等待付款。"
+
+#. translators: 1: amount in LTR, 2: number of confirmations.
+#: src/WP/Notes.php:79
+#, php-format
+msgid "A payment of %1$s LTR is seen. The order counts as paid once the payment is in a block with %2$d confirmations and the network work the settings ask for."
+msgstr "已发现一笔 %1$s LTR 的付款。当付款进入有 %2$d 次确认的区块，并达到设置所要求的网络工作量时，订单即算已付款。"
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:82
+#, php-format
+msgid "A further payment is seen: %s LTR received in all, not all of it in a block yet."
+msgstr "已发现又一笔付款：共收到 %s LTR，尚未全部进入区块。"
+
+#. translators: 1: amount in LTR, 2: number of confirmations, 3: transaction ids.
+#: src/WP/Notes.php:85
+#, php-format
+msgid "Paid: %1$s LTR received in blocks, with %2$d confirmations and the required network work. Transactions: %3$s."
+msgstr "已付款：在区块中收到 %1$s LTR，有 %2$d 次确认，并达到所需的网络工作量。交易：%3$s。"
+
+#. translators: 1: amount in LTR, 2: number of confirmations.
+#: src/WP/Notes.php:88
+#, php-format
+msgid "The payment meets the rule for paid again: %1$s LTR in blocks, with %2$d confirmations."
+msgstr "付款再次满足已付款的规则：区块中有 %1$s LTR，%2$d 次确认。"
+
+#. translators: 1: amount received in LTR, 2: amount asked for in LTR, 3: amount missing in LTR.
+#: src/WP/Notes.php:91
+#, php-format
+msgid "Underpaid: %1$s LTR of %2$s LTR received in blocks. The customer is asked to send the remaining %3$s LTR. Do not ship until the order is paid."
+msgstr "少付：在区块中收到 %2$s LTR 中的 %1$s LTR。已请顾客发送剩余的 %3$s LTR。在订单付清之前请勿发货。"
+
+#: src/WP/Notes.php:93
+msgid "The payment seen earlier is no longer seen: it was replaced or dropped before it reached a block. The order waits for payment again."
+msgstr "先前发现的付款已不再可见：它在进入区块之前被替换或丢弃。订单重新等待付款。"
+
+#: src/WP/Notes.php:95
+msgid "The payment request expired without a payment in a block. The order was cancelled."
+msgstr "付款请求已过期，区块中没有付款。订单已取消。"
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:98
+#, php-format
+msgid "Money that makes up the amount arrived after the payment request expired (%s LTR received in all). It is not counted automatically: check it in your wallet, then fulfil the order or refund the customer by hand."
+msgstr "补足金额的款项在付款请求过期之后到达（共收到 %s LTR）。它不会被自动计入：请在您的钱包中核对，然后履行订单，或手动向顾客退款。"
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:101
+#, php-format
+msgid "The order was edited after its payment request was made: its total no longer matches the %s LTR asked for. The payment is not counted automatically: check it in your wallet and settle the difference with the customer by hand."
+msgstr "订单在创建付款请求之后被编辑：其总额与所请求的 %s LTR 已不相符。该付款不会被自动计入：请在您的钱包中核对，并与顾客手动结清差额。"
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:104
+#, php-format
+msgid "A further payment came to this paid order's address (%s LTR received in all). The order is unchanged; refund the extra by hand from your wallet if needed."
+msgstr "又有一笔付款到达了这个已付款订单的地址（共收到 %s LTR）。订单保持不变；如有需要，请从您的钱包手动退还多出的部分。"
+
+#. translators: %d: number of payments.
+#: src/WP/Notes.php:107
+#, php-format
+msgid "This payment request has more than %d payments, more than this plugin reads. Check them in your wallet, then fulfil the order or refund the customer by hand."
+msgstr "此付款请求有超过 %d 笔付款，超出了此插件读取的数量。请在您的钱包中核对，然后履行订单，或手动向顾客退款。"
+
+#: src/WP/Notes.php:109
+msgid "The payment was sent before the payment request expired, but reached a block more than an hour after it. Check it in your wallet, then fulfil the order or refund the customer by hand."
+msgstr "付款在付款请求过期之前发出，但在过期一个多小时之后才进入区块。请在您的钱包中核对，然后履行订单，或手动向顾客退款。"
+
+#. translators: 1: the wallet's status word, 2: amount in LTR, 3: number of confirmations.
+#: src/WP/Notes.php:112
+#, php-format
+msgid "Do not ship: the payment no longer meets the rule for paid (the wallet now reports %1$s, %2$s LTR in blocks, %3$d confirmations). This can follow a reorganisation of the chain. The order is on hold until you decide."
+msgstr "请勿发货：付款已不再满足已付款的规则（钱包现在报告 %1$s，区块中 %2$s LTR，%3$d 次确认）。这可能发生在链重组之后。在您作出决定之前，订单处于暂挂状态。"
+
+#. translators: 1: the wallet's status word, 2: amount in LTR, 3: number of confirmations.
+#: src/WP/Notes.php:115
+#, php-format
+msgid "The payment request changed: the wallet now reports %1$s, %2$s LTR received, %3$d confirmations."
+msgstr "付款请求已更改：钱包现在报告 %1$s，已收到 %2$s LTR，%3$d 次确认。"
+
+#: src/WP/Notes.php:121
+msgid "The payment request could not be read from the wallet service, and the time this plugin watches it has passed: it is no longer checked. Check the payment in your wallet, and use \"Check now\" once the wallet service answers again."
+msgstr "无法从钱包服务读取付款请求，且此插件监视它的时间已过：它不再被检查。请在您的钱包中核对付款，并在钱包服务再次响应后使用“立即检查”。"
+
+#. translators: 1: the order's network, 2: the network the shop is connected to now.
+#: src/WP/Notes.php:132
+#, php-format
+msgid "This order's payment request is on the %1$s network, and the shop's wallet connection is now set to %2$s, so it is not checked. It is checked again if the connection is set back to %1$s; otherwise check the payment in that network's wallet."
+msgstr "此订单的付款请求位于 %1$s 网络上，而商店的钱包连接现在设置为 %2$s，因此不会被检查。如果连接改回 %1$s，它会再次被检查；否则，请在该网络的钱包中核对付款。"
+
+#: src/WP/Notes.php:137
+msgid "Do not ship: another order holds the same payment request (an order copied with its payment details?). One payment must not pay two orders, so this order is on hold and no longer checked. Check the payment in your wallet and decide by hand."
+msgstr "请勿发货：另一个订单持有相同的付款请求（可能是连同付款详情一起复制的订单？）。一笔付款不能支付两个订单，因此此订单处于暂挂状态，不再被检查。请在您的钱包中核对付款，并手动决定。"
+
+#: src/WP/Notes.php:142
+msgid "The wallet service answered several times that it no longer has this payment request under its number (for example after a wallet restore), so it is no longer checked. Check the payment in your wallet."
+msgstr "钱包服务多次回答说，它不再按编号保有此付款请求（例如在钱包恢复之后），因此它不再被检查。请在您的钱包中核对付款。"
+
+#: src/WP/Notes.php:147
+msgid "The order status was left as it is, because it was changed by hand."
+msgstr "订单状态保持原样，因为它是手动更改的。"
+
+#. translators: %s: amount in LTR.
+#: src/WP/Notes.php:157
+#, php-format
+msgid "Overpaid by %s LTR. Refund the difference by hand from your wallet if needed: this plugin never sends coins."
+msgstr "多付了 %s LTR。如有需要，请从您的钱包手动退还差额：此插件绝不会发送币。"
+
+#: src/WP/Orders.php:108 src/WP/Orders.php:111
+msgid "This order cannot be paid in LTR. Please choose another payment method."
+msgstr "此订单无法用 LTR 支付。请选择其他付款方式。"
+
+#: src/WP/Orders.php:116 src/WP/Orders.php:137
+msgid "Payment in LTR is not available right now. Please try again later or choose another payment method."
+msgstr "LTR 付款目前不可用。请稍后重试，或选择其他付款方式。"
+
+#. translators: 1: order number, 2: the shop's name. Shown in the customer's wallet as what the payment is for.
+#: src/WP/Orders.php:131
+#, php-format
+msgid "Order %1$s at %2$s"
+msgstr "%2$s 的订单 %1$s"
+
+#: src/WP/Orders.php:187
+msgid "This order already has a payment request. Please open your order page to see it."
+msgstr "此订单已有付款请求。请打开您的订单页面查看。"
+
+#: src/WP/PaymentBox.php:51
+msgid "Your payment is confirmed. Thank you."
+msgstr "您的付款已确认。谢谢。"
+
+#: src/WP/PaymentBox.php:53
+msgid "The time to pay has run out, so the order was cancelled. If you sent a payment, please contact the shop."
+msgstr "付款时限已到，因此订单已取消。如果您已发送付款，请联系商店。"
+
+#: src/WP/PaymentBox.php:56
+msgid "The shop is reviewing this payment and will contact you."
+msgstr "商店正在审核此付款，并会联系您。"
+
+#: src/WP/PaymentBox.php:59
+msgid "Only part of the amount arrived before the time to pay ran out. The shop will contact you."
+msgstr "在付款时限结束之前，只收到了部分金额。商店会联系您。"
+
+#. translators: 1: amount received in LTR, 2: amount of the order in LTR, 3: amount still to send in LTR.
+#: src/WP/PaymentBox.php:66
+#, php-format
+msgid "Part of the payment has arrived: %1$s LTR of %2$s LTR. Please send the remaining %3$s LTR to the same address."
+msgstr "已收到部分付款：%2$s LTR 中的 %1$s LTR。请将剩余的 %3$s LTR 发送到同一地址。"
+
+#. translators: 1: confirmations so far, 2: confirmations needed.
+#: src/WP/PaymentBox.php:80
+#, php-format
+msgid "Your payment is in a block and is being confirmed: %1$d of %2$d confirmations."
+msgstr "您的付款已进入区块，正在确认：%2$d 次确认中的 %1$d 次。"
+
+#: src/WP/PaymentBox.php:86
+msgid "Your payment has been seen. The order is confirmed once the payment is in a block and has enough confirmations."
+msgstr "已发现您的付款。当付款进入区块并有足够的确认后，订单即被确认。"
+
+#: src/WP/PaymentBox.php:89
+msgid "The time to pay has run out. The order is being checked one last time."
+msgstr "付款时限已到。订单正在进行最后一次检查。"
+
+#: src/WP/PaymentBox.php:93
+msgid "Waiting for your payment. Send exactly the amount below to the address below before the time shown."
+msgstr "正在等待您的付款。请在所示时间之前，将下面的确切金额发送到下面的地址。"
+
+#: src/WP/PaymentBox.php:171
+msgid "QR code of the payment request"
+msgstr "付款请求的二维码"
+
+#: src/WP/PaymentBox.php:180
+msgid "Pay before"
+msgstr "付款截止时间"
+
+#: src/WP/PaymentBox.php:182
+msgid "Open in your wallet"
+msgstr "在您的钱包中打开"
+
+#: src/WP/PaymentBox.php:184
+msgid "Send the exact amount in one payment if you can. This page updates by itself."
+msgstr "如有可能，请用一笔付款发送确切金额。此页面会自动更新。"
+
+#. translators: 1: amount in LTR, 2: address, 3: date and time.
+#: src/WP/PaymentBox.php:213
+#, php-format
+msgid "To pay, send exactly %1$s LTR to %2$s before %3$s. Your order page shows the payment as it arrives."
+msgstr "要付款，请在 %3$s 之前向 %2$s 发送恰好 %1$s LTR。您的订单页面会在付款到达时显示它。"
+
+#. translators: %s: a WooCommerce version number.
+#: src/WP/Plugin.php:62
+#, php-format
+msgid "Lataris Pay for WooCommerce needs WooCommerce %s or later and is not running. Update WooCommerce to take LTR payments."
+msgstr "Lataris Pay for WooCommerce 需要 WooCommerce %s 或更高版本，目前未运行。请更新 WooCommerce，以接收 LTR 付款。"
+
+#: src/WP/Plugin.php:90
+msgid "Lataris (LTR)"
+msgstr "Lataris (LTR)"
+
+#: src/WP/Plugin.php:125
+msgid "Settings"
+msgstr "设置"
+
+#: src/WP/Plugin.php:126
+msgid "Connection"
+msgstr "连接"

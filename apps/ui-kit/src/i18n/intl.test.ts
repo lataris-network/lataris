@@ -34,6 +34,9 @@ describe("Intl formatting", () => {
     expect(formatDateL("en", t)).toMatch(/Dec.*7|7.*Dec/);
     expect(formatDateL("en", t)).toContain("16:42");
     expect(formatDateL("en", t)).toContain("UTC");
+    // The zone is written UTC in every language, whatever the engine's own name for it.
+    for (const l of ["fr", "ar", "de", "ja", "ru", "sq"] as const) expect(formatDateL(l, t)).toContain("UTC");
+    expect(formatDateL("fr", t)).not.toContain("TU");
     expect(formatDateL("de", t)).toContain("16:42");
     expect(formatDateL("ja", t)).toContain("2026");
     for (const l of LOCALES) expect(formatDateL(l, t), l).toMatch(/16:42/);

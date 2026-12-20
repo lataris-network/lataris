@@ -346,6 +346,9 @@ async fn start(
         tracing::info!(why, "swaps not available");
     }
     if let Some(target) = webhook {
+        if let Some(w) = target.plaintext_warning() {
+            tracing::warn!(origin = %target.origin(), "{w}");
+        }
         let hub = webhook::start(
             &service,
             WebhookConfig {

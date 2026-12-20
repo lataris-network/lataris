@@ -1,4 +1,4 @@
-import { Field, Icon, Panel, useAnnounce } from "@ltr/ui-kit";
+import { Field, Icon, Panel, passwordInput, secretInput, useAnnounce } from "@ltr/ui-kit";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link, Navigate } from "react-router";
@@ -126,7 +126,7 @@ export function CreatePage() {
   );
 }
 
-function PasswordStep({ onCreated }: { onCreated: () => void }) {
+export function PasswordStep({ onCreated }: { onCreated: () => void }) {
   const client = useQueryClient();
   const [pw, setPw] = useState("");
   const [again, setAgain] = useState("");
@@ -181,8 +181,8 @@ function PasswordStep({ onCreated }: { onCreated: () => void }) {
             {(p) => (
               <input
                 {...p}
+                {...secretInput}
                 type="password"
-                autoComplete="off"
                 value={phrase}
                 onChange={(e) => setPhrase(e.target.value)}
               />
@@ -192,8 +192,8 @@ function PasswordStep({ onCreated }: { onCreated: () => void }) {
             {(p) => (
               <input
                 {...p}
+                {...secretInput}
                 type="password"
-                autoComplete="off"
                 value={phraseAgain}
                 onChange={(e) => setPhraseAgain(e.target.value)}
               />
@@ -219,7 +219,7 @@ function PasswordStep({ onCreated }: { onCreated: () => void }) {
  * The first step of a creation cut short (`resumed`): the wallet password, then the same words again
  * (`revealmnemonic`, which the service answers a browser session only until the words are first checked, R-11).
  */
-function RevealStep({ onRevealed }: { onRevealed: () => void }) {
+export function RevealStep({ onRevealed }: { onRevealed: () => void }) {
   const [pw, setPw] = useState("");
   const busy = useCreateFlow()?.creating === true;
   const [error, setError] = useState<string | null>(null);
@@ -245,7 +245,7 @@ function RevealStep({ onRevealed }: { onRevealed: () => void }) {
       </div>
       <Field id="reveal-password" label={t("settings.wallet_password")} error={error}>
         {(p) => (
-          <input {...p} type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} />
+          <input {...p} {...passwordInput("current-password")} type="password" value={pw} onChange={(e) => setPw(e.target.value)} />
         )}
       </Field>
       <div className="actions">
@@ -293,6 +293,30 @@ function WordsStep({ words, passphrase, again, onNext }: { words: string[]; pass
           {t("create.continue")}
         </button>
       </div>
+    </>
+  );
+}
+
+/** The word fields of the check: one text field for each word asked (`positions`, 0-based). Words are typed here, so each
+ * field is `secretInput` (src/secretfields.test.ts renders it). */
+export function QuizWords({
+  positions,
+  given,
+  wrong,
+  onGiven,
+}: {
+  positions: number[];
+  given: string[];
+  wrong: boolean[] | null;
+  onGiven: (i: number, value: string) => void;
+}) {
+  return (
+    <>
+      {positions.map((p, i) => (
+        <Field key={p} id={`word-${p + 1}`} label={t("create.word_v0", { v0: p + 1 })} error={wrong?.[i] ? t("create.this_is_not_word") + (p + 1) + "." : null}>
+          {(props) => <input {...props} {...secretInput} type="text" value={given[i]} onChange={(e) => onGiven(i, e.target.value)} />}
+        </Field>
+      ))}
     </>
   );
 }
@@ -359,21 +383,7 @@ function VerifyStep({ words, password, onBack, onDone }: { words: string[]; pass
           {error}
         </p>
       )}
-      {(positions ?? []).map((p, i) => (
-        <Field key={p} id={`word-${p + 1}`} label={t("create.word_v0", { v0: p + 1 })} error={wrong?.[i] ? t("create.this_is_not_word") + (p + 1) + "." : null}>
-          {(props) => (
-            <input
-              {...props}
-              type="text"
-              autoComplete="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              value={given[i]}
-              onChange={(e) => setGiven((g) => g.map((x, j) => (j === i ? e.target.value : x)))}
-            />
-          )}
-        </Field>
-      ))}
+      <QuizWords positions={positions ?? []} given={given} wrong={wrong} onGiven={(i, v) => setGiven((g) => g.map((x, j) => (j === i ? v : x)))} />
       <div className="actions">
         <button type="submit" className="key-tag" disabled={!positions || busy} aria-busy={busy || undefined}>
           {t("create.check")}

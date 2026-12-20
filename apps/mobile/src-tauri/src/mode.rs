@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 pub const FILE: &str = "mode.json";
 
 /// Whether this run offers the offline signer. The library does (its tests use it). The app's own start (`run`)
-/// keeps it only in the emulator smoke build: a computer's camera does not yet read the signer's dense codes
-/// reliably (`docs/KNOWN_ISSUES.md`), so a released build is an ordinary wallet whatever the mode file says, its
+/// keeps it only in the emulator smoke build: no camera has read the signer's long loop of dense codes yet
+/// (`docs/KNOWN_ISSUES.md`), so a released build is an ordinary wallet whatever the mode file says, its
 /// page is given no signer bridge, and a change to the signer is refused.
 static OFFERED: AtomicBool = AtomicBool::new(true);
 

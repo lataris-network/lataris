@@ -16,6 +16,7 @@ import {
   NetworkMark,
   NodeGlyph,
   Panel,
+  secretInput,
   SkipLink,
   Status,
   type StatusKind,
@@ -719,7 +720,7 @@ function RemoteFields({
                 error={shown.remotePassword}
               >
                 {(c) => (
-                  <input {...c} type="password" autoComplete="off" value={form.remotePassword} onChange={(e) => set({ remotePassword: e.target.value })} />
+                  <input {...c} {...secretInput} type="password" value={form.remotePassword} onChange={(e) => set({ remotePassword: e.target.value })} />
                 )}
               </Field>
             </>
@@ -1406,7 +1407,7 @@ export function ColdSigner({ status: s }: { status: AppStatus }) {
                 }}
               >
                 <Field id="cold-password" label={tr("app.wallet_password")} hint={tr("app.given_to_ltr_wallet_cli_in")}>
-                  {(c) => <input {...c} type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} />}
+                  {(c) => <input {...c} {...secretInput} type="password" value={password} onChange={(e) => setPassword(e.target.value)} />}
                 </Field>
                 <div className="actions">
                   <button type="submit" disabled={busy || !password} aria-busy={busy || undefined}>

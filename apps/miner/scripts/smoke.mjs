@@ -555,6 +555,34 @@ async function fill(selector, value) {
     })()`));
 }
 
+/**
+ * The page has no WebRTC (the wallet app's src-tauri/src/no_webrtc.js, which this app includes; docs/ANDROID.md, "What the
+ * app connects to"): the WebView's proxy cut-off does not stop WebRTC's UDP, so the app takes the entry points away
+ * before the page's scripts run. The page must not have `RTCPeerConnection` and must not be able to make one. A fresh
+ * frame made by a script is read too: Android does not say whether a document-start script runs in such a frame, so what
+ * it finds is reported, and it fails nothing (a gap the docs name).
+ */
+async function pageHasNoWebRtc() {
+  const seen = await ev(`(() => {
+    const names = ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', 'RTCSessionDescription', 'RTCIceCandidate'];
+    const left = (w) => names.filter((n) => typeof w[n] !== 'undefined');
+    let constructs = false;
+    try {
+      new RTCPeerConnection({ iceServers: [{ urls: 'stun:127.0.0.1:3478' }] }).close();
+      constructs = true;
+    } catch {}
+    const frame = document.createElement('iframe');
+    frame.style.display = 'none';
+    document.body.append(frame);
+    const inFrame = left(frame.contentWindow);
+    frame.remove();
+    return { type: typeof RTCPeerConnection, left: left(window), constructs, inFrame };
+  })()`);
+  check("the page has no WebRTC: RTCPeerConnection is undefined and cannot be constructed",
+    seen.type === "undefined" && seen.left.length === 0 && !seen.constructs, JSON.stringify(seen));
+  if (seen.inFrame.length === 0) check("a new empty frame has no WebRTC either", true, "the document-start script ran in it");
+  else notChecked("a new empty frame has no WebRTC either", `known gap: the frame still has ${seen.inFrame.join(", ")} (docs/ANDROID.md says a frame a script makes is not shown to be covered)`);
+}
 
 const results = [];
 /** A check this run could not make (the environment, not the app): reported as such, never as passed. */
@@ -709,6 +737,7 @@ async function main() {
   const tcp = shell("cat /proc/net/tcp /proc/net/tcp6");
   const listeners = tcp.split("\n").filter((l) => /^\s*\d+:\s/.test(l)).map((l) => l.trim().split(/\s+/)).filter((f) => f[3] === "0A" && f[7] === uid);
   check("the app listens on no port", listeners.length === 0, `uid ${uid}, listeners ${JSON.stringify(listeners)}`);
+  await pageHasNoWebRtc();
 
   // Without an address the page says what to do and starts nothing.
   const first = await status();

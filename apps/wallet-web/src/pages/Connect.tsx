@@ -1,4 +1,4 @@
-import { Field, Panel } from "@ltr/ui-kit";
+import { Field, Panel, secretInput } from "@ltr/ui-kit";
 import { type FormEvent, useState } from "react";
 import { usePageTitle } from "../layout";
 import { useSession } from "../session";
@@ -46,8 +46,8 @@ export function ConnectPage({ message }: { message?: string }) {
               {(p) => (
                 <input
                   {...p}
+                  {...secretInput}
                   type="password"
-                  autoComplete="off"
                   value={link}
                   onChange={(e) => setLink(e.target.value)}
                   placeholder={t("connect.http_127_0_0_1_token")}

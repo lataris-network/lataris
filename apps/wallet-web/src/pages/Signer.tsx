@@ -1,7 +1,7 @@
 // The offline signer's screens in the Android app (docs/SIGNER.md, "A phone as offline signer"; src/signer.ts): the
 // choice of the mode before a wallet is made, its change later (always warned and confirmed), the phone's home page,
 // the watch-only export for the computer's camera, and the review and signature of a payment read from the computer.
-import { Card, Field, formatFeeRate, formatNumber, formatTime, Hash, Icon, isTestNetwork, Ledger, networkLabel, Panel, Status, useAnnounce } from "@ltr/ui-kit";
+import { Card, Field, formatFeeRate, formatNumber, formatTime, Hash, Icon, isTestNetwork, Ledger, networkLabel, Panel, passwordInput, Status, useAnnounce } from "@ltr/ui-kit";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
 import { Link } from "react-router";
@@ -130,8 +130,8 @@ export function ModeChange({ to, onCancel, needsPassword = false }: { to: Mode; 
           {(p) => (
             <input
               {...p}
+              {...passwordInput("current-password")}
               type="password"
-              autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               disabled={busy}
@@ -357,7 +357,9 @@ export function SignerExportPage() {
   const client = useQueryClient();
   const [count, setCount] = useState(50);
   const [start, setStart] = useState(0);
-  const [frameBytes, setFrameBytes] = useState(1000);
+  // The smaller code by default: a computer's camera reads 500-byte frames far more often than 1,000-byte ones
+  // (docs/KNOWN_ISSUES.md, "Wallet").
+  const [frameBytes, setFrameBytes] = useState(500);
   const [shown, setShown] = useState<WatchExport | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -672,7 +674,7 @@ export function SignerSignPage() {
   const [override, setOverride] = useState(false);
   const [busy, setBusy] = useState(false);
   const [signed, setSigned] = useState<string | null>(null);
-  const frameBytes = state?.frame_sizes.includes(1000) ? 1000 : undefined;
+  const frameBytes = state?.frame_sizes.includes(500) ? 500 : undefined;
   const signedFrames = useQuery({
     queryKey: ["signer", "signed-frames", signed, frameBytes],
     queryFn: () => wallet.psltFrames(signed ?? "", frameBytes),
