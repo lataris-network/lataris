@@ -1010,6 +1010,7 @@ Caddy's standard build has no request rate limiting. What bounds each service:
 | The faucet wallet's password (and the words, while on the machine) | `/etc/lataris/faucet-wallet.password` | `ssh root@faucet.lataris.com lataris-backup-secrets > faucet-secrets.tar.age` on the operator's machine, to offline media; check it there (`age -d -i key.txt faucet-secrets.tar.age \| tar -tv`) |
 | The faucet's wallet and state | `/var/lib/lataris-faucet` | `lataris-snapshot.timer`, weekly: the services stopped for the copy (seconds), the archive encrypted to `BACKUP_AGE_RECIPIENT`, the newest `BACKUP_KEEP` kept in `/var/backups/lataris` |
 | The pool's ledger (what miners are owed) | `/var/lib/lataris-pool/ledger.jsonl` | the same timer |
+| The node's identity key, per network (light clients pin its fingerprint, [P2P-16]) | `/var/lib/lataris/main/p2pidentity.key`; the testnet's `/var/lib/lataris-testnet/devnet/p2pidentity.key` | the same timer, without stopping anything: `<host>-identity-<time>.tar.zst.age` (and `lataris-testnet-snapshot` for the testnet's), encrypted like the others; also in the `lataris-backup-secrets` archive on the faucet machine (the one server). It cannot be made again: a node whose key is lost gets a new identity at its next start, and every installed app then refuses it as authenticated until a release pins the new fingerprint (docs/INCIDENT_RESPONSE.md, "Lost seed identity key") |
 | The chain; the explorer's index | `/var/lib/lataris`; `/var/lib/lataris-explorer` | not backed up: rebuilt from the network (`lataris-snapshot --node` makes one of the chain by hand, stopping the node) |
 | Configuration | `contrib/deploy/site.env` and the repository | git; secrets are drawn again on a new machine |
 
@@ -1038,7 +1039,14 @@ cannot read them back): `rsync root@faucet.lataris.com:/var/backups/lataris/ ./b
    checks what it unpacked again (the one directory, only files and directories), stops the services
    using that directory, keeps the current one as
    `<dir>.before-restore-<time>`, moves the staged copy into place with its owner set, and starts them.
-3. A faucet machine rebuilt from nothing: provision it, stop `lataris-faucet` and `lataris-walletd`, put
+3. The node's identity key: `lataris-restore <host>-identity-….tar.zst` (decrypted as in 1). The archive may
+   hold only `lataris-identity/<network>/p2pidentity.key`, 32 bytes each, or it is refused. It stops the node
+   (and what follows it), keeps the key it replaces as `p2pidentity.key.before-restore-<time>`, installs the old
+   one owned by the node's user with mode 0600, and starts them; the node then proves the identity the
+   apps pin again (check: `getnetworkinfo`'s `p2p_fingerprint` is the one in `crates/ltr-light/src/pins.rs`).
+   The testnet's: `lataris-testnet-restore`. From the secrets archive instead: `install -m 0600 -o lataris -g
+   lataris <key> /var/lib/lataris/main/p2pidentity.key` with the node stopped.
+4. A faucet machine rebuilt from nothing: provision it, stop `lataris-faucet` and `lataris-walletd`, put
    the old password back in `/etc/lataris/faucet-wallet.password` (from the secrets archive), restore the
    snapshot, start them. Without a snapshot, restore the wallet from its words
    (`ltr-wallet-cli … call createwallet` with `mnemonic`, docs/WALLET.md): the coins come back with a rescan.

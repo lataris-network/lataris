@@ -13,13 +13,14 @@ Lataris (one process)
  ├─ webview "main"   wallet-web, embedded in the app (local origin), no network of its own
  │                    ├─ IPC: `api`  ←  window.fetch for /api/session and /api/rpc (src/shim.js)
  │                    ├─ IPC: biometric_status/enable/disable/unlock  ←  window.__LATARIS_BIOMETRIC__ (src/shim.js)
- │                    └─ IPC: network_status/choose  ←  window.__LATARIS_NETWORK__ (src/shim.js)
+ │                    └─ IPC: network_status/choose/connection  ←  window.__LATARIS_NETWORK__ (src/shim.js)
  ├─ Kotlin           BiometricPlugin.kt: the sensor, one Keystore key, the biometric prompt
  └─ Rust (src-tauri/src)
       ├─ bridge.rs   runs each `api` call through ltr-walletd's own routes (tower oneshot): the session,
       │              CSRF, Origin/Host and method-allowlist checks are walletd's, unchanged
       ├─ ltr-walletd Service   the wallet, every method of ltr-wallet-api, over LightNode, and the swaps
       ├─ network.rs  which network the app is on (main for a new install) and the file that keeps the choice
+      ├─ connection.rs  the light client's peers, scan mode and verification state, read-only, for Settings
       ├─ swaps.rs    the swaps' sources (the desktop app's, per network) and the light client's fee rate (HTTPS, the network's wallet service)
       ├─ biometric*.rs, phone.rs   biometric unlock: its rules and file; the plugin as the phone's side
       ├─ pow.rs      the RandomX-LTR engine the light client checks headers with (ltr-randomx, light mode)
@@ -36,7 +37,7 @@ The app has no listener at all: the page's calls reach the service as function c
   itself (Tauri's embedded assets). (Android's custom-protocol interception does not give the app a
   request's body, so a custom protocol could not carry the wallet's POSTs. The `api` command does.)
 - The `api` command (`capabilities/main.json`: the app's own window only, with biometric unlock's four commands and the
-  network's two) takes
+  network's three) takes
   `{method, path, headers, body}`, refuses any other path or method, and runs it through
   `ltr_walletd::router(...)`.
 - **The bridge is the walletd client.** It signs in with a one-time token from walletd's cookie-protected
@@ -54,7 +55,7 @@ The app has no listener at all: the page's calls reach the service as function c
 
 | | |
 |---|---|
-| A new install | **Main.** Its light client connects through the DNS seeds `seed1.lataris.com`, `seed2.lataris.com` and `seed3.lataris.com` (P2P port 47333), checks proof of work under main's own RandomX key schedule (a key every 4,096 blocks, announced 128 ahead) and starts from main's launch block (`83826e4b…de06`). The release names no light checkpoint, so only genesis is trusted, and nothing is decided for the wallet before the header chain has main's minimum chain work (that of block 2,500) ([LIGHT.md](LIGHT.md), "The main network"). |
+| A new install | **Main.** Its light client connects through the DNS seeds `seed1.lataris.com`, `seed2.lataris.com` and `seed3.lataris.com` (P2P port 47333; today all three, and the fixed seed address, are one server, the seed it authenticates), checks proof of work under main's own RandomX key schedule (a key every 4,096 blocks, announced 128 ahead) and starts from main's launch block (`83826e4b…de06`). The release names no light checkpoint, so only genesis is trusted, and nothing is decided for the wallet before the header chain has main's minimum chain work (that of block 2,500) ([LIGHT.md](LIGHT.md), "The main network"). |
 | Testnet | Chosen in Settings, "Network": Main and Testnet as two choices, as on the desktop app's first-run and Settings screens, the same words for each. The page shows the network's badge (a small "Testnet" plate beside the logo) on a test network only, and "Get test coins" (the faucet) on testnet only; main shows neither. |
 | An existing install | Keeps its network. An install made before the choice existed has `wallet/devnet/` or `light/devnet/` and no `network.json`, and reads as testnet; nothing moves its wallet. |
 | Where the choice is kept | `network.json` in the app's private storage (`{"network":"main"}` or `{"network":"devnet"}`; `testnet` is read as `devnet`), written aside and renamed, read at every start. Regtest is never a choice. |
@@ -62,12 +63,15 @@ The app has no listener at all: the page's calls reach the service as function c
 | Open swaps | A swap that is not finished (any state but done, refunded and abandoned) keeps the app on its network: a refund waits for its time lock and needs that network's light client, so Settings refuses to switch until it ends. |
 | Separate wallets | Each network has its own wallet, light client files, count of wrong passwords and biometric file (below). Switching never mixes or deletes them: the wallet of the network left stays on the phone, and switching back finds it as it was. A network with no wallet yet shows the create-or-restore screen. Biometric unlock is per network: it is turned on for the wallet of the network it was turned on in. |
 | The emulator smoke build | Pinned to named regtest peers, so it offers no choice (`status()` answers an empty `choices`; Settings shows no network section). |
+| Connection | Settings, "Connection", read-only, on every network: the nodes the light client is connected to (address, network group, and "Identity proved" for a pinned seed that signed the connection's session id with its key, [P2P-16], else "Not authenticated"), the scan mode (filters cross-checked between two network groups, whole blocks, or what it waits for), and the state, **Verified** while a connected seed that proved its identity has shown a block on the chain the app follows, else **Not verified** ([LIGHT.md](LIGHT.md), "Who it trusts"); **Not running** when the wallet's light client did not start (with nothing else to show). `window.__LATARIS_NETWORK__.connection()` (`network_connection`, `src/connection.rs`) answers `{peers, scan, state, verified_height, tip, pinned_seeds, wallet_on_chain, error}`, `state` one of `verified`, `unverified`, `not_running`, `pinned_seeds` the seed servers the build pins on the network (counted by identity: main pins one server by its name and its address, so 1); the page asks again every 10 s. |
+| Received payments | A payment received (or a block reward) counts as verified only at or below `verified_height`, the highest block an authenticated seed has shown, and only while `wallet_on_chain` (the wallet's last block is the light client's block at that height; a payment recorded on a branch the chain has left reads as not verified until the wallet rolls back). Otherwise, or while the state is Not verified or Not running, the history and the payment's page show it as "Not yet verified" with its confirmations instead of as done, and the payment's page says to check anything of value on the block explorer or a full node. Balances, spending and sending are unchanged: the wallet stays usable without a seed. Which seeds the app authenticates is fixed by the release (`crates/ltr-light/src/pins.rs`): today one seed server on main and one on the testnet. If that seed cannot prove its identity (its key lost, the encrypted transport broken on the path), the app still syncs from it as an ordinary unauthenticated peer after a minute without any peer, and shows Not verified. A build that pins none on its network (`pinned_seeds` 0) is never Verified there, and Settings says that this version names no seed node it can verify. |
 
 **Main is not smoke-tested on the emulator.** The emulator smoke test runs regtest nodes of this repository, so that
 it needs no outside network; main has run since 2026-12-14. In the repository main is covered by the unit tests: the light client's (`crates/ltr-light/tests/main_network.rs`: seeds, launch block,
-key schedule, no checkpoint, no work floor, files that never open as another network's) and the app's
-(`network::tests`, `node::tests`, `swaps::tests`, and the switch in `tests`: both networks started, stopped and started
-again over one folder). The smoke test still runs on regtest, and the app on testnet through the same code.
+key schedule, no checkpoint, no work floor, files that never open as another network's, the pinned seeds, and the release
+check `main_pins_at_least_one_seed`, which fails if main ever pins none and which `release-android.yml` runs before it
+builds the APKs) and the app's (`network::tests`, `node::tests`, `swaps::tests`, `connection::tests`, and the switch and
+the connection in `tests`: both networks started, stopped and started again over one folder). The smoke test still runs on regtest, and the app on testnet through the same code.
 
 ## Files
 
@@ -426,7 +430,10 @@ framework restarted right after the boot, before the three-button bar was chosen
 heavy job and needs about 7 GB free (the memory watchdog stopped it at 1.4 GB free on a 13 GB desktop that also ran a
 browser).
 
-**Release builds**: `release-android.yml` builds unsigned APKs in a job without secrets (`build-apk.sh --unsigned`), signs
+**Release builds**: `release-android.yml` first runs the release check of main's pinned seeds (`cargo test -p ltr-light
+--test main_network -- --ignored main_pins_at_least_one_seed`, which fails if `MAIN_PINNED_SEEDS` in
+`crates/ltr-light/src/pins.rs` is empty: an app that pins no seed authenticates no node on main, [LIGHT.md](LIGHT.md),
+"Who it trusts"; a local release build should run it too), then builds unsigned APKs in a job without secrets (`build-apk.sh --unsigned`), signs
 them in a job of the `release` Environment that runs only `zipalign -P 16` and `apksigner` (build-tools 36.0.0 from Google's
 archive, SHA-256 pinned) with the key from the Environment's secrets, deleted afterwards, checks each signature's
 certificate against `contrib/android-release-cert.sha256` and writes `SHA256SUMS.android` for `lataris-<version>-arm64.apk`
@@ -632,6 +639,11 @@ wallet's when they are in the directory.
 
 ## Open points
 
+- **Pinned seeds**: main and the testnet each pin one seed server (`crates/ltr-light/src/pins.rs`), and it is the only
+  seed: every seed name and the fixed seed are that machine. While it is down or cannot prove its identity the app shows
+  "Not verified" (and uses it unauthenticated if it answers at all); a seed added later is authenticated only by a
+  release that pins its fingerprint. Its identity keys are in the deploy kit's backups (contrib/deploy/README.md,
+  "Backups"). APKs built before pinned seeds existed authenticate no node and show neither the state nor the nodes.
 - **Release key**: until the owner makes it and adds the four secrets ("Release signing"), the release workflow refuses to build and only debug-signed test builds exist (`--debug-sign`). Google Play needs an `.aab` and an account.
 - **Per-screen `FLAG_SECURE`**: built (see "Security"); the release build's switch is checked by the emulator test, which
   has not run it yet (it first runs on the next release tag).
@@ -655,10 +667,10 @@ wallet's when they are in the directory.
   the wallet's birth, and the scan then reads from there once; and a start reads from the first block only when the
   scan has already gone past the wallet's next height before the wallet gives it. Creating a wallet never waits for the network: its birth height is the light client's last scanned height
   that filters in two networks or the scan checkpoint back (in block mode on main at most block 640), or 0 while
-  nothing is scanned yet, which only makes the wallet scan more. With one node reachable the app trusts that node for
-  everything above block 640, a heavier chain forking below it makes the wallet roll back to the fork, and the app
-  cannot tell how many nodes it really reaches ([LIGHT.md](LIGHT.md), "Who it trusts"): until the app can authenticate
-  what it connects to (not built), however many public nodes there are, no payment the app shows as received or
-  confirmed is final; check anything of value on the explorer or a full node.
+  nothing is scanned yet, which only makes the wallet scan more. Without an authenticated seed the app trusts whatever
+  node it reaches for everything above block 640, a heavier chain forking below it makes the wallet roll back to the
+  fork, and the app cannot tell how many nodes it really reaches ([LIGHT.md](LIGHT.md), "Who it trusts"): it then shows
+  "Not verified", and no payment it shows as "Not yet verified" is final; check anything of value on the block explorer
+  or a full node. With an authenticated seed the app trusts that seed's operator instead.
 - **Session**: the bridge signs in again when walletd's 12-hour session ends; the page never shows its "paste a login link"
   screen in the app.

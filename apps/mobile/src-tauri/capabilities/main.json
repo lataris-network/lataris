@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "main",
-  "description": "The app's own window: the command `api`, which runs the web wallet's requests through the wallet service's routes, biometric unlock's four commands (the page asks; the app prompts and unlocks, and the opened password never reaches the page), the network's two (which network the app is on, and Settings' switch of it) and the screen protection's one (`screen_secure`, a boolean: FLAG_SECURE while a secret is on screen). No plugin command, no other command.",
+  "description": "The app's own window: the command `api`, which runs the web wallet's requests through the wallet service's routes, biometric unlock's four commands (the page asks; the app prompts and unlocks, and the opened password never reaches the page), the network's three (which network the app is on, Settings' switch of it, and the light client's connection, read-only) and the screen protection's one (`screen_secure`, a boolean: FLAG_SECURE while a secret is on screen). No plugin command, no other command.",
   "local": true,
   "windows": ["main"],
   "permissions": [
@@ -12,6 +12,7 @@
     "allow-biometric-unlock",
     "allow-network-status",
     "allow-network-choose",
+    "allow-network-connection",
     "allow-screen-secure"
   ]
 }

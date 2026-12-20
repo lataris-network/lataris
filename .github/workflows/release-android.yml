@@ -163,6 +163,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: release-android-sources-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'apps/mobile/src-tauri/Cargo.lock', 'apps/miner/src-tauri/Cargo.lock') }}
+      # Both apps run the light client, which authenticates only the seeds it pins (docs/LIGHT.md, "Who it trusts"):
+      # an APK whose main network pins none authenticates no node, so it is not built.
+      - name: main's light client pins a seed (crates/ltr-light/src/pins.rs, MAIN_PINNED_SEEDS)
+        if: steps.gate.outputs.enabled == 'true'
+        run: scripts/heavy.sh cargo test --locked -p ltr-light --test main_network -- --ignored main_pins_at_least_one_seed
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         if: steps.gate.outputs.enabled == 'true'
         with:

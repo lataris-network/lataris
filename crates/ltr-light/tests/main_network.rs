@@ -42,6 +42,49 @@ fn main_connects_through_the_three_dns_seeds_on_its_own_port() {
     assert_eq!(cfg.min_filter_peers, 2);
 }
 
+/// The release check of main's pinned seeds (docs/LIGHT.md, "Who it trusts"): an app released with
+/// none authenticates no node on main. Run before an Android release (release-android.yml):
+/// `cargo test -p ltr-light --test main_network -- --ignored main_pins_at_least_one_seed`. It fails
+/// until `MAIN_PINNED_SEEDS` in `crates/ltr-light/src/pins.rs` holds the seed's fingerprint.
+#[test]
+#[ignore = "release check: fails while main pins no seed (crates/ltr-light/src/pins.rs)"]
+fn main_pins_at_least_one_seed() {
+    // covers: [P2P-16]
+    let entries = ltr_light::pins::pinned_seed_entries(Network::Main);
+    assert!(
+        !entries.is_empty(),
+        "MAIN_PINNED_SEEDS in crates/ltr-light/src/pins.rs is empty: put the seed's p2p_fingerprint \
+         (getnetworkinfo on the seed's main node) there before releasing the Android apps"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = LightConfig::new(Network::Main, dir.path());
+    assert_eq!(cfg.pinned.len(), entries.len(), "every entry parses");
+    // At least one pin by address, so the seed is authenticated even when DNS fails (the fixed seed).
+    let port = Network::Main.default_p2p_port();
+    assert!(
+        cfg.pinned
+            .iter()
+            .filter_map(|p| p.literal(port))
+            .any(|a| cfg.fixed_seeds.contains(&a)),
+        "pin the fixed seed's address too: {:?}",
+        cfg.fixed_seeds
+    );
+}
+
+#[test]
+fn main_and_the_testnet_take_their_own_pinned_seeds() {
+    // covers: [P2P-16]
+    let dir = tempfile::tempdir().unwrap();
+    for net in [Network::Main, Network::Devnet, Network::Regtest] {
+        let cfg = LightConfig::new(net, dir.path());
+        assert_eq!(cfg.pinned, ltr_light::pins::pinned_seeds(net), "{net:?}");
+    }
+    assert_eq!(
+        LightConfig::new(Network::Regtest, dir.path()).pinned.len(),
+        0
+    );
+}
+
 #[test]
 fn main_has_no_checkpoint_and_the_minimum_chain_work_of_block_2500() {
     let p = params(Network::Main);

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-network-connection"
+description = "Enables the network_connection command without any pre-configured scope."
+commands.allow = ["network_connection"]
+
+[[permission]]
+identifier = "deny-network-connection"
+description = "Denies the network_connection command without any pre-configured scope."
+commands.deny = ["network_connection"]

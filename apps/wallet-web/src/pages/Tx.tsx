@@ -8,7 +8,9 @@ import { ConfirmationMeter } from "../ConfirmationMeter";
 import { workSeconds } from "../confirm";
 import { usePageTitle } from "../layout";
 import { Block, errorText, QueryView } from "./common";
-import { netUnits, StatusBadge, txKind } from "./Overview";
+import { netUnits, receivedUnverified, StatusBadge, txKind } from "./Overview";
+import { useConnection } from "./NetworkSettings";
+import { paymentVerified } from "../network";
 import { CancelPayment, SpeedUp, speedUpKind } from "./SpeedUp";
 import { displayLabel } from "../text";
 import { t as tr } from "../i18n/t";
@@ -62,6 +64,7 @@ export function TxPage() {
   const book = useQuery({ queryKey: ["book"], queryFn: wallet.addressBook });
   // Address-book labels as shown (displayLabel); one with nothing visible left is no label.
   const labels = new Map((book.data ?? []).map((b) => [b.address, displayLabel(b.label)]));
+  const connection = useConnection();
   return (
     <QueryView query={tx} what={tr("tx.transaction")}>
       {(t) => (
@@ -73,6 +76,9 @@ export function TxPage() {
           <div className="stack">
             {t.pre_restore_address && <p className="notice">{tr("tx.paid_to_an_address_from_before_the_restore")}</p>}
             {t.status === "dropped" && <p className="notice notice-warn">{tr("tx.this_transaction_is_no_longer_in")}</p>}
+            {receivedUnverified(t, (h) => paymentVerified(connection, h)) && (
+              <p className="notice notice-warn">{tr("network.payment_not_yet_verified")}</p>
+            )}
             {/* What it did to the balance is the view's key figure, on its name plate; the work on top of
                 it under the plate, words first; the details as a ledger beside them. */}
             <div className="tx-top">

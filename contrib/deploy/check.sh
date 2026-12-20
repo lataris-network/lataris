@@ -1058,6 +1058,45 @@ else
   echo "skip  lataris-restore's archive checks (no zstd here)"
 fi
 
+# --- The nodes' identity keys ([P2P-16]): the light clients pin their fingerprints, so a lost key means a new release.
+# lataris-snapshot archives them on their own, lataris-backup-secrets with the faucet's secrets, lataris-restore puts
+# them back and refuses anything else in such an archive.
+# shellcheck disable=SC2015,SC2016 # A && B || fail, on purpose; the scripts' own lines, "$" and all
+identity_backup() {
+  local d="$work/identity" f
+  mkdir -p "$d/lataris/main/chain" "$d/lataris/devnet" "$d/long/main" "$d/other/Else.where" || return 1
+  head -c 32 /dev/urandom > "$d/lataris/main/p2pidentity.key"
+  head -c 32 /dev/urandom > "$d/lataris/devnet/p2pidentity.key"
+  printf x > "$d/lataris/main/chain/x"
+  head -c 33 /dev/urandom > "$d/long/main/p2pidentity.key"
+  head -c 32 /dev/urandom > "$d/other/Else.where/p2pidentity.key"
+  # The archive as lataris-snapshot makes it, with its own command.
+  local cmd="tar -C /var/lib/lataris --numeric-owner --transform 's,^,lataris-identity/,' -cf -"
+  grep -qF "$cmd" "$kit/backup/snapshot.sh" || { echo "snapshot.sh does not archive the identity keys under lataris-identity/"; return 1; }
+  grep -qF 'for k in /var/lib/lataris/*/p2pidentity.key' "$kit/backup/snapshot.sh" || { echo "snapshot.sh does not look for every network's key"; return 1; }
+  ident() { tar -C "$1" --numeric-owner --transform 's,^,lataris-identity/,' -cf - "${@:3}" | zstd -q > "$d/$2.tar.zst"; }
+  ident "$d/lataris" good main/p2pidentity.key devnet/p2pidentity.key
+  ident "$d/lataris" good-main main/p2pidentity.key
+  ident "$d/lataris" bad-other-file main/p2pidentity.key main/chain/x
+  ident "$d/other" bad-network Else.where/p2pidentity.key
+  ident "$d/long" bad-size main/p2pidentity.key
+  for f in good good-main; do
+    [ "$("$kit/backup/restore.sh" --check "$d/$f.tar.zst")" = lataris-identity ] || { echo "refused the identity archive $f"; return 1; }
+  done
+  for f in "$d"/bad-*.tar.zst; do
+    ! "$kit/backup/restore.sh" --check "$f" >/dev/null 2>&1 || { echo "accepted $(basename "$f")"; return 1; }
+  done
+  # Put back owned by the node's user, mode 0600, the key it replaces kept, the node stopped meanwhile.
+  grep -qF 'install -m 0600 -o "$owner" -g "$group" "$key" "$dest"' "$kit/backup/restore.sh" \
+    && grep -qF '.before-restore-' "$kit/backup/restore.sh" || { echo "restore.sh does not put an identity key back"; return 1; }
+  grep -qF '/var/lib/lataris/*/p2pidentity.key' "$kit/backup/secrets.sh" || { echo "secrets.sh does not archive the identity keys"; return 1; }
+}
+if command -v zstd >/dev/null; then
+  check "the nodes' identity keys: in the snapshot and the secrets archive, put back by lataris-restore, nothing else accepted with them" identity_backup
+else
+  echo "skip  the identity key backup checks (no zstd here)"
+fi
+
 # --- render.sh: only the settings it knows. --------------------------------------------------------------------------
 check "render.sh refuses a setting it does not know (nothing but its own keys is exported)" bash -c "
   { cat '$work/site.env'; echo 'LD_PRELOAD=/tmp/x.so'; } > '$work/unknown.env'

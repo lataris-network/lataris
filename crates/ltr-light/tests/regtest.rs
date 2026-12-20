@@ -433,3 +433,54 @@ fn a_wallet_ahead_of_the_header_chain_does_not_spin() {
         offline.shutdown();
     });
 }
+
+/// [P2P-16] end to end: the light client pins a real node by the fingerprint the node's
+/// `getnetworkinfo` shows (`p2p_fingerprint`), as the app pins the seed. Pinned right, the node
+/// is an authenticated peer that backs the chain; pinned to another fingerprint, it is never a
+/// peer, and the client stays unverified.
+#[test]
+fn a_real_node_pinned_by_its_fingerprint_is_authenticated_and_a_wrong_pin_is_refused() {
+    use ltr_light::{PinnedSeed, Trust};
+    deadline(300, |dir| {
+        let a = node(dir, "a", true);
+        mine_to(&a, 3, &TestKey::new(77).lock());
+        let info = a.call("getnetworkinfo", json!([]));
+        let fp = ltr_p2p::identity::parse_fingerprint(info["p2p_fingerprint"].as_str().unwrap())
+            .unwrap();
+        let addr = a.p2p_addr();
+
+        let light = light_with(&dir.join("light-pinned"), &[addr], |cfg| {
+            cfg.pinned = vec![PinnedSeed::new(addr.to_string(), fp)];
+        });
+        let st = light
+            .wait_for(
+                "the pinned node backs the chain",
+                Duration::from_secs(60),
+                |s| s.trust == Trust::Verified && s.verified_height == Some(3),
+            )
+            .unwrap();
+        assert_eq!(st.tip.map(|t| t.height), Some(3));
+        let peers = light.peers().unwrap();
+        assert_eq!(peers.len(), 1);
+        assert!(peers[0].authenticated, "{peers:?}");
+        light.shutdown();
+
+        let mut wrong = fp;
+        wrong[0] ^= 1;
+        let light = light_with(&dir.join("light-wrong"), &[addr], |cfg| {
+            cfg.pinned = vec![PinnedSeed::new(addr.to_string(), wrong)];
+        });
+        assert!(
+            light
+                .wait_for("a peer", Duration::from_secs(10), |s| s.peers > 0)
+                .is_err(),
+            "a node without the pinned identity is never a peer"
+        );
+        let st = light.status();
+        assert_eq!(st.trust, Trust::Unverified);
+        assert_eq!(st.tip.map(|t| t.height), Some(0), "nothing taken from it");
+        light.shutdown();
+        // The node is still fine: the refusal cost it nothing.
+        assert_eq!(height(&a), 3);
+    });
+}

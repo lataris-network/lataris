@@ -81,13 +81,13 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | P2P-11 | 4 | n/a (not consensus) |  |
 | P2P-12 | 3 | transport_ref.py |  |
 | P2P-13 | 2 | transport_ref.py |  |
-| P2P-14 | 3 | n/a (not consensus) |  |
+| P2P-14 | 5 | n/a (not consensus) |  |
 | P2P-15 | 2 | n/a (not consensus) |  |
-| P2P-16 | 3 | n/a (not consensus) |  |
+| P2P-16 | 8 | n/a (not consensus) |  |
 | P2P-17 | 2 | cmpct_ref.py |  |
 | P2P-18 | 1 | n/a (not consensus) |  |
 | P2P-19 | 4 | n/a (not consensus) |  |
-| P2P-20 | 3 | filter_ref.py |  |
+| P2P-20 | 4 | filter_ref.py |  |
 | P2P-21 | 1 | n/a (not consensus) |  |
 | P2P-22 | 4 | n/a (not consensus) |  |
 | P2P-23 | 4 | n/a (not consensus) |  |

@@ -89,6 +89,19 @@ with `scripts/release.sh --verify` and two keys were protected unless a second k
 (`docs/RELEASE.md`) lists every shipped crate and npm package with its checksum, so affected releases can be
 found. Fix by pinning or replacing, rebuild reproducibly, advisory as S1 or S2.
 
+**Lost seed identity key.** The light client in the Android app authenticates the seed by its node's identity
+key ([P2P-16]; docs/LIGHT.md, "Who it trusts"): the fingerprints are pinned in the release
+(`crates/ltr-light/src/pins.rs`). If a seed's `p2pidentity.key` (`/var/lib/lataris/main/`, the testnet's under
+`/var/lib/lataris-testnet/devnet/`) is lost, the node makes a new one at its next start and every installed app
+refuses that node as authenticated: the apps show "Not verified" and received payments as "Not yet verified",
+and after a minute without any peer they still use the seed as an ordinary unauthenticated peer, so they keep
+syncing and sending. First restore the key from the weekly identity snapshot or the secrets archive
+(contrib/deploy/README.md, "Restoring"): the node is authenticated again at once, no release needed. Without a
+backup, a release must pin the new fingerprint (`getnetworkinfo`'s `p2p_fingerprint`): announce that apps stay
+"Not verified" until users update. If the key may have been copied by someone else, it is compromised, not
+lost: whoever holds it can pass as the seed and is shown as verified; treat it like a key compromise (new key,
+a release that pins the new fingerprint, an announcement asking users to update).
+
 **Wallet loss bug.** Tell users to stop sending, keep their 24 words, and not delete `wallet.redb` or
 `webhooks/` before the cause is known (`docs/WALLET.md`, "Files"). Balances are computed from
 transactions and can be rebuilt by a restore, which rescans from block 0.

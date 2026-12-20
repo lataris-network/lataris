@@ -1,6 +1,6 @@
 //! Tauri's build step. The app's commands get an ACL manifest: each needs a permission that
 //! `capabilities/main.json` grants to the app's own window only (`api`, biometric unlock's four, the
-//! network's two and the screen protection's one).
+//! network's three and the screen protection's one).
 
 #[allow(clippy::print_stderr)]
 fn main() {
@@ -15,6 +15,7 @@ fn main() {
             "biometric_unlock",
             "network_status",
             "network_choose",
+            "network_connection",
             "screen_secure",
         ]));
     if let Err(e) = tauri_build::try_build(attrs) {

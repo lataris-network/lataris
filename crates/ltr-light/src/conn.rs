@@ -1,11 +1,17 @@
 //! One outbound connection, blocking: the encrypted transport when the peer speaks it, v1 framing
 //! when it closes on the v2 hello ([P2P-14]), and the [P2P-2] handshake. A [`Reader`] and a
 //! [`Writer`] then carry messages on their own threads.
+//!
+//! A pinned peer ([P2P-16], [`crate::pins`]) is dialled as a node dials its pinned `addnode`: the
+//! encrypted transport only, `authreq` as the first message, and the peer's `auth` required
+//! before its `version`. A peer that cannot sign the session id with the pinned key (another node,
+//! an attacker in the middle, whose session id differs) is refused before the handshake ends.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
+use ltr_p2p::identity::{self, AuthError, Fingerprint};
 use ltr_p2p::transport::{
     Initiator, InitiatorSecrets, LEN_BLOCK, PacketCipher, REPLY_LEN, TAG_LEN, TransportError,
 };
@@ -30,6 +36,9 @@ pub enum ConnError {
     /// The peer broke the handshake ([P2P-2]).
     #[error("handshake: {0}")]
     Handshake(String),
+    /// A pinned peer did not prove its identity ([P2P-16]).
+    #[error("pinned peer: {0}")]
+    Auth(#[from] AuthError),
     /// A message did not decode.
     #[error("malformed {command}: {error}")]
     Malformed {
@@ -239,13 +248,24 @@ impl Writer {
 /// Connect to `addr`, negotiate the transport (v2 first when `v2`), and exchange `version` and
 /// `verack`, sending `ours`. All of it must finish within `timeout`, however the peer paces its
 /// bytes or whatever else it sends: a peer that never completes the handshake frees the slot.
+///
+/// With `pin`, the peer must prove that identity ([P2P-16]): v2 only (a peer that closes on the
+/// hello, or `v2` off, is refused, never retried on v1), `authreq` first, and an `auth` whose key
+/// has that fingerprint and signs this connection's session id, before the peer's `version`.
+/// A connection returned with a pin is authenticated.
 pub fn dial(
     addr: SocketAddr,
     network: Network,
     ours: &Version,
     v2: bool,
+    pin: Option<&Fingerprint>,
     timeout: Duration,
 ) -> Result<(Reader, Writer, Version, Transport), ConnError> {
+    if pin.is_some() && !v2 {
+        return Err(ConnError::Handshake(
+            "a pinned peer needs the v2 transport ([P2P-16])".into(),
+        ));
+    }
     let deadline = Instant::now() + timeout;
     let left = || -> Result<Duration, ConnError> {
         let l = deadline.saturating_duration_since(Instant::now());
@@ -276,7 +296,13 @@ pub fn dial(
             .write_all(init.hello())
             .and_then(|()| stream.read(&mut reply));
         match first {
-            // Closed (or reset) before a byte of the reply: a v1-only peer ([P2P-14]).
+            // Closed (or reset) before a byte of the reply: a v1-only peer ([P2P-14]), or someone
+            // in the path cutting the hello to force v1, which a pinned peer never gets.
+            Ok(0) | Err(_) if pin.is_some() => {
+                return Err(ConnError::Handshake(
+                    "a pinned peer refused the v2 transport ([P2P-16])".into(),
+                ));
+            }
             Ok(0) | Err(_) => {
                 tracing::debug!(%addr, "peer refused the v2 hello; reconnecting with v1");
                 stream = connect()?;
@@ -300,10 +326,54 @@ pub fn dial(
     let mut writer = Writer::new(stream.try_clone()?, network, send);
     let mut reader = Reader::new(stream, network, recv);
     reader.deadline = Some(deadline);
+    // [P2P-16] 1: a pinned peer is asked to prove its identity first, then sent `version`.
+    let auth = match (pin, transport) {
+        (Some(fp), Transport::V2(session_id)) => {
+            writer.send(&Message::AuthReq(identity::request_for(&session_id, fp)))?;
+            Some((fp, session_id))
+        }
+        (Some(_), Transport::V1) => {
+            return Err(ConnError::Handshake(
+                "a pinned peer needs the v2 transport ([P2P-16])".into(),
+            ));
+        }
+        (None, _) => None,
+    };
+    let theirs = exchange_versions(&mut reader, &mut writer, ours, auth)?;
+    reader.handshake_done();
+    // From here on a read waits as long as it takes: the engine closes a silent peer.
+    reader.deadline = None;
+    reader.stream.set_read_timeout(None)?;
+    Ok((reader, writer, theirs, transport))
+}
+
+/// [P2P-2]: send `ours` and read the peer's `version` and `verack`, answering its `version`. With
+/// `auth` (the pinned fingerprint and the session id), the peer's `auth` must come first and
+/// prove that identity ([P2P-16] 3).
+fn exchange_versions(
+    reader: &mut Reader,
+    writer: &mut Writer,
+    ours: &Version,
+    auth: Option<(&Fingerprint, [u8; 32])>,
+) -> Result<Version, ConnError> {
+    let mut authenticated = false;
     writer.send(&Message::Version(ours.clone()))?;
     let mut theirs: Option<Version> = None;
     loop {
         match reader.read()? {
+            // [P2P-16] 3: the answer must come before the peer's `version`, once.
+            Some(Message::Auth(answer)) => match auth {
+                Some((fp, session_id)) if !authenticated && theirs.is_none() => {
+                    identity::check_answer(&session_id, fp, &answer)?;
+                    authenticated = true;
+                }
+                _ => return Err(ConnError::Handshake("an unrequested auth".into())),
+            },
+            Some(Message::Version(_)) if auth.is_some() && !authenticated => {
+                return Err(ConnError::Handshake(
+                    "a pinned peer sent version without proving its identity ([P2P-16])".into(),
+                ));
+            }
             Some(Message::Version(v)) => {
                 if theirs.is_some() {
                     return Err(ConnError::Handshake("a second version".into()));
@@ -321,12 +391,7 @@ pub fn dial(
             _ => {}
         }
     }
-    let theirs = theirs.ok_or_else(|| ConnError::Handshake("verack before version".into()))?;
-    reader.handshake_done();
-    // From here on a read waits as long as it takes: the engine closes a silent peer.
-    reader.deadline = None;
-    reader.stream.set_read_timeout(None)?;
-    Ok((reader, writer, theirs, transport))
+    theirs.ok_or_else(|| ConnError::Handshake("verack before version".into()))
 }
 
 #[cfg(test)]
@@ -497,7 +562,7 @@ mod tests {
             let l = TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = l.local_addr().unwrap();
             let done = node(move || v1_node(&l));
-            let (_, _, theirs, t) = dial(addr, NET, &version(1), true, READ).unwrap();
+            let (_, _, theirs, t) = dial(addr, NET, &version(1), true, None, READ).unwrap();
             assert_eq!(t, Transport::V1);
             assert_eq!(theirs.nonce, 9);
             node_result(&done);
@@ -526,7 +591,7 @@ mod tests {
                 w.send(&Message::Ping(3)).unwrap();
                 session.session_id
             });
-            let (mut r, _, _, t) = dial(addr, NET, &version(1), true, READ).unwrap();
+            let (mut r, _, _, t) = dial(addr, NET, &version(1), true, None, READ).unwrap();
             r.stream.set_read_timeout(Some(READ)).unwrap();
             assert_eq!(r.read().unwrap(), Some(Message::Ping(3)));
             assert_eq!(t, Transport::V2(node_result(&session)));
@@ -543,8 +608,156 @@ mod tests {
                 let mut r = Reader::new(s.try_clone().unwrap(), Network::Devnet, None);
                 assert!(r.read().is_err(), "another network's magic");
             });
-            assert!(dial(addr, NET, &version(1), false, READ).is_err());
+            assert!(dial(addr, NET, &version(1), false, None, READ).is_err());
             node_result(&done);
+        });
+    }
+
+    /// How a simulated node answers `authreq`.
+    #[derive(Clone, Copy)]
+    enum Answer {
+        /// As [P2P-16] 2 says, with this identity seed.
+        As([u8; 32]),
+        /// With a genuine answer signed for another session id: what a node behind an attacker in
+        /// the middle gives, for its own session with the attacker.
+        OtherSession([u8; 32]),
+        /// It sends `version` without answering.
+        VersionFirst,
+    }
+
+    /// A v2 node on `l` that answers `authreq` as `how`, then the handshake; returns whether the
+    /// client sent `verack` (finished the handshake).
+    fn pinned_node(l: &TcpListener, how: Answer) -> bool {
+        use ltr_p2p::identity::Identity;
+        let mut s = accept(l);
+        let mut hello = vec![0u8; HELLO_LEN];
+        s.read_exact(&mut hello).unwrap();
+        let (reply, session) =
+            respond(NET.magic(), &hello, &ResponderSecrets::random().unwrap()).unwrap();
+        s.write_all(&reply).unwrap();
+        let sid = session.session_id;
+        let mut r = Reader::new(s.try_clone().unwrap(), NET, Some(session.recv));
+        let mut w = Writer::new(s, NET, Some(session.send));
+        loop {
+            match r.read() {
+                Ok(Some(Message::AuthReq(req))) => {
+                    let answer = match how {
+                        Answer::As(seed) => Identity::from_seed(&seed).answer(&sid, &req),
+                        Answer::OtherSession(seed) => {
+                            let id = Identity::from_seed(&seed);
+                            let other = [9u8; 32];
+                            id.answer(&other, &identity::request_for(&other, id.fingerprint()))
+                        }
+                        Answer::VersionFirst => continue,
+                    };
+                    if w.send(&Message::Auth(answer)).is_err() {
+                        return false;
+                    }
+                }
+                Ok(Some(Message::Version(_))) => {
+                    if w.send(&Message::Version(version(9))).is_err()
+                        || w.send(&Message::Verack).is_err()
+                    {
+                        return false;
+                    }
+                }
+                Ok(Some(Message::Verack)) => return true,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+    }
+
+    fn fp(seed: [u8; 32]) -> Fingerprint {
+        *identity::Identity::from_seed(&seed).fingerprint()
+    }
+
+    #[test]
+    fn a_pinned_peer_that_proves_its_identity_is_connected_over_v2() {
+        // covers: [P2P-16]
+        within(|| {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap();
+            let done = node(move || pinned_node(&l, Answer::As([1; 32])));
+            let (_, _, theirs, t) =
+                dial(addr, NET, &version(1), true, Some(&fp([1; 32])), READ).unwrap();
+            assert!(matches!(t, Transport::V2(_)));
+            assert_eq!(theirs.nonce, 9);
+            assert!(node_result(&done), "the handshake finished");
+        });
+    }
+
+    #[test]
+    fn a_pinned_address_answered_by_anyone_else_is_refused_before_the_handshake_ends() {
+        // covers: [P2P-16]
+        within(|| {
+            for (how, want) in [
+                // Another node: its genuine answer to a request that is not for it is empty.
+                (Answer::As([2; 32]), AuthError::NotThatPeer),
+                // The pinned node's own answer, for the session it has with someone in the middle.
+                (Answer::OtherSession([1; 32]), AuthError::BadSignature),
+            ] {
+                let l = TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = l.local_addr().unwrap();
+                let done = node(move || pinned_node(&l, how));
+                match dial(addr, NET, &version(1), true, Some(&fp([1; 32])), READ) {
+                    Err(ConnError::Auth(e)) => assert_eq!(e, want),
+                    other => panic!("expected {want:?}, got {:?}", other.map(|x| x.3)),
+                }
+                assert!(!node_result(&done), "no verack sent");
+            }
+            // An impostor that knows the seed's public key but not its secret: the key matches,
+            // the signature cannot.
+            let seed = identity::Identity::from_seed(&[1; 32]);
+            let real = seed.answer(
+                &[3; 32],
+                &identity::request_for(&[3; 32], seed.fingerprint()),
+            );
+            assert_eq!(
+                identity::check_answer(&[4; 32], &fp([1; 32]), &real),
+                Err(AuthError::BadSignature)
+            );
+        });
+    }
+
+    #[test]
+    fn a_pinned_peer_that_sends_version_before_proving_itself_is_refused() {
+        // covers: [P2P-16]
+        within(|| {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap();
+            let done = node(move || pinned_node(&l, Answer::VersionFirst));
+            assert!(matches!(
+                dial(addr, NET, &version(1), true, Some(&fp([1; 32])), READ),
+                Err(ConnError::Handshake(_))
+            ));
+            assert!(!node_result(&done));
+        });
+    }
+
+    #[test]
+    fn a_pinned_peer_is_never_dialled_on_v1() {
+        // covers: [P2P-16], [P2P-14]
+        within(|| {
+            // Whoever closes on the hello (a v1-only node, or someone cutting it to force v1) gets
+            // no second, plaintext connection.
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap();
+            let done = node(move || {
+                let mut s = accept(&l);
+                let mut hello = [0u8; 16];
+                s.read_exact(&mut hello).unwrap();
+                drop(s);
+                l.set_nonblocking(true).unwrap();
+                std::thread::sleep(Duration::from_millis(500));
+                l.accept().is_ok()
+            });
+            assert!(dial(addr, NET, &version(1), true, Some(&fp([1; 32])), READ).is_err());
+            assert!(!node_result(&done), "no v1 connection followed");
+            // With the encrypted transport off, a pinned peer is not dialled at all.
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap();
+            assert!(dial(addr, NET, &version(1), false, Some(&fp([1; 32])), READ).is_err());
         });
     }
 
@@ -568,7 +781,7 @@ mod tests {
                 }
             });
             let start = Instant::now();
-            assert!(dial(addr, NET, &version(1), false, Duration::from_secs(2)).is_err());
+            assert!(dial(addr, NET, &version(1), false, None, Duration::from_secs(2)).is_err());
             assert!(
                 start.elapsed() < Duration::from_secs(4),
                 "took {:?}",

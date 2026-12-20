@@ -8,11 +8,13 @@
 //! the page. Swaps run in the service as on the desktop, with the light client's fee rate from
 //! the wallet service ([`swaps`]). The app is on main for a new install; Settings switches it to
 //! testnet and back ([`network`]), which stops the service and the light client and starts them on
-//! the other network. docs/ANDROID.md.
+//! the other network; it also shows, read-only, the light client's peers, its scan mode and whether an
+//! authenticated seed backs the chain ([`connection`]). docs/ANDROID.md.
 
 pub mod biometric;
 pub mod biometric_unlock;
 pub mod bridge;
+pub mod connection;
 pub mod network;
 pub mod node;
 pub mod phone;
@@ -222,6 +224,23 @@ impl App {
         }
     }
 
+    /// The light client's connection now: its peers, its scan mode, whether an authenticated seed backs the
+    /// chain ([`connection`]).
+    pub fn connection(&self) -> connection::Connection {
+        let live = self.live();
+        let pinned = connection::servers(&ltr_light::pins::pinned_seeds(live.target.network));
+        match (&live.light, &live.bridge) {
+            (Some(light), _) => {
+                let wallet = live.service.as_ref().and_then(|s| s.wallet());
+                let tip =
+                    wallet.and_then(|w| w.lock().unwrap_or_else(PoisonError::into_inner).tip());
+                connection::read(light, tip)
+            }
+            (None, Err(why)) => connection::none(why, pinned),
+            (None, Ok(_)) => connection::none("the wallet is not running", pinned),
+        }
+    }
+
     /// Stop the service (the app is closing).
     pub fn stop(&self) {
         self.live().stop();
@@ -338,6 +357,13 @@ async fn api(app: tauri::State<'_, Arc<App>>, request: ApiRequest) -> Result<Api
 #[tauri::command]
 fn network_status(app: tauri::State<'_, Arc<App>>) -> NetworkState {
     app.state()
+}
+
+/// The light client's peers, scan mode and verification state (`window.__LATARIS_NETWORK__.connection()`), for
+/// Settings' read-only "Connection" section.
+#[tauri::command]
+fn network_connection(app: tauri::State<'_, Arc<App>>) -> connection::Connection {
+    app.connection()
 }
 
 /// Switch to `network` (`main` or `devnet`; `window.__LATARIS_NETWORK__.choose`). It stops the wallet
@@ -480,6 +506,7 @@ pub fn run() {
             biometric_disable,
             biometric_unlock,
             network_status,
+            network_connection,
             network_choose,
             screen_secure
         ])
@@ -617,6 +644,54 @@ mod tests {
             assert!(dir.path().join("light").join(name).is_dir(), "{name}");
         }
         app.stop();
+    }
+
+    #[test]
+    fn the_page_is_told_the_connection_and_that_no_seed_backs_it_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::new(dir.path().into(), &Target::on(Network::Main), starter(None));
+        let c = app.connection();
+        // Pinned to a port where nothing listens: no peer, so nothing is authenticated.
+        assert_eq!(c.peers, Vec::new());
+        assert_eq!(c.state, connection::State::Unverified);
+        assert_eq!(c.verified_height, None);
+        assert_eq!(c.error, None);
+        assert_eq!(
+            c.pinned_seeds, 1,
+            "the build pins one seed server on main (by name and by address)"
+        );
+        assert!(
+            c.wallet_on_chain,
+            "no wallet yet: nothing on another branch"
+        );
+        let json = serde_json::to_value(&c).unwrap();
+        for key in [
+            "peers",
+            "scan",
+            "state",
+            "verified_height",
+            "tip",
+            "pinned_seeds",
+            "wallet_on_chain",
+            "error",
+        ] {
+            assert!(json.get(key).is_some(), "{key}");
+        }
+        app.stop();
+        // A start that is not running says why.
+        let app = App::new(
+            dir.path().into(),
+            &Target::on(Network::Main),
+            starter(Some(Network::Main)),
+        );
+        let c = app.connection();
+        assert_eq!(
+            c.state,
+            connection::State::NotRunning,
+            "not running is not unverified"
+        );
+        assert_eq!(c.pinned_seeds, 1, "nor a build without seeds");
+        assert!(c.error.unwrap().contains("no room"));
     }
 
     #[test]

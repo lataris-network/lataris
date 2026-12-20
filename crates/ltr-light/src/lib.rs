@@ -18,6 +18,7 @@ pub mod error;
 pub mod fees;
 pub mod headers;
 pub mod node;
+pub mod pins;
 pub mod powcheck;
 pub mod scan;
 pub mod source;
@@ -25,9 +26,12 @@ pub mod store;
 
 pub use block::{BlockError, PaymentState, verify_block};
 pub use driver::Light;
-pub use engine::{BroadcastState, LightConfig, ScanCheckpoint, ScanMode, Status, scan_checkpoint};
+pub use engine::{
+    BroadcastState, LightConfig, PeerInfo, ScanCheckpoint, ScanMode, Status, Trust, scan_checkpoint,
+};
 pub use error::{HeaderError, LightError, StoreError};
 pub use fees::{FeeOracle, FeePolicy};
 pub use headers::NextBlock;
 pub use node::LightNode;
+pub use pins::PinnedSeed;
 pub use source::LightSource;

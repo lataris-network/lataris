@@ -424,6 +424,9 @@ struct Sim {
     peers: BTreeMap<PeerId, SimPeer>,
     now: Clock,
     disconnected: Vec<(PeerId, String)>,
+    /// Every dial, with the identity the driver would require of it ([`Engine::pin_of`] right
+    /// after the input that asked for it, as the driver reads it).
+    dialled: Vec<(SocketAddr, Option<Fingerprint>)>,
     _dir: tempfile::TempDir,
 }
 
@@ -443,6 +446,7 @@ impl Sim {
                 ms: 1_000,
             },
             disconnected: Vec::new(),
+            dialled: Vec::new(),
             _dir: dir,
         }
     }
@@ -454,6 +458,7 @@ impl Sim {
             id,
             addr: addr(id),
             version,
+            authenticated: false,
         });
     }
 
@@ -465,6 +470,7 @@ impl Sim {
             id,
             addr: at,
             version,
+            authenticated: false,
         });
     }
 
@@ -475,7 +481,11 @@ impl Sim {
             // An engine and peers that keep answering each other forever fail here, fast.
             steps += 1;
             assert!(steps < 200_000, "the simulation does not settle");
-            for o in self.engine.handle(i, self.now) {
+            let outs = self.engine.handle(i, self.now);
+            for a in dials(&outs) {
+                self.dialled.push((a, self.engine.pin_of(&a)));
+            }
+            for o in outs {
                 match o {
                     Output::Send { id, msg } => {
                         let Some(p) = self.peers.get_mut(&id) else {
@@ -1589,6 +1599,7 @@ fn a_ban_covers_the_peers_ip_on_any_port() {
         id: 9,
         addr: routable(30, 1, 0),
         version,
+        authenticated: false,
     });
     sim.engine.ban(9, "test");
     assert!(sim.engine.is_banned(&routable(30, 1, 0)));
@@ -2860,4 +2871,434 @@ fn a_submitted_block_waits_for_a_peer_that_shows_the_tip() {
         sim.peers[&2].sent
     );
     assert_eq!(sim.engine.submitted(&block.hash()), Some(1));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pinned seeds ([P2P-16], docs/LIGHT.md "Who it trusts")
+// ---------------------------------------------------------------------------------------------
+
+/// The fingerprint the simulated seed is pinned to.
+const SEED_FP: [u8; 32] = [0x5e; 32];
+
+/// A simulation whose peer `id`'s address is a pinned seed.
+fn pinned_sim(id: PeerId, tweak: impl FnOnce(&mut LightConfig)) -> Sim {
+    Sim::new(|cfg| {
+        cfg.pinned = vec![crate::pins::PinnedSeed::new(addr(id).to_string(), SEED_FP)];
+        tweak(cfg);
+    })
+}
+
+impl Sim {
+    /// [`Sim::add`], the peer saying whether it proved its pinned identity (the driver dials a
+    /// pinned address with its pin, [`Engine::pin_of`]).
+    fn add_proved(&mut self, id: PeerId, peer: SimPeer, authenticated: bool) {
+        let version = peer.version();
+        self.peers.insert(id, peer);
+        self.feed(Input::Connected {
+            id,
+            addr: addr(id),
+            version,
+            authenticated,
+        });
+    }
+}
+
+#[test]
+fn an_authenticated_pinned_seed_that_shows_the_tip_backs_the_chain() {
+    // covers: [P2P-16]
+    let c = chain(30, &Spec::default());
+    let mut sim = pinned_sim(1, |_| {});
+    assert_eq!(sim.engine.pin_of(&addr(1)), Some(SEED_FP));
+    assert_eq!(sim.engine.pin_of(&addr(2)), None);
+    assert_eq!(sim.status().trust, Trust::Unverified, "no seed yet");
+    sim.add_proved(1, SimPeer::honest(&c), true);
+    sim.add(2, SimPeer::honest(&c));
+    sim.settle();
+    let st = sim.status();
+    assert_eq!(tip_height(&st), Some(30));
+    assert_eq!(st.trust, Trust::Verified);
+    assert_eq!(st.verified_height, Some(30));
+    let info = sim.engine.peer_info();
+    let seed = info.iter().find(|p| p.addr == addr(1)).unwrap();
+    assert!(seed.authenticated && seed.pinned);
+    let other = info.iter().find(|p| p.addr == addr(2)).unwrap();
+    assert!(!other.authenticated && !other.pinned);
+    // The seed leaves: nothing backs the chain, and the client goes on as before.
+    disconnect(&mut sim, 1);
+    sim.settle();
+    let st = sim.status();
+    assert_eq!(st.trust, Trust::Unverified);
+    assert_eq!(st.verified_height, None);
+    assert_eq!(st.decided, Some(30), "the client still syncs");
+}
+
+#[test]
+fn no_authenticated_pinned_seed_means_unverified() {
+    // covers: [P2P-16]
+    let c = chain(30, &Spec::default());
+    // Two honest peers, neither pinned: synced, cross-checked, and unverified.
+    let mut sim = pinned_sim(9, |_| {});
+    sim.add(1, SimPeer::honest(&c));
+    sim.add(2, SimPeer::honest(&c));
+    sim.settle();
+    let st = sim.status();
+    assert_eq!((st.decided, st.filter_headers), (Some(30), Some(30)));
+    assert_eq!(st.trust, Trust::Unverified);
+    // A peer that claims to be authenticated at an address that is not pinned counts for nothing.
+    let mut sim = pinned_sim(9, |_| {});
+    sim.add_proved(1, SimPeer::honest(&c), true);
+    sim.settle();
+    assert_eq!(sim.status().trust, Trust::Unverified);
+    assert!(!sim.engine.peer_info()[0].authenticated);
+    // Nor does a peer at the pinned address that did not prove the identity.
+    let mut sim = pinned_sim(1, |_| {});
+    sim.add_proved(1, SimPeer::honest(&c), false);
+    sim.settle();
+    let st = sim.status();
+    assert_eq!(st.trust, Trust::Unverified);
+    assert_eq!(
+        st.decided,
+        Some(30),
+        "it is still used, as an unauthenticated peer"
+    );
+}
+
+#[test]
+fn a_heavier_branch_the_seed_does_not_follow_is_unverified() {
+    // covers: [P2P-16]
+    let a = chain(30, &Spec::default());
+    let b = Arc::new(grow(Some(&a), 20, 36, &Spec::default(), 2));
+    let mut sim = pinned_sim(1, |_| {});
+    sim.add_proved(1, SimPeer::honest(&a), true);
+    sim.settle();
+    assert_eq!(sim.status().trust, Trust::Verified);
+    // An unauthenticated peer shows a heavier branch (a chain of its own, from block 20): the
+    // client follows it, as before, but the seed's newest block is not on it.
+    sim.add(2, SimPeer::honest(&b));
+    sim.settle();
+    let st = sim.status();
+    assert_eq!(st.tip.unwrap().hash, b.hash(36), "the most work still wins");
+    assert_eq!(st.trust, Trust::Unverified);
+    assert_eq!(st.verified_height, None);
+}
+
+#[test]
+fn a_seed_behind_the_tip_backs_only_the_blocks_it_has_shown() {
+    // covers: [P2P-16]
+    let c = chain(30, &Spec::default());
+    let mut sim = pinned_sim(1, |_| {});
+    sim.add_proved(1, SimPeer::honest(&Arc::new(c.prefix(25))), true);
+    sim.add(2, SimPeer::honest(&c));
+    sim.settle();
+    let st = sim.status();
+    assert_eq!(tip_height(&st), Some(30));
+    assert_eq!(
+        st.trust,
+        Trust::Verified,
+        "its newest block is on the chain"
+    );
+    assert_eq!(
+        st.verified_height,
+        Some(25),
+        "a payment above 25 is not on a chain the seed has shown"
+    );
+}
+
+#[test]
+fn an_authenticated_seed_alone_is_no_filter_cross_check() {
+    // covers: [P2P-16], [P2P-20]
+    // The cross-check needs filter peers in two network groups, authenticated or not: one
+    // authenticated seed that serves filters is still one, so the scan reads whole blocks.
+    let c = chain(
+        60,
+        &Spec {
+            pays: vec![(42, lock(10))],
+            spend_at: None,
+        },
+    );
+    let mut sim = pinned_sim(1, |_| {});
+    sim.feed(Input::Watch(vec![enc(10)]));
+    sim.add_proved(1, SimPeer::honest(&c), true);
+    sim.settle();
+    let st = sim.status();
+    assert_eq!(st.trust, Trust::Verified);
+    assert_eq!(st.scan, ScanMode::Blocks);
+    assert_eq!(st.filter_headers, None, "no filter header from one peer");
+    assert!(!asked_filters(&sim, 1), "nor any filter");
+    assert_eq!(st.decided, Some(60));
+}
+
+#[test]
+fn an_authenticated_seed_neither_settles_a_tie_nor_outvotes_anyone() {
+    // covers: [P2P-16], [P2P-20]
+    // The tie of `a_plausible_tie_is_an_unresolved_conflict_until_a_third_peer_breaks_it`, with
+    // the liar an authenticated seed and then with the honest peer one: the same conflict either
+    // way, and only a peer of a third network group settles it.
+    let c = chain(
+        600,
+        &Spec {
+            pays: vec![(400, lock(10))],
+            spend_at: Some(300),
+        },
+    );
+    for seed_lies in [true, false] {
+        let mut sim = pinned_sim(1, |cfg| cfg.block_scan = false);
+        sim.feed(Input::Watch(vec![enc(10)]));
+        let (seed, other) = if seed_lies {
+            (
+                SimPeer::lying(&c, Lie::Alternative(300)),
+                SimPeer::honest(&c),
+            )
+        } else {
+            (
+                SimPeer::honest(&c),
+                SimPeer::lying(&c, Lie::Alternative(300)),
+            )
+        };
+        sim.add_proved(1, seed, true);
+        sim.add(3, other);
+        sim.settle();
+        let st = sim.status();
+        assert_eq!(st.trust, Trust::Verified, "seed lies: {seed_lies}");
+        assert_eq!(st.conflict, Some(300), "seed lies: {seed_lies}");
+        assert_eq!(st.filter_headers, Some(299), "seed lies: {seed_lies}");
+        assert_eq!(st.decided, Some(299), "seed lies: {seed_lies}");
+        assert!(sim.disconnected.is_empty(), "{:?}", sim.disconnected);
+        sim.add(2, SimPeer::honest(&c));
+        sim.settle();
+        let st = sim.status();
+        assert_eq!(st.conflict, None, "seed lies: {seed_lies}");
+        assert_eq!(st.decided, Some(600));
+        // The two honest network groups win: an authenticated liar is outvoted like any other.
+        let liar = if seed_lies { 1 } else { 3 };
+        assert!(!sim.peers.contains_key(&liar), "seed lies: {seed_lies}");
+    }
+}
+
+#[test]
+fn pinned_seeds_are_dialled_first_and_kept_like_addnode() {
+    // covers: [P2P-16]
+    let seed = routable(169, 58, 90);
+    let named: SocketAddr = "198.51.100.7:18444".parse().unwrap();
+    let mut sim = Sim::new(|cfg| {
+        cfg.pinned = vec![crate::pins::PinnedSeed::new(seed.to_string(), SEED_FP)];
+        cfg.max_peers = 2;
+    });
+    // A pinned name's addresses come from its lookup.
+    let mut d = dials(
+        &sim.engine
+            .handle(Input::Pinned(vec![(named, [7; 32])]), sim.now),
+    );
+    assert_eq!(sim.engine.pin_of(&named), Some([7; 32]));
+    // An address already pinned keeps its first identity.
+    d.extend(dials(
+        &sim.engine
+            .handle(Input::Pinned(vec![(seed, [8; 32])]), sim.now),
+    ));
+    assert_eq!(sim.engine.pin_of(&seed), Some(SEED_FP));
+    // Gossip from the same network groups: the pinned seeds are dialled anyway, first.
+    d.extend(dials(&sim.engine.handle(
+        Input::Addresses(vec![routable(169, 58, 1), routable(198, 51, 1)]),
+        sim.now,
+    )));
+    d.extend(dials(&sim.engine.handle(Input::Tick, sim.now)));
+    assert_eq!(d.first(), Some(&seed), "{d:?}");
+    assert!(d.contains(&named), "{d:?}");
+}
+
+/// Fail every dial `sim` has made since `from` (nothing answered); returns how many.
+fn fail_dials_since(sim: &mut Sim, from: usize) -> usize {
+    let pending: Vec<SocketAddr> = sim.dialled[from..].iter().map(|(a, _)| *a).collect();
+    for addr in &pending {
+        sim.feed(Input::DialFailed { addr: *addr });
+    }
+    pending.len()
+}
+
+/// `id` connected at `at`, having proved its pinned identity or not.
+fn connect_at(sim: &mut Sim, id: PeerId, at: SocketAddr, peer: SimPeer, authenticated: bool) {
+    let version = peer.version();
+    sim.peers.insert(id, peer);
+    sim.feed(Input::Connected {
+        id,
+        addr: at,
+        version,
+        authenticated,
+    });
+}
+
+#[test]
+fn a_seed_that_cannot_prove_its_identity_is_used_unauthenticated_once_no_peer_is_left() {
+    // covers: [P2P-16]
+    // Every seed name and the fixed seed are the one pinned server: if its identity check fails
+    // (key lost, v2 broken on the path), refusing it forever would leave the app with no peer at
+    // all. After 60 s without any peer the pinned address is dialled without the pin, as any
+    // other peer; the pinned dial goes on in the background and the state comes back.
+    let c = chain(30, &Spec::default());
+    let seed = routable(169, 58, 90);
+    let mut sim = Sim::new(|cfg| {
+        cfg.pinned = vec![crate::pins::PinnedSeed::new(seed.to_string(), SEED_FP)];
+    });
+    // The first minute: only pinned dials, each refused (here: nothing answers).
+    let mut seen = 0;
+    for _ in 0..59 {
+        sim.tick(1);
+        fail_dials_since(&mut sim, seen);
+        seen = sim.dialled.len();
+    }
+    assert_ne!(sim.dialled.len(), 0);
+    assert!(
+        sim.dialled.iter().all(|d| *d == (seed, Some(SEED_FP))),
+        "{:?}",
+        sim.dialled
+    );
+    // Past 60 s with no peer: one dial without the pin.
+    for _ in 0..120 {
+        sim.tick(1);
+        if sim.dialled[seen..].contains(&(seed, None)) {
+            break;
+        }
+        fail_dials_since(&mut sim, seen);
+        seen = sim.dialled.len();
+    }
+    assert_eq!(sim.dialled.last(), Some(&(seed, None)), "{:?}", sim.dialled);
+    // It answers as an ordinary peer: used, synced, never authenticated, so unverified.
+    let before = sim.dialled.len();
+    connect_at(&mut sim, 1, seed, SimPeer::honest(&c), false);
+    sim.settle();
+    let st = sim.status();
+    assert_eq!(st.decided, Some(30), "the wallet syncs");
+    assert_eq!(st.trust, Trust::Unverified);
+    assert!(!sim.engine.peer_info()[0].authenticated);
+    // With a peer again, the seed's address is dialled with its pin again, beside the
+    // unauthenticated connection, which stays.
+    assert_eq!(
+        sim.dialled[before..].first(),
+        Some(&(seed, Some(SEED_FP))),
+        "{:?}",
+        sim.dialled
+    );
+    assert!(sim.peers.contains_key(&1));
+    // The seed proves itself on that connection: verified, and the unauthenticated duplicate
+    // is closed.
+    connect_at(&mut sim, 2, seed, SimPeer::honest(&c), true);
+    sim.settle();
+    assert_eq!(sim.status().trust, Trust::Verified);
+    assert_eq!(sim.status().verified_height, Some(30));
+    assert!(!sim.peers.contains_key(&1), "{:?}", sim.disconnected);
+    assert!(sim.peers.contains_key(&2));
+}
+
+#[test]
+fn a_connection_open_before_its_address_is_pinned_stays_unauthenticated() {
+    // covers: [P2P-16]
+    // The address book dialled the seed's address before its pinned name resolved: that
+    // connection proved nothing and never counts, and the pinned dial is made beside it.
+    let c = chain(30, &Spec::default());
+    let seed = routable(169, 58, 90);
+    let mut sim = Sim::new(|_| {});
+    connect_at(&mut sim, 1, seed, SimPeer::honest(&c), false);
+    sim.settle();
+    let before = sim.dialled.len();
+    sim.feed(Input::Pinned(vec![(seed, SEED_FP)]));
+    sim.settle();
+    assert_eq!(sim.status().trust, Trust::Unverified);
+    let info = sim.engine.peer_info();
+    assert!(info[0].pinned && !info[0].authenticated, "{info:?}");
+    assert!(
+        sim.dialled[before..].contains(&(seed, Some(SEED_FP))),
+        "{:?}",
+        sim.dialled
+    );
+    // A later Connected claiming authentication on the old connection's id changes nothing:
+    // only a new pinned dial can prove it.
+    connect_at(&mut sim, 2, seed, SimPeer::honest(&c), true);
+    sim.settle();
+    assert_eq!(sim.status().trust, Trust::Verified);
+    assert!(!sim.peers.contains_key(&1));
+}
+
+#[test]
+fn back_on_the_seed_s_chain_the_client_is_verified_again() {
+    // covers: [P2P-16]
+    let a = chain(30, &Spec::default());
+    let b = Arc::new(grow(Some(&a), 20, 36, &Spec::default(), 2));
+    let a2 = Arc::new(grow(Some(&a), 30, 45, &Spec::default(), 1));
+    let mut sim = pinned_sim(1, |_| {});
+    sim.add_proved(1, SimPeer::honest(&a), true);
+    sim.add(2, SimPeer::honest(&b));
+    sim.settle();
+    assert_eq!(sim.status().tip.unwrap().hash, b.hash(36));
+    assert_eq!(sim.status().trust, Trust::Unverified);
+    // The seed's chain grows past the other branch's work: the client goes back to it.
+    sim.peers.get_mut(&1).unwrap().chain = Arc::clone(&a2);
+    sim.feed(Input::Message {
+        id: 1,
+        msg: Message::Headers(a2.headers(31, 45)),
+    });
+    sim.settle();
+    let st = sim.status();
+    assert_eq!(st.tip.unwrap().hash, a2.hash(45));
+    assert_eq!(st.trust, Trust::Verified);
+    assert_eq!(st.verified_height, Some(45));
+}
+
+#[test]
+fn a_pinned_name_pins_at_most_four_addresses_and_they_keep_the_group_rule() {
+    // covers: [P2P-16]
+    // Hostile DNS for a pinned name cannot pin a crowd of addresses that would be dialled first
+    // and skip the one-connection-per-network-group rule.
+    let mut sim = Sim::new(|cfg| cfg.max_peers = 8);
+    let crowd: Vec<SocketAddr> = (0..10).map(|i| routable(203, 0, i)).collect();
+    sim.feed(Input::Pinned(crowd.iter().map(|a| (*a, SEED_FP)).collect()));
+    let pinned: Vec<&SocketAddr> = crowd
+        .iter()
+        .filter(|a| sim.engine.pin_of(a).is_some())
+        .collect();
+    assert_eq!(pinned.len(), 4, "{pinned:?}");
+    // All four are in 203.0.0.0/16: only one is dialled at a time.
+    sim.tick(1);
+    let dialled: Vec<SocketAddr> = sim.dialled.iter().map(|(a, _)| *a).collect();
+    assert_eq!(
+        dialled.iter().filter(|a| crowd.contains(a)).count(),
+        1,
+        "{dialled:?}"
+    );
+    // A pinned address the release names (a literal) is exempt, as `addnode` is.
+    let seed = routable(203, 0, 200);
+    let mut sim = Sim::new(|cfg| {
+        cfg.max_peers = 8;
+        cfg.pinned = vec![crate::pins::PinnedSeed::new(seed.to_string(), SEED_FP)];
+    });
+    sim.feed(Input::Pinned(vec![(crowd[0], SEED_FP)]));
+    sim.tick(1);
+    let dialled: Vec<SocketAddr> = sim.dialled.iter().map(|(a, _)| *a).collect();
+    assert!(
+        dialled.contains(&seed) && dialled.contains(&crowd[0]),
+        "{dialled:?}"
+    );
+}
+
+#[test]
+fn a_pinned_address_is_matched_in_any_form() {
+    // covers: [P2P-16]
+    // `[::ffff:a.b.c.d]:port` is the same address as `a.b.c.d:port`: it must prove the same
+    // identity, and once it does it counts.
+    let c = chain(30, &Spec::default());
+    let seed: SocketAddr = "169.58.90.29:47333".parse().unwrap();
+    let mapped: SocketAddr = "[::ffff:169.58.90.29]:47333".parse().unwrap();
+    let mut sim = Sim::new(|cfg| {
+        cfg.pinned = vec![crate::pins::PinnedSeed::new(seed.to_string(), SEED_FP)];
+    });
+    assert_eq!(sim.engine.pin_of(&mapped), Some(SEED_FP));
+    let named: SocketAddr = "[::ffff:198.51.100.7]:47333".parse().unwrap();
+    sim.feed(Input::Pinned(vec![(named, [7; 32])]));
+    assert_eq!(
+        sim.engine.pin_of(&"198.51.100.7:47333".parse().unwrap()),
+        Some([7; 32])
+    );
+    connect_at(&mut sim, 1, mapped, SimPeer::honest(&c), true);
+    sim.settle();
+    assert_eq!(sim.status().trust, Trust::Verified);
+    assert!(sim.engine.peer_info()[0].pinned);
 }

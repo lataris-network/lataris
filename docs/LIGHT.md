@@ -17,6 +17,7 @@ whole instead (block mode, below).
 | Blocks | Fetched by hash; the header must be the one held for that height, and the merkle and witness roots must commit to the transactions ([HASH-4], `check_block`), with the coinbase naming the height ([TX-7]). A peer that sends a block that fails this is banned; a block other than the one asked for is ignored. |
 | Block mode | Every block from the scan's start, checked as above, from any peer that serves blocks; no filter is used. It trusts the header chain (the most work, checked as above), which on main must hold the scan checkpoint (below). |
 | Transactions | Not validated: the client has no coins to check them against. It trusts the chain's work, as every light client does. |
+| Peers | The seeds a release pins (`src/pins.rs`) must prove their node's identity ([P2P-16]), as a node's pinned `addnode` must; any other peer is unauthenticated. `Status::trust` says whether an authenticated seed backs the chain (below, "Who it trusts"). |
 
 **Proof of work: what is hashed, and a checkpoint.** RandomX-LTR ([POW-3]) costs tens of milliseconds a
 header on a phone, and a year of main is 525,600 headers, so a batch that extends the client's chain is not hashed
@@ -144,29 +145,110 @@ before).
   its header, so a block peer can withhold blocks (the scan then waits) but not change them. What
   block mode cannot give is the second opinion the filter cross-check gives on top of the work: a
   client that reaches only one node sees the chain that node shows it.
-- **Who it trusts.** The light client authenticates no peer. A phone that reaches one node (on
-  main at launch, the seed) believes whoever answers at the seed's names or address: the seed's
-  operator, its host, whoever controls the DNS of the seed's domain, or an attacker on the
-  phone's network path (a hostile Wi-Fi, for one). Above the scan checkpoint such a peer can show
-  a chain of its own with valid proof of work: in the first days of main a block costs a few
-  hundred thousand RandomX hashes, minutes of one laptop. On it, it can show a payment the
-  network never saw, with as many confirmations as it mines blocks, and it can hide new blocks,
-  or a block that spends the wallet's coins. Nor is a block the phone already holds safe: as the
-  phone's only source, the peer can stop passing on the real chain's headers and out-mine its
-  last few blocks from a fork below them, at that same cost per block, so a payment the phone
-  saw on the real chain with a few confirmations can disappear again. Only a chain whose work
-  since the fork beats what the phone holds does that, and the same holds for a fork below the
-  scan checkpoint: the header chain follows a heavier chain wherever it forks (main sets no header
-  checkpoint in the light client), and while it lacks the checkpoint block nothing new is decided
-  from it, but the wallet, which compares its tip with the header chain first, rolls back to the
-  fork, so every payment shown above the fork disappears until the real chain comes back. The
-  phone cannot tell how many nodes it really reaches: whoever controls the
-  seed's DNS or the phone's network path can answer with several addresses that are all theirs,
-  and the app shows neither its peers nor its mode. Pinning the seed's key (as a node can with
-  `addnode addr#fingerprint`, SPEC P2P-16) is not built into the light client. The rule for
-  users, until the app can authenticate what it connects to (not built), however many public
-  nodes there are: no payment the Android app shows as received or confirmed is final; for
-  anything of value, check it on the explorer or on a full node.
+- **Who it trusts.** A release pins its seeds: `src/pins.rs` lists, per network, a seed's DNS name or
+  address and the identity fingerprint of its node ([P2P-16]; `LightConfig::pinned`). A connection to a
+  pinned seed's address is made as a node makes one to its pinned `addnode`: the encrypted transport
+  only (a peer that closes on the v2 hello is not dialled again on v1), `authreq` as the first message,
+  and the peer's `auth`, a signature of this connection's session id by the key with that fingerprint,
+  required before its `version`. Whoever else answers at the seed's names or address (another node, the
+  seed's hosting network, whoever controls the DNS of the seed's domain, an attacker on the phone's
+  network path such as a hostile Wi-Fi) is refused before the handshake ends: an attacker in the middle
+  has a different session id with each side, so it cannot pass on the seed's signature. A pinned name
+  pins the first four addresses it resolves to; these come from DNS, so they keep the
+  one-connection-per-network-group rule, while an address the release pins itself is exempt from it,
+  as `addnode` is. A pinned address matches in any form it is learnt in (`[::ffff:a.b.c.d]:port` is
+  `a.b.c.d:port`), and pinned seeds are dialled first and kept. Every other peer (addresses peers
+  announce, and any other node at the seeds' names) is used as before, unauthenticated.
+
+  **What is pinned.** Main and the testnet each pin one seed server, the one machine behind
+  `seed1.lataris.com`, `seed2.lataris.com` and `seed3.lataris.com` and the fixed seed address
+  (`crates/ltr-p2p/src/seeds.rs`): main's node by `seed1.lataris.com` and `169.58.90.29:47333`, the
+  testnet's node by `seed1.lataris.com` and `169.58.90.29:47433`, each with its own fingerprint. There
+  is no other seed today: every seed name and the fixed seed are that server.
+
+  **When the seed cannot prove its identity** (its key lost and a new one made, the encrypted transport
+  broken on the phone's path, or someone else answering at its addresses), refusing it would leave the
+  app with no peer at all, so no sync and no sending. After 60 s without any peer (the same wait as
+  for the fixed seeds), a pinned address is dialled without its pin every other time: an ordinary
+  unauthenticated peer, with the v1 fallback, never counted as authenticated. The client syncs from it
+  and stays `Unverified`, which is no weaker than any other unauthenticated peer. The pinned dial goes
+  on beside it (with the usual growing wait between attempts), and once the seed proves its identity
+  on a connection of its own the client is `Verified` again and the unauthenticated duplicate is
+  closed.
+
+  `Status::trust` is `Verified` while a connected, authenticated pinned seed's newest block is on the
+  header chain the client follows, and `Status::verified_height` is the highest such block; otherwise
+  it is `Unverified` (no pinned seed connected, or the one connected shows another branch) and the
+  client goes on syncing as before. Nothing the client checks or decides changes with it: the headers,
+  the most-work rule, the scan checkpoint and the filter cross-check are the same, and an authenticated
+  seed is one filter peer of one network group like any other, so it neither makes the cross-check
+  alone nor settles a tie or outvotes anyone. What it changes is what the wallet says: the Android app
+  shows a received payment (or block reward) as verified only at or below `verified_height`, and only
+  while the wallet's last block is the light client's block at that height (a payment recorded on a
+  branch the header chain has left reads as not verified until the wallet rolls back); otherwise as
+  "Not yet verified" with its confirmations (docs/ANDROID.md, "Networks"). Sending and spending work
+  either way.
+
+  What can still deceive the client:
+  - **The seed itself.** Its operator, its host, or whoever obtains its key (`p2pidentity.key` in the
+    node's data folder, and any copy of it) is the seed: everything the next point describes is open
+    to it, and the app shows `Verified`. Pinning replaces "whoever answers at the seed's address" with
+    "whoever holds the seed's key"; it does not remove the trust in the seed.
+  - **Anyone, while no pinned seed is authenticated**: the seed down or unreachable, cut off by the
+    network the phone is on (an attacker in the path cannot pass as the seed, but can stop the
+    connection), its identity check failing (above), or a build that pins no seed on its network. The
+  client then has only unauthenticated
+    peers, and a phone that reaches one node believes it. Above the scan checkpoint such a peer can
+    show a chain of its own with valid proof of work: in the first days of main a block costs a few
+    hundred thousand RandomX hashes, minutes of one laptop. On it, it can show a payment the network
+    never saw, with as many confirmations as it mines blocks, and it can hide new blocks, or a block
+    that spends the wallet's coins. Nor is a block the phone already holds safe: as the phone's only
+    source, the peer can stop passing on the real chain's headers and out-mine its last few blocks
+    from a fork below them, at that same cost per block, so a payment the phone saw on the real chain
+    with a few confirmations can disappear again. Only a chain whose work since the fork beats what
+    the phone holds does that, and the same holds for a fork below the scan checkpoint: the header
+    chain follows a heavier chain wherever it forks (main sets no header checkpoint in the light
+    client), and while it lacks the checkpoint block nothing new is decided from it, but the wallet,
+    which compares its tip with the header chain first, rolls back to the fork, so every payment
+    shown above the fork disappears until the real chain comes back. The phone cannot tell how many
+    nodes it really reaches: whoever controls the seed's DNS or the phone's network path can answer
+    with several addresses that are all theirs. The app says that it is in this state: "Not
+    verified" in Settings, and every received payment "Not yet verified".
+  - **Unauthenticated peers beside an authenticated seed.** They can still show a heavier branch with
+    real proof of work, and the client follows it (the most work wins), but the seed's newest block is
+    then not on it: the client is `Unverified` until the seed's chain is the client's again. A block
+    above the seed's newest is never counted as verified, so a payment in blocks the seed has not
+    shown reads "Not yet verified" whatever its confirmations. They can withhold blocks, filters or
+    filter headers and so slow the scan, as before.
+
+  The rule for users: a payment the Android app shows as "Not yet verified" is not final; for anything
+  of value, check it on the block explorer or on a full node. A verified payment is as final as its
+  confirmations on the chain the seed follows. The release check `main_pins_at_least_one_seed`
+  (`tests/main_network.rs`, ignored in ordinary runs, run by `release-android.yml` before the APKs are
+  built) fails if main's list (`MAIN_PINNED_SEEDS`) is ever emptied: an app built from such a tree
+  would authenticate no node and always be `Unverified`. Apps built before pinned seeds existed
+  authenticate no node and do not show the state at all.
+
+  **Reading a seed's fingerprint.** A node creates its identity key at its first start,
+  `<datadir>/<network>/p2pidentity.key` (32 bytes, mode 0600; on a seed provisioned by the deploy kit,
+  `/var/lib/lataris/main/p2pidentity.key` for main), logs its fingerprint at every start (`p2p identity
+  fingerprint=…`), and shows it as `p2p_fingerprint` in `getnetworkinfo`. On the seed server, as root:
+  ```sh
+  . /etc/lataris/node-rpc.env
+  lataris-cli --network main --rpcuser "$LTR_RPCUSER" --rpcpassword "$LTR_RPCPASSWORD" getnetworkinfo | grep p2p_fingerprint
+  journalctl -u lataris-node -o cat | grep 'p2p identity' | tail -1     # the same value, from the log
+  ```
+  The 64 hex digits go into `MAIN_PINNED_SEEDS` twice: with the seed's name (`seed1.lataris.com`) and
+  with its fixed address (`169.58.90.29:47333`, `crates/ltr-p2p/src/seeds.rs`), so that it is
+  authenticated when DNS fails too. Pin a name only to the server it points at: a name later moved to
+  another server needs that server's fingerprint in a new release, and an old app then refuses that
+  server as authenticated (with no other seed, it uses it unauthenticated after a minute without a
+  peer, above). The key must not change: a seed that loses `p2pidentity.key` gets a new identity at
+  its next start and every app that pins the old one refuses it as authenticated until a release pins
+  the new one. The deploy kit's weekly snapshot and secrets archive keep the key, and
+  `lataris-restore` puts it back (contrib/deploy/README.md, "Backups"; docs/INCIDENT_RESPONSE.md). The
+  testnet node's fingerprint (`--network devnet`, its own key) goes into `TESTNET_PINNED_SEEDS` the
+  same way.
 - **The scan checkpoint.** That is why on main nothing
   is decided, in either mode, until the header chain holds the scan checkpoint, main's block 640
   (`aeec757434c4a2c58dab2ff3489a7f4dd14f7b20f51aa63fc214aead2b4e66f7`, chain work `0x064af806`), and
@@ -214,8 +296,14 @@ to be written to one peer, and a peer that lets them pile up does not read and i
    keeps at most 64 addresses and one network group 4, gossip of addresses that are not routable is
    refused, and a full book drops the oldest address of its largest source. Dials take the sources
    in turn, the DNS seeds first, so one peer's flood cannot fill the book or the connections.
+   Pinned seeds (`LightConfig::pinned`) come before all of these and are kept like `addnode`; a pinned
+   name is looked up before the DNS seeds. A connection that was already open to one of its addresses
+   (from the address book, before the name resolved) proved nothing and never counts for
+   `Status::trust`: the pinned dial is made beside it, and the old connection is closed once the seed
+   proves itself.
    A handshake must finish within 30 s in all, however the peer paces it. Each connection offers the encrypted transport first and falls back to v1 when
-   the peer closes on the v2 hello ([P2P-14]). The client sends `version` with no services, not
+   the peer closes on the v2 hello ([P2P-14]), except a pinned seed's, which must prove its identity
+   first ([P2P-16], "Who it trusts"). The client sends `version` with no services, not
    listening, and asking for transaction announcements (to hear its broadcasts back).
 2. **Headers.** `getheaders` to every peer on connecting and after every full batch; announcements
    are taken as they come. A peer's branch with less work is kept (up to 20,000 headers) until it
@@ -261,7 +349,7 @@ stale), and the wallet is shown the chain once the header chain has that much wo
 checkpoint from main's own chain and raise `minimum_chain_work` to a more recent block's work; both are per release, so an old app is
 told to update by `NotVerifiedEnough`, never by a different chain. Apart from these, the light client has a checkpoint of its
 own on main, the scan checkpoint (block 640, above, "Block mode"): it decides nothing for the wallet until the header chain
-holds that block with its work. A header file or filter-header file of one network is
+holds that block with its work. Main's pinned seeds are `MAIN_PINNED_SEEDS` in `src/pins.rs` ("Who it trusts"). A header file or filter-header file of one network is
 never opened as another's (its file header carries the network's magic), so the app keeps one folder per network
 (`light/main/`, `light/devnet/`). `crates/ltr-light/tests/main_network.rs` holds these facts as tests.
 
@@ -335,7 +423,9 @@ node.follow_wallet(move || weak.upgrade()?.wallet()); // whose locks to watch
   the scanned height moves.
 - **Confirmations:** `LightNode::payment_state(height)` (`PaymentState::of`) counts a payment from
   1 confirmation (about a minute on main, half that on the testnet's 30 s blocks) and calls it confirmed from
-  `LightConfig::confirmed_at` (3) on.
+  `LightConfig::confirmed_at` (3) on. Whether a pinned seed backs the block is `Status::trust` and
+  `Status::verified_height` ("Who it trusts"); `Light::peers` lists the peers, each with its network group
+  and whether it is authenticated. The Android app shows both (docs/ANDROID.md, "Networks").
 
 **Fee rates** (`src/fees.rs`, `LightNode::with_fees`). The light client sees no mempool, so it asks the wallet
 service the browser wallet uses (`ltr-explorer`'s `GET /api/wallet/v1/fees`, [EXPLORER.md](EXPLORER.md)) over
@@ -396,6 +486,15 @@ which needs the chain's tip and nothing a wallet needs:
   mode, a restored wallet receives and spends); `service.rs` runs the wallet service's methods over `LightNode` (create,
   receive, confirmations, send, events, restore from the words). Build the node first:
   `cargo build -p latarisd && cargo test -p ltr-light` (or set `LATARISD` to the binary).
+- Pinned seeds: `conn.rs` (the right key, another node, a man in the middle whose signature is for
+  another session id, `version` before `auth`, a forced v1), `driver.rs` (a peer at a pinned seed's
+  address with another identity is never a peer, the test first written against the code without
+  pins; the right identity is authenticated and `Verified`; an unpinned peer leaves it `Unverified`),
+  `engine_tests.rs` (no seed, a seed behind the tip, a heavier branch the seed does not follow and the
+  way back to the seed's chain, the cross-check and a tie unchanged with an authenticated seed, the
+  dial without the pin after a minute with no peer, a connection opened before its address was pinned,
+  four addresses per pinned name under the group rule, the IPv4-mapped form), and in `tests/regtest.rs` a real
+  `latarisd` pinned by its `getnetworkinfo` fingerprint, and pinned wrong.
 - Every test that opens a socket has a hard deadline (30 s for the unit tests, 300 s for each
   functional test, which then stops the nodes it started), so a hang fails at once instead of
   holding the shared build lock.

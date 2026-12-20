@@ -586,8 +586,13 @@ async function main() {
   }, { timeout: 120_000, every: 5000 });
   // "install -g" grants every permission the app declares (the smoke build's local network needs it). The camera is
   // taken back before the app first starts, so that the scanner meets Android's question as on a person's phone.
-  shell(`pm revoke ${PKG} android.permission.CAMERA`);
-  check("the camera is not granted before the scanner asks", /android\.permission\.CAMERA: granted=false/.test(shell(`dumpsys package ${PKG}`)));
+  // Right after an install the package manager may not have settled: the revoke is repeated until it shows.
+  const cameraLine = () => shell(`dumpsys package ${PKG}`).match(/android\.permission\.CAMERA: granted=\w+[^\n]*/)?.[0] ?? "no CAMERA line";
+  const revoked = await until("the camera taken back", () => {
+    tryShell(`pm revoke ${PKG} android.permission.CAMERA`, 30_000);
+    return /granted=false/.test(cameraLine()) ? true : null;
+  }, { timeout: 60_000, every: 3000 }).catch(() => false);
+  check("the camera is not granted before the scanner asks", revoked === true, cameraLine());
   await startApp();
   await sleep(4000);
   await attach();

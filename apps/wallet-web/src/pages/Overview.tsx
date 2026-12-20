@@ -19,10 +19,12 @@ import { Link, useLocation } from "react-router";
 import { type HistoryTx, type WalletHealth, wallet } from "../api";
 import { backupText, findingText, healthHeadline, recentReorgs, reorgText } from "../health";
 import { usePageTitle } from "../layout";
+import { paymentVerified } from "../network";
 import { displayLabel } from "../text";
 import { useLoaded } from "../wallet";
 import { Block, QueryView } from "./common";
 import { GetTestCoins } from "./GetTestCoins";
+import { useConnection } from "./NetworkSettings";
 import { SwapCard } from "./SwapCard";
 import { t as tr } from "../i18n/t";
 
@@ -31,8 +33,23 @@ export function kindOf(tone: Tone): StatusKind {
   return tone === "ok" ? "done" : tone === "danger" ? "failed" : "pending";
 }
 
-/** A transaction's state as a word with its glyph: no pill. */
+/** Whether `tx` brought coins in (a payment received, or a block reward) and its block is not yet verified: in the
+ * Android app, no seed node that proved its identity has shown that block (docs/LIGHT.md, "Who it trusts"). */
+export function receivedUnverified(tx: HistoryTx, verified: (height: number | undefined) => boolean): boolean {
+  return tx.status === "confirmed" && netUnits(tx) > 0 && !verified(tx.height);
+}
+
+/** A transaction's state as a word with its glyph: no pill. A payment received that the Android app cannot verify yet
+ * reads "Not yet verified" with its confirmations, never as done. */
 export function StatusBadge({ tx }: { tx: HistoryTx }) {
+  const connection = useConnection();
+  if (receivedUnverified(tx, (h) => paymentVerified(connection, h))) {
+    return (
+      <Status kind="pending">
+        {tr("network.not_yet_verified_confirmations", { confirmations: tr("common.n_confirmations", { count: tx.confirmations }) })}
+      </Status>
+    );
+  }
   if (tx.status === "confirmed") {
     return (
       <Status kind="done">

@@ -73,6 +73,24 @@ pub fn netgroup(addr: &SocketAddr) -> Vec<u8> {
     g
 }
 
+/// [`netgroup`] as people read it: `a.b.0.0/16` for an IPv4 address, `x:y::/32` for an IPv6 one,
+/// and the address itself for a local address (a group of its own).
+pub fn netgroup_name(addr: &SocketAddr) -> String {
+    if !routable(addr) {
+        return addr.to_string();
+    }
+    match addr.ip().to_canonical() {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            format!("{a}.{b}.0.0/16")
+        }
+        IpAddr::V6(v6) => {
+            let [a, b, ..] = v6.segments();
+            format!("{a:x}:{b:x}::/32")
+        }
+    }
+}
+
 /// What a ban of `addr` covers: the whole IP of a routable address (any port), a local address
 /// alone.
 pub fn ban_key(addr: &SocketAddr) -> SocketAddr {
@@ -218,6 +236,19 @@ mod tests {
 
     fn a(x: u8, y: u8, z: u8) -> SocketAddr {
         SocketAddr::from(([x, y, z, 1], 9_333))
+    }
+
+    #[test]
+    fn network_groups_are_named_as_the_cross_check_counts_them() {
+        assert_eq!(netgroup_name(&a(169, 58, 90)), "169.58.0.0/16");
+        assert_eq!(
+            netgroup_name(&"[2a01:4f8:1:2::1]:47333".parse().unwrap()),
+            "2a01:4f8::/32"
+        );
+        assert_eq!(
+            netgroup_name(&"127.0.0.1:18444".parse().unwrap()),
+            "127.0.0.1:18444"
+        );
     }
 
     #[test]

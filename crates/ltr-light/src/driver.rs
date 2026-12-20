@@ -51,6 +51,8 @@ enum Cmd {
         id: PeerId,
         addr: SocketAddr,
         version: ltr_p2p::wire::Version,
+        /// It proved the identity pinned for its address ([P2P-16]).
+        authenticated: bool,
         writer: Writer,
         inbound: Arc<Inbound>,
     },
@@ -140,15 +142,35 @@ impl Light {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Shared::default());
         shared.publish(engine.status(), false);
-        if cfg.connect.is_empty() && !cfg.dns_seeds.is_empty() {
+        let port = cfg.network.default_p2p_port();
+        // Pinned seeds given by name: every address the name resolves to must prove the seed's
+        // identity. They are looked up first, so their addresses are pinned before any is dialled.
+        let pinned_names: Vec<(String, ltr_p2p::identity::Fingerprint)> = cfg
+            .pinned
+            .iter()
+            .filter(|p| p.literal(port).is_none())
+            .map(|p| (p.host.clone(), p.fingerprint))
+            .collect();
+        if cfg.connect.is_empty() && !(cfg.dns_seeds.is_empty() && pinned_names.is_empty()) {
             let seeds = cfg.dns_seeds.clone();
-            let port = cfg.network.default_p2p_port();
             let tx = tx.clone();
             std::thread::Builder::new()
                 .name("ltr-light-dns".into())
                 .spawn(move || {
-                    for host in seeds {
+                    let mut looked_up: HashMap<String, Vec<SocketAddr>> = HashMap::new();
+                    for (host, fp) in pinned_names {
                         let found = ltr_p2p::seeds::resolve(&host, port);
+                        tracing::debug!(%host, found = found.len(), "pinned seed");
+                        let pinned = found.iter().map(|a| (*a, fp)).collect();
+                        if tx.send(Cmd::Input(Input::Pinned(pinned))).is_err() {
+                            return;
+                        }
+                        looked_up.insert(host, found);
+                    }
+                    for host in seeds {
+                        let found = looked_up
+                            .remove(&host)
+                            .unwrap_or_else(|| ltr_p2p::seeds::resolve(&host, port));
                         tracing::debug!(%host, found = found.len(), "DNS seed");
                         if tx.send(Cmd::Input(Input::Addresses(found))).is_err() {
                             return;
@@ -359,6 +381,11 @@ impl Light {
         self.query(|e| e.unmined())
     }
 
+    /// The connected peers: address, network group, whether each proved a pinned identity.
+    pub fn peers(&self) -> Result<Vec<crate::engine::PeerInfo>, LightError> {
+        self.query(|e| e.peer_info())
+    }
+
     /// Whether `addr` is banned.
     pub fn is_banned(&self, addr: &SocketAddr) -> Result<bool, LightError> {
         let a = *addr;
@@ -432,12 +459,18 @@ impl Runner {
                     id,
                     addr,
                     version,
+                    authenticated,
                     writer,
                     inbound,
                 }) => match self.start_writer(id, writer, inbound) {
                     Ok(out) => {
                         self.peers.insert(id, out);
-                        Input::Connected { id, addr, version }
+                        Input::Connected {
+                            id,
+                            addr,
+                            version,
+                            authenticated,
+                        }
                     }
                     Err(e) => {
                         tracing::warn!(peer = id, error = %e, "could not start a writer");
@@ -551,22 +584,29 @@ impl Runner {
         let tx = self.tx.clone();
         let network = self.cfg.network;
         let v2 = self.cfg.v2;
+        // A pinned seed's address must prove its identity ([P2P-16]).
+        let pin = self.engine.pin_of(&addr);
         let spawned = std::thread::Builder::new()
             .name(format!("ltr-light-peer-{id}"))
             .spawn(
-                move || match conn::dial(addr, network, &ours, v2, DIAL_TIMEOUT) {
+                move || match conn::dial(addr, network, &ours, v2, pin.as_ref(), DIAL_TIMEOUT) {
                     Err(e) => {
-                        tracing::debug!(%addr, error = %e, "dial failed");
+                        if pin.is_some() {
+                            tracing::warn!(%addr, error = %e, "a pinned seed did not prove its identity");
+                        } else {
+                            tracing::debug!(%addr, error = %e, "dial failed");
+                        }
                         let _ = tx.send(Cmd::Input(Input::DialFailed { addr }));
                     }
                     Ok((mut reader, writer, version, transport)) => {
-                        tracing::debug!(%addr, ?transport, "connected");
+                        tracing::debug!(%addr, ?transport, pinned = pin.is_some(), "connected");
                         let inbound = Arc::new(Inbound::default());
                         if tx
                             .send(Cmd::Connected {
                                 id,
                                 addr,
                                 version,
+                                authenticated: pin.is_some(),
                                 writer,
                                 inbound: Arc::clone(&inbound),
                             })
@@ -706,6 +746,266 @@ mod tests {
             assert!(worst < Duration::from_secs(1), "a query waited {worst:?}");
             drop(light);
             node.join().unwrap();
+        });
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Pinned seeds ([P2P-16], docs/LIGHT.md "Who it trusts")
+    // -----------------------------------------------------------------------------------------
+
+    use crate::engine::Trust;
+    use crate::pins::PinnedSeed;
+    use ltr_p2p::identity::Identity;
+    use ltr_p2p::transport::{HELLO_LEN, ResponderSecrets, respond};
+    use std::io::{Read as _, Write as _};
+
+    /// What a simulated node saw of the light client.
+    #[derive(Debug, Default)]
+    struct Saw {
+        /// It was sent `authreq`.
+        authreq: bool,
+        /// The client finished the handshake (sent `verack`).
+        verack: bool,
+    }
+
+    /// A node with identity `id` (none: answers every `authreq` empty) on `listener`, speaking
+    /// v2 when `v2` (otherwise it closes on the v2 hello and speaks v1 on the next connection, as
+    /// [P2P-14]'s v1-only node does), answering the handshake, `getheaders` (nothing past
+    /// genesis) and `ping`, until the client hangs up or `stay` passes.
+    fn identity_node(
+        listener: TcpListener,
+        id: Option<Identity>,
+        v2: bool,
+        stay: Duration,
+    ) -> JoinHandle<Saw> {
+        std::thread::spawn(move || {
+            let mut saw = Saw::default();
+            let (mut s, _) = listener.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut hello = vec![0u8; HELLO_LEN];
+            let session = if v2 {
+                s.read_exact(&mut hello).unwrap();
+                let (reply, session) =
+                    respond(NET.magic(), &hello, &ResponderSecrets::random().unwrap()).unwrap();
+                s.write_all(&reply).unwrap();
+                Some(session)
+            } else {
+                // Close on the hello; a v1 client dials again.
+                let _ = s.read(&mut hello);
+                drop(s);
+                listener.set_nonblocking(true).unwrap();
+                let end = Instant::now() + Duration::from_secs(3);
+                loop {
+                    match listener.accept() {
+                        Ok((again, _)) => {
+                            again.set_nonblocking(false).unwrap();
+                            s = again;
+                            break;
+                        }
+                        Err(_) if Instant::now() < end => {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        // No second connection: the client did not fall back to v1.
+                        Err(_) => return saw,
+                    }
+                }
+                s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                None
+            };
+            let sid = session.as_ref().map(|x| x.session_id);
+            let (send, recv) = match session {
+                Some(x) => (Some(x.send), Some(x.recv)),
+                None => (None, None),
+            };
+            let mut reader = Reader::new(s.try_clone().unwrap(), NET, recv);
+            let mut writer = Writer::new(s, NET, send);
+            let end = Instant::now() + stay;
+            while Instant::now() < end {
+                let msg = match reader.read() {
+                    Ok(Some(m)) => m,
+                    Ok(None) => continue,
+                    Err(_) => break,
+                };
+                let answers = match msg {
+                    Message::AuthReq(r) => {
+                        saw.authreq = true;
+                        let a = match (&id, sid) {
+                            (Some(i), Some(sid)) => i.answer(&sid, &r),
+                            _ => Vec::new(),
+                        };
+                        vec![Message::Auth(a)]
+                    }
+                    Message::Version(_) => vec![
+                        Message::Version(Version {
+                            protocol: PROTOCOL_VERSION,
+                            services: 1,
+                            time: unix_now(),
+                            receiver: SocketAddr::from(([127, 0, 0, 1], 1)),
+                            listen_port: 0,
+                            nonce: 11,
+                            user_agent: "/seed/".into(),
+                            start_height: 0,
+                            relay: true,
+                        }),
+                        Message::Verack,
+                    ],
+                    Message::Verack => {
+                        saw.verack = true;
+                        reader.handshake_done();
+                        vec![]
+                    }
+                    Message::GetHeaders { .. } => vec![Message::Headers(vec![])],
+                    Message::Ping(n) => vec![Message::Pong(n)],
+                    _ => vec![],
+                };
+                for a in answers {
+                    if writer.send(&a).is_err() {
+                        return saw;
+                    }
+                }
+            }
+            saw
+        })
+    }
+
+    /// A light client on regtest that connects to `addr` only, with `pinned` as its pins.
+    fn light_to(dir: &std::path::Path, addr: SocketAddr, pinned: Vec<PinnedSeed>) -> Light {
+        let mut cfg = LightConfig::new(NET, dir);
+        cfg.connect = vec![addr];
+        cfg.dns_seeds.clear();
+        cfg.fixed_seeds.clear();
+        cfg.pinned = pinned;
+        Light::start(cfg).unwrap()
+    }
+
+    #[test]
+    fn a_peer_answering_at_a_pinned_seed_s_address_with_another_identity_is_refused() {
+        // covers: [P2P-16]
+        within(|| {
+            let seed = Identity::from_seed(&[1; 32]);
+            let impostor = Identity::from_seed(&[2; 32]);
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            // The impostor is a genuine node with a key of its own: it answers the request for the
+            // seed's fingerprint empty, as [P2P-16] 2 says.
+            let node = identity_node(listener, Some(impostor), true, Duration::from_secs(6));
+            let dir = tempfile::tempdir().unwrap();
+            let pin = PinnedSeed::new(addr.to_string(), *seed.fingerprint());
+            let light = light_to(dir.path(), addr, vec![pin]);
+            assert!(
+                light
+                    .wait_for("a peer", Duration::from_secs(5), |s| s.peers > 0)
+                    .is_err(),
+                "a peer without the pinned identity is never a peer"
+            );
+            let st = light.status();
+            assert_eq!(st.trust, Trust::Unverified);
+            drop(light);
+            let saw = node.join().unwrap();
+            assert!(
+                saw.authreq,
+                "the pinned seed was asked to prove its identity"
+            );
+            assert!(!saw.verack, "the handshake never finished");
+        });
+    }
+
+    #[test]
+    fn a_pinned_seed_that_proves_its_identity_is_an_authenticated_peer_and_backs_the_chain() {
+        // covers: [P2P-16]
+        within(|| {
+            let seed = Identity::from_seed(&[1; 32]);
+            let fp = *seed.fingerprint();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let node = identity_node(listener, Some(seed), true, Duration::from_secs(8));
+            let dir = tempfile::tempdir().unwrap();
+            let light = light_to(
+                dir.path(),
+                addr,
+                vec![PinnedSeed::new(addr.to_string(), fp)],
+            );
+            // The seed shows genesis, the client's tip: the chain the client follows is the seed's.
+            let st = light
+                .wait_for("the seed backs the chain", Duration::from_secs(5), |s| {
+                    s.trust == Trust::Verified
+                })
+                .unwrap();
+            assert_eq!(st.verified_height, Some(0));
+            let peers = light.peers().unwrap();
+            assert_eq!(peers.len(), 1);
+            assert!(peers[0].authenticated && peers[0].pinned, "{peers:?}");
+            assert_eq!(peers[0].addr, addr);
+            drop(light);
+            let saw = node.join().unwrap();
+            assert!(saw.authreq && saw.verack, "{saw:?}");
+        });
+    }
+
+    #[test]
+    fn without_a_pinned_seed_the_client_syncs_unverified() {
+        // covers: [P2P-16]
+        within(|| {
+            // The same node, not pinned: an ordinary peer, used as before, that backs nothing.
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let node = identity_node(
+                listener,
+                Some(Identity::from_seed(&[1; 32])),
+                true,
+                Duration::from_secs(6),
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let light = light_to(dir.path(), addr, Vec::new());
+            light
+                .wait_for(
+                    "a peer that has shown its tip",
+                    Duration::from_secs(5),
+                    |s| s.peers == 1,
+                )
+                .unwrap();
+            // Give it time to answer getheaders: it shows genesis, and still backs nothing.
+            std::thread::sleep(Duration::from_millis(500));
+            let st = light.status();
+            assert_eq!(st.trust, Trust::Unverified);
+            assert_eq!(st.verified_height, None);
+            let peers = light.peers().unwrap();
+            assert!(!peers[0].authenticated && !peers[0].pinned, "{peers:?}");
+            drop(light);
+            let saw = node.join().unwrap();
+            assert!(
+                !saw.authreq,
+                "an unpinned peer is not asked to prove anything"
+            );
+            assert!(saw.verack);
+        });
+    }
+
+    #[test]
+    fn a_pinned_seed_s_address_that_refuses_v2_gets_no_plaintext_connection() {
+        // covers: [P2P-16], [P2P-14]
+        within(|| {
+            // A v1-only node at the pinned address (or someone cutting the hello to force v1):
+            // the client does not dial it again on v1.
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let node = identity_node(listener, None, false, Duration::from_secs(4));
+            let dir = tempfile::tempdir().unwrap();
+            let fp = *Identity::from_seed(&[1; 32]).fingerprint();
+            let light = light_to(
+                dir.path(),
+                addr,
+                vec![PinnedSeed::new(addr.to_string(), fp)],
+            );
+            assert!(
+                light
+                    .wait_for("a peer", Duration::from_secs(4), |s| s.peers > 0)
+                    .is_err()
+            );
+            assert_eq!(light.status().trust, Trust::Unverified);
+            drop(light);
+            let saw = node.join().unwrap();
+            assert!(!saw.verack, "no v1 handshake");
         });
     }
 }

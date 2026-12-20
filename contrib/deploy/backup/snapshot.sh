@@ -13,6 +13,8 @@
 #   /var/lib/lataris         with --node only: the node's chain and the explorer's index. Both can be
 #                            rebuilt from the network, so by default they are not copied (they are large,
 #                            and the node and everything that follows it stop for the copy)
+#   the node's identity keys always, in an archive of their own (<host>-identity-…): <network>/p2pidentity.key
+#                            under /var/lib/lataris, which cannot be rebuilt (light clients pin them)
 # Archives: DIR (default /var/backups/lataris)/<host>-<what>-<UTC time>.tar.zst.age, encrypted to
 # LTR_BACKUP_AGE_RECIPIENT (/etc/lataris/backup.env); without a recipient nothing is written. The newest
 # LTR_BACKUP_KEEP (default 4) of each kind are kept. Copy them off the machine: contrib/deploy/README.md.
@@ -75,6 +77,31 @@ snapshot faucet /var/lib/lataris-faucet lataris-faucet.service lataris-miner.ser
 snapshot pool /var/lib/lataris-pool lataris-pool.service
 # The demo maker's sealed seed and its signed swap records (docs/MAKER.md, "Keys and backups").
 snapshot maker /var/lib/lataris-maker lataris-maker.service
+
+# The node's identity keys ([P2P-16]; docs/LIGHT.md, "Who it trusts"): 32 bytes per network, written at the node's
+# first start and never changed. A release's light clients pin their fingerprints, so a lost key cannot be made
+# again: the node gets a new identity and every app refuses it as authenticated until a release pins the new one
+# (docs/INCIDENT_RESPONSE.md). Copied without stopping anything (the file never changes), alone in its archive as
+# lataris-identity/<network>/p2pidentity.key, which lataris-restore puts back.
+identity_keys() {
+  local keys=() k file
+  # One per network folder of the node's data directory (the network it runs).
+  for k in /var/lib/lataris/*/p2pidentity.key; do
+    [ -f "$k" ] && keys+=("${k#/var/lib/lataris/}")
+  done
+  [ ${#keys[@]} -gt 0 ] || return 0
+  file="$out/$host-identity-$stamp.tar.zst.age"
+  if tar -C /var/lib/lataris --numeric-owner --transform 's,^,lataris-identity/,' -cf - "${keys[@]}" | zstd -q -19 | age -r "$recipient" > "$file.part"; then
+    mv "$file.part" "$file"
+    echo "lataris-snapshot: wrote $file (the node's identity keys: ${keys[*]}), sha256 $(sha256sum "$file" | cut -d' ' -f1)"
+  else
+    rm -f "$file.part"
+    echo "lataris-snapshot: FAILED to archive the node's identity keys" >&2
+    status=1
+  fi
+  { ls -1t "$out/$host-identity-"*.tar.zst.age 2>/dev/null || true; } | tail -n +"$((keep + 1))" | xargs -r rm -f --
+}
+identity_keys
 if [ "$with_node" = 1 ]; then
   snapshot node /var/lib/lataris lataris-explorer.service lataris-faucet.service lataris-miner.service \
     lataris-walletd.service lataris-pool.service lataris-maker.service lataris-node.service

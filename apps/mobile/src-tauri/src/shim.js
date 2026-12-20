@@ -50,9 +50,14 @@
   // `choices` empty when the app cannot switch; `choose(network)` switches (the app stops the wallet service and the
   // light client and starts them on the other network) and answers {outcome, state, error}. The page reloads after
   // `done`: its session is the other network's.
+  // `connection()` answers, read-only, the light client's {peers: [{address, authenticated, group}], scan, state,
+  // verified_height, tip, pinned_seeds, error}: `state` is "verified" while a seed that proved its identity backs the
+  // chain (docs/LIGHT.md, "Who it trusts"), else "unverified", and the page then shows received payments as not yet
+  // verified.
   window.__LATARIS_NETWORK__ = Object.freeze({
     status: () => invoke("network_status"),
     choose: (network) => invoke("network_choose", { network }),
+    connection: () => invoke("network_connection"),
   });
 
   // Screenshots (docs/ANDROID.md, "Security"): the window carries FLAG_SECURE until the page says no secret is on

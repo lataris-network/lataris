@@ -30,6 +30,7 @@ use std::time::Duration;
 use ltr_consensus::Params;
 use ltr_consensus::pow::U256;
 use ltr_crypto::Hash256;
+use ltr_p2p::identity::Fingerprint;
 use ltr_p2p::wire::{
     CFCHECKPT_INTERVAL, FilterRange, Inv, InvKind, MAX_HEADERS, Message, PROTOCOL_VERSION,
     SERVICE_FILTERS, SERVICE_NETWORK, Version,
@@ -72,8 +73,12 @@ const READER_IDLE_MS: u64 = 10_000;
 /// First wait before dialing an address again; it doubles up to [`MAX_RETRY_MS`].
 const RETRY_MS: u64 = 2_000;
 const MAX_RETRY_MS: u64 = 5 * 60 * 1_000;
-/// How long without a peer before the fixed seeds are tried ([P2P-23]).
+/// How long without a peer before the fixed seeds are tried ([P2P-23]), and before a pinned
+/// seed's address is also dialled without its pin (docs/LIGHT.md, "Who it trusts").
 const FIXED_SEEDS_AFTER_MS: u64 = 60_000;
+/// Addresses one pinned name may pin ([`Input::Pinned`]): a hostile DNS answer cannot pin a
+/// crowd that would be dialled first.
+const MAX_PINS_PER_NAME: usize = 4;
 /// How long a filter-header step waits for enough peers before looking again.
 const ROUND_WAIT_MS: u64 = 2_000;
 /// How long a round asked of every filter peer waits for connected filter peers that have not
@@ -117,6 +122,10 @@ pub struct LightConfig {
     pub dns_seeds: Vec<String>,
     /// Addresses tried when nothing else answers ([P2P-23]).
     pub fixed_seeds: Vec<SocketAddr>,
+    /// Seeds that must prove their node's identity ([P2P-16], [`crate::pins`]): a connection to
+    /// one of their addresses is made only if the peer does, and only such peers count as
+    /// authenticated ([`Status::trust`]). The network's list by default.
+    pub pinned: Vec<crate::pins::PinnedSeed>,
     /// Most connections.
     pub max_peers: usize,
     /// Filter peers the filter headers are cross-checked across: at least 2.
@@ -166,6 +175,7 @@ impl LightConfig {
             addnode: Vec::new(),
             dns_seeds: ltr_p2p::seeds::dns_seeds(network),
             fixed_seeds: ltr_p2p::seeds::fixed_seeds(network),
+            pinned: crate::pins::pinned_seeds(network),
             max_peers: 8,
             min_filter_peers: 2,
             scan_start: 0,
@@ -232,6 +242,19 @@ pub enum ScanMode {
     WaitingForCheckpoint,
 }
 
+/// Whether the chain the client follows is backed by a seed that proved its identity
+/// ([`LightConfig::pinned`], docs/LIGHT.md "Who it trusts").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Trust {
+    /// A connected pinned seed proved its identity, and the newest block it has shown is on the
+    /// header chain the client follows ([`Status::verified_height`]).
+    Verified,
+    /// No such seed: the client syncs as before, from peers it cannot authenticate, and a wallet
+    /// shows the payments it receives as not yet verified.
+    #[default]
+    Unverified,
+}
+
 /// What happened, for the engine.
 #[derive(Clone, Debug)]
 pub enum Input {
@@ -243,6 +266,9 @@ pub enum Input {
         addr: SocketAddr,
         /// The peer's `version`.
         version: Version,
+        /// It proved the identity pinned for its address ([`Engine::pin_of`], [P2P-16]). Ignored
+        /// for an address that is not pinned.
+        authenticated: bool,
     },
     /// A message arrived.
     Message {
@@ -265,6 +291,10 @@ pub enum Input {
     Tick,
     /// Addresses to try (a DNS seed's answer).
     Addresses(Vec<SocketAddr>),
+    /// The addresses one pinned seed's DNS name resolved to, each pinned to that seed's
+    /// fingerprint ([`LightConfig::pinned`]); the first four are taken, and an address already
+    /// pinned keeps its first pin.
+    Pinned(Vec<(SocketAddr, Fingerprint)>),
     /// Watch these locks too (encoded `OutputLock`s).
     Watch(Vec<Vec<u8>>),
     /// Send this transaction.
@@ -344,6 +374,28 @@ pub struct Status {
     /// The first height the scan decides ([`LightConfig::scan_start`], or where the wallet
     /// asked it to start, [`Input::ScanFrom`]): nothing below is decided.
     pub scan_from: u32,
+    /// Whether a pinned seed that proved its identity backs the header chain ([`Trust`]).
+    pub trust: Trust,
+    /// The highest block of the header chain that a connected, authenticated pinned seed has
+    /// shown: a payment at or below it is on the chain that seed follows. `None` without one.
+    pub verified_height: Option<u32>,
+}
+
+/// One connected peer, as the app shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerInfo {
+    /// Its address.
+    pub addr: SocketAddr,
+    /// It proved its pinned identity ([P2P-16]).
+    pub authenticated: bool,
+    /// Its address is pinned (always true when `authenticated`).
+    pub pinned: bool,
+    /// Its network group, as the filter cross-check counts them (an IPv4 /16, an IPv6 /32).
+    pub group: String,
+    /// It serves compact block filters.
+    pub filters: bool,
+    /// The highest block of the active chain it is known to have.
+    pub best: u32,
 }
 
 /// A broadcast transaction's progress.
@@ -365,6 +417,8 @@ struct Peer {
     addr: SocketAddr,
     version: Version,
     filters: bool,
+    /// It proved the identity pinned for its address ([P2P-16]).
+    authenticated: bool,
     /// The highest block of the active chain it is known to have.
     best: u32,
     /// The newest block it has shown, when that was a block of the active chain (`None` after it
@@ -510,6 +564,13 @@ pub struct Engine {
     scan: Scanner,
     peers: BTreeMap<PeerId, Peer>,
     dialing: BTreeSet<SocketAddr>,
+    /// Addresses that must prove an identity ([`LightConfig::pinned`]): the pinned IP addresses,
+    /// and what pinned names resolved to ([`Input::Pinned`]); keyed by [`canonical`] address.
+    pins: BTreeMap<SocketAddr, Pin>,
+    /// Pinned addresses whose last dial went without the pin (while no peer at all is left).
+    unpinned_last: BTreeSet<SocketAddr>,
+    /// Pinned addresses dialled now without the pin: [`Engine::pin_of`] answers `None`.
+    unpinned_dialing: BTreeSet<SocketAddr>,
     addrs: AddrBook,
     retry: BTreeMap<SocketAddr, (u64, u64)>,
     banned: BTreeMap<SocketAddr, u64>,
@@ -560,6 +621,21 @@ fn checkpoint_index(height: u32) -> Option<usize> {
     usize::try_from(height / CFCHECKPT_INTERVAL - 1).ok()
 }
 
+/// A pinned address's identity.
+#[derive(Clone, Copy, Debug)]
+struct Pin {
+    fp: Fingerprint,
+    /// The release names the address itself (not a name's DNS answer): exempt from the
+    /// one-connection-per-network-group rule, as `addnode` is.
+    literal: bool,
+}
+
+/// `addr` with an IPv4-mapped IPv6 address (`[::ffff:a.b.c.d]`) written as IPv4: pins match
+/// whichever way the address was learnt.
+fn canonical(addr: &SocketAddr) -> SocketAddr {
+    SocketAddr::new(addr.ip().to_canonical(), addr.port())
+}
+
 impl Engine {
     /// Open the stores in `cfg.dir` and start with no peers.
     pub fn new(cfg: LightConfig) -> Result<Self, LightError> {
@@ -574,6 +650,16 @@ impl Engine {
         // What a reorganisation cut short by a crash may have left above the fork.
         fh.keep_matching(|h| chain.hash_at(h))?;
         let scan = Scanner::new(cfg.scan_start, cfg.filter_cache_bytes);
+        let mut pins = BTreeMap::new();
+        let port = cfg.network.default_p2p_port();
+        for seed in &cfg.pinned {
+            if let Some(a) = seed.literal(port) {
+                pins.entry(canonical(&a)).or_insert(Pin {
+                    fp: seed.fingerprint,
+                    literal: true,
+                });
+            }
+        }
         Ok(Self {
             params: chain.params(),
             chain,
@@ -581,6 +667,9 @@ impl Engine {
             scan,
             peers: BTreeMap::new(),
             dialing: BTreeSet::new(),
+            pins,
+            unpinned_last: BTreeSet::new(),
+            unpinned_dialing: BTreeSet::new(),
             addrs: AddrBook::default(),
             retry: BTreeMap::new(),
             banned: BTreeMap::new(),
@@ -617,7 +706,12 @@ impl Engine {
     pub fn handle(&mut self, input: Input, now: Clock) -> Vec<Output> {
         self.now = now;
         match input {
-            Input::Connected { id, addr, version } => self.on_connected(id, addr, version),
+            Input::Connected {
+                id,
+                addr,
+                version,
+                authenticated,
+            } => self.on_connected(id, addr, version, authenticated),
             Input::Message { id, msg } => self.on_message(id, msg),
             Input::Disconnected { id } => {
                 if let Some(p) = self.peers.remove(&id) {
@@ -628,10 +722,23 @@ impl Engine {
             }
             Input::DialFailed { addr } => {
                 self.dialing.remove(&addr);
+                self.unpinned_dialing.remove(&addr);
                 self.addrs.failed(&addr);
                 self.schedule_retry(addr);
             }
             Input::Tick => self.on_tick(),
+            Input::Pinned(list) => {
+                for (a, fp) in list.into_iter().take(MAX_PINS_PER_NAME) {
+                    let kept = self
+                        .pins
+                        .entry(canonical(&a))
+                        .or_insert(Pin { fp, literal: false })
+                        .fp;
+                    if kept != fp {
+                        tracing::warn!(addr = %a, "an address pinned to two identities keeps its first");
+                    }
+                }
+            }
             Input::Addresses(list) => {
                 for a in list {
                     self.addrs.add(a, AddrSource::Seed);
@@ -777,8 +884,15 @@ impl Engine {
         }
     }
 
-    fn on_connected(&mut self, id: PeerId, addr: SocketAddr, version: Version) {
+    fn on_connected(
+        &mut self,
+        id: PeerId,
+        addr: SocketAddr,
+        version: Version,
+        authenticated: bool,
+    ) {
         self.dialing.remove(&addr);
+        self.unpinned_dialing.remove(&addr);
         if self.is_banned(&addr) {
             self.out.push(Output::Disconnect {
                 id,
@@ -796,13 +910,33 @@ impl Engine {
                 i64::MIN
             },
         );
-        tracing::debug!(peer = id, %addr, filters, agent = %version.user_agent, clock, "connected");
+        // Only a pinned address can be authenticated: the driver dials it with its pin.
+        let authenticated = authenticated && self.pins.contains_key(&canonical(&addr));
+        if authenticated {
+            // The seed proved itself: a connection to its address that did not (made before its
+            // name resolved, or without the pin while no peer was left) is a duplicate now.
+            let stale: Vec<PeerId> = self
+                .peers
+                .iter()
+                .filter(|(_, p)| !p.authenticated && canonical(&p.addr) == canonical(&addr))
+                .map(|(id, _)| *id)
+                .collect();
+            for old in stale {
+                self.drop_peer(
+                    old,
+                    "the seed proved its identity on another connection",
+                    false,
+                );
+            }
+        }
+        tracing::debug!(peer = id, %addr, filters, authenticated, agent = %version.user_agent, clock, "connected");
         self.peers.insert(
             id,
             Peer {
                 addr,
                 version,
                 filters,
+                authenticated,
                 best: 0,
                 best_hash: None,
                 clock,
@@ -2268,12 +2402,15 @@ impl Engine {
         } else {
             self.without_peers_since = None;
         }
+        let lonely = self
+            .without_peers_since
+            .is_some_and(|t| self.now.ms.saturating_sub(t) >= FIXED_SEEDS_AFTER_MS);
         let candidates: Vec<SocketAddr> = if self.cfg.connect.is_empty() {
+            // The addresses the user named, then the pinned seeds, which the client stays
+            // connected to as it does to `addnode`.
             let mut c = self.cfg.addnode.clone();
+            c.extend(self.pins.keys().copied());
             c.extend(self.addrs.dial_order());
-            let lonely = self
-                .without_peers_since
-                .is_some_and(|t| self.now.ms.saturating_sub(t) >= FIXED_SEEDS_AFTER_MS);
             if lonely || c.is_empty() {
                 c.extend(self.cfg.fixed_seeds.iter().copied());
             }
@@ -2281,8 +2418,14 @@ impl Engine {
         } else {
             self.cfg.connect.clone()
         };
-        // One connection per network group, apart from the addresses the user named.
-        let named = |a: &SocketAddr| self.cfg.connect.contains(a) || self.cfg.addnode.contains(a);
+        // One connection per network group, apart from the addresses the user named and the
+        // pinned addresses the release names (a pinned name's addresses come from DNS, which
+        // whoever answers for the name chooses: they keep the rule).
+        let named = |a: &SocketAddr| {
+            self.cfg.connect.contains(a)
+                || self.cfg.addnode.contains(a)
+                || self.pins.get(&canonical(a)).is_some_and(|p| p.literal)
+        };
         let mut groups: BTreeSet<Vec<u8>> = self
             .peers
             .values()
@@ -2296,20 +2439,50 @@ impl Engine {
         } else {
             self.cfg.connect.len()
         };
-        let connected: BTreeSet<SocketAddr> = self.peers.values().map(|p| p.addr).collect();
+        // A connection to a pinned address that proved nothing does not stop the pinned dial:
+        // the seed may still prove itself on a connection of its own.
+        let connected: BTreeSet<SocketAddr> = self
+            .peers
+            .values()
+            .filter(|p| p.authenticated || !self.pins.contains_key(&canonical(&p.addr)))
+            .map(|p| canonical(&p.addr))
+            .collect();
         for a in candidates {
             if self.peers.len().saturating_add(self.dialing.len()) >= limit {
                 break;
             }
-            if connected.contains(&a)
+            // `[::ffff:a.b.c.d]:port` is the pinned `a.b.c.d:port`.
+            let pinned = self.pins.contains_key(&canonical(&a));
+            let a = if pinned { canonical(&a) } else { a };
+            if connected.contains(&canonical(&a))
                 || self.dialing.contains(&a)
                 || self.is_banned(&a)
                 || self.retry.get(&a).is_some_and(|(at, _)| *at > self.now.ms)
             {
                 continue;
             }
-            if !named(&a) && !groups.insert(netgroup(&a)) {
+            // A pinned dial to the address of a connection that proved nothing replaces it: that
+            // connection's network group is its own.
+            let replaces = pinned
+                && self
+                    .peers
+                    .values()
+                    .any(|p| !p.authenticated && canonical(&p.addr) == a);
+            if !named(&a) && !replaces && !groups.insert(netgroup(&a)) {
                 continue;
+            }
+            if pinned {
+                // With no peer at all for a while, a pinned address is dialled without its pin
+                // every other time, as an ordinary unauthenticated peer: a seed that cannot prove
+                // its identity (its key lost, the encrypted transport broken on the path) then
+                // still serves the chain, and the client stays unverified. Otherwise it is
+                // dialled with its pin.
+                if lonely && self.unpinned_last.insert(a) {
+                    self.unpinned_dialing.insert(a);
+                    tracing::warn!(addr = %a, "no peer for a minute: dialling a pinned seed without its pin, unverified");
+                } else {
+                    self.unpinned_last.remove(&a);
+                }
             }
             self.dialing.insert(a);
             self.out.push(Output::Dial(a));
@@ -2502,6 +2675,7 @@ impl Engine {
         let tip = self.chain.tip();
         let checkpoint = self.cfg.scan_checkpoint.is_none()
             || self.checkpoint.is_some_and(|(at, ok)| ok && at == tip.hash);
+        let verified_height = self.verified_height();
         Status {
             peers: self.peers.len(),
             filter_peers: self.peers.values().filter(|p| p.filters).count(),
@@ -2524,7 +2698,48 @@ impl Engine {
                 ScanMode::WaitingForCheckpoint
             },
             scan_from: self.scan.start(),
+            trust: if verified_height.is_some() {
+                Trust::Verified
+            } else {
+                Trust::Unverified
+            },
+            verified_height,
         }
+    }
+
+    /// The highest block of the active chain that a connected, authenticated pinned seed has
+    /// shown as its newest: a seed whose newest block is on another branch, or that has shown
+    /// none yet, backs nothing.
+    fn verified_height(&self) -> Option<u32> {
+        self.peers
+            .values()
+            .filter(|p| p.authenticated)
+            .filter_map(|p| p.best_hash.and_then(|h| self.chain.height_of(&h)))
+            .max()
+    }
+
+    /// The identity the peer at `addr` must prove ([`LightConfig::pinned`]), if it is pinned and
+    /// not being dialled without its pin (no peer left, [`Engine::drive_dials`]).
+    pub fn pin_of(&self, addr: &SocketAddr) -> Option<Fingerprint> {
+        if self.unpinned_dialing.contains(addr) {
+            return None;
+        }
+        self.pins.get(&canonical(addr)).map(|p| p.fp)
+    }
+
+    /// The connected peers, for the app's network page.
+    pub fn peer_info(&self) -> Vec<PeerInfo> {
+        self.peers
+            .values()
+            .map(|p| PeerInfo {
+                addr: p.addr,
+                authenticated: p.authenticated,
+                pinned: self.pins.contains_key(&canonical(&p.addr)),
+                group: crate::addrbook::netgroup_name(&p.addr),
+                filters: p.filters,
+                best: p.best,
+            })
+            .collect()
     }
 
     /// This device's clock minus the network's, in seconds: the median of the connected peers'

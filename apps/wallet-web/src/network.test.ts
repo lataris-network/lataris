@@ -1,5 +1,20 @@
+import { formatNumber } from "@ltr/ui-kit";
 import { afterEach, describe, expect, it } from "vitest";
-import { answerText, choiceDetail, choiceName, type NetworkState, networkBridge, offersSwitch, type SwitchAnswer } from "./network";
+import {
+  answerText,
+  choiceDetail,
+  choiceName,
+  type Connection,
+  type NetworkState,
+  networkBridge,
+  offersSwitch,
+  paymentVerified,
+  scanText,
+  stateDetail,
+  type SwitchAnswer,
+} from "./network";
+import { receivedUnverified } from "./pages/Overview";
+import type { HistoryTx } from "./api";
 import { t } from "./i18n/t";
 
 const holder = globalThis as { __LATARIS_NETWORK__?: unknown };
@@ -52,5 +67,92 @@ describe("what a switch says", () => {
     expect(answerText(answer({ outcome: "swaps_open" }))).toBe(t("network.swaps_open"));
     expect(answerText(answer({ outcome: "unavailable" }))).toBe(t("network.unavailable"));
     expect(answerText(answer({ outcome: "failed", error: "no room" }))).toBe(t("network.failed", { detail: "no room" }));
+  });
+});
+
+function connection(over: Partial<Connection> = {}): Connection {
+  return {
+    peers: [],
+    scan: "blocks",
+    state: "unverified",
+    verified_height: null,
+    tip: 120,
+    pinned_seeds: 1,
+    wallet_on_chain: true,
+    error: null,
+    ...over,
+  };
+}
+
+function received(over: Partial<HistoryTx> = {}): HistoryTx {
+  return {
+    txid: "00",
+    status: "confirmed",
+    height: 100,
+    confirmations: 21,
+    time: 0,
+    coinbase: false,
+    received: "1",
+    received_units: 100,
+    sent: "0",
+    sent_units: 0,
+    ...over,
+  } as HistoryTx;
+}
+
+describe("whether a received payment is verified (docs/LIGHT.md, \"Who it trusts\")", () => {
+  it("is never qualified outside the Android app", () => {
+    expect(paymentVerified(null, 100)).toBe(true);
+    expect(paymentVerified(null, undefined)).toBe(true);
+  });
+
+  it("is verified only up to the block an authenticated seed has shown", () => {
+    const c = connection({ state: "verified", verified_height: 110 });
+    expect(paymentVerified(c, 100)).toBe(true);
+    expect(paymentVerified(c, 110)).toBe(true);
+    expect(paymentVerified(c, 111)).toBe(false);
+    expect(paymentVerified(c, undefined)).toBe(false);
+  });
+
+  it("is not verified by its height alone while the wallet is on a branch the chain has left", () => {
+    const c = connection({ state: "verified", verified_height: 110, wallet_on_chain: false });
+    expect(paymentVerified(c, 100)).toBe(false);
+  });
+
+  it("is not verified while the light client is not running", () => {
+    expect(paymentVerified(connection({ state: "not_running" }), 100)).toBe(false);
+  });
+
+  it("is not verified while no seed is, nor before the app's first answer", () => {
+    expect(paymentVerified(connection(), 100)).toBe(false);
+    expect(paymentVerified(connection({ verified_height: 110 }), 100)).toBe(false);
+    expect(paymentVerified(undefined, 100)).toBe(false);
+  });
+
+  it("qualifies payments received and block rewards, never what the wallet sent", () => {
+    const no = () => false;
+    expect(receivedUnverified(received(), no)).toBe(true);
+    expect(receivedUnverified(received({ coinbase: true }), no)).toBe(true);
+    // Sent (with change back): the net is negative; sending is the user's own act.
+    expect(receivedUnverified(received({ received_units: 30, sent_units: 100 }), no)).toBe(false);
+    // Not yet in a block: "Pending" already says so.
+    expect(receivedUnverified(received({ status: "pending" }), no)).toBe(false);
+    expect(receivedUnverified(received(), () => true)).toBe(false);
+  });
+
+  it("says what the state means, and how blocks are checked", () => {
+    expect(stateDetail(connection({ state: "verified", verified_height: 1234 }))).toBe(
+      t("network.verified_detail", { height: formatNumber(1234) }),
+    );
+    expect(stateDetail(connection())).toBe(t("network.unverified_detail"));
+    expect(stateDetail(connection({ pinned_seeds: 0 }))).toBe(t("network.unverified_no_seed_detail"));
+    // Not running says so, never that this version names no seed.
+    expect(stateDetail(connection({ state: "not_running", pinned_seeds: 0 }))).toBe(t("network.not_running_detail"));
+    expect(stateDetail(connection({ state: "not_running", pinned_seeds: 1 }))).toBe(t("network.not_running_detail"));
+    expect(t("network.unverified_detail")).toContain("you can still send");
+    expect(scanText("filters")).toBe(t("network.scan_filters"));
+    expect(scanText("blocks")).toBe(t("network.scan_blocks"));
+    expect(scanText("waiting_for_filter_peers")).toBe(t("network.scan_waiting_for_filter_nodes"));
+    expect(scanText("waiting_for_checkpoint")).toBe(t("network.scan_waiting_for_checkpoint"));
   });
 });
