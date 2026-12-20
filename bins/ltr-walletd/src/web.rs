@@ -74,14 +74,18 @@ pub const CHALLENGE_WORDS: usize = 3;
 /// bridge goes through the same router, so the same rule.
 pub const WEB_REVEAL_RULE: &str = "revealmnemonic";
 
-/// The wallet methods a browser session may call. Not `stop`, the watch-only and key-export
-/// methods, nor `revealmnemonic` and `testrestore` (a browser never handles the recovery words
+/// The wallet methods a browser session may call. Not `stop`, the key-export methods, adding
+/// keys to a watch-only wallet (`importwatchkeys`: a key given for an index it already holds would
+/// replace its address there), nor `revealmnemonic` and `testrestore` (a browser never handles the recovery words
 /// once they are checked, review finding R-11): those stay with the command-line client, but for
 /// [`WEB_REVEAL_RULE`]. `rescan` is here for Settings, "Look further for payments" ([WAL-5]): it
 /// changes no coin or key a session could not already use, and a browser may call it only with
 /// `gap` and with the wallet unlocked ([`crate::methods::web_rescan`]; a plain rescan stays with the command line).
-/// `createsendallpslt` and `createcancelpslt` only build a PSLT, as `createpslt` does; the
-/// browser signs it with `signpslt` (an unlock of its own) and sends it with `finalizepslt`, so
+/// `createwatchonly` makes a watch-only wallet only where none is loaded, as `createwallet` makes
+/// one (docs/SIGNER.md, "A phone as offline signer": from an offline signer's frames, read by
+/// `decodewatchframes` first). `createsendallpslt` and `createcancelpslt` only build a PSLT, as
+/// `createpslt` does; the browser signs it with `signpslt` (an unlock of its own) and sends it
+/// with `finalizepslt`, so
 /// `sendall`, `cancelpayment` and `sendmany`, which sign in the same call, stay with the command
 /// line. `getrecoverychallenge` and `checkrecoverywords` exist only here.
 pub const WEB_METHODS: &[&str] = &[
@@ -95,9 +99,12 @@ pub const WEB_METHODS: &[&str] = &[
     "createinvoice",
     "createpslt",
     "createsendallpslt",
+    "createvault",
     "createwallet",
+    "createwatchonly",
     "decodepslt",
     "decodepsltframes",
+    "decodewatchframes",
     "encodepsltframes",
     "estimatefees",
     "exportlabels",
@@ -117,9 +124,13 @@ pub const WEB_METHODS: &[&str] = &[
     "getswapquotes",
     "gettransaction",
     "gettransactionwork",
+    "getvaultinfo",
+    "getvaultrecoverykey",
+    "getvaultsheet",
     "getwallethealth",
     "getwalletinfo",
     "importlabels",
+    "importvaultsheet",
     "listaddressbook",
     "listinvoices",
     "listreceiveaddresses",
@@ -137,6 +148,7 @@ pub const WEB_METHODS: &[&str] = &[
     "setlabel",
     "signmessage",
     "signpslt",
+    "spendvault",
     "startswap",
     "sweepswapdeposit",
     "unfreezecoins",
@@ -149,14 +161,20 @@ pub const WEB_METHODS: &[&str] = &[
 /// The browser's methods that sign or spend: a browser session may call them only while the
 /// wallet is locked (they then refuse with -13) or unlocked by that same browser session, never on
 /// an unlock made from the command line or by another browser session ([`crate::methods::web_call`], [`crate::methods::web_rescan`];
-/// `migrate` only for a run, not a dry run or a cancel).
+/// `migrate`, `createvault` and `spendvault` only for a run, not a dry run; `getvaultrecoverykey`,
+/// `getvaultsheet` and `importvaultsheet` derive vault keys).
 pub const WEB_SIGNING_METHODS: &[&str] = &[
     "cancelswap",
+    "createvault",
+    "getvaultrecoverykey",
+    "getvaultsheet",
+    "importvaultsheet",
     "migrate",
     "rescan",
     "restoreswaps",
     "signmessage",
     "signpslt",
+    "spendvault",
     "startswap",
     "sweepswapdeposit",
 ];

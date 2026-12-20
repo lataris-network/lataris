@@ -668,6 +668,7 @@ pub fn router_with(
         .route("/api/blocks", get(blocks))
         .route("/api/block/{id}", get(block))
         .route("/api/tx/{txid}", get(tx))
+        .route("/api/stamp/{digest}", get(stamp))
         .route("/api/address/{address}", get(address))
         .route("/api/mempool", get(mempool))
         .route("/api/search", get(search))
@@ -821,6 +822,10 @@ async fn block(State(ex): Ex, Path(id): Path<String>, Query(q): Params) -> Respo
 
 async fn tx(State(ex): Ex, Path(txid): Path<String>) -> Response {
     answer(ex, move |ex| ex.tx(&txid)).await
+}
+
+async fn stamp(State(ex): Ex, Path(digest): Path<String>) -> Response {
+    answer(ex, move |ex| ex.stamp(&digest)).await
 }
 
 /// A cursor of an address page (`<height>.<place in the block>`, as the answer's `older` and

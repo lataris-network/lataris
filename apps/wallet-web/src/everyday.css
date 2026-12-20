@@ -97,3 +97,23 @@ fieldset.recipient > legend {
   grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
 }
 .actions:empty { display: none; }
+
+/* The offline signer's review (pages/Signer.tsx): each output on its own, its whole address or data wrapping. */
+.review-outputs {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: var(--s-2);
+}
+.review-output {
+  display: grid;
+  gap: var(--s-1);
+}
+.review-output .hash-full code,
+.review-output .data-hex,
+.review-output code {
+  overflow-wrap: anywhere;
+}
+.amount-exact {
+  font-variant-numeric: tabular-nums;
+}

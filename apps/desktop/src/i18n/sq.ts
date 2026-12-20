@@ -98,6 +98,8 @@ export const sq: Readonly<Record<string, string>> = {
   "app.to_watch_more_addresses_choose_a": "Për të vëzhguar më shumë adresa, zgjidhni një paketë më të re ({command}).",
   "app.bundle_with_more_keys": "Paketë me më shumë çelësa",
   "app.watch_key_bundle": "Paketa e çelësave të vëzhgimit",
+  "app.or_paste_the_phone_s_frames": "Ose ngjitni kornizat e eksportit të një telefoni",
+  "app.watch_only_from_a_phone": "Nga një telefon Lataris që është nënshkrues jashtë linje: tregoni eksportin e tij në telefon, lexoni kodin QR të animuar me një pajisje tjetër dhe ngjitni këtu kornizat (rreshtat që fillojnë me LTRW/). Ky aplikacion nuk mund të përdorë kamerë.",
   "app.chosen": "Zgjedhur: {name}",
   "app.birth_height_optional": "Lartësia e lindjes (opsionale)",
   "app.the_first_block_that_can_hold": "Blloku i parë që mund të përmbajë pagesat e tij. Lëreni bosh për ta lexuar zinxhirin nga fillimi.",

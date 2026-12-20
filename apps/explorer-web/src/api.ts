@@ -2,6 +2,7 @@
 
 import { type Translate, withNetworkNames } from "@ltr/ui-kit";
 import { EN } from "./i18n/text";
+import type { StampAnswer } from "./stamp";
 
 export interface BlockListItem {
   height: number;
@@ -390,6 +391,8 @@ export const api = {
   mining: (window: number) => get<Mining>(`/api/mining?window=${window}`),
   reorgs: () => get<Reorgs>("/api/reorgs?limit=50"),
   outputs: () => get<Outputs>("/api/outputs"),
+  /** The stamps of a file digest (../stamp.ts): only the digest is sent, never the file. */
+  stamp: (digest: string) => get<StampAnswer>(`/api/stamp/${q(digest)}`),
 };
 
 /** Where a search result lives in the app. */

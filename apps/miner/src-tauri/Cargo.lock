@@ -2724,6 +2724,7 @@ name = "ltr-wallet-api"
 version = "0.1.1"
 dependencies = [
  "hex",
+ "libc",
  "ltr-consensus",
  "ltr-json",
  "ltr-primitives",

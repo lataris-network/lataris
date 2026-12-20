@@ -29,6 +29,7 @@ python3 -I scripts/vectors/rules_check.py
 python3 -I scripts/vectors/ptree_ref.py --check  # [PT-*] reference vectors
 python3 -I scripts/vectors/rescue_ref.py --check  # ADR 0015 draft vectors (xi -> pk -> program)
 python3 -I scripts/vectors/message_ref.py --check  # [WAL-11] message-signature vector
+python3 -I scripts/vectors/stamp_ref.py --check  # file-stamp format vectors (docs/WALLET.md, "File stamps")
 python3 -I scripts/vectors/slh_wallet_ref.py --check  # [WAL-12] SLH-DSA wallet keys
 
 step "traceability: every SPEC rule against its Rust tests, Python checks and vectors"

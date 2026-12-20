@@ -98,6 +98,8 @@ export const de: Readonly<Record<string, string>> = {
   "app.to_watch_more_addresses_choose_a": "Um weitere Adressen zu beobachten, wählen Sie ein neueres Bundle ({command}).",
   "app.bundle_with_more_keys": "Bundle mit weiteren Schlüsseln",
   "app.watch_key_bundle": "Watch-Key-Bundle",
+  "app.or_paste_the_phone_s_frames": "Oder die Frames des Exports eines Telefons einfügen",
+  "app.watch_only_from_a_phone": "Von einem Lataris-Telefon, das ein Offline-Signierer ist: Zeigen Sie seinen Export auf dem Telefon an, lesen Sie den animierten QR-Code mit einem anderen Gerät und fügen Sie die Frames hier ein (Zeilen, die mit LTRW/ beginnen). Diese App kann keine Kamera verwenden.",
   "app.chosen": "Gewählt: {name}",
   "app.birth_height_optional": "Startblockhöhe (optional)",
   "app.the_first_block_that_can_hold": "Der erste Block, der ihre Zahlungen enthalten kann. Lassen Sie das Feld leer, um die Chain von Anfang an zu lesen.",

@@ -2,7 +2,7 @@
 // wrong with a stable `error.data.reason` (docs/RPC.md, "Error reasons") and the figures a sentence needs; each
 // reason has a sentence in every catalogue under `err.<reason>`. A failure with no reason, or one this wallet
 // does not know (a newer service), is shown with the service's own English words (errorText in pages/common.tsx).
-import { formatCoins, formatUnitL, NBSP, withNetworkNames } from "@ltr/ui-kit";
+import { formatCoins, formatNumber, formatUnitL, NBSP, withNetworkNames } from "@ltr/ui-kit";
 import { ApiError, Code } from "./api";
 import { currentLocale, type MessageKey, t } from "./i18n/t";
 
@@ -28,6 +28,8 @@ export const REASONS = {
   too_many_attempts: (d) => ({ time: formatUnitL(currentLocale(), num(d.wait_secs), "second") }),
   no_wallet: none,
   watch_only: none,
+  watch_export_invalid: none,
+  watch_export_wrong_network: none,
   wallet_exists: none,
   key_pool_empty: none,
   wallet_wrong_network: none,
@@ -99,6 +101,29 @@ export const REASONS = {
   swap_not_set_up: none,
   swap_refused: detail,
   swap_not_found: none,
+  // Vaults (docs/WALLET.md, "Vaults").
+  vaults_unavailable: none,
+  vaults_not_multisig: none,
+  vault_unknown: none,
+  vault_height_out_of_range: none,
+  vault_delay_out_of_range: (d) => ({ max: formatNumber(num(d.max)) }),
+  vault_height_passed: (d) => ({ tip: formatNumber(num(d.tip)) }),
+  vault_recovery_key_missing: none,
+  vault_recovery_key_invalid: none,
+  vault_recovery_key_network: none,
+  vault_not_owner: none,
+  vault_renew_locked: none,
+  vault_not_recovery: none,
+  vault_sheet_needed: none,
+  vault_locked: (d) => ({ height: formatNumber(num(d.height)) }),
+  vault_not_claimable_yet: (d) => ({ height: formatNumber(num(d.height)) }),
+  vault_unconfirmed: none,
+  vault_empty: none,
+  vault_sheet_invalid: none,
+  vault_sheet_network: none,
+  vault_sheet_not_ours: none,
+  vault_sheet_unavailable: none,
+  vault_amount_too_small: (d) => ({ min: units(d.min_units) }),
 } as const satisfies Record<string, Fill>;
 
 export type Reason = keyof typeof REASONS;

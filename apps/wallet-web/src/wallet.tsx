@@ -36,7 +36,7 @@ export function useWalletChanges() {
     const prev = last.current;
     last.current = { key, total: b.total_units };
     if (!prev || prev.key === key) return;
-    for (const k of ["history", "tx", "addresses", "book", "invoices", "savings", "coins"]) void client.invalidateQueries({ queryKey: [k] });
+    for (const k of ["history", "tx", "addresses", "book", "invoices", "savings", "vaults", "coins"]) void client.invalidateQueries({ queryKey: [k] });
     if (b.total_units > prev.total) announce(t("wallet.coins_received_your_balance_went_up"));
   }, [info, client, announce]);
 }

@@ -96,6 +96,8 @@ export const ko: Readonly<Record<string, string>> = {
   "app.to_watch_more_addresses_choose_a": "더 많은 주소를 조회하려면 더 최근 묶음({command})을 선택하세요.",
   "app.bundle_with_more_keys": "키가 더 많은 묶음",
   "app.watch_key_bundle": "조회 키 묶음",
+  "app.or_paste_the_phone_s_frames": "또는 휴대폰 내보내기의 프레임 붙여넣기",
+  "app.watch_only_from_a_phone": "오프라인 서명기인 Lataris 휴대폰에서: 휴대폰에서 내보내기를 표시하고, 다른 기기로 애니메이션 QR 코드를 읽은 다음, 여기에 프레임(LTRW/로 시작하는 줄)을 붙여 넣으세요. 이 앱은 카메라를 사용할 수 없습니다.",
   "app.chosen": "선택됨: {name}",
   "app.birth_height_optional": "생성 높이(선택)",
   "app.the_first_block_that_can_hold": "결제가 들어 있을 수 있는 첫 블록이에요. 비워 두면 체인을 처음부터 읽어요.",

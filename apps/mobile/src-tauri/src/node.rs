@@ -87,8 +87,9 @@ pub const SMOKE_MARKER: &str = "LATARIS-SMOKE-OVERRIDE";
 pub struct Running {
     /// The wallet service.
     pub service: Arc<Service>,
-    /// The light client the service runs on: stopped with the service when the network is switched.
-    pub light: Arc<Light>,
+    /// The light client the service runs on: stopped with the service when the network is switched. None in the
+    /// offline signer mode ([`start_offline`]).
+    pub light: Option<Arc<Light>>,
     /// The router of the service's routes.
     pub router: axum::Router,
     /// The `Authorization` value of the service's cookie-style JSON-RPC API (this process only).
@@ -100,7 +101,9 @@ impl Running {
     /// the light client's connections close and its thread ends before this returns.
     pub fn stop(&self) {
         self.service.stop();
-        self.light.shutdown();
+        if let Some(l) = &self.light {
+            l.shutdown();
+        }
     }
 }
 
@@ -181,6 +184,11 @@ pub fn start_with_swaps(
     node.follow_wallet(move || weak.upgrade()?.wallet());
     spawn_threads(&service).map_err(|e| format!("threads: {e}"))?;
 
+    routed(service, Some(light))
+}
+
+/// The router of `service`'s routes, with a random password of its own for the in-process JSON-RPC API.
+fn routed(service: Arc<Service>, light: Option<Arc<Light>>) -> Result<Running, String> {
     let mut secret = [0u8; 32];
     getrandom::fill(&mut secret).map_err(|e| format!("no randomness: {e}"))?;
     let password = hex::encode(secret);
@@ -202,14 +210,67 @@ pub fn start_with_swaps(
     })
 }
 
+/// The keys an offline signer derives and recognises on each chain, from index 0: its key pool (the wallet's
+/// lookahead in this mode). It exports no key past them ([`crate::signer`]), so every change output a watch-only
+/// wallet made from its exports builds pays a key it recognises (docs/SIGNER.md, section 5).
+pub const SIGNER_KEYS: u32 = 1_000;
+
+/// The offline signer (docs/ANDROID.md, "Offline signer"): the wallet service over no node
+/// ([`ltr_walletd::offline::OfflineNode`]), in the same wallet folder as the online mode on `network`. No light
+/// client, no proof-of-work engine, no swaps, and of the service's threads only the unlock timer: nothing here opens
+/// a socket or asks the network anything. Its wallets keep [`SIGNER_KEYS`] keys on each chain.
+pub fn start_offline(files: &Path, network: Network) -> Result<Running, String> {
+    start_offline_with(
+        files,
+        network,
+        WalletOptions {
+            lookahead: SIGNER_KEYS,
+            ..WalletOptions::default()
+        },
+    )
+}
+
+/// [`start_offline`] with wallet `options` (tests: a quick key derivation, a smaller key pool).
+pub fn start_offline_with(
+    files: &Path,
+    network: Network,
+    options: WalletOptions,
+) -> Result<Running, String> {
+    let config = ServiceConfig {
+        network,
+        dir: wallet_dir(files, network),
+        options,
+        poll: POLL,
+    };
+    let service = Arc::new(Service::open(
+        config,
+        ltr_walletd::offline::OfflineNode::new(network),
+    )?);
+    service
+        .passwords()
+        .keep_in(&attempts_file(files, network))
+        .map_err(|e| format!("the count of wrong passwords: {e}"))?;
+    // Only the unlock timer: the keys leave memory at the unlock's deadline. No sync, no events, no swaps.
+    let s = Arc::clone(&service);
+    std::thread::Builder::new()
+        .name("wallet-unlock-timer".into())
+        .spawn(move || s.run_unlock_timer())
+        .map_err(|e| format!("threads: {e}"))?;
+    routed(service, None)
+}
+
 /// The wallet's directory for `network`.
 fn wallet_dir(files: &Path, network: Network) -> std::path::PathBuf {
     files.join("wallet").join(network.name())
 }
 
+/// The name of a wallet's secrets file in its folder: there only for a wallet that holds keys (an HD wallet, or a
+/// multisig cosigner's), not for a watch-only one.
+pub const SECRETS_FILE: &str = "wallet.ltw";
+
 /// The wallet's secrets file for `network` (biometric unlock is bound to it).
 pub fn wallet_file(files: &Path, network: Network) -> std::path::PathBuf {
-    wallet_dir(files, network).join("wallet.ltw")
+    wallet_dir(files, network).join(SECRETS_FILE)
 }
 
 /// Where the wallet service keeps its count of wrong passwords for `network`: beside the wallet's

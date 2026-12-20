@@ -98,6 +98,8 @@ export const en = {
   "app.to_watch_more_addresses_choose_a": "To watch more addresses, choose a newer bundle ({command}).",
   "app.bundle_with_more_keys": "Bundle with more keys",
   "app.watch_key_bundle": "Watch-key bundle",
+  "app.or_paste_the_phone_s_frames": "Or paste the frames of a phone's export",
+  "app.watch_only_from_a_phone": "From a Lataris phone that is an offline signer: show its export on the phone, read the animated QR code with another device, and paste the frames here (lines starting with LTRW/). This app cannot use a camera.",
   "app.chosen": "Chosen: {name}",
   "app.birth_height_optional": "Birth height (optional)",
   "app.the_first_block_that_can_hold": "The first block that can hold its payments. Leave empty to read the chain from the start.",

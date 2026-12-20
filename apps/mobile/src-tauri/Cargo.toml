@@ -60,6 +60,10 @@ android_logger = "0.15"
 
 [dev-dependencies]
 tempfile = "3"
+# The offline signer's round trip (tests/offline_signer.rs): a regtest node in the test's process accepts the
+# transaction the phone signed and the computer's watch-only wallet sent.
+ltr-node = { path = "../../../crates/ltr-node" }
+tokio = { version = "1", default-features = false, features = ["net"] }
 
 [features]
 # A test build for the emulator smoke test only: the app connects to one regtest peer, named when it

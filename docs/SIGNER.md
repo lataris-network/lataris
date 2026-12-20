@@ -1,8 +1,8 @@
 # Signer specification (draft): hardware and air-gapped signers for Lataris
 
 **Status: draft, version 0 (2026-12-07).** What a device that holds Lataris keys and signs offline (a
-hardware wallet, an air-gapped computer, a phone kept offline) must derive, check, show and refuse. No such
-device exists yet. The normative rules are SPEC §5 and §9, quoted here with their identifiers; anything this
+hardware wallet, an air-gapped computer, a phone kept offline) must derive, check, show and refuse. The Lataris
+Android app can be one, a phone kept offline (section 11); no hardware device exists yet. The normative rules are SPEC §5 and §9, quoted here with their identifiers; anything this
 page adds is marked **(proposal)** and is not a rule until it is in SPEC. The reference behaviour is
 `ltr-wallet-cli sign` (`crates/ltr-wallet`, `Wallet::review_pslt` and `Wallet::sign_pslt_with`). The main network is live
 (since 2026-12-14) and its coins may have value to people.
@@ -119,7 +119,8 @@ This is the check that stops a compromised online machine from labelling the att
   from the 24 words would ever scan that path ([WAL-5] scans 20 past the last used address), so the coins
   would be lost to their holder unless the attacker gave the index back. Hardware wallets for other coins bound
   change paths for the same reason. The reference wallet is bounded already: it recognises only keys in its
-  key pool, which [WAL-5] keeps 20 or more past the highest used index. A reader that does not know the
+  key pool, which [WAL-5] keeps 20 or more past the highest used index; the Android app's offline signer, which
+never sees the chain, recognises the first 1,000 keys of each chain and exports no key past them (section 11). A reader that does not know the
   record keeps it ([WAL-4]), so adding it breaks no signer. The record type number is to be assigned by that
   LIP.
 
@@ -168,7 +169,8 @@ CompactSize length, and `n − m` empty items of one byte.
 ## 7. What a signer returns
 The PSLT, not a network transaction: same records, byte for byte, including unknown ones, with the new
 signatures in the witnesses. As frames ([WAL-10]) or a file. A device chooses its frame size (1 to 2,500
-bytes; the wallet service's default is 300); a signed P2PQH input adds about 5.3 KB, so larger frames help.
+bytes; the wallet service's default is 300, the Android app's offline signer uses 1,000); a signed P2PQH input adds
+about 5.3 KB, so larger frames help.
 An PSLT is final when every input has a valid witness; whoever broadcasts finalizes it.
 
 ## 8. Message signatures ([WAL-11])
@@ -218,3 +220,111 @@ reference without running Rust.
   LIP.
 - SLH-DSA and hybrid inputs, and policy-tree branches (ADR 0019: a signer would show the branch, its keys and
   its lock): after the decisions on ADR 0016 and ADR 0019.
+
+## 11. A phone as offline signer
+The Lataris Android app has an **offline signer** mode ([ANDROID.md](ANDROID.md), "Offline signer"): the phone keeps
+a single-key wallet, starts no light client and opens no connection, and signs PSLTs that a watch-only wallet on a
+computer builds. Phone and computer exchange animated QR codes only. The phone runs the reference wallet itself
+(`Wallet::review_pslt`, `Wallet::sign_pslt_with`, through the wallet service's `decodepslt` and `signpslt`), so the
+checks of section 9 that the reference passes, it passes with the same code.
+
+**How it meets this page.**
+- **Keys (section 1).** A wallet is created (24 words) or restored from its words; nothing else imports a key.
+- **Network (section 2).** A PSLT for another genesis hash is refused; the review names the network on a test
+  network and is silent on main.
+- **What it reads (section 3).** The PSLT's `LTRP/` frames, by the camera or pasted, through the same frame reader
+  as the web wallet (`apps/wallet-web/src/frames.ts`, the vector of section 3), then the wallet's own decoder.
+- **Own outputs (section 5).** The phone keeps a key pool, so the "stateless devices" proposal does not apply: an
+  output is its own only if it pays one of the **1,000 keys of each chain from index 0** that the phone derives
+  (`node::SIGNER_KEYS` in `apps/mobile/src-tauri/src/node.rs`), and that is the stated bound. The phone exports no
+  key past them, so a watch-only wallet made from its exports never builds change it cannot recognise. The phone
+  never sees the chain, so it cannot bound change by the highest index used: a compromised computer can put change
+  at any index the phone exported, more than 100 past the last one used (one batch of 150 is enough). A restore
+  from the words with the default window of 100 would not find it; `rescan` with a `gap` of 1,000 does
+  (`docs/WALLET.md`, "The address window"). The coins are not lost, and the review says so on screen: it shows the
+  index of every own change and receive output, and at index 100 or more it warns that a restored wallet may not
+  find the coin until a rescan with a larger window.
+- **What it shows (section 6).** On the phone's own screen: every output that leaves the wallet with its whole address
+  in groups of 4 and its amount as an exact decimal of LTR with 8 decimals from integer units (marked "multisig
+  address" for version 2); own change and own receive outputs, marked; data outputs, with their bytes in hex; the
+  amount leaving the wallet, the fee, the fee rate and the coins spent; coins that are not the wallet's (not signed);
+  an absolute lock time that is a time, and every relative lock (version 2 or more, bit 31 clear, in blocks or in
+  units of 512 seconds). It shows the index of own change and receive outputs (the MAY of the change path; the
+  index comes from the phone's own key pool, `key_index` and `path` in `decodepslt`), and it has no multisig input
+  to show: the phone holds single-key wallets only.
+- **Refusals (section 6).** The reason comes from the reference (`refusal` in `decodepslt`, `PsltReview::refusal`): a
+  change label on an output that does not pay the phone is refused with no override; a fee rate above 1,000 units/vB,
+  or a fee above the amount leaving the wallet, is signed only after a separate tick ("I checked the fee and want to
+  sign it anyway") and a separate, secondary button ("Sign with this fee"); the ordinary button stays disabled. The
+  reserved-version refusal remains a proposal: neither the reference nor the phone applies it.
+- **Signing.** The review is shown while the wallet is locked, so it judges the outputs by the wallet's database
+  (`verified` false). The wallet is unlocked for 60 seconds by its password or biometric unlock; the phone then
+  decodes the PSLT again, with the keys derived from the seed, and signs only if that review is `verified` and
+  counts every input and output as the wallet's own, or not, exactly as the one shown (a database altered to show
+  someone else's output as change stops here). It signs, and is locked again at once; the phone checks that the
+  signed PSLT is the payment it showed before it shows it.
+- **What it returns (section 7).** The PSLT, as `LTRP/` frames of 1,000 bytes.
+- **Messages (section 8).** The phone does not sign messages.
+
+**The watch-only export.** The phone hands its public keys to the computer as an animated QR code. It is a format of
+this wallet, not of SPEC: the computer turns it into the [WAL-6] keys it holds, and a watch-only wallet made from it is
+the same as one made from the bundle file (`crates/ltr-wallet/src/watchframes.rs`).
+```
+export = "ltrw" 0xFF ‖ version u8 (1) ‖ genesis_hash (32) ‖ count u32 LE
+       ‖ count × (path as 5 × u32 LE, indexes without the hardened bit ‖ public key (1,952))
+frame  = LTRW/<seq>/<total>/<checksum8>/<payload>
+```
+- The frames follow every rule of [WAL-10] in section 3 (sizes, any order, copies, the checksum over the whole
+  export, at most 1 MiB, so at most 531 keys), with `LTRW` in place of `LTRP` so that a reader never takes one for
+  the other.
+- A reader refuses an export of another network or version, no keys, trailing bytes, a path that is not a single-key
+  [WAL-2] path of that network (purpose 204, its coin type, account 0, change 0 or 1, every index below 2^31), and a
+  path or key given twice (`watch_export_invalid`, `watch_export_wrong_network`).
+- The phone exports 50 (the default), 100 or 150 receive keys and as many change keys at a time, from a chosen
+  index, within its 1,000, in frames of 500 or 1,000 bytes (2,000-byte frames make codes of some 3,200 characters,
+  QR version 40, too dense to offer). 150 of each is about 592 KB; 50 of each is about 198 KB, some 200 frames of
+  1,000 bytes, which at 400 ms a frame is about 80 seconds a loop. None of this has been measured with a real
+  phone and camera yet. Both screens show the network, the number of keys, both ranges and the first receive
+  address, to be compared before the computer uses the wallet.
+- Every key the export carries is checked against the seed first (review finding M5): a key read from the
+  wallet's database counts only once an unlock in this process has checked it, so the export asks for the
+  wallet's password (or biometric unlock) and locks the wallet again once the code is shown. A key the seed does
+  not derive stops the export (`wallet_inconsistent`); the comparison of the first address on both screens cannot
+  catch a swapped database, because the phone would show the same swapped key.
+
+**On the computer.**
+- The web wallet's first screen, "Watch a wallet kept on an offline phone", reads the export by camera or paste,
+  shows what it holds, and creates the watch-only wallet once the person confirms that the network and the first
+  receive address match the phone (`decodewatchframes`, then `createwatchonly` with the frames).
+- The desktop app's watch-only card takes the frames pasted, or a text file of them, as well as the bundle file; it
+  cannot use a camera.
+- The watch-only wallet scans from block 0. It builds the PSLT; its review points to "Show it to your phone", which
+  shows the PSLT as an animated QR code (Transfer). The signed PSLT read back on Transfer is finalized and sent.
+- Later batches of keys are added with `importwatchkeys` (the command-line client, or the desktop app's card).
+
+**Decided here, where this page left the choice.**
+- The bound of section 5 is the key pool: 1,000 keys per chain from index 0. Its cost, change a restore may miss
+  (above), is shown on screen rather than prevented: a smaller bound would not remove it, since every later batch
+  starts past the default window.
+- Going back online needs the wallet's password as well as the confirmation: the app checks it through the
+  wallet service (with its wait after wrong passwords), so a script in the page cannot take the keys online. The
+  mode is one for both networks, so the password must open every wallet on the phone, whichever network it is on
+  (decided by the wallet files on disk, not by the wallet the running service holds): a switch to a network without
+  a wallet, or a wallet made there with a known password, takes no key online. Entering the mode with a wallet
+  asks for the same password, so no one enters a mode they cannot leave.
+- The per-output key-path record is not used. The reserved-version refusal and message signatures are not
+  implemented.
+- The signed frames are 1,000 bytes. The wallet locks after every signature and after every export.
+- The export format above is the app's own; it needs no LIP because it carries [WAL-6] keys only.
+
+Tested: `apps/mobile/src-tauri/tests/offline_signer.rs`, which runs the export, a PSLT built by the computer's
+watch-only wallet, the phone's review and signature and a regtest node accepting the transaction, with the refusals
+of a forged change label (no override) and of a fee rate above the limit (signed only with the override);
+`tests/offline_mode.rs` (no socket left after any step in the mode, a review and a signature included);
+`lib.rs`'s tests (going online needs the password of every wallet on the phone, also from another network; entering
+the mode with a wallet needs it too); `bins/ltr-walletd/src/offline.rs`; `crates/ltr-wallet`'s
+watch-frame tests and `wallet::verify` (an export never hands out a key unchecked against the seed; the review's key
+paths); the web wallet's `src/signer.test.ts` (the far-index warning, the second review after the unlock, and the pages' sign and export
+sequences: nothing is signed when the second reading judges an output otherwise, and the wallet is locked again
+after a signature and an export, on an error too) and
+`src/pages/Signer.test.ts` (when the Sign button is offered, the password to go online and to enter the mode, Settings' connection).

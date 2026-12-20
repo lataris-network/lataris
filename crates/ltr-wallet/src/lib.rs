@@ -25,7 +25,9 @@ pub mod pslt;
 pub mod savings;
 pub mod store;
 pub mod sync;
+pub mod treevault;
 pub mod wallet;
+pub mod watchframes;
 pub mod work;
 
 pub use derive::{KeyChain, KeyPath};
@@ -38,11 +40,12 @@ pub use mnemonic::Mnemonic;
 pub use multisig::{MULTISIG_ACCOUNT, MultisigSetup};
 pub use payreq::{Invoice, InvoiceState, InvoiceStatus, PaymentUri};
 pub use pslt::{
-    Destination, MAX_FEE_RATE, OutputRole, Pslt, PsltReview, TreeInput, UnknownRecords,
+    Destination, MAX_FEE_RATE, OutputRole, Pslt, PsltReview, Refusal, TreeInput, UnknownRecords,
 };
 pub use savings::{SavingsKey, SavingsKind, SavingsPath};
 pub use store::{TxRecord, TxStatus};
 pub use sync::{ChainSource, SyncReport, sync};
+pub use treevault::{VaultKind, VaultRecord, VaultRole, VaultSheet};
 pub use wallet::everyday::{Direction, HistoryFilter, MAX_PAST_RECIPIENTS};
 pub use wallet::{
     BACKUP_REMINDER_SECS, RECENT_EVENT_SECS, RESCANNING, RESTORE_SCANNING, RescueDrill,
@@ -59,6 +62,7 @@ pub use wallet::{
     MAX_MIGRATION_BATCHES, MIGRATION_PRIVACY_NOTICE, MigrationBatch, MigrationOptions,
     MigrationPlan, MigrationSchedule, SAVINGS_NOTICE, SavingsBalances,
 };
+pub use wallet::{NewVault, VaultAction, VaultCoin, VaultSpend, VaultState};
 
 /// The genesis hash of `network`, which every PSLT commits to ([WAL-4]).
 pub fn genesis_hash(network: ltr_primitives::Network) -> ltr_primitives::BlockHash {

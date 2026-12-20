@@ -35,6 +35,11 @@ const HOST: &str = "127.0.0.1";
 /// What the page is told its CSRF token is: the real one never leaves this module.
 const PAGE_TOKEN: &str = "app";
 
+/// Methods of walletd's browser allowlist that the app's page may not call: making a watch-only wallet is the
+/// computer's side of the offline signer, and no screen of the app does it. In the signer mode a watch-only wallet
+/// would hold no key, and a script in the page has no use for one.
+pub const NOT_IN_THE_APP: [&str; 2] = ["createwatchonly", "decodewatchframes"];
+
 /// One call from the page.
 #[derive(Debug, Deserialize)]
 pub struct ApiRequest {
@@ -62,6 +67,36 @@ pub struct ApiReply {
 }
 
 impl ApiReply {
+    /// The refusal of the app's page's call `req` when it is one of [`NOT_IN_THE_APP`] (a JSON-RPC answer worded as
+    /// the service words a method off its allowlist), or none. The call is read as the service reads it: one call
+    /// (a browser session's batch is refused there). [`crate::App::api`] asks this before the bridge; the bridge
+    /// itself, which a test also uses for a computer's page, leaves the allowlist to the service.
+    pub fn not_in_the_app(req: &ApiRequest) -> Option<Self> {
+        if req.path != "/api/rpc" || !req.method.eq_ignore_ascii_case("POST") {
+            return None;
+        }
+        let call = serde_json::from_str::<serde_json::Value>(req.body.as_deref()?).ok()?;
+        let method = call.get("method")?.as_str()?;
+        if !NOT_IN_THE_APP.contains(&method) {
+            return None;
+        }
+        let id = call.get("id").cloned().unwrap_or(serde_json::Value::Null);
+        Some(Self {
+            status: StatusCode::OK.as_u16(),
+            headers: HashMap::from([("content-type".into(), "application/json".into())]),
+            body: serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {
+                    "code": ltr_rpc::error::METHOD_NOT_FOUND,
+                    "message": format!("{method} is not available in this app"),
+                    "data": { "reason": "not_available_here", "method": method },
+                },
+            })
+            .to_string(),
+        })
+    }
+
     fn refused(status: StatusCode, message: &str) -> Self {
         Self {
             status: status.as_u16(),
@@ -578,6 +613,35 @@ pub(crate) mod tests {
                 "{method}: {v}"
             );
         }
+    }
+
+    /// No screen of the app makes a watch-only wallet (that is the computer's side of the offline signer), and in
+    /// the signer mode one made by a script in the page would hold no key to protect: the bridge refuses both calls,
+    /// as the service words a method off the allowlist, before they reach it (`App::api`).
+    #[test]
+    fn the_app_s_page_cannot_make_a_watch_only_wallet() {
+        for (method, params) in [
+            ("createwatchonly", json!({ "keys": ["LTRW/1/1/00"] })),
+            ("decodewatchframes", json!({ "frames": ["LTRW/1/1/00"] })),
+        ] {
+            let r = ApiReply::not_in_the_app(&rpc_with(method, params)).unwrap();
+            assert_eq!(r.status, 200);
+            let v = json_of(&r);
+            assert_eq!(v["error"]["code"], -32601, "{method}: {v}");
+            assert_eq!(
+                v["error"]["data"]["reason"], "not_available_here",
+                "{method}: {v}"
+            );
+            assert!(
+                v["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("not available in this app"),
+                "{method}: {v}"
+            );
+        }
+        assert!(ApiReply::not_in_the_app(&rpc("getwalletinfo")).is_none());
+        assert!(ApiReply::not_in_the_app(&req("GET", "/api/session", None)).is_none());
     }
 
     /// The service's reveal rule reaches the page through the bridge too: a new wallet's words

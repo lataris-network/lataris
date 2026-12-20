@@ -1,6 +1,6 @@
 //! Tauri's build step. The app's commands get an ACL manifest: each needs a permission that
 //! `capabilities/main.json` grants to the app's own window only (`api`, biometric unlock's four, the
-//! network's three and the screen protection's one).
+//! network's three, the screen protection's one and the offline signer's three).
 
 #[allow(clippy::print_stderr)]
 fn main() {
@@ -17,6 +17,9 @@ fn main() {
             "network_choose",
             "network_connection",
             "screen_secure",
+            "signer_status",
+            "signer_choose",
+            "signer_export",
         ]));
     if let Err(e) = tauri_build::try_build(attrs) {
         eprintln!("tauri-build failed: {e:#}");

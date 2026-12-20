@@ -98,6 +98,8 @@ export const tr: Readonly<Record<string, string>> = {
   "app.to_watch_more_addresses_choose_a": "Daha fazla adresi izlemek için daha yeni bir paket seçin ({command}).",
   "app.bundle_with_more_keys": "Daha fazla anahtarlı paket",
   "app.watch_key_bundle": "İzleme anahtarı paketi",
+  "app.or_paste_the_phone_s_frames": "Veya bir telefonun dışa aktarımının karelerini yapıştırın",
+  "app.watch_only_from_a_phone": "Çevrimdışı imzalayıcı olan bir Lataris telefonundan: telefonda dışa aktarımını gösterin, animasyonlu QR kodunu başka bir cihazla okuyun ve kareleri buraya yapıştırın (LTRW/ ile başlayan satırlar). Bu uygulama kamera kullanamaz.",
   "app.chosen": "Seçilen: {name}",
   "app.birth_height_optional": "Başlangıç yüksekliği (isteğe bağlı)",
   "app.the_first_block_that_can_hold": "Ödemelerini içerebilecek ilk blok. Zinciri baştan okumak için boş bırakın.",

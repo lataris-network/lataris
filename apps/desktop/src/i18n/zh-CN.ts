@@ -96,6 +96,8 @@ export const zhCN: Readonly<Record<string, string>> = {
   "app.to_watch_more_addresses_choose_a": "要观察更多地址，请选择较新的密钥包（{command}）。",
   "app.bundle_with_more_keys": "包含更多密钥的密钥包",
   "app.watch_key_bundle": "观察密钥包",
+  "app.or_paste_the_phone_s_frames": "或粘贴手机导出的帧",
+  "app.watch_only_from_a_phone": "来自作为离线签名器的 Lataris 手机：在手机上显示其导出，用另一台设备读取动画二维码，然后把帧粘贴到这里（以 LTRW/ 开头的行）。此应用无法使用摄像头。",
   "app.chosen": "已选择：{name}",
   "app.birth_height_optional": "起始高度（可选）",
   "app.the_first_block_that_can_hold": "可能包含其付款的第一个区块。留空则从头读取区块链。",

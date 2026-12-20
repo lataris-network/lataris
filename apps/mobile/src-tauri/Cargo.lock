@@ -2780,6 +2780,7 @@ dependencies = [
  "ltr-crypto",
  "ltr-light",
  "ltr-maker",
+ "ltr-node",
  "ltr-primitives",
  "ltr-randomx",
  "ltr-rpc",
@@ -3155,6 +3156,7 @@ name = "ltr-wallet-api"
 version = "0.1.1"
 dependencies = [
  "hex",
+ "libc",
  "ltr-consensus",
  "ltr-crypto",
  "ltr-json",
@@ -3179,6 +3181,7 @@ dependencies = [
  "ltr-consensus",
  "ltr-primitives",
  "ltr-rpc",
+ "ltr-swap",
  "ltr-wallet",
  "ltr-wallet-api",
  "ltr-windows",

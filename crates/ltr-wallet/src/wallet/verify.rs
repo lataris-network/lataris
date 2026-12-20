@@ -297,6 +297,67 @@ mod tests {
     }
 
     #[test]
+    fn a_watch_only_export_hands_out_no_key_unchecked_against_the_seed() {
+        // Review finding (A4): the export copied the public keys stored in wallet.redb, so a
+        // database with someone else's keys made a watch-only copy hand out their addresses.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("w");
+        let mut w = create(&dir, 15, false);
+        let honest = w.export_watch_keys_range(0, 10).unwrap();
+        w.lock();
+        // Derived here: checked, so a locked export of them still works in this process.
+        assert_eq!(w.export_watch_keys_range(0, 10).unwrap(), honest);
+        drop(w);
+        // Read again, nothing is checked yet: the export needs the seed.
+        let mut w = open(&dir);
+        assert!(matches!(
+            w.export_watch_keys_range(0, 10),
+            Err(WalletError::Locked)
+        ));
+        w.unlock(PW, None).unwrap();
+        assert_eq!(w.export_watch_keys_range(0, 10).unwrap(), honest);
+        drop(w);
+        // Someone puts their key at receive index 3.
+        let mut store = Store::open(&dir.join(DB_FILE)).unwrap();
+        let theirs = TestKey::new(205).pk;
+        let mut batch = Batch::default();
+        batch.keys.push((
+            *p2pqh_program(&theirs).as_bytes(),
+            KeyEntry {
+                path: Some(KeyPath::new(Network::Regtest, KeyChain::Receive, 3)),
+                public_key: Some(theirs.clone()),
+            },
+        ));
+        store.commit(&batch).unwrap();
+        drop(store);
+        let mut w = open(&dir);
+        // Locked: refused, never their key.
+        assert!(matches!(
+            w.export_watch_keys_range(0, 10),
+            Err(WalletError::Locked)
+        ));
+        // The unlock itself refuses that database.
+        assert!(matches!(w.unlock(PW, None), Err(WalletError::Tampered(_))));
+        // A key that comes in while the seed is at hand is checked at the export.
+        let mut w = create(&tmp.path().join("v"), 16, false);
+        let program = *p2pqh_program(&theirs).as_bytes();
+        let path = KeyPath::new(Network::Regtest, KeyChain::Change, 4);
+        let own = *w.by_path.get(&path).unwrap();
+        w.keys.remove(&own);
+        w.verified.remove(&own);
+        w.insert_key(
+            program,
+            KeyEntry {
+                path: Some(path),
+                public_key: Some(theirs),
+            },
+        );
+        let err = w.export_watch_keys_range(0, 10).unwrap_err();
+        assert!(matches!(err, WalletError::Tampered(_)), "{err}");
+        assert!(err.to_string().contains("nothing was exported"), "{err}");
+    }
+
+    #[test]
     fn a_database_missing_the_first_key_is_not_this_wallets() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("w");
@@ -410,6 +471,65 @@ mod tests {
         assert_eq!(review.destinations[1], Destination::OwnChange);
         // And the next unlock refuses that database.
         assert!(matches!(w.unlock(PW, None), Err(WalletError::Tampered(_))));
+    }
+
+    #[test]
+    fn the_review_gives_the_key_path_of_each_own_output() {
+        // Review finding (A4): an offline signer shows the index of its own change and receive
+        // outputs, so a far index can be pointed out.
+        let tmp = tempfile::tempdir().unwrap();
+        let w = create(&tmp.path().join("w"), 17, false);
+        let at = |chain, index| {
+            let path = KeyPath::new(Network::Regtest, chain, index);
+            (path, w.lock_for(w.by_path.get(&path).unwrap()))
+        };
+        let (spent_path, spent_lock) = at(KeyChain::Receive, 0);
+        let (change_path, change_lock) = at(KeyChain::Change, 17);
+        let (receive_path, receive_lock) = at(KeyChain::Receive, 2);
+        let tx = Transaction {
+            version: 2,
+            inputs: vec![TxIn {
+                prevout: OutPoint::new(Txid::ZERO, 0),
+                sequence: 0,
+                witness: Witness(Vec::new()),
+            }],
+            outputs: vec![
+                TestKey::new(206).out(10_000_000),
+                TxOut {
+                    value: Amount::from_units(50_000_000),
+                    lock: change_lock,
+                },
+                TxOut {
+                    value: Amount::from_units(39_990_000),
+                    lock: receive_lock,
+                },
+            ],
+            lock_time: 0,
+        };
+        let pslt = Pslt::new(
+            w.params.genesis_hash,
+            tx,
+            vec![TxOut {
+                value: Amount::from_units(100_000_000),
+                lock: spent_lock,
+            }],
+            vec![Some(spent_path)],
+            vec![OutputRole::Payment, OutputRole::Change, OutputRole::Payment],
+        )
+        .unwrap();
+        let review = w.review_pslt(&pslt);
+        assert_eq!(
+            review.destinations,
+            [
+                Destination::External,
+                Destination::OwnChange,
+                Destination::OwnReceive
+            ]
+        );
+        assert_eq!(
+            review.own_paths,
+            [None, Some(change_path), Some(receive_path)]
+        );
     }
 
     #[test]

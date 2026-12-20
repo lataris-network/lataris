@@ -104,6 +104,8 @@ export const ptBR: Readonly<Record<string, string>> = {
   "app.to_watch_more_addresses_choose_a": "Para observar mais endereços, escolha um pacote mais novo ({command}).",
   "app.bundle_with_more_keys": "Pacote com mais chaves",
   "app.watch_key_bundle": "Pacote de chaves de observação",
+  "app.or_paste_the_phone_s_frames": "Ou cole os quadros da exportação de um telefone",
+  "app.watch_only_from_a_phone": "De um telefone Lataris que é um assinador offline: mostre a exportação dele no telefone, leia o código QR animado com outro dispositivo e cole aqui os quadros (linhas que começam com LTRW/). Este aplicativo não pode usar uma câmera.",
   "app.chosen": "Escolhido: {name}",
   "app.birth_height_optional": "Altura de início (opcional)",
   "app.the_first_block_that_can_hold": "O primeiro bloco que pode conter os pagamentos dela. Deixe em branco para ler a cadeia desde o início.",

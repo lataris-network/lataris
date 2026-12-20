@@ -1430,6 +1430,41 @@ Identifiers are `[WAL-n]`; they are tested like consensus rules.
   recomputes: an older copy of a row, a deleted row or an injected row is refused. A copy of the whole vault
   from one moment is consistent and not detectable by the vault itself. A new password rewrites only the
   [WAL-3] file. While the wallet is locked nothing read from the rows is in memory.
+- **[WAL-15]** Vaults (local; policy-tree outputs, `0x05`, [PT-TREE], LIP-2). A vault is a policy-tree
+  output whose leaves ([PT-LEAF] version 0, one key each, `m = n = 1`) hold ML-DSA-65 keys derived from the
+  [WAL-1] seed with the [WAL-2] tree at `m/204'/coin'/5'/chain'/index'`: chain **0** the owner's key, chain
+  **1** a recovery key handed to someone else, chain **2** index 0 the memo key node ξ. Two kinds:
+  ```
+  locked    root = H_leaf(owner leaf: key_owner, relative 0, absolute = unlock height h)     1 ≤ h < 500,000,000
+  recovery  root = B(H_leaf(owner leaf: key_owner, relative 0, absolute 0),
+                     H_leaf(recovery leaf: key_recovery, relative = N blocks, absolute 0))   1 ≤ N ≤ 65,535
+  ```
+  The owner of a locked vault spends from the block after `h` ([TX-8], lock time ≥ `h`); the holder of the
+  recovery key spends a coin confirmed at height `c` in block `c + N` or later ([TX-9], a height-based
+  relative lock), and the owner at any time. Renewing pays the coins back to the same root, which restarts
+  `N`. The funding transaction carries, in its one data-carrier output ([POL-2]), a 54-byte memo:
+  ```
+  k    = SHA-256("LTR/vaultmemokey" ‖ ξ)
+  memo = 0x10 ‖ nonce (4) ‖ (index u32 ‖ kind u8 ‖ lock u32 ‖ recovery leaf hash (32)) ⊕ ks ‖ mac (8)
+  ks   = SHA-256("LTR/vaultmemo" ‖ k ‖ nonce ‖ 0x00) ‖ SHA-256("LTR/vaultmemo" ‖ k ‖ nonce ‖ 0x01), first 41 bytes
+  mac  = first 8 bytes of SHA-256("LTR/vaultmac" ‖ k ‖ memo[0..46] ‖ root)
+  ```
+  (integers little-endian; `kind` 0 locked, 1 recovery; the recovery leaf hash is zero for a locked vault).
+  A wallet reads the memo of every transaction that spends one of its own coins, keeps the memo key so it can
+  do so while locked, and accepts a memo only when its mac binds the root of a `0x05` output of the same
+  transaction; a restore from the words therefore finds every vault this wallet funded, and the owner's key.
+  A recovery key's public key does not fit in a memo, so for a recovery vault the wallet writes a **recovery
+  sheet**: JSON with `format = "lataris-vault-sheet"`, `version = 1`, `network`, `kind`, `address`, `root`,
+  `created_height`, `unlock_height` or `delay_blocks`, both leaves (base64 of their [PT-LEAF] bytes) and
+  `checksum` = the first 8 bytes, hex, of SHA-256 over `format ‖ 0x00 ‖ version u64 ‖ network ‖ 0x00 ‖ kind ‖
+  0x00 ‖ lock u32 ‖ created_height u32 ‖ owner leaf ‖ recovery leaf`. A reader refuses a sheet whose
+  checksum, root, address, network or leaf shape does not match. A recovery key is given as text
+  `ltrkey1.<network>.<index>.<base64url public key>.<check>`, the check the first 4 bytes of SHA-256 of the
+  text before it, hex. Vault coins are kept out of the balances and out of coin selection. A signer refuses
+  ([WAL-4], no override) an output labelled change that pays a vault, its own included. Vaults are open on
+  regtest and the testnet; on main every vault method is refused while the wallet's one switch
+  (`treevault::VAULTS_ON_MAIN`) is off, and a wallet there neither derives the memo key nor reads memos (the
+  key is derived at the first unlock after the switch is on).
 
 ## Node operations (non-consensus, local)
 

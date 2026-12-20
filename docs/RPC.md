@@ -286,8 +286,15 @@ is added with its sentence in all thirteen catalogues.
 | `not_available_here` | -32601 (a method the web or browser wallet does not offer) | `method` |
 | `swaps_elsewhere` | -32601 (swap methods in a host without swaps) | |
 | `watch_only`, `wallet_exists`, `key_pool_empty`, `wallet_wrong_network`, `bad_wallet_file`, `weak_wallet_file`, `wallet_inconsistent`, `unknown_coin` | -4 | |
+| `watch_export_invalid`, `watch_export_wrong_network` | -4: `decodewatchframes`, and `createwatchonly` or `importwatchkeys` given the `LTRW/` frames of a watch-only export ([SIGNER.md](SIGNER.md) section 11) | |
+| `vaults_unavailable`, `vaults_not_multisig`, `vault_*` | -8, the vault methods (docs/WALLET.md, "Vaults") | `max` (`vault_delay_out_of_range`), `tip` (`vault_height_passed`), `height` (`vault_locked`, `vault_not_claimable_yet`), `min_units` (`vault_amount_too_small`) |
 | `swap_*` | the swap methods | `getswapquotes` rows in `errors` also carry `reason` (and `min_units`, `max_units` for `swap_amount_range`) |
 
+The vault reasons are `vault_unknown`, `vault_height_out_of_range`, `vault_delay_out_of_range`, `vault_height_passed`,
+`vault_recovery_key_missing`, `vault_recovery_key_invalid`, `vault_recovery_key_network`, `vault_not_owner`,
+`vault_renew_locked`, `vault_not_recovery`, `vault_sheet_needed`, `vault_locked`, `vault_not_claimable_yet`,
+`vault_unconfirmed`, `vault_empty`, `vault_sheet_invalid`, `vault_sheet_network`, `vault_sheet_not_ours`,
+`vault_sheet_unavailable` and `vault_amount_too_small`.
 The swap reasons are `swap_quote_expired`, `swap_not_signed`, `swap_quote_other_network`, `swap_terms_differ`,
 `swap_exists`, `swap_maker_paused`, `swap_pair_not_traded`, `swap_amount_range`, `swap_quote_mismatch`,
 `swap_fees_exceed`, `swap_chain_stale`, `swap_maker_unknown`, `swap_maker_identity`, `swap_maker_url_invalid`,

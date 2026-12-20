@@ -21,6 +21,7 @@ describe("the documented routes", () => {
       "/api/address/{address}?older=&newer=",
       "/api/mempool",
       "/api/search?q=",
+      "/api/stamp/{digest}",
       "/api/supply",
       "/api/mining?window=",
       "/api/reorgs?limit=",

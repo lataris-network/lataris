@@ -26,6 +26,9 @@ ltr-primitives.workspace = true
 ltr-rpc.workspace = true
 ltr-wallet.workspace = true
 ltr-wallet-api = { workspace = true, features = ["swap"] }
+# File stamps: verify-stamp asks an explorer over HTTPS (plain HTTP to loopback only), with the
+# swap engine's client (already here through ltr-wallet-api's swaps).
+ltr-swap.workspace = true
 axum.workspace = true
 clap.workspace = true
 getrandom = "0.4"
@@ -54,7 +57,6 @@ ltr-windows.workspace = true
 [dev-dependencies]
 ltr-consensus = { workspace = true, features = ["testkit"] }
 ltr-node.workspace = true
-ltr-swap.workspace = true
 tempfile.workspace = true
 ureq.workspace = true
 

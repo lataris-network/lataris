@@ -30,6 +30,10 @@ serde_json.workspace = true
 tracing.workspace = true
 zeroize = "1"
 
+# O_NOFOLLOW for a vault's recovery sheet file.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 ltr-consensus = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true

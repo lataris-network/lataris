@@ -31,9 +31,13 @@ use crate::node::DEFAULT_CONF_TARGET;
 mod control;
 mod everyday;
 mod savings;
+mod signer;
+mod stamp;
 mod tools;
+mod vaults;
 mod work;
 
+pub use signer::{DEFAULT_SIGNER_EXPORT, DEFAULT_WATCH_FRAME_BYTES, MAX_SIGNER_EXPORT};
 pub use tools::HEALTH_NOTE;
 pub use work::WORK_NOTE;
 
@@ -96,12 +100,15 @@ pub const METHODS: &[&str] = &[
     "createmultisig",
     "createpslt",
     "createsendallpslt",
+    "createvault",
     "createwallet",
     "createwatchonly",
     "decodepslt",
     "decodepsltframes",
+    "decodewatchframes",
     "decryptwalletdb",
     "encodepsltframes",
+    "encodewatchframes",
     "encryptwalletdb",
     "estimatefees",
     "exportlabels",
@@ -122,6 +129,9 @@ pub const METHODS: &[&str] = &[
     "getswapquotes",
     "gettransaction",
     "gettransactionwork",
+    "getvaultinfo",
+    "getvaultrecoverykey",
+    "getvaultsheet",
     "getwallethealth",
     "getwalletinfo",
     "getwebhookinfo",
@@ -129,6 +139,7 @@ pub const METHODS: &[&str] = &[
     "help",
     "importlabels",
     "importmultisigkeys",
+    "importvaultsheet",
     "importwatchkeys",
     "listaddressbook",
     "listinvoices",
@@ -149,9 +160,11 @@ pub const METHODS: &[&str] = &[
     "send",
     "sendall",
     "sendmany",
+    "sendstamp",
     "setlabel",
     "signmessage",
     "signpslt",
+    "spendvault",
     "startswap",
     "stop",
     "sweepswapdeposit",
@@ -416,6 +429,7 @@ pub const OPEN_WHILE_DB_LOCKED: &[&str] = &[
     "createmultisig",
     "createwallet",
     "createwatchonly",
+    "decodewatchframes",
     "decryptwalletdb",
     "getswapinfo",
     "getwalletinfo",
@@ -623,9 +637,17 @@ pub fn call_as(svc: &dyn Host, method: &str, params: &Value, own: Option<&Unlock
         "exporttransactions" => tools::export_transactions(svc),
         "listwalletevents" => tools::list_events(svc, &p),
         "getsavingsinfo" => savings::info(svc),
+        "getvaultinfo" => vaults::info(svc),
+        "createvault" => vaults::create(svc, &p, own),
+        "spendvault" => vaults::spend(svc, &p, own),
+        "getvaultsheet" => vaults::sheet(svc, &p, own),
+        "importvaultsheet" => vaults::import(svc, &p, own),
+        "getvaultrecoverykey" => vaults::recovery_key(svc, &p, own),
         "getsavingslock" => savings::get_lock(svc, &p),
         "migrate" => savings::migrate(svc, &p, own),
         "decodepsltframes" => control::decode_frames(&p),
+        "encodewatchframes" => signer::encode_watch_frames(svc, &p),
+        "decodewatchframes" => signer::decode_watch_frames(svc, &p),
         "listlabels" => {
             let w = required(svc)?;
             let labels: BTreeMap<String, String> = lock(&w).labels().clone();
@@ -669,7 +691,7 @@ pub fn call_as(svc: &dyn Host, method: &str, params: &Value, own: Option<&Unlock
         "listrecipients" => everyday::list_recipients(svc),
         "gettransaction" => get_transaction(svc, &p),
         "gettransactionwork" => work::get_transaction_work(svc, &txid_param(&p, 0)?),
-        "send" | "sendmany" | "sendall" => payment(svc, method, params),
+        "send" | "sendmany" | "sendall" | "sendstamp" => payment(svc, method, params),
         "bumpfee" => bump_fee(svc, &p, false),
         "cancelpayment" => bump_fee(svc, &p, true),
         "createsendallpslt" => everyday::send_all(svc, &p, None),
@@ -730,8 +752,8 @@ pub fn call_as(svc: &dyn Host, method: &str, params: &Value, own: Option<&Unlock
             Ok(watch_bundle_json(g.network(), &keys))
         }
         "importwatchkeys" => {
-            let keys = parse_watch_keys(p.get(0, "keys").unwrap_or(&Value::Null), svc.network())
-                .map_err(|e| wallet_err(&e))?;
+            let keys =
+                signer::watch_keys_of(p.get(0, "keys").unwrap_or(&Value::Null), svc.network())?;
             let w = required(svc)?;
             let mut g = lock(&w);
             let added = g.import_watch_keys(&keys).map_err(|e| wallet_err(&e))?;
@@ -1025,8 +1047,8 @@ fn create_watch_only(svc: &dyn Host, p: &Params<'_>) -> R {
     if svc.wallet().is_some() {
         return Err(RpcError::new(WALLET_ERROR, "a wallet is already loaded"));
     }
-    let keys = parse_watch_keys(p.get(0, "keys").unwrap_or(&Value::Null), svc.network())
-        .map_err(|e| wallet_err(&e))?;
+    // A [WAL-6] bundle, or the frames of an offline signer's watch-only export.
+    let keys = signer::watch_keys_of(p.get(0, "keys").unwrap_or(&Value::Null), svc.network())?;
     let birth = u32::try_from(p.opt_u64(1, "birth_height")?.unwrap_or(0))
         .map_err(|_| RpcError::params("birth_height too large"))?;
     let creating = creation(svc)?;
@@ -1460,11 +1482,11 @@ fn broadcast_payment(
     })
 }
 
-/// `send`, `sendmany` and `sendall`, one at a time (the send lock is held from building to
-/// recording). A `request_id` is looked up first, before anything that depends on what can change
-/// between a call and its repeat (the fee estimate, the balance, the lock, the node, the chain's
-/// versions of addresses), so a repeat always gets the first payment's answer (finding X-1). The id
-/// is echoed in the answer and in every error (`request_id` in its data).
+/// `send`, `sendmany`, `sendall` and `sendstamp`, one at a time (the send lock is held from
+/// building to recording). A `request_id` is looked up first, before anything that depends on what
+/// can change between a call and its repeat (the fee estimate, the balance, the lock, the node, the
+/// chain's versions of addresses), so a repeat always gets the first payment's answer (finding
+/// X-1). The id is echoed in the answer and in every error (`request_id` in its data).
 fn payment(svc: &dyn Host, method: &str, params: &Value) -> R {
     let request = PaymentRequest::parse(method, params, if method == "send" { 10 } else { 9 })?;
     let answer = (|| {
@@ -1502,6 +1524,7 @@ fn payment(svc: &dyn Host, method: &str, params: &Value) -> R {
                 let spend = control::Spend::parse(&p, 2)?;
                 send(svc, &w, &outs, p.opt_u64(1, "fee_rate")?, &spend, request)
             }
+            "sendstamp" => stamp::send(svc, &w, &p, request),
             _ => everyday::send_all(svc, &p, Some((&w, request))),
         }
     })();
@@ -1807,6 +1830,8 @@ pub fn pslt_json(f: &Pslt, net: Network, review: Option<&PsltReview>) -> Value {
                     .or_else(|| f.savings_paths.get(i).copied().flatten().map(|p| p.to_string())),
                 "kind": spent.map(|o| lock_kind(&o.lock, savings_active)),
                 "signed": f.is_signed(i),
+                // With the transaction's version, whether it sets a relative lock ([TX-8], [TX-9]).
+                "sequence": input.sequence,
             });
             if let Some(o) = spent {
                 put_amount(&mut v, "amount", o.value);
@@ -1835,13 +1860,24 @@ pub fn pslt_json(f: &Pslt, net: Network, review: Option<&PsltReview>) -> Value {
                 // `listunspent` does): the lock itself, version and program.
                 set(&mut v, "lock", json!(hex::encode(ltr_primitives::encode::Encode::encode(&o.lock))));
             }
+            if let ltr_primitives::LockKind::DataCarrier(bytes) = o.lock.kind() {
+                // The bytes a data output carries, as a signer shows them (docs/SIGNER.md, section 6).
+                set(&mut v, "data", json!(hex::encode(bytes)));
+            }
             if let Some(d) = review.and_then(|r| r.destinations.get(i)) {
                 let mine = match d {
                     Destination::External => Value::Null,
                     Destination::OwnChange => json!("change"),
                     Destination::OwnReceive => json!("receive"),
+                    Destination::OwnVault => json!("vault"),
                 };
                 set(&mut v, "mine", mine);
+            }
+            if let Some(p) = review.and_then(|r| r.own_paths.get(i).copied().flatten()) {
+                // The key an own change or receive output pays, and its index, as a signer
+                // shows it (docs/SIGNER.md, section 11).
+                set(&mut v, "path", json!(p.to_string()));
+                set(&mut v, "key_index", json!(p.index));
             }
             put_amount(&mut v, "amount", o.value);
             v
@@ -1850,6 +1886,9 @@ pub fn pslt_json(f: &Pslt, net: Network, review: Option<&PsltReview>) -> Value {
     let mut v = json!({
         "network_matches": network_matches,
         "txid": f.tx.txid().to_string(),
+        "version": f.tx.version,
+        // A signer shows a lock time that is a time (at or above 500,000,000) (docs/SIGNER.md, section 6).
+        "lock_time": f.tx.lock_time,
         "inputs": inputs,
         "outputs": outputs,
         "complete": f.is_complete(),
@@ -1867,6 +1906,19 @@ pub fn pslt_json(f: &Pslt, net: Network, review: Option<&PsltReview>) -> Value {
         set(&mut v, "fee_rate", json!(r.fee_rate()));
         let warnings: Vec<String> = r.refusal(false).into_iter().collect();
         set(&mut v, "warnings", json!(warnings));
+        // The same refusal by name, for a screen in its own language, and whether only a separate,
+        // deliberate override (`signpslt` with `allow_high_fee`) lifts it (docs/SIGNER.md, section 6).
+        let refusal = r.refusal_kind(false).map(|k| {
+            let mut o = json!({ "reason": k.reason(), "overridable": k.overridable() });
+            match k {
+                ltr_wallet::Refusal::FalseChange(i) => set(&mut o, "output", json!(i)),
+                ltr_wallet::Refusal::UnsizedInput(i) => set(&mut o, "input", json!(i)),
+                ltr_wallet::Refusal::FeeRate(rate) => set(&mut o, "fee_rate", json!(rate)),
+                ltr_wallet::Refusal::OutputsExceedInputs | ltr_wallet::Refusal::FeeAboveSent => {}
+            }
+            o
+        });
+        set(&mut v, "refusal", json!(refusal));
     }
     v
 }

@@ -15,6 +15,8 @@ import { RequestPage, RequestsPage } from "./pages/Requests";
 import { RecoveryCardPage } from "./pages/RecoveryCard";
 import { isRestoring, restoredState, RestorePage } from "./pages/Restore";
 import { SavingsPage } from "./pages/Savings";
+import { VaultsPage } from "./pages/Vaults";
+import { vaultsOffered } from "./vaults";
 import { SendPage } from "./pages/Send";
 import { SettingsPage } from "./pages/Settings";
 import { SwapPage } from "./pages/Swap";
@@ -24,6 +26,11 @@ import { TransferPage } from "./pages/Transfer";
 import { TxPage } from "./pages/Tx";
 import { UnlockPage } from "./pages/Unlock";
 import { WelcomePage } from "./pages/Welcome";
+import { SignerExportPage, SignerHomePage, SignerSetupPage, SignerSignPage, SignerWelcomePage } from "./pages/Signer";
+import { WatchOnlyPage } from "./pages/WatchOnly";
+import { can } from "./backend";
+import { inAndroidApp } from "./network";
+import { signerBridge, useMode } from "./signer";
 import { ScreenReporter } from "./screen";
 import { useSession } from "./session";
 import { useWalletChanges, useWalletInfo } from "./wallet";
@@ -59,10 +66,12 @@ function SignedIn() {
   // From `createwallet` until the words are checked, every route is held on the flow (backup.ts): a link, back,
   // a typed address or a reload lands on it again (after a reload, from the password that shows the words again).
   const hold = useBackupHold(info.data);
+  // In the Android app, its mode: an offline signer has screens of its own (pages/Signer.tsx).
+  const mode = useMode();
   useEffect(() => {
     if (hold !== null && pathname !== HOLD_PATH) void navigate(HOLD_PATH);
   }, [hold, pathname, navigate]);
-  if (info.isPending) {
+  if (info.isPending || mode === undefined) {
     return (
       <Layout nav={false}>
         <Loading what={t("app.your_wallet")} />
@@ -88,7 +97,17 @@ function SignedIn() {
       ) : (
       <Routes>
         <Route path="/restore" element={loaded && !isRestoring() ? <Navigate to="/" replace state={restoredState()} /> : <RestorePage />} />
-        {loaded ? (
+        {loaded && mode === "signer" ? (
+          <>
+            <Route path="/" element={<SignerHomePage />} />
+            <Route path="/signer/export" element={<SignerExportPage />} />
+            <Route path="/signer/sign" element={<SignerSignPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="/recovery-card" element={<RecoveryCardPage />} />
+            <Route path="/unlock" element={<UnlockPage />} />
+            <Route path="*" element={<NotFoundPage />} />
+          </>
+        ) : loaded ? (
           <>
             <Route path="/" element={<OverviewPage />} />
             <Route path="/send" element={<SendPage />} />
@@ -106,11 +125,18 @@ function SignedIn() {
             <Route path="/transfer" element={<TransferPage />} />
             <Route path="/messages" element={<MessagesPage />} />
             <Route path="/savings" element={<SavingsPage />} />
+            {vaultsOffered() && <Route path="/vaults" element={<VaultsPage />} />}
             <Route path="/unlock" element={<UnlockPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </>
+        ) : mode === "signer" ? (
+          <Route path="*" element={<SignerWelcomePage />} />
         ) : (
-          <Route path="*" element={<WelcomePage />} />
+          <>
+            {signerBridge() !== null && <Route path="/signer/setup" element={<SignerSetupPage />} />}
+            {can("watchonly") && !inAndroidApp() && <Route path="/watch-only" element={<WatchOnlyPage />} />}
+            <Route path="*" element={<WelcomePage />} />
+          </>
         )}
       </Routes>
       )}

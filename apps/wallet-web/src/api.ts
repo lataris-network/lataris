@@ -256,17 +256,31 @@ export type Decoded = {
   network_matches: boolean;
   txid: string;
   complete: boolean;
-  /** `mine`: the input spends this wallet's coin (absent without a wallet). */
-  inputs: ({ address: string | null; signed: boolean; mine?: boolean } & Amounts<"amount">)[];
+  /** `mine`: the input spends this wallet's coin (absent without a wallet). `sequence`: with the transaction's
+   * `version`, whether it sets a relative lock ([TX-9]). */
+  inputs: ({ address: string | null; signed: boolean; mine?: boolean; sequence?: number } & Amounts<"amount">)[];
   /** `role` is what the PSLT's maker wrote and is never trusted; `mine` is this wallet's own judgement
    * from its keys (`null`: it leaves the wallet), absent without a wallet. */
   outputs: ({
     address: string | null;
     role: "payment" | "change";
-    mine?: "change" | "receive" | null;
+    mine?: "change" | "receive" | "vault" | null;
     /** The lock in hex, where there is no address (or a savings lock). */
     lock?: string;
+    /** "p2pqh", "p2pqms", "data", "reserved", a savings lock's name or "malformed". */
+    kind?: string;
+    /** A data output's bytes, in hex. */
+    data?: string;
+    /** For an output this wallet judges its own single-key change or receive output: the key's path and its
+     * index on its chain. */
+    path?: string;
+    key_index?: number;
   } & Amounts<"amount">)[];
+  /** The transaction's version and lock time ([TX-8], [TX-9]). */
+  version?: number;
+  lock_time?: number;
+  /** Why this wallet refuses to sign it, by name (null: it does not); absent without a wallet (signer.ts). */
+  refusal?: import("./signer").Refusal | null;
   /** The fee rate, unit/vB. */
   fee_rate?: number;
   /** Own outputs were derived again from the recovery words (the wallet unlocked); false when locked. */
@@ -586,7 +600,8 @@ export const wallet = {
     rpc<LabelImport>("importlabels", { jsonl, ...(includeContacts ? { include_contacts: true } : {}) }),
   recoveryCard: () => rpc<RecoveryCard>("getrecoverycard"),
   /** The frames of an animated QR code for a PSLT (SPEC [WAL-10]). */
-  psltFrames: (pslt: string) => rpc<{ frames: string[] }>("encodepsltframes", { pslt }),
+  psltFrames: (pslt: string, frameBytes?: number) =>
+    rpc<{ frames: string[] }>("encodepsltframes", frameBytes === undefined ? { pslt } : { pslt, frame_bytes: frameBytes }),
   /** The PSLT that frames carry; refused unless every frame is there and the checksum matches. */
   psltFromFrames: (frames: string[]) => rpc<{ pslt: string }>("decodepsltframes", { frames }),
   /** A replacement for a pending payment at a higher fee rate (default: the node's estimate, at
@@ -598,6 +613,10 @@ export const wallet = {
   createChild: (txid: string, allowHighFee = false) =>
     rpc<Created & { parent: string }>("createcpfppslt", { txid, ...(allowHighFee ? { allow_high_fee: true } : {}) }),
   decode: (pslt: string) => rpc<Decoded>("decodepslt", { pslt }),
+  /** What an offline signer's watch-only export holds (its `LTRW/` frames). */
+  decodeWatchFrames: (frames: string[]) => rpc<import("./signer").WatchSummary>("decodewatchframes", { frames }),
+  /** A watch-only wallet of an offline signer's export (only where no wallet is loaded). */
+  createWatchOnly: (frames: string[]) => rpc<{ keys: number }>("createwatchonly", { keys: frames }),
   createInvoice: (r: { amount: string; label?: string; message?: string; expires_in?: number }) =>
     rpc<Invoice>("createinvoice", r),
   invoice: (id: number) => rpc<Invoice>("getinvoice", { id }),

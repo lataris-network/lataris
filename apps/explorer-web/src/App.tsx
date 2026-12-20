@@ -13,6 +13,7 @@ import { OutputsPage } from "./pages/Outputs";
 import { SearchPage } from "./pages/Search";
 import { SupplyPage } from "./pages/Supply";
 import { TxPage } from "./pages/Tx";
+import { VerifyFilePage } from "./pages/VerifyFile";
 
 export function App() {
   return (
@@ -29,6 +30,7 @@ export function App() {
         <Route path="/mining" element={<MiningPage />} />
         <Route path="/outputs" element={<OutputsPage />} />
         <Route path="/search" element={<SearchPage />} />
+        <Route path="/verify-file" element={<VerifyFilePage />} />
         <Route path="/api-docs" element={<ApiPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Routes>

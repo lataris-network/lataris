@@ -413,15 +413,21 @@ fn open_wallet(
     Ok(())
 }
 
-/// A watch-key bundle file's text, as JSON.
+/// A watch-key bundle file's text, as JSON; or the frames of a Lataris phone's watch-only export (lines starting
+/// with `LTRW/`, docs/SIGNER.md, "A phone as offline signer"), as a list the wallet service reads the same way.
 fn parse_bundle(bundle: &str) -> Result<Value, String> {
     if bundle.len() > MAX_BUNDLE {
         return Err("this file is too large to be a watch-key bundle".to_owned());
     }
+    let lines: Vec<&str> = bundle.split_whitespace().collect();
+    if !lines.is_empty() && lines.iter().all(|l| l.starts_with("LTRW/")) {
+        return Ok(Value::from(lines));
+    }
     match serde_json::from_str::<Value>(bundle) {
         Ok(v) if v.is_object() => Ok(v),
         _ => Err(
-            "this is not a watch-key bundle (the JSON file `ltr-wallet-cli export-watch` writes)"
+            "this is not a watch-key bundle (the JSON file `ltr-wallet-cli export-watch` writes) \
+             nor the frames of a phone's watch-only export (lines starting with LTRW/)"
                 .to_owned(),
         ),
     }
@@ -1656,6 +1662,27 @@ mod tests {
     fn a_bundle_must_be_a_json_object() {
         assert!(parse_bundle(r#"{"format":"x","keys":[]}"#).is_ok());
         for bad in ["", "[1,2]", "not json", "\"text\""] {
+            assert!(parse_bundle(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_phone_s_export_is_its_frames_one_per_line() {
+        let frames =
+            parse_bundle("  LTRW/1/2/78C05E60/JRQX\r\nLTRW/2/2/78C05E60/KBJU\n\n").unwrap();
+        assert_eq!(
+            frames,
+            json!(["LTRW/1/2/78C05E60/JRQX", "LTRW/2/2/78C05E60/KBJU"])
+        );
+        // Exactly as the phone shows them (QR alphanumeric, upper case), as the wallet service reads them: a
+        // lower-case prefix it would refuse is refused here, before the card says the file is fine.
+        assert!(parse_bundle("LTRW/1/2/78C05E60/JRQX\nltrw/2/2/78C05E60/KBJU").is_err());
+        // A payment's frames, or frames mixed with anything else, are neither a bundle nor an export.
+        for bad in [
+            "LTRP/1/1/78C05E60/JRQX",
+            "LTRW/1/2/78C05E60/JRQX\nLTRP/2/2/78C05E60/KBJU",
+            "LTRW/1/1/78C05E60/JRQX {}",
+        ] {
             assert!(parse_bundle(bad).is_err(), "{bad:?}");
         }
     }

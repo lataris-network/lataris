@@ -142,6 +142,9 @@ pub struct MempoolView {
     spenders: HashMap<ltr_primitives::OutPoint, (Txid, usize)>,
     /// Each address's mempool transactions, newest first.
     by_addr: HashMap<index::AddrKey, Vec<PendingTx>>,
+    /// The mempool transactions carrying each stamp digest (their first stamp output), newest
+    /// first: at most one entry per transaction, as in the index.
+    stamps: HashMap<ltr_primitives::stamp::Hash256, Vec<(Txid, u32)>>,
     /// Transactions whose effects could not be worked out whole.
     incomplete: usize,
 }
@@ -179,6 +182,7 @@ impl MempoolView {
         let (mut vsize, mut fees, mut incomplete) = (0u64, 0u64, 0usize);
         let mut spenders = HashMap::new();
         let mut by_addr: HashMap<index::AddrKey, Vec<PendingTx>> = HashMap::new();
+        let mut stamps: HashMap<ltr_primitives::stamp::Hash256, Vec<(Txid, u32)>> = HashMap::new();
         for txid in &newest {
             let Some(m) = txs.get(txid) else { continue };
             vsize = vsize.saturating_add(m.vsize);
@@ -194,6 +198,9 @@ impl MempoolView {
             }
             for (n, i) in m.tx.inputs.iter().enumerate() {
                 spenders.insert(i.prevout, (*txid, n));
+            }
+            if let Some((vout, digest)) = ltr_primitives::stamp::first_in(&m.tx) {
+                stamps.entry(digest).or_default().push((*txid, vout));
             }
             if let Some(e) = &m.effects {
                 if !e.complete {
@@ -219,6 +226,7 @@ impl MempoolView {
             histogram,
             spenders,
             by_addr,
+            stamps,
             incomplete,
         })
     }
@@ -291,6 +299,11 @@ impl MempoolView {
     /// The mempool transaction spending `op`, and its input index.
     pub fn spender(&self, op: &ltr_primitives::OutPoint) -> Option<(Txid, usize)> {
         self.spenders.get(op).copied()
+    }
+
+    /// The mempool transactions carrying the stamp `digest`, newest first: (txid, stamp output).
+    pub fn stamps_of(&self, digest: &ltr_primitives::stamp::Hash256) -> &[(Txid, u32)] {
+        self.stamps.get(digest).map_or(&[], Vec::as_slice)
     }
 
     /// The mempool transactions paying to or spending from the address `key`, newest first.

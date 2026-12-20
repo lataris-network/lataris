@@ -593,7 +593,7 @@ test("API page: every route, the wallet service's errors and limits, and the DB-
       await expect(entry.getByRole("rowheader", { name: f.name, exact: true }), `${e.id} ${f.name}`).toBeVisible();
     }
   }
-  expect(ALL_ENDPOINTS.length).toBe(20);
+  expect(ALL_ENDPOINTS.length).toBe(21);
   // The general rules.
   const general = page.getByRole("region", { name: "General", exact: true });
   for (const g of GENERAL) await expect(general.getByRole("rowheader", { name: g.name, exact: true })).toBeVisible();

@@ -12,6 +12,8 @@ import { displayLabel } from "../text";
 import { useWalletInfo } from "../wallet";
 import { BIOMETRIC_QUERY, BiometricSettings } from "./Biometric";
 import { NetworkConnection, NetworkSettings } from "./NetworkSettings";
+import { SignerConnection, SignerModeSettings } from "./Signer";
+import { useMode } from "../signer";
 import { checkNewPassword, errorText, NewPassword, Section } from "./common";
 import { WalletLanguageMenu } from "../i18n/language";
 import { t } from "../i18n/t";
@@ -421,6 +423,43 @@ function PaymentLinks() {
 export function SettingsPage() {
   usePageTitle(t("settings.settings"));
   const { signOut } = useSession();
+  // The offline signer (pages/Signer.tsx) keeps only what concerns its keys: no connection, no payments here.
+  if (useMode() === "signer") {
+    return (
+      <>
+        <div className="page-head">
+          <h1>{t("settings.settings")}</h1>
+        </div>
+        <div className="settings-grid">
+          <div className="settings-col">
+            <Section title={t("settings.recovery_words")}>
+              <CheckWords />
+              <p>
+                <Link to="/recovery-card">{t("settings.print_a_recovery_card")}</Link>{t("settings.to_write_the_words_on_it")}
+              </p>
+            </Section>
+            <Section title={t("settings.change_password")}>
+              <ChangePassword />
+            </Section>
+            <BiometricSettings />
+          </div>
+          <div className="settings-col">
+            <SignerModeSettings />
+            <SignerConnection />
+            <NetworkSettings />
+            <Section title={t("settings.appearance")}>
+              <ThemeSwitch
+                legend={t("settings.colour_scheme")}
+                hint={t("settings.the_default_follows_your_device")}
+                names={{ system: t("settings.follow_my_device"), light: t("settings.light"), dark: t("settings.dark") }}
+              />
+              <WalletLanguageMenu />
+            </Section>
+          </div>
+        </div>
+      </>
+    );
+  }
   return (
     <>
       <div className="page-head">
@@ -440,6 +479,7 @@ export function SettingsPage() {
             <ChangePassword />
           </Section>
           <BiometricSettings />
+          <SignerModeSettings />
           <NetworkSettings />
           <NetworkConnection />
           <Section title={t("settings.appearance")}>

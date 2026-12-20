@@ -13,7 +13,9 @@
 pub mod attempts;
 pub mod methods;
 pub mod node;
+pub mod offline;
 pub mod service;
+pub mod stamp;
 pub mod web;
 pub mod webhook;
 

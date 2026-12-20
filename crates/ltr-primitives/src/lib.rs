@@ -11,6 +11,7 @@ pub mod lock;
 pub mod network;
 pub mod ptree;
 pub mod sighash;
+pub mod stamp;
 pub mod transaction;
 
 #[cfg(any(test, feature = "test-strategies"))]

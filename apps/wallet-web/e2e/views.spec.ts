@@ -26,6 +26,7 @@ test("every page reflows and passes axe", async ({ page }) => {
     ["/transfer", "Move a payment"],
     ["/messages", "Sign and verify messages"],
     ["/savings", "Savings"],
+    ["/vaults", "Vaults"],
     ["/unlock", "Unlock the wallet"],
     ["/nowhere", "Page not found"],
   ];

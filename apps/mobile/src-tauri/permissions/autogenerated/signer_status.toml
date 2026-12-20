@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-signer-status"
+description = "Enables the signer_status command without any pre-configured scope."
+commands.allow = ["signer_status"]
+
+[[permission]]
+identifier = "deny-signer-status"
+description = "Denies the signer_status command without any pre-configured scope."
+commands.deny = ["signer_status"]

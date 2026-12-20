@@ -312,7 +312,8 @@ the network; on testnet and regtest every page also shows the hatched band, and 
 | `buckets` | day number | blocks, work, first and last time, last height and bits, transactions, signatures |
 | `reorgs` | sequence number | when the explorer undid blocks, the fork height, and how many |
 | `reorg_blocks` | sequence number ‖ n | the n-th block undone (height, hash, time), written with its undo |
-| `meta` | `schema`, `tip`, `totals`, `reorg_open` | totals: coinbase payouts, fees, unclaimed, transactions, inputs, signatures; `reorg_open`: the log entry being written until the next block is applied |
+| `stamps` | stamp digest ‖ height ‖ position ‖ txid ‖ output | — (one row per transaction that carries a file stamp: see "File stamps") |
+| `meta` | `schema`, `tip`, `totals`, `reorg_open`, `stamps` | totals: coinbase payouts, fees, unclaimed, transactions, inputs, signatures; `reorg_open`: the log entry being written until the next block is applied; `stamps`: the `stamps` table is complete |
 
 A block row also keeps the chain work up to it, its signatures, inputs and unclaimed amount. The
 insight tables are kept like the others: each block adds to them and each undo takes off exactly what
@@ -354,6 +355,7 @@ recomputed per request.
 | `GET /api/address/<address>[?older=<cursor> or ?newer=<cursor>]` | `address, type, balance, received, sent, tx_count, utxo_count`, `txs` (25, newest first: `{txid, height, time, received, sent}`): the newest, or those older or newer than the cursor; `older` and `newer` (the cursors for the next pages either way, `<height>.<place in the block>`, or `null`), `pages` (how many pages the history fills), `pending_count` and `pending` (the newest 100 mempool transactions touching it, newest first: `{txid, time, received, sent}`), `utxos` (up to 100: `{txid, vout, value, height, coinbase}`). Paging is keyed: a page deep in a long history costs the same as the first |
 | `GET /api/mempool` | `count, vsize, fees`, `histogram` (`[{min_fee_rate, count, vsize}]`, units/vB buckets 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000+), `txs` (newest 50: `{txid, fee, vsize, fee_rate, time}`) |
 | `GET /api/search?q=<text>` | `{type: "block"\|"tx"\|"address", id}` for a height, block hash, txid (confirmed or in the mempool) or address of this network; 404 otherwise |
+| `GET /api/stamp/<digest>` | the transactions that stamp a file (see "File stamps"): `digest`, `found`, `stamps` (confirmed first, earliest first: `{txid, vout, confirmed: true, block_height, block_hash, block_time, confirmations}`, then those in the mempool: `{txid, vout, confirmed: false, first_seen, confirmations: 0}`; at most 20), `more` (more confirmed stamps than are listed), `tip_height`. Nothing found is `found: false` with status 200; a digest that is not 64 hex characters is a 400 |
 | `GET /api/events` | server-sent events: `block {height, hash}` after a block is indexed, `reorg {height}` after blocks are undone (the new fork point), `mempool {count, vsize}` when the mempool changed (at most once per poll) |
 | `GET /api/health` | `{ok, rejected, height, node_height}`: `ok` is true when the index has caught up and no block is refused |
 | `GET /api/stats` | the live stats for other sites (see "Live stats"): `schema`, `network`, `as_of`, `synced`, `node_height`, `rejected`, `tip`, `supply`, `utxo_set`, `difficulty`, `hashrate`, `intervals`, `mempool`, `missing`. The only route with CORS (`--cors-origin`) |
@@ -366,6 +368,34 @@ Block pages also carry `unclaimed`, `sigs` and `work_behind`; a confirmed transa
 `work_behind`: `{hashes, blocks, at_current_rate: {seconds, hours, window} or null, estimate: true}`.
 Work and hash counts are decimal strings (they pass 2^53); `hashes_per_second` and `hours` are decimals
 with three places, rounded down.
+
+### File stamps
+A file stamp is a data-carrier output whose program is `LTRS` ‖ `01` ‖ the file's 32-byte digest,
+`SHA256(SHA256("LTR/stamp") ‖ SHA256("LTR/stamp") ‖ file)`: 37 bytes, value 0 (the exact format, the
+vectors and how to stamp a file are in docs/WALLET.md, "File stamps"). A program of another length or
+version is not a stamp.
+
+The index keeps one `stamps` row per transaction that carries one (its first stamp output, the one
+`ltr-wallet-cli stamp` makes), keyed by digest, so a lookup reads only that digest's rows. Rows are added
+and taken off with their block, in the same redb transaction as everything else, so a reorganisation moves a
+stamp back to the mempool and a fresh rebuild gives the same rows. The cost is bounded by the chain's own
+rule: at most one data carrier per standard transaction ([POL-2]), 76 bytes of key per stamp. The `stamps`
+mark in `meta` holds the tip the table is complete for, written with the tip by every block applied or
+undone. When the explorer opens an index whose mark is missing (written before stamps were kept) or differs
+from the tip (an older explorer applied or undid blocks meanwhile, for example after a rollback), it rebuilds
+the table from its `outputs` table (data carriers are never spent, so every stamp is there), so no stamp is
+missed and none of an undone block stays; the index format stays version 3. Stamps in the mempool are found from
+the in-memory mempool, worked out once per refresh like the rest of it.
+
+`GET /api/stamp/<digest>` answers from one snapshot of the index and the mempool: confirmed stamps
+first, earliest first (the earliest is the proof that the file existed by that block's time), then pending
+ones, at most 20, with `more` when there are more confirmed ones. It is an ordinary read: the same rate
+limit, visitor caps and query slots as every other route.
+
+The web app's "Verify a file" page (`/verify-file`) reads a chosen file in the browser, in 4 MiB pieces,
+works its digest out there (its own SHA-256, checked against the shared vectors), and sends only the
+digest to `/api/stamp/<digest>`; the file is never uploaded. It says found (with the block, its time and
+the confirmations, or waiting in the mempool) or not found.
 
 ## The wallet service
 `--wallet-api` serves what a browser wallet needs from the chain, under `/api/wallet/v1/`, and nothing
@@ -580,7 +610,7 @@ browser from the address API, newest first, up to 10,000 rows). The API page (`/
 above and the wallet service, with the DB-IP credit. Pages: home (`/`), blocks (`/blocks`), block (`/block/:id`), transaction (`/tx/:txid`),
 address (`/address/:address`), mempool (`/mempool`), insights (`/insights`: supply check `/supply`, mining
 and security `/mining?window=`, outputs and signatures `/outputs`), search (the header box and
-`/search?q=`), not found.
+`/search?q=`), verify a file (`/verify-file`), not found.
 
 Charts are SVG drawn by the app (no chart library): one series each, named by the card's title, so no
 legend; hovering shows a mark's value, and every chart has its numbers in a table ("Show the numbers as

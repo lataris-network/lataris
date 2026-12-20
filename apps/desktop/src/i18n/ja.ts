@@ -96,6 +96,8 @@ export const ja: Readonly<Record<string, string>> = {
   "app.to_watch_more_addresses_choose_a": "さらに多くのアドレスを監視するには、より新しいバンドル（{command}）を選んでください。",
   "app.bundle_with_more_keys": "より多くのキーを含むバンドル",
   "app.watch_key_bundle": "閲覧キーバンドル",
+  "app.or_paste_the_phone_s_frames": "またはスマートフォンのエクスポートのフレームを貼り付け",
+  "app.watch_only_from_a_phone": "オフライン署名として使う Lataris のスマートフォンから：スマートフォンでエクスポートを表示し、別のデバイスでアニメーション QR コードを読み取り、ここにフレーム（LTRW/ で始まる行）を貼り付けてください。このアプリはカメラを使用できません。",
   "app.chosen": "選択済み：{name}",
   "app.birth_height_optional": "開始ブロック高（任意）",
   "app.the_first_block_that_can_hold": "支払いを含みうる最初のブロック。空のままにすると、チェーンを最初から読み取ります。",

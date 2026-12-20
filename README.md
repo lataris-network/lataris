@@ -187,6 +187,7 @@ Running a node, mining, the wallet service and the RPC are in [docs/NODE.md](doc
 - [SDK.md](docs/SDK.md): the TypeScript SDK; the [Python](packages/sdk-python/README.md) and
   [Rust](packages/sdk-rust/README.md) SDKs
 - [SECURITY_MAP.md](docs/SECURITY_MAP.md): where to look for security problems, and what untrusted input reaches
+- [design/](docs/design/): designs not yet adopted, such as a mining pool with no operator ([p2pool.md](docs/design/p2pool.md))
 - [CRYPTOGRAPHY.md](docs/CRYPTOGRAPHY.md): the cryptography Lataris uses, with the standards and the libraries
 - [Release notes](docs/release-notes/)
 

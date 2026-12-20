@@ -174,6 +174,28 @@ export const EXPLORER_ENDPOINTS: Endpoint[] = [
     notes: ["type is block, tx or address. Nothing found is a 404."],
   },
   {
+    id: "stamp",
+    method: "GET",
+    path: "/api/stamp/{digest}",
+    summary: "The transactions that stamp a file: data-carrier outputs that carry its digest.",
+    answer: `{
+  "digest": "594fe0ba…",
+  "found": true,
+  "stamps": [
+    { "txid": "9f2c…", "vout": 0, "confirmed": true, "block_height": 1250, "block_hash": "0000…", "block_time": 1781170200, "confirmations": 6 },
+    { "txid": "41d8…", "vout": 1, "confirmed": false, "first_seen": 1781170500, "confirmations": 0 }
+  ],
+  "more": false,
+  "tip_height": 1255
+}`,
+    notes: [
+      "digest is the file’s stamp digest in hex, 64 characters: TaggedHash(\"LTR/stamp\", file). The file itself is never sent.",
+      "A stamp output’s program is the 4 bytes LTRS, the version byte 01 and the digest (37 bytes).",
+      "Confirmed stamps come first, earliest first; then those waiting in the mempool. At most 20 are listed; more is true when there are more confirmed ones.",
+      "Nothing found is found: false, not a 404. A digest that is not 64 hex characters is a 400.",
+    ],
+  },
+  {
     id: "supply",
     method: "GET",
     path: "/api/supply",

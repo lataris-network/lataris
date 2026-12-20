@@ -1225,3 +1225,113 @@ test("savings (regtest only): a lock to receive into, a migration planned, run i
   await expect(payment.locator(".ledger-row").filter({ hasText: "Coins spent" })).toContainText("1 input (chosen by you)");
   await page.getByRole("button", { name: "Change something" }).click();
 });
+
+test("vaults (regtest): a locked vault waits for its block; a recovery vault's sheet, imported by the owner's restored wallet; the recovery key claims after the delay", async ({ browser }) => {
+  type Vault = { id: string; kind: string; role: string; state: string; label: string; sheet_available: boolean };
+  type Info = { available: boolean; tip: number; vaults: Vault[] };
+  const vaultsOf = async (w: typeof s.alice) => (await rpc<Info>(w, "getvaultinfo")).vaults;
+  await rpc(s.alice, "lock");
+  await page.goto(await loginLink(s.alice));
+  await openPage(page, "Overview", "Vaults");
+  await expect(page.getByRole("heading", { level: 1, name: "Vaults", exact: true })).toBeVisible();
+  await expect(page.getByText("This wallet has no vaults yet.")).toBeVisible();
+  const create = page.getByRole("region", { name: "New vault", exact: true });
+
+  // A locked vault, three blocks ahead: the dry run moves nothing, the warning must be acknowledged,
+  // and the locked wallet is unlocked for the funding only.
+  const { tip } = await rpc<Info>(s.alice, "getvaultinfo");
+  await create.getByLabel("Amount (LTR)").fill("1");
+  await create.getByLabel("Unlock", { exact: true }).selectOption("height");
+  await create.getByLabel("Unlock height").fill(String(tip + 3));
+  await create.getByLabel("Name (optional)").fill("Holiday");
+  await create.getByLabel("Fee rate (unit/vB)").fill("2");
+  await create.getByRole("button", { name: "Check (dry run)" }).click();
+  await expect(create.getByText("Once this is sent, nobody can spend these coins before the unlock block", { exact: false })).toBeVisible();
+  expect(await vaultsOf(s.alice)).toHaveLength(0);
+  await accessible(page);
+  const make = create.getByRole("button", { name: "Make the vault" });
+  await expect(make).toBeDisabled();
+  await create.getByLabel("I understand").check();
+  await create.getByLabel("Wallet password").fill(NEW_PASSWORD);
+  await make.click();
+  await expect(create.getByText("The vault is made and its funding sent:", { exact: false })).toBeVisible();
+  expect((await rpc<{ locked: boolean }>(s.alice, "getwalletinfo")).locked).toBe(true);
+  await mine(s, 1, s.bob.address);
+  const holiday = page.getByRole("region", { name: "Holiday", exact: true });
+  await expect(holiday.getByText("Locked", { exact: true })).toBeVisible();
+  await expect(holiday.getByRole("button", { name: "Close the vault" })).toHaveCount(0);
+  await mine(s, 2, s.bob.address);
+  await expect(holiday.getByText("Unlocked", { exact: true })).toBeVisible();
+  await holiday.getByRole("button", { name: "Close the vault" }).click();
+  await expect(holiday.getByText("Arrives", { exact: true })).toBeVisible();
+  await holiday.getByLabel("Wallet password").fill(NEW_PASSWORD);
+  await holiday.getByRole("button", { name: "Close the vault" }).last().click();
+  await expect(holiday.getByText("Sent:", { exact: false })).toBeVisible();
+  await mine(s, 1, s.bob.address);
+  await expect(holiday.getByText("Closed", { exact: true })).toBeVisible();
+
+  // A recovery vault named for Bob's recovery key, five blocks without movement.
+  await rpc(s.bob, "unlock", { password: "bob wallet password", timeout: 600 });
+  const bobKey = await rpc<{ key: string; fingerprint: string }>(s.bob, "getvaultrecoverykey", {});
+  await create.getByLabel("Kind", { exact: true }).selectOption("recovery");
+  await create.getByLabel("Amount (LTR)").fill("2");
+  await create.getByLabel("Blocks without movement").fill("5");
+  await expect(create.getByText(/^The recovery key can claim after 5 blocks without movement \(about \d+ minutes\)$/)).toBeVisible();
+  await create.getByLabel("Recovery key", { exact: true }).fill(bobKey.key);
+  await create.getByLabel("Name (optional)").fill("For Bob");
+  await create.getByLabel("Fee rate (unit/vB)").fill("2");
+  await create.getByRole("button", { name: "Check (dry run)" }).click();
+  await expect(create.getByText("without the sheet, the recovery key cannot find the vault", { exact: false })).toBeVisible();
+  await expect(create.getByText(bobKey.fingerprint, { exact: true })).toBeVisible();
+  await create.getByLabel("I understand").check();
+  await create.getByLabel("Wallet password").fill(NEW_PASSWORD);
+  await create.getByRole("button", { name: "Make the vault" }).click();
+  // Until the sheet is saved or printed, nothing else on the page is offered; the service wrote a copy too.
+  await expect(create.getByText("Save or print the recovery sheet before you go on.", { exact: false })).toBeVisible();
+  await expect(create.getByText("A copy of the sheet was written to", { exact: false })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Import a recovery sheet", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Holiday", exact: true })).toHaveCount(0);
+  await expect(create.getByRole("button", { name: "Check (dry run)" })).toHaveCount(0);
+  const download = page.waitForEvent("download");
+  await create.getByRole("button", { name: "Save the sheet" }).click();
+  const file = await download;
+  await expect(create.getByText("Save or print the recovery sheet now.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Import a recovery sheet", exact: true })).toBeVisible();
+  expect(file.suggestedFilename()).toMatch(/^lataris-vault-regtest-[0-9a-f]{64}\.json$/);
+  const sheetText = readFileSync(await file.path(), "utf8");
+  expect((JSON.parse(sheetText) as { format: string }).format).toBe("lataris-vault-sheet");
+  await mine(s, 1, s.bob.address);
+  const forBob = page.getByRole("region", { name: "For Bob", exact: true });
+  await expect(forBob.getByText("Active", { exact: true })).toBeVisible();
+  await expect(forBob.getByRole("button", { name: "Renew" })).toBeVisible();
+  await accessible(page);
+  const id = (await vaultsOf(s.alice)).find((v) => v.label === "For Bob")?.id ?? "";
+
+  // The owner's wallet restored from the same words (carol) takes the sheet in, as the owner.
+  const context = await newContext(browser, { baseURL: s.carol.origin });
+  const restored = await context.newPage();
+  await restored.goto(await loginLink(s.carol));
+  await openPage(restored, "Overview", "Vaults");
+  const importer = restored.getByRole("region", { name: "Import a recovery sheet", exact: true });
+  await importer.getByLabel("Or paste the sheet").fill(sheetText);
+  if ((await rpc<{ locked: boolean }>(s.carol, "getwalletinfo")).locked) await importer.getByLabel("Wallet password").fill("carol's restore password");
+  await importer.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(importer.getByText("The vault is imported. This wallet takes part as: Owner.")).toBeVisible();
+  const carolVault = await waitFor("the vault in the restored wallet", 30_000, async () => {
+    const v = (await vaultsOf(s.carol)).find((x) => x.id === id);
+    return v?.state === "active" ? v : undefined;
+  });
+  expect(carolVault.role).toBe("owner");
+  await context.close();
+
+  // Bob, holding the recovery key, takes the sheet in and claims once the coins have not moved for five blocks.
+  await rpc(s.bob, "importvaultsheet", { sheet: sheetText });
+  await waitFor("bob sees the vault's coin", 30_000, async () => ((await vaultsOf(s.bob)).find((v) => v.id === id)?.state === "waiting" ? true : undefined));
+  await expect(rpc(s.bob, "spendvault", { vault: id, action: "claim", fee_rate: 2, dry_run: false })).rejects.toThrow(/from block/);
+  await mine(s, 4, s.bob.address);
+  await expect(forBob.getByText("The recovery key can claim this vault now", { exact: false })).toBeVisible();
+  await waitFor("bob can claim", 30_000, async () => ((await vaultsOf(s.bob)).find((v) => v.id === id)?.state === "claimable" ? true : undefined));
+  await rpc(s.bob, "spendvault", { vault: id, action: "claim", fee_rate: 2, dry_run: false });
+  await mine(s, 1, s.bob.address);
+  await expect(forBob.getByText("Closed", { exact: true })).toBeVisible();
+});

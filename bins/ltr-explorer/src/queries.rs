@@ -22,6 +22,9 @@ pub const UTXO_LIST: usize = 100;
 pub const PENDING_LIST: usize = 100;
 /// Blocks the hash-rate estimate looks back over.
 pub const HASHRATE_WINDOW: u32 = 120;
+/// Stamps listed for one digest (docs/EXPLORER.md, "File stamps"): the earliest confirmed, then
+/// those waiting in the mempool; `more` says when there are more confirmed ones.
+pub const STAMP_LIST: usize = 20;
 /// Fee-rate histogram bucket floors (units/vB).
 pub const FEE_BUCKETS: [u64; 11] = [0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
 
@@ -550,6 +553,65 @@ impl Explorer {
                 self.network().name()
             ))),
         }
+    }
+
+    /// `GET /api/stamp/<digest>` (docs/EXPLORER.md, "File stamps"): the transactions carrying
+    /// the stamp of `digest` (a file's `TaggedHash("LTR/stamp", file)`, worked out where the file
+    /// is: the page hashes it in the browser): the earliest confirmed first, with their blocks,
+    /// then those waiting in the mempool; at most [`STAMP_LIST`].
+    pub fn stamp(&self, digest: &str) -> Result<Value> {
+        let digest = digest.trim();
+        let parsed: ltr_primitives::stamp::Hash256 = (digest.len() == 64)
+            .then(|| digest.parse().ok())
+            .flatten()
+            .ok_or_else(|| bad("expected a stamp digest: 64 hex characters"))?;
+        let snap = self.index.snapshot()?;
+        let tip = snap.tip()?.map_or(0, |t| t.0);
+        let (rows, more) = snap.stamps(&parsed, STAMP_LIST)?;
+        let mut stamps = Vec::with_capacity(rows.len());
+        for r in &rows {
+            let hash = snap
+                .hash_at(r.height)?
+                .ok_or_else(|| ExplorerError::Corrupt("a stamp in an unindexed block".into()))?;
+            let row = snap
+                .block(&hash)?
+                .ok_or_else(|| ExplorerError::Corrupt("a stamp in an unindexed block".into()))?;
+            stamps.push(json!({
+                "txid": r.txid.to_string(),
+                "vout": r.vout,
+                "confirmed": true,
+                "block_height": r.height,
+                "block_hash": hash.to_string(),
+                "block_time": row.header.time,
+                "confirmations": tip.saturating_sub(r.height) + 1,
+            }));
+        }
+        let pool = self.mempool();
+        // Oldest first; a transaction the index already holds (the mempool view not yet
+        // refreshed after its block) is listed once, as confirmed.
+        for (txid, vout) in pool.stamps_of(&parsed).iter().rev() {
+            if stamps.len() >= STAMP_LIST {
+                break;
+            }
+            if snap.tx(txid)?.is_some() {
+                continue;
+            }
+            let first_seen = pool.txs.get(txid).map(|m| m.time);
+            stamps.push(json!({
+                "txid": txid.to_string(),
+                "vout": vout,
+                "confirmed": false,
+                "first_seen": first_seen,
+                "confirmations": 0,
+            }));
+        }
+        Ok(json!({
+            "digest": parsed.to_string(),
+            "found": !stamps.is_empty(),
+            "stamps": stamps,
+            "more": more,
+            "tip_height": tip,
+        }))
     }
 
     /// `GET /api/health`.

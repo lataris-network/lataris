@@ -525,6 +525,11 @@ switching the setting never mixes the two. It works with the app's own node or a
   cookie-authenticated API. A newer bundle (`export-watch --start <keypool>`) adds keys with
   `importwatchkeys`. A bundle must be a JSON object, at most 64 MiB; `ltr-walletd` checks the rest
   (format, network).
+- **From a phone:** a Lataris phone that is an offline signer shows its public keys as an animated QR code
+  ([SIGNER.md](SIGNER.md) section 11). The app cannot use a camera: read the code with another device and
+  paste its frames (the lines starting with `LTRW/`) into the card, or choose a text file of them. Text made
+  only of such lines goes to `createwatchonly` (or `importwatchkeys`, for a later export) as the list of
+  frames; `ltr-walletd` checks them (checksum, network, paths).
 - **Until it exists** the wallet window is not opened, not even by the button, because the web wallet
   would offer to create or restore a spending wallet in that directory.
 - **It cannot spend**, and the screen says so: a "Watch-only" badge in the top bar and a card that

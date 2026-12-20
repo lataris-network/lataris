@@ -61,6 +61,22 @@
     connection: () => invoke("network_connection"),
   });
 
+  // The offline signer (docs/ANDROID.md, "Offline signer"): `status()` gives the app's mode ("online" or "signer")
+  // and the signer's bounds; `choose(mode, confirmed, password)` changes the mode only when `confirmed` is exactly
+  // true (the page has asked and the person agreed) and, with a wallet on the phone (either way), when the app's
+  // wallet service accepts `password` as that of every wallet on it; it restarts the wallet. `export({ start, count,
+  // frame_bytes })` gives the signer's public keys as the frames of a watch-only export.
+  window.__LATARIS_SIGNER__ = Object.freeze({
+    status: () => invoke("signer_status"),
+    choose: (mode, confirmed, password) =>
+      invoke("signer_choose", {
+        mode,
+        confirmed: confirmed === true,
+        password: typeof password === "string" ? password : null,
+      }),
+    export: (request) => invoke("signer_export", { request }),
+  });
+
   // Screenshots (docs/ANDROID.md, "Security"): the window carries FLAG_SECURE until the page says no secret is on
   // screen (wallet-web's screen.ts, the one caller). `secure(on)` keeps the protection unless `on` is exactly false.
   // The calls go one after another, in the order made, so the last one made is the one in force; the first, made

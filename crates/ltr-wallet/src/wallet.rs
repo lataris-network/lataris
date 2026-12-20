@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use ltr_consensus::Params;
 use ltr_crypto::mldsa::PublicKey;
-use ltr_primitives::lock::{VERSION_P2PQH, VERSION_P2PQMS, p2pqh_program};
+use ltr_primitives::lock::{VERSION_P2PQH, VERSION_P2PQMS, VERSION_POLICY_TREE, p2pqh_program};
 use ltr_primitives::{
     Address, Amount, Block, BlockHash, LockKind, MultisigPolicy, Network, OutPoint, OutputLock,
     Transaction, TxIn, TxOut, Txid, Witness,
@@ -51,13 +51,16 @@ mod rescue;
 mod restored;
 mod sealed;
 mod sign;
+mod stamp;
 mod swaps;
+mod treevaults;
 mod vault;
 mod verify;
 mod watched;
 mod window;
 
 pub use swaps::SwapHold;
+pub use treevaults::{NewVault, VaultAction, VaultCoin, VaultSpend, VaultState};
 pub use vault::{VaultChanges, VaultImage};
 
 pub use migrate::{
@@ -517,6 +520,8 @@ pub struct Wallet {
     swaps_unsaved: BTreeSet<[u8; 16]>,
     /// Payments sent under a caller's request id ([`Wallet::record_sent_for_request`]).
     requests: HashMap<String, SentRequest>,
+    /// Vaults ([WAL-15], [`treevaults`]).
+    tree_vaults: treevaults::TreeVaults,
 }
 
 /// A payment sent under a caller's request id (finding X-1): what it was asked with and what it
@@ -1000,6 +1005,7 @@ impl Wallet {
             swaps_held: false,
             swaps_unsaved: BTreeSet::new(),
             requests: HashMap::new(),
+            tree_vaults: treevaults::TreeVaults::default(),
         }
     }
 
@@ -1633,7 +1639,7 @@ impl Wallet {
                 w.created = <[u8; 8]>::try_from(value.as_slice())
                     .ok()
                     .map(u64::from_le_bytes);
-            } else if !w.load_addr_sync_meta(key, value)? {
+            } else if !w.load_addr_sync_meta(key, value)? && !w.load_vault_meta(key, value)? {
                 w.load_savings_meta(key, value)?;
             }
         }
@@ -2384,6 +2390,7 @@ impl Wallet {
         let Some(seed) = self.seed() else {
             return false;
         };
+        self.vaults_on_unlock(&seed, batch);
         let mut grew = false;
         for chain in KeyChain::ALL {
             let c = self.cursors.get(chain);
@@ -2499,30 +2506,53 @@ impl Wallet {
         }
         let mut seed = None;
         let mut out = Vec::new();
+        let mut checked = Vec::new();
         for index in start..end {
             let path = KeyPath {
                 account,
                 ..KeyPath::new(self.network(), chain, index)
             };
-            let known = self
-                .by_path
-                .get(&path)
-                .and_then(|prog| self.keys.get(prog))
-                .and_then(|k| k.public_key.clone());
-            let public_key = if let Some(pk) = known {
-                pk
-            } else {
-                if seed.is_none() {
-                    seed = Some(self.seed().ok_or(WalletError::Locked)?);
+            // A key read from wallet.redb is handed out only once it was checked against the
+            // seed (review finding M5): the database is written without the password, so an
+            // unchecked key could be someone else's, and a watch-only copy would then hand out
+            // their addresses. A successful unlock checks every key; until then, the seed is
+            // needed here.
+            let known = self.by_path.get(&path).and_then(|prog| {
+                let pk = self.keys.get(prog)?.public_key.clone()?;
+                Some((*prog, pk))
+            });
+            let public_key = match known {
+                Some((prog, pk)) if self.verified.contains(&prog) => pk,
+                known => {
+                    if seed.is_none() {
+                        seed = Some(self.seed().ok_or(WalletError::Locked)?);
+                    }
+                    let s = seed.as_ref().ok_or(WalletError::Locked)?;
+                    let derived = derive_key(s, &path).public_key();
+                    if let Some((prog, pk)) = known {
+                        if pk != derived || p2pqh_program(&derived).as_bytes() != &prog {
+                            let shown = Address::from_lock(&self.lock_for(&prog), self.network())
+                                .map_or_else(|| hex::encode(prog), |a| a.to_string());
+                            tracing::error!(address = %shown, %path, "a key in wallet.redb is not derived from this wallet's recovery words: export refused");
+                            return Err(WalletError::Tampered(format!(
+                                "the wallet database does not match this wallet's recovery \
+                                 words: the key at {path} ({shown}) is not derived from them. \
+                                 Someone may have altered wallet.redb: nothing was exported. \
+                                 Restore the wallet from its recovery words into a new wallet \
+                                 directory"
+                            )));
+                        }
+                        checked.push(prog);
+                    }
+                    derived
                 }
-                let s = seed.as_ref().ok_or(WalletError::Locked)?;
-                derive_key(s, &path).public_key()
             };
             out.push(WatchKey {
                 path: Some(path),
                 public_key,
             });
         }
+        self.verified.extend(checked);
         Ok(out)
     }
 
@@ -2927,7 +2957,9 @@ impl Wallet {
 
     /// True if `tx` pays or spends the wallet.
     pub fn is_relevant(&self, tx: &Transaction) -> bool {
-        tx.outputs.iter().any(|o| self.is_mine(&o.lock)) || self.spends_mine(tx)
+        tx.outputs.iter().any(|o| self.is_mine(&o.lock))
+            || self.spends_mine(tx)
+            || self.touches_vault(tx)
     }
 
     /// Mark unconfirmed transactions that spend any input of `tx` (other than `tx`) as dropped.
@@ -2976,6 +3008,11 @@ impl Wallet {
         for (pos, tx) in block.txs.iter().enumerate() {
             let txid = tx.txid();
             let known = self.txs.get(&txid).map(|r| r.time);
+            // A vault's memo in a transaction of this wallet ([WAL-15]): learned before its
+            // outputs are looked at, so the vault's coin is found in the same pass.
+            if self.spends_mine(tx) {
+                self.learn_vault_memos(tx, Some(height), &mut batch);
+            }
             if known.is_none() && !self.is_relevant(tx) {
                 continue;
             }
@@ -3075,6 +3112,9 @@ impl Wallet {
                 let txid = tx.txid();
                 if self.txs.contains_key(&txid) {
                     continue;
+                }
+                if self.spends_mine(&tx) {
+                    self.learn_vault_memos(&tx, None, &mut batch);
                 }
                 if self.is_relevant(&tx) {
                     let rec = TxRecord {
@@ -3267,7 +3307,7 @@ impl Wallet {
         let mut out: Vec<TxSummary> = self
             .txs
             .values()
-            .map(|r| {
+            .filter_map(|r| {
                 let mine_in: Vec<Option<Amount>> = if r.tx.is_coinbase() {
                     Vec::new()
                 } else {
@@ -3295,7 +3335,17 @@ impl Wallet {
                     TxStatus::Confirmed { height, .. } => tip.saturating_sub(height) + 1,
                     _ => 0,
                 };
-                TxSummary {
+                // Kept only for a vault ([WAL-15]) and moving none of the wallet's own coins (a
+                // vault funded by its owner, seen by the recovery key's holder; a renewal): shown
+                // with the vault, not as an empty entry here.
+                if sent == Amount::ZERO
+                    && received == Amount::ZERO
+                    && !r.tx.is_coinbase()
+                    && self.touches_vault(&r.tx)
+                {
+                    return None;
+                }
+                Some(TxSummary {
                     txid: r.tx.txid(),
                     status: r.status,
                     confirmations,
@@ -3304,7 +3354,7 @@ impl Wallet {
                     sent,
                     fee,
                     coinbase: r.tx.is_coinbase(),
-                }
+                })
             })
             .collect();
         out.sort_by(|a, b| {
@@ -3894,6 +3944,11 @@ impl Wallet {
             return false;
         };
         let lock = &spent.lock;
+        if lock.version == VERSION_POLICY_TREE {
+            // A vault's coin ([WAL-15]): the wallet's own when it holds the key of the branch the
+            // PSLT spends it by, exactly the inputs [`Self::sign_vault_input`] signs.
+            return self.vault_input_is_own(pslt, i, seed);
+        }
         let Some(seed) = seed else {
             return self.is_mine(lock);
         };
@@ -3936,19 +3991,28 @@ impl Wallet {
             None => self.is_mine(lock),
         };
         let mut destinations = Vec::with_capacity(pslt.tx.outputs.len());
+        let mut own_paths = Vec::with_capacity(pslt.tx.outputs.len());
         let mut false_change = Vec::new();
         let mut own_out = Amount::ZERO;
         for (i, out) in pslt.tx.outputs.iter().enumerate() {
             let dest = if own(&out.lock) {
                 self.destination_of(&out.lock)
+            } else if self.output_is_own_vault(&out.lock, seed) {
+                Destination::OwnVault
             } else {
                 Destination::External
             };
-            if dest == Destination::External {
-                if pslt.roles.get(i) == Some(&OutputRole::Change) {
-                    false_change.push(i);
-                }
-            } else {
+            own_paths.push(match dest {
+                Destination::OwnChange | Destination::OwnReceive => self.path_of(&out.lock),
+                Destination::OwnVault | Destination::External => None,
+            });
+            // A change label is true only on the wallet's own change: an output paying anywhere
+            // else, a vault of its own (where a recovery key may claim it) or a receive address
+            // included, is refused as false change.
+            if pslt.roles.get(i) == Some(&OutputRole::Change) && dest != Destination::OwnChange {
+                false_change.push(i);
+            }
+            if dest != Destination::External {
                 own_out = own_out.checked_add(out.value).unwrap_or(Amount::MAX_MONEY);
             }
             destinations.push(dest);
@@ -3979,6 +4043,7 @@ impl Wallet {
             signed_weight: pslt.signed_weight(),
             unsized_inputs: pslt.unsized_inputs(),
             verified: seed.is_some(),
+            own_paths,
         }
     }
 
@@ -4027,6 +4092,11 @@ impl Wallet {
             let Some(spent) = pslt.spent.get(i) else {
                 continue;
             };
+            if spent.lock.version == VERSION_POLICY_TREE {
+                // A vault's coin ([WAL-15]), counted in the review above like any other.
+                signed += usize::from(self.sign_vault_input(pslt, i, &seed)?);
+                continue;
+            }
             if let Some(setup) = self.multisig.clone() {
                 signed += usize::from(self.sign_multisig(pslt, i, &setup, &seed)?);
                 continue;

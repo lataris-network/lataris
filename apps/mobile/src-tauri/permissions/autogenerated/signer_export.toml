@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-signer-export"
+description = "Enables the signer_export command without any pre-configured scope."
+commands.allow = ["signer_export"]
+
+[[permission]]
+identifier = "deny-signer-export"
+description = "Denies the signer_export command without any pre-configured scope."
+commands.deny = ["signer_export"]

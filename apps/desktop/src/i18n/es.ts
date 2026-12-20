@@ -104,6 +104,8 @@ export const es: Readonly<Record<string, string>> = {
   "app.to_watch_more_addresses_choose_a": "Para observar más direcciones, elige un paquete más reciente ({command}).",
   "app.bundle_with_more_keys": "Paquete con más claves",
   "app.watch_key_bundle": "Paquete de claves de observación",
+  "app.or_paste_the_phone_s_frames": "O pegue los fotogramas de la exportación de un teléfono",
+  "app.watch_only_from_a_phone": "Desde un teléfono Lataris que es un firmante sin conexión: muestre su exportación en el teléfono, lea el código QR animado con otro dispositivo y pegue aquí los fotogramas (líneas que empiezan por LTRW/). Esta aplicación no puede usar una cámara.",
   "app.chosen": "Elegido: {name}",
   "app.birth_height_optional": "Altura de nacimiento (opcional)",
   "app.the_first_block_that_can_hold": "El primer bloque que puede contener sus pagos. Déjalo vacío para leer la cadena desde el principio.",

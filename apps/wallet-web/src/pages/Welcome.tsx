@@ -1,12 +1,18 @@
 import { Panel } from "@ltr/ui-kit";
 import { Link } from "react-router";
+import { can } from "../backend";
 import { usePageTitle } from "../layout";
+import { inAndroidApp } from "../network";
+import { signerBridge } from "../signer";
 import { t } from "../i18n/t";
 
 /** No wallet yet: two box doors side by side, the new one with the key tag (create), the one you
- * already hold with a plate (restore). */
+ * already hold with a plate (restore). Below them, in the Android app, the offline signer's door; on a computer,
+ * the door to a watch-only wallet of an offline phone (docs/SIGNER.md, "A phone as offline signer"). */
 export function WelcomePage() {
   usePageTitle(t("welcome.welcome"));
+  const signer = signerBridge() !== null;
+  const watch = !signer && !inAndroidApp() && can("watchonly");
   return (
     <div className="stack welcome">
       <div className="page-head">
@@ -37,6 +43,32 @@ export function WelcomePage() {
           </section>
         </Panel>
       </div>
+      {signer && (
+        <Panel className="welcome-door">
+          <section aria-labelledby="welcome-signer">
+            <h2 id="welcome-signer">{t("signer.keep_this_phone_offline")}</h2>
+            <p>{t("signer.welcome_door")}</p>
+            <div className="actions">
+              <Link className="button button-quiet" to="/signer/setup">
+                {t("signer.make_this_phone_an_offline_signer")}
+              </Link>
+            </div>
+          </section>
+        </Panel>
+      )}
+      {watch && (
+        <Panel className="welcome-door">
+          <section aria-labelledby="welcome-watch">
+            <h2 id="welcome-watch">{t("watchonly.watch_an_offline_phone")}</h2>
+            <p>{t("watchonly.welcome_door")}</p>
+            <div className="actions">
+              <Link className="button button-quiet" to="/watch-only">
+                {t("watchonly.read_the_phone_s_export")}
+              </Link>
+            </div>
+          </section>
+        </Panel>
+      )}
     </div>
   );
 }

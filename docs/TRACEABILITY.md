@@ -9,7 +9,7 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | CONV-1 | 1 | ptree_ref.py, rules_check.py |  |
 | CONV-2 | 1 | ptree_ref.py, rules_check.py |  |
 | CONV-3 | 1 | rules_check.py |  |
-| HASH-1 | 1 | spec_ref.py |  |
+| HASH-1 | 1 | spec_ref.py, stamp_ref.py |  |
 | HASH-2 | 1 | ptree_ref.py, spec_ref.py |  |
 | HASH-3 | 1 | cmpct_ref.py, consensus_ref.py, rules_check.py |  |
 | HASH-4 | 2 | spec_ref.py |  |
@@ -28,7 +28,7 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | TX-6 | 1 | rules_check.py | 5 |
 | TX-7 | 1 | rules_check.py | 2 |
 | TX-8 | 4 | ptree_ref.py, rules_check.py | 4 |
-| TX-9 | 3 | ptree_ref.py, rules_check.py | 6 |
+| TX-9 | 4 | ptree_ref.py, rules_check.py | 6 |
 | TX-10 | 1 | rules_check.py |  |
 | LOCK-1 | 1 | rules_check.py | 1 |
 | LOCK-2 | 2 | ptree_ref.py, rescue_ref.py, rules_check.py | 5 |
@@ -37,10 +37,10 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | LOCK-5 | 7 | rules_check.py |  |
 | LOCK-6 | 6 | rules_check.py, slhdsa_ref.py | 6 |
 | LOCK-7 | 6 | rules_check.py, slhdsa_ref.py | 4 |
-| PT-TREE | 14 | ptree_ref.py, rules_check.py | 7 |
+| PT-TREE | 15 | ptree_ref.py, rules_check.py | 7 |
 | PT-LEAF | 3 | ptree_ref.py, rules_check.py | 16 |
 | PT-HASH | 4 | ptree_ref.py, rules_check.py | 5 |
-| PT-TIME | 4 | ptree_ref.py, rules_check.py | 9 |
+| PT-TIME | 5 | ptree_ref.py, rules_check.py | 9 |
 | PT-SIG | 5 | ptree_ref.py, rules_check.py | 5 |
 | ADDR-1 | 6 | bech32m_ref.py, message_ref.py, rules_check.py |  |
 | SIG-1 | 2 | rules_check.py |  |
@@ -118,17 +118,18 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | WAL-1 | 2 | message_ref.py, wallet_ref.py |  |
 | WAL-2 | 4 | message_ref.py, rescue_ref.py, slh_wallet_ref.py, wallet_ref.py |  |
 | WAL-3 | 3 | n/a (not consensus) |  |
-| WAL-4 | 3 | n/a (not consensus) |  |
+| WAL-4 | 4 | n/a (not consensus) |  |
 | WAL-5 | 2 | n/a (not consensus) |  |
-| WAL-6 | 1 | n/a (not consensus) |  |
+| WAL-6 | 2 | n/a (not consensus) |  |
 | WAL-7 | 2 | rescue_ref.py |  |
-| WAL-8 | 4 | n/a (not consensus) |  |
+| WAL-8 | 5 | n/a (not consensus) |  |
 | WAL-9 | 2 | n/a (not consensus) |  |
 | WAL-10 | 2 | n/a (not consensus) |  |
 | WAL-11 | 4 | message_ref.py |  |
 | WAL-12 | 5 | slh_wallet_ref.py |  |
 | WAL-13 | 4 | n/a (not consensus) |  |
 | WAL-14 | 3 | n/a (not consensus) |  |
+| WAL-15 | 4 | n/a (not consensus) |  |
 | OPS-1 | 5 | n/a (not consensus) |  |
 | OPS-2 | 2 | n/a (not consensus) |  |
 | OPS-3 | 3 | n/a (not consensus) |  |

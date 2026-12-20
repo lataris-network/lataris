@@ -1200,13 +1200,28 @@ function WatchOnlyCard({ status: s }: { status: AppStatus }) {
       <FilePick
         id="watch-bundle"
         label={loaded ? tr("app.bundle_with_more_keys") : tr("app.watch_key_bundle")}
-        accept=".json,application/json"
+        accept=".json,application/json,.txt,text/plain"
         onChange={pick}
         disabled={!running}
       />
-      {bundle && (
+      {bundle && bundle.name && (
         <p className="hint">{rich("app.chosen", { name: <code>{bundle.name}</code> })}</p>
       )}
+      <Field id="watch-frames" label={tr("app.or_paste_the_phone_s_frames")} hint={tr("app.watch_only_from_a_phone")}>
+        {(c) => (
+          <textarea
+            {...c}
+            rows={4}
+            spellCheck={false}
+            disabled={!running}
+            value={bundle && !bundle.name ? bundle.text : ""}
+            onChange={(e) => {
+              setDone(null);
+              setBundle(e.target.value.trim() ? { name: "", text: e.target.value } : null);
+            }}
+          />
+        )}
+      </Field>
       {!loaded && (
         <Field id="birth" label={tr("app.birth_height_optional")} hint={tr("app.the_first_block_that_can_hold")} error={birthOk ? undefined : tr("app.a_whole_number")}>
           {(c) => <input {...c} type="text" inputMode="numeric" value={birth} onChange={(e) => setBirth(e.target.value)} />}

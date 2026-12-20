@@ -39,12 +39,23 @@ const REORGS: TableDefinition<'_, u64, &[u8]> = TableDefinition::new("reorgs");
 /// The blocks each reorganisation undid: (sequence number, n) → height ‖ hash ‖ block time, n = 0
 /// for the first undone (the highest).
 const REORG_BLOCKS: TableDefinition<'_, (u64, u32), &[u8]> = TableDefinition::new("reorg_blocks");
+/// File stamps (docs/EXPLORER.md, "File stamps"): digest ‖ height ‖ place in the block ‖ txid ‖
+/// vout (the numbers big-endian, so a digest's stamps read in chain order) → nothing. One row per
+/// transaction at most, for its first stamp output ([`ltr_primitives::stamp::first_in`]), so the
+/// table never has more rows than the transaction table.
+const STAMPS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("stamps");
 
 const TIP: &str = "tip";
 const TOTALS: &str = "totals";
 const SCHEMA: &str = "schema";
 /// The sequence number of the reorganisation being undone, until the next block is applied.
 const REORG_OPEN: &str = "reorg_open";
+/// The tip the stamp table is complete for (as [`TIP`], empty for an index without blocks), written
+/// with the tip by every block applied or undone. An explorer from before stamps were indexed moves
+/// the tip without it, so when the two differ on opening (or the mark is missing) the stamp table
+/// is rebuilt from the outputs: no stamp of a block that binary applied is missed, and none of a
+/// block it undid is left behind.
+const STAMPS_DONE: &str = "stamps";
 /// 2: chain work, signatures and unclaimed amounts per block; totals, output statistics, day
 /// buckets and the reorganisation log. 3: the blocks of a reorganisation are rows of their own,
 /// written with each undo; P2SLH and hybrid spends count their signatures where active.
@@ -73,6 +84,54 @@ pub fn reorg_depth_bucket(depth: u32) -> Option<usize> {
     REORG_DEPTH_BUCKETS
         .iter()
         .position(|(lo, hi)| depth >= *lo && hi.is_none_or(|h| depth <= h))
+}
+
+/// The key of a stamp row ([`STAMPS`]).
+fn stamp_key(
+    digest: &ltr_crypto::Hash256,
+    (height, position): (u32, u32),
+    txid: &Txid,
+    vout: u32,
+) -> [u8; 76] {
+    let mut k = [0u8; 76];
+    k[..32].copy_from_slice(digest.as_bytes());
+    k[32..36].copy_from_slice(&height.to_be_bytes());
+    k[36..40].copy_from_slice(&position.to_be_bytes());
+    k[40..72].copy_from_slice(txid.as_bytes());
+    k[72..].copy_from_slice(&vout.to_be_bytes());
+    k
+}
+
+/// One stamp the index holds: the block height, the transaction and its stamp output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StampRow {
+    /// The block's height.
+    pub height: u32,
+    /// The transaction's place in the block.
+    pub position: u32,
+    /// The transaction.
+    pub txid: Txid,
+    /// Its stamp output.
+    pub vout: u32,
+}
+
+fn stamp_row(k: &[u8]) -> Result<StampRow> {
+    let num = |at: std::ops::Range<usize>| {
+        k.get(at)
+            .and_then(|b| b.try_into().ok())
+            .map(u32::from_be_bytes)
+            .ok_or_else(|| corrupt("stamp key"))
+    };
+    let txid = k
+        .get(40..72)
+        .and_then(ltr_crypto::Hash256::from_slice)
+        .ok_or_else(|| corrupt("stamp key"))?;
+    Ok(StampRow {
+        height: num(32..36)?,
+        position: num(36..40)?,
+        txid: Txid(txid),
+        vout: num(72..76)?,
+    })
 }
 
 /// The class [`output_class`] gives a malformed lock (versions take 0–255).
@@ -781,6 +840,7 @@ struct Tables<'t> {
     stats: T<'t>,
     addr_txs: T<'t>,
     addr_utxos: T<'t>,
+    stamps: T<'t>,
     out_stats: Table<'t, u16, &'static [u8]>,
     /// Output statistics changed by this block, written back by [`Tables::finish`].
     classes: BTreeMap<u16, OutStats>,
@@ -794,6 +854,7 @@ impl<'t> Tables<'t> {
             stats: txn.open_table(ADDR_STATS)?,
             addr_txs: txn.open_table(ADDR_TXS)?,
             addr_utxos: txn.open_table(ADDR_UTXOS)?,
+            stamps: txn.open_table(STAMPS)?,
             out_stats: txn.open_table(OUT_STATS)?,
             classes: BTreeMap::new(),
         })
@@ -946,6 +1007,12 @@ impl<'t> Tables<'t> {
         }
         self.txs
             .insert(txid.as_bytes().as_slice(), at.encode().as_slice())?;
+        if let Some((vout, digest)) = ltr_primitives::stamp::first_in(tx) {
+            self.stamps.insert(
+                stamp_key(&digest, (at.height, at.position), &txid, vout).as_slice(),
+                [].as_slice(),
+            )?;
+        }
         for (k, t) in touched {
             let mut s = self.stats(&k)?;
             s.received = add(s.received, t.received)?;
@@ -1036,6 +1103,10 @@ impl<'t> Tables<'t> {
             }
         }
         self.txs.remove(txid.as_bytes().as_slice())?;
+        if let Some((vout, digest)) = ltr_primitives::stamp::first_in(tx) {
+            self.stamps
+                .remove(stamp_key(&digest, (height, position), &txid, vout).as_slice())?;
+        }
         for (k, t) in touched {
             let mut s = self.stats(&k)?;
             s.received = sub(s.received, t.received)?;
@@ -1079,6 +1150,7 @@ impl Index {
             match version {
                 None => {
                     meta.insert(SCHEMA, SCHEMA_VERSION.to_le_bytes().as_slice())?;
+                    meta.insert(STAMPS_DONE, [].as_slice())?;
                 }
                 Some(v) if v == SCHEMA_VERSION.to_le_bytes() => {}
                 Some(_) => {
@@ -1100,9 +1172,27 @@ impl Index {
             txn.open_table(BUCKETS)?;
             txn.open_table(REORGS)?;
             txn.open_table(REORG_BLOCKS)?;
+            txn.open_table(STAMPS)?;
+            let tip = meta.get(TIP)?.map_or_else(Vec::new, |v| v.value().to_vec());
+            let mark = meta.get(STAMPS_DONE)?.map(|v| v.value().to_vec());
+            if mark.as_deref() != Some(tip.as_slice()) {
+                txn.delete_table(STAMPS)?;
+                txn.open_table(STAMPS)?;
+                backfill_stamps(&txn)?;
+                meta.insert(STAMPS_DONE, tip.as_slice())?;
+            }
         }
         txn.commit()?;
         Ok(Self { db, params })
+    }
+
+    /// The stamps of `digest`, earliest first, at most `limit`, and whether there are more.
+    pub fn stamps(
+        &self,
+        digest: &ltr_crypto::Hash256,
+        limit: usize,
+    ) -> Result<(Vec<StampRow>, bool)> {
+        self.snapshot()?.stamps(digest, limit)
     }
 
     /// A consistent view of the index for several reads: whatever the sync thread commits
@@ -1396,6 +1486,7 @@ impl Index {
             totals.apply(&row, false)?;
             meta.insert(TOTALS, totals.encode().as_slice())?;
             meta.insert(TIP, encode_tip(height, &hash).as_slice())?;
+            meta.insert(STAMPS_DONE, encode_tip(height, &hash).as_slice())?;
             // A block applied ends the reorganisation being undone, if any.
             meta.remove(REORG_OPEN)?;
         }
@@ -1442,11 +1533,11 @@ impl Index {
             meta.insert(TOTALS, totals.encode().as_slice())?;
             if height == 0 {
                 meta.remove(TIP)?;
+                meta.insert(STAMPS_DONE, [].as_slice())?;
             } else {
-                meta.insert(
-                    TIP,
-                    encode_tip(height - 1, &block.header.prev_hash).as_slice(),
-                )?;
+                let tip = encode_tip(height - 1, &block.header.prev_hash);
+                meta.insert(TIP, tip.as_slice())?;
+                meta.insert(STAMPS_DONE, tip.as_slice())?;
             }
             note_undone(&txn, &mut meta, &(height, hash, block.header.time), now)?;
         }
@@ -1661,6 +1752,34 @@ impl Snapshot {
         v.map(|v| TxLoc::decode(v.value())).transpose()
     }
 
+    /// The stamps of `digest`, earliest first, at most `limit`, and whether there are more: a
+    /// range scan, so the cost is the rows returned however often the digest was stamped.
+    pub fn stamps(
+        &self,
+        digest: &ltr_crypto::Hash256,
+        limit: usize,
+    ) -> Result<(Vec<StampRow>, bool)> {
+        let table = self.txn.open_table(STAMPS)?;
+        let first = stamp_key(digest, (0, 0), &Txid::ZERO, 0);
+        let last = stamp_key(
+            digest,
+            (u32::MAX, u32::MAX),
+            &Txid(ltr_crypto::Hash256::from_bytes([0xFF; 32])),
+            u32::MAX,
+        );
+        let mut out = Vec::new();
+        for item in table
+            .range(first.as_slice()..=last.as_slice())?
+            .take(limit.saturating_add(1))
+        {
+            let (k, _) = item?;
+            out.push(stamp_row(k.value())?);
+        }
+        let more = out.len() > limit;
+        out.truncate(limit);
+        Ok((out, more))
+    }
+
     /// The hash of the active-chain block at `height`.
     pub fn hash_at(&self, height: u32) -> Result<Option<BlockHash>> {
         let heights = self.txn.open_table(HEIGHTS)?;
@@ -1710,6 +1829,42 @@ impl Snapshot {
         }
         Ok(out)
     }
+}
+
+/// Fill the (empty) stamp table from the indexed blocks: one pass over the outputs
+/// (data carriers are never spent, so every stamp of the indexed blocks is there), keeping the
+/// first stamp output of each transaction as [`Tables::apply_tx`] does, at the place the
+/// transaction table gives it.
+fn backfill_stamps(txn: &redb::WriteTransaction) -> Result<()> {
+    let outputs = txn.open_table(OUTPUTS)?;
+    let mut first: BTreeMap<Txid, (u32, ltr_crypto::Hash256)> = BTreeMap::new();
+    for item in outputs.iter()? {
+        let (k, v) = item?;
+        let row = OutputRow::decode(v.value())?;
+        let Some(digest) = ltr_primitives::stamp::of_lock(&row.lock) else {
+            continue;
+        };
+        let op: OutPoint = ltr_primitives::decode(k.value()).map_err(corrupt)?;
+        let e = first.entry(op.txid).or_insert((op.vout, digest));
+        if op.vout < e.0 {
+            *e = (op.vout, digest);
+        }
+    }
+    drop(outputs);
+    let txs = txn.open_table(TXS)?;
+    let mut stamps = txn.open_table(STAMPS)?;
+    for (txid, (vout, digest)) in first {
+        let loc = txs
+            .get(txid.as_bytes().as_slice())?
+            .map(|v| TxLoc::decode(v.value()))
+            .transpose()?
+            .ok_or_else(|| corrupt(format!("output of {txid} without its transaction")))?;
+        stamps.insert(
+            stamp_key(&digest, (loc.height, loc.position), &txid, vout).as_slice(),
+            [].as_slice(),
+        )?;
+    }
+    Ok(())
 }
 
 fn hash_from(bytes: &[u8]) -> Result<BlockHash> {

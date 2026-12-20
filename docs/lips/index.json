@@ -13,7 +13,7 @@
     "Replaced"
   ],
   "counts": {
-    "Draft": 2,
+    "Draft": 3,
     "Proposed": 0,
     "Final": 1,
     "Rejected": 0,
@@ -37,6 +37,19 @@
       "created_note": "review finding R-04; ADR 0015",
       "activation": null,
       "deployment": "Only on public evidence of a break (for example a forgery under a key chosen by someone else), at a height announced with node software released well before. The draft exists now so that wallets keep every key derivable and the decision is never made under pressure."
+    },
+    {
+      "path": "docs/lips/draft-savings-outputs.md",
+      "number": null,
+      "number_note": "none yet",
+      "title": "Activating P2SLH (0x03) and hybrid (0x04) savings outputs on main and the public testnet by height",
+      "status": "Draft",
+      "status_note": "Nothing here is a rule of Lataris until the owner approves an activation height for a network. Decided elsewhere: the meanings of versions 0x03 and 0x04 (ADR 0016), the parameter set SLH-DSA-SHA2-128s, and the address form (ADR 0020, option A). Proposed here: activation by height, the testnet first, and the steps below. The heights and the open questions at the end are not decided.",
+      "type": "consensus (soft fork: it activates rules already written in SPEC §4), with policy, address and wallet parts",
+      "created": "2026-12-20",
+      "created_note": "ADR 0016, path 2: \"later, by soft fork\"; ADR 0020",
+      "activation": null,
+      "deployment": "Activation by height (slh_dsa_activation, SPEC §6.1) on the public testnet first and then on main, each in a node release published well before its height; the heights are not decided. Proposed: the testnet at least two weeks after its release, observed for at least four weeks; main at least eight weeks after its release, once the pools that produce most blocks confirm they run it; wallets offer savings only a day after the height. Nothing here is a rule of Lataris until the owner approves the heights."
     },
     {
       "path": "docs/lips/draft-swaps.md",

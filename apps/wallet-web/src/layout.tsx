@@ -6,7 +6,9 @@ import { wallet } from "./api";
 import "./pages/Swap.css";
 import { useSwapInfo } from "./pages/SwapApi";
 import { useSession } from "./session";
+import { useVaultInfo, vaultsListed } from "./vaults";
 import { useLoaded, useWalletInfo } from "./wallet";
+import { useMode } from "./signer";
 import { WalletLanguageMenu } from "./i18n/language";
 import { t } from "./i18n/t";
 
@@ -104,7 +106,7 @@ type Group = { to: string; label: string; pages: [string, string][]; also?: stri
  * is open.
  */
 const GROUPS: Group[] = [
-  { to: "/", label: t("layout.overview"), pages: [["/", t("layout.overview")], ["/savings", t("layout.savings")]] },
+  { to: "/", label: t("layout.overview"), pages: [["/", t("layout.overview")], ["/savings", t("layout.savings")], ["/vaults", t("layout.vaults")]] },
   {
     to: "/send",
     label: t("layout.send"),
@@ -123,6 +125,18 @@ const GROUPS: Group[] = [
   },
 ];
 
+/** The offline signer's groups (pages/Signer.tsx): its home, signing, its export, and Settings. */
+const SIGNER_GROUPS: Group[] = [
+  { to: "/", label: t("layout.overview"), pages: [["/", t("layout.overview")]] },
+  { to: "/signer/sign", label: t("signer.sign_a_payment"), pages: [["/signer/sign", t("signer.sign_a_payment")]] },
+  { to: "/signer/export", label: t("signer.export_nav"), pages: [["/signer/export", t("signer.export_nav")]] },
+  {
+    to: "/settings",
+    label: t("layout.settings"),
+    pages: [["/settings", t("layout.settings")], ["/recovery-card", t("layout.recovery_card")]],
+  },
+];
+
 /** Swap, between Receive and History: only where the wallet service runs swaps (getswapinfo says so). */
 const SWAP_GROUP: Group = {
   to: "/swap",
@@ -130,6 +144,11 @@ const SWAP_GROUP: Group = {
   pages: [["/swap", t("swap.new_swap")], ["/swaps", t("swap.your_swaps")]],
 };
 const GROUPS_WITH_SWAP: Group[] = [...GROUPS.slice(0, 3), SWAP_GROUP, ...GROUPS.slice(3)];
+
+/** The groups without the Vaults page: the Android app, the browser wallet, and a network where vaults are refused (`useVaultInfo`). */
+function withoutVaults(groups: Group[]): Group[] {
+  return groups.map((g) => ({ ...g, pages: g.pages.filter(([to]) => to !== "/vaults") }));
+}
 
 function groupOf(pathname: string, groups: Group[]) {
   return groups.find(
@@ -151,7 +170,11 @@ export function Layout({ children, nav = true, held = false }: { children: React
   const info = useWalletInfo().data;
   // The browser wallet never asks (useSwapInfo); an error or "not available" leaves the group out.
   const swapInfo = useSwapInfo(nav && state.status === "ready" && info?.loaded === true);
-  const groups = swapInfo.data?.available === true ? GROUPS_WITH_SWAP : GROUPS;
+  const all = swapInfo.data?.available === true ? GROUPS_WITH_SWAP : GROUPS;
+  const signer = useMode() === "signer";
+  // As with swaps: an error or "not available" (the main network) leaves the Vaults page out of the rail.
+  const vaultInfo = useVaultInfo(nav && state.status === "ready" && info?.loaded === true);
+  const groups = signer ? SIGNER_GROUPS : vaultsListed(vaultInfo.data) ? all : withoutVaults(all);
 
   // After client-side navigation, move focus to the new content (as a page load would).
   useEffect(() => {

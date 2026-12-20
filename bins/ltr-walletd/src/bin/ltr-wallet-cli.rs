@@ -26,6 +26,10 @@
 //! `export-transactions` ask the running service; `rescue-drill` prints the data of the draft
 //! rescue rule (ADR 0015) for one coin of a test-network wallet, offline.
 //!
+//! `stamp` and `verify-stamp` are file stamps (docs/WALLET.md, "File stamps"): the file's digest
+//! is worked out here and the file never leaves the machine; `stamp` sends through the running
+//! service, `verify-stamp` asks a node or an explorer.
+//!
 //! `addresses` and `check-address` work offline on a wallet directory: the addresses a wallet or
 //! multisig setup hands out at given indices, and whether a given address is one of them (SPEC
 //! [WAL-5], [WAL-7]; docs/CUSTODY.md step 5). `rescan --gap` asks the running service to look
@@ -182,6 +186,69 @@ struct SendArgs {
     connect: Connect,
 }
 
+/// The options of `stamp`.
+#[derive(clap::Args, Debug)]
+struct StampArgs {
+    /// The file. It is read here and never sent anywhere: only its 32-byte digest goes into the
+    /// transaction.
+    file: PathBuf,
+    /// Fee rate in units/vB (default: the node's estimate).
+    #[arg(long)]
+    fee_rate: Option<u64>,
+    /// The request's name, so a repeat sends nothing new (default: `stamp:` and the start of the
+    /// file's digest, so stamping the same file again answers with the first transaction).
+    #[arg(long)]
+    request_id: Option<String>,
+    /// Spend this coin (`<txid>:<vout>`); repeat for more. Only these are spent unless
+    /// `--add-coins` is given.
+    #[arg(long = "coin")]
+    coins: Vec<String>,
+    /// With `--coin`: add other coins if the chosen ones are not enough.
+    #[arg(long)]
+    add_coins: bool,
+    /// The highest fee rate allowed (units/vB).
+    #[arg(long)]
+    max_fee_rate: Option<u64>,
+    /// The highest fee allowed (LTR).
+    #[arg(long)]
+    max_fee: Option<String>,
+    /// Lift the fee cap for this stamp (the signer's limit of 1,000 units/vB stays).
+    #[arg(long)]
+    allow_high_fee: bool,
+    #[command(flatten)]
+    connect: Connect,
+}
+
+/// The options of `verify-stamp`.
+#[derive(clap::Args, Debug)]
+struct VerifyStampArgs {
+    /// The file. It is read here and never sent anywhere: only its digest is looked up.
+    file: PathBuf,
+    /// The transaction that carries the stamp (`stamp` printed it). Needed when asking a node.
+    #[arg(long)]
+    txid: Option<String>,
+    /// The hash of the block holding that transaction (lets a node without `--txindex` find it).
+    #[arg(long, requires = "txid")]
+    blockhash: Option<String>,
+    /// Ask this explorer (its base URL, https://…; plain http only to this machine) instead of a
+    /// node. Without `--txid` it looks the digest up among every stamp it has indexed.
+    #[arg(long, value_name = "URL")]
+    explorer: Option<String>,
+    /// Node RPC URL (default: `http://127.0.0.1:<the network's RPC port>/`).
+    #[arg(long, env = "LTR_NODE_URL", conflicts_with = "explorer")]
+    node_url: Option<String>,
+    /// Node cookie file (default: <datadir>/<network>/.cookie).
+    #[arg(long, env = "LTR_NODE_COOKIE", conflicts_with = "explorer")]
+    node_cookie: Option<PathBuf>,
+    /// Pass only when the stamp has at least this many confirmations (default 0: a stamp still
+    /// waiting for a block passes too, though it does not yet prove a time).
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    min_confirmations: u64,
+    /// Print the result as JSON.
+    #[arg(long)]
+    json: bool,
+}
+
 /// Coins of the running ltr-walletd (coin control).
 #[derive(Subcommand, Debug)]
 enum CoinsCommand {
@@ -307,6 +374,16 @@ enum Command {
     /// later would cost (at the node's current estimate) is refused unless you confirm it; a fee
     /// above the cap (default 100 units/vB and 0.01 LTR) is refused unless allowed.
     Send(SendArgs),
+    /// Stamp a file through the running ltr-walletd: a transaction whose data carrier holds the
+    /// file's digest, so anyone with the file can later check that it existed at that block. The
+    /// file never leaves this machine. Prints the transaction id and the fee; the fee cap applies
+    /// as for `send`.
+    Stamp(StampArgs),
+    /// Check that a file was stamped: works out its digest here and finds the transaction that
+    /// carries it, on a node (with `--txid`) or an explorer (`--explorer`). Prints "found" with the
+    /// block and its confirmations (exit status 0), or "not found" (exit status 1; also a stamp with
+    /// fewer than `--min-confirmations`); exit status 2 when the check could not be done.
+    VerifyStamp(VerifyStampArgs),
     /// Coin control: list, freeze and unfreeze coins of the running ltr-walletd.
     #[command(subcommand)]
     Coins(CoinsCommand),
@@ -1362,6 +1439,158 @@ fn send(args: &Args, a: &SendArgs) -> Fallible<Option<String>> {
     Ok(Some(pretty(&v)))
 }
 
+/// `stamp`: the file's digest here, the transaction through the service (`sendstamp`).
+fn stamp(args: &Args, a: &StampArgs) -> Fallible<Option<String>> {
+    let digest = ltr_walletd::stamp::digest_file(&a.file)?;
+    let request_id = a
+        .request_id
+        .clone()
+        .unwrap_or_else(|| ltr_walletd::stamp::default_request_id(&digest));
+    let mut p = serde_json::json!({ "digest": digest.to_string(), "request_id": request_id });
+    if let Some(map) = p.as_object_mut() {
+        if let Some(r) = a.fee_rate {
+            map.insert("fee_rate".into(), Value::from(r));
+        }
+        if !a.coins.is_empty() {
+            map.insert("inputs".into(), Value::from(a.coins.clone()));
+            map.insert("add_inputs".into(), Value::from(a.add_coins));
+        }
+        if let Some(r) = a.max_fee_rate {
+            map.insert("max_fee_rate".into(), Value::from(r));
+        }
+        if let Some(f) = &a.max_fee {
+            map.insert("max_fee".into(), Value::from(f.as_str()));
+        }
+        if a.allow_high_fee {
+            map.insert("allow_high_fee".into(), Value::from(true));
+        }
+    }
+    let v = match service(args, &a.connect, "sendstamp", &p) {
+        // The automatic request_id names this file: the same file with other options.
+        Err(ClientError::Rpc { code, message })
+            if a.request_id.is_none()
+                && code == ltr_rpc::error::INVALID_PARAMETER
+                && message.contains("was already used for another payment") =>
+        {
+            return Err(format!(
+                "this file was already stamped from this wallet with other options, so nothing \
+                 was sent ({message}). To stamp it again, add --request-id with a new name."
+            ));
+        }
+        other => other.map_err(|e| error_text(&e))?,
+    };
+    let txid = v.get("txid").and_then(Value::as_str).unwrap_or("?");
+    let fee = v.get("fee").and_then(Value::as_str).unwrap_or("?");
+    if v.get("repeated") == Some(&Value::Bool(true)) {
+        // The first transaction again. Unless it is in a block, the service handed it to the node
+        // again; a node that refused it (replaced, cancelled, conflicted, evicted) is
+        // `broadcast_error`, and then the file may not be stamped at all.
+        let refused = v.get("broadcast_error").and_then(Value::as_str);
+        if refused.is_some() || v.get("status").is_none() {
+            println!("{}", pretty(&v));
+            return Err(format!(
+                "this file was stamped before from this wallet ({txid}), but that transaction is \
+                 not in a block and could not be sent again: {}. The file may not be stamped. To \
+                 stamp it again, add --request-id with a new name.",
+                refused.unwrap_or("the wallet has no record of it")
+            ));
+        }
+        eprintln!("This file was already stamped from this wallet: {txid} (nothing new was sent).");
+    } else {
+        eprintln!("Stamped {}: {txid}, fee {fee} LTR.", a.file.display());
+    }
+    Ok(Some(pretty(&v)))
+}
+
+/// `verify-stamp`'s exit status when the stamp is not found (or has fewer confirmations than
+/// asked for); every error, when the check could not be done, is [`VERIFY_ERROR`].
+const VERIFY_NOT_FOUND: u8 = 1;
+/// `verify-stamp`'s exit status when the check could not be done.
+const VERIFY_ERROR: u8 = 2;
+
+/// `verify-stamp` run from `main`, with its own exit statuses: 0 found, 1 not found, 2 the check
+/// could not be done (docs/WALLET.md, "File stamps").
+fn verify_stamp_main(args: &Args, a: &VerifyStampArgs) -> ExitCode {
+    match verify_stamp(args, a) {
+        Ok(Some(out)) => {
+            println!("{out}");
+            ExitCode::SUCCESS
+        }
+        Ok(None) => ExitCode::from(VERIFY_NOT_FOUND),
+        Err(e) => {
+            eprintln!("ltr-wallet-cli: {e}");
+            ExitCode::from(VERIFY_ERROR)
+        }
+    }
+}
+
+/// `verify-stamp`: the file's digest here, looked up on a node or an explorer. `Ok(Some)`: the
+/// report of a stamp found (with enough confirmations); `Ok(None)`: not found, already printed.
+fn verify_stamp(args: &Args, a: &VerifyStampArgs) -> Fallible<Option<String>> {
+    use ltr_walletd::stamp::{report, report_json, verify_by_explorer, verify_by_node};
+    let digest = ltr_walletd::stamp::digest_file(&a.file)?;
+    let txid = a
+        .txid
+        .as_deref()
+        .map(|t| {
+            t.parse::<ltr_primitives::Txid>()
+                .map_err(|_| "--txid must be 64 hex characters".to_owned())
+        })
+        .transpose()?;
+    let found = if let Some(url) = &a.explorer {
+        let http = ltr_swap::http::UreqHttp::new(true);
+        verify_by_explorer(http.as_ref(), url, &digest, txid.as_ref())?
+    } else {
+        let txid = txid.ok_or(
+            "a node finds a transaction only by its id: give --txid (printed by stamp), or ask \
+             an explorer with --explorer",
+        )?;
+        let net = args.network;
+        let url = a
+            .node_url
+            .clone()
+            .unwrap_or_else(|| format!("http://127.0.0.1:{}/", net.default_rpc_port()));
+        let cookie = match &a.node_cookie {
+            Some(c) => c.clone(),
+            None => node_dir(args)?.join(ltr_rpc::auth::COOKIE_FILE),
+        };
+        let node = Client::with_cookie(&url, &cookie, Duration::from_secs(60));
+        verify_by_node(&node, &digest, &txid, a.blockhash.as_deref())?
+            .into_iter()
+            .collect()
+    };
+    let min = a.min_confirmations;
+    let (text, ok) = if a.json {
+        let ok = ltr_walletd::stamp::enough(&found, min);
+        (pretty(&report_json(&digest, &found, min)), ok)
+    } else {
+        report(&digest, &found, min)
+    };
+    if ok {
+        Ok(Some(text))
+    } else {
+        println!("{text}");
+        Ok(None)
+    }
+}
+
+/// The node's directory of this network: `<datadir>/<network>`.
+fn node_dir(args: &Args) -> Fallible<PathBuf> {
+    #[cfg(unix)]
+    let base = args
+        .datadir
+        .clone()
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".lataris")))
+        .ok_or("no --node-cookie or --datadir given and HOME is not set")?;
+    #[cfg(windows)]
+    let base = args
+        .datadir
+        .clone()
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Lataris")))
+        .ok_or("no --node-cookie or --datadir given and LOCALAPPDATA is not set")?;
+    Ok(base.join(args.network.name()))
+}
+
 /// `coins list|freeze|unfreeze`.
 fn coins(args: &Args, cmd: &CoinsCommand) -> Fallible<Option<String>> {
     let (connect, method, params) = match cmd {
@@ -1694,6 +1923,11 @@ fn run(args: &Args) -> Fallible<Option<String>> {
         }
         Command::Invoice(cmd) => invoice(args, cmd),
         Command::Send(a) => send(args, a),
+        Command::Stamp(a) => stamp(args, a),
+        // `main` runs it with its own exit statuses ([`verify_stamp_main`]).
+        Command::VerifyStamp(a) => verify_stamp(args, a)?
+            .ok_or_else(|| "not found".to_owned())
+            .map(Some),
         Command::Coins(cmd) => coins(args, cmd),
         Command::Labels(cmd) => labels(args, cmd),
         Command::Frames(cmd) => frames(cmd),
@@ -1728,6 +1962,9 @@ fn run(args: &Args) -> Fallible<Option<String>> {
 
 fn main() -> ExitCode {
     let args = Args::parse();
+    if let Command::VerifyStamp(a) = &args.command {
+        return verify_stamp_main(&args, a);
+    }
     match run(&args) {
         Ok(out) => {
             if let Some(s) = out {

@@ -106,6 +106,8 @@ export const ar: Readonly<Record<string, string>> = {
   "app.to_watch_more_addresses_choose_a": "لمراقبة مزيد من العناوين، اختر حزمة أحدث ({command}).",
   "app.bundle_with_more_keys": "حزمة بمزيد من المفاتيح",
   "app.watch_key_bundle": "حزمة مفاتيح المراقبة",
+  "app.or_paste_the_phone_s_frames": "أو الصق إطارات تصدير هاتف",
+  "app.watch_only_from_a_phone": "من هاتف Lataris يعمل جهاز توقيع غير متصل: اعرض تصديره على الهاتف، واقرأ رمز QR المتحرك بجهاز آخر، والصق الإطارات هنا (الأسطر التي تبدأ بـ LTRW/). لا يستطيع هذا التطبيق استخدام كاميرا.",
   "app.chosen": "المختار: {name}",
   "app.birth_height_optional": "ارتفاع الميلاد (اختياري)",
   "app.the_first_block_that_can_hold": "أول كتلة يمكن أن تحتوي على مدفوعاتها. اتركه فارغًا لقراءة السلسلة من البداية.",

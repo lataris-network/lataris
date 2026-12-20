@@ -196,6 +196,8 @@ pub enum Destination {
     OwnChange,
     /// Pays one of this wallet's receive keys.
     OwnReceive,
+    /// Pays a vault whose owner key this wallet holds ([WAL-15]).
+    OwnVault,
 }
 
 /// What a PSLT really does, from the signer's point of view. The amounts are the wallet's own
@@ -226,6 +228,11 @@ pub struct PsltReview {
     /// The wallet's own outputs and inputs were derived again from its recovery words (it was
     /// unlocked): `false` when it judged them from its database alone.
     pub verified: bool,
+    /// The key path of each output that pays one of the wallet's own single-key change or
+    /// receive keys, in order (`None` for every other output): a signer shows the index, and
+    /// says when a restore with the default address window may not find it (docs/SIGNER.md,
+    /// section 11).
+    pub own_paths: Vec<Option<KeyPath>>,
 }
 
 impl PsltReview {
@@ -243,41 +250,93 @@ impl PsltReview {
     /// Why this PSLT must not be signed, if it must not. `allow_high_fee` lifts only the fee
     /// limits: a false change label is never accepted.
     pub fn refusal(&self, allow_high_fee: bool) -> Option<String> {
+        self.refusal_kind(allow_high_fee)
+            .map(|r| self.refusal_text(r))
+    }
+
+    /// [`Self::refusal`] by name: what a screen words in its own language, and whether a separate,
+    /// deliberate override (`allow_high_fee`) lifts it (docs/SIGNER.md, section 6).
+    pub fn refusal_kind(&self, allow_high_fee: bool) -> Option<Refusal> {
         if let Some(i) = self.false_change.first() {
-            return Some(format!(
-                "output {i} is labelled change but does not pay this wallet; the PSLT may have \
-                 been altered to send that amount elsewhere"
-            ));
+            return Some(Refusal::FalseChange(*i));
         }
         let Some(fee) = self.fee else {
-            return Some("the outputs exceed the inputs".into());
+            return Some(Refusal::OutputsExceedInputs);
         };
         if allow_high_fee {
             return None;
         }
         if let Some(i) = self.unsized_inputs.first() {
-            return Some(format!(
-                "input {i} spends a multisig output whose policy the PSLT does not carry, so its \
-                 signed size and the fee rate cannot be known; allow a high fee explicitly to \
-                 sign anyway"
-            ));
+            return Some(Refusal::UnsizedInput(*i));
         }
         let rate = self.fee_rate().unwrap_or(0);
         if rate > MAX_FEE_RATE {
-            return Some(format!(
-                "the fee rate of {rate} units/vB is above the limit of {MAX_FEE_RATE}; allow a \
-                 high fee explicitly if this is intended"
-            ));
+            return Some(Refusal::FeeRate(rate));
         }
         let wallet_fee = fee.min(self.leaves_wallet);
         if self.sent_away > Amount::ZERO && wallet_fee > self.sent_away {
-            return Some(format!(
-                "the fee ({wallet_fee}) is larger than the amount sent ({}); allow a high fee \
-                 explicitly if this is intended",
-                self.sent_away
-            ));
+            return Some(Refusal::FeeAboveSent);
         }
         None
+    }
+
+    fn refusal_text(&self, r: Refusal) -> String {
+        match r {
+            Refusal::FalseChange(i) => format!(
+                "output {i} is labelled change but does not pay this wallet; the PSLT may have \
+                 been altered to send that amount elsewhere"
+            ),
+            Refusal::OutputsExceedInputs => "the outputs exceed the inputs".into(),
+            Refusal::UnsizedInput(i) => format!(
+                "input {i} spends a multisig output whose policy the PSLT does not carry, so its \
+                 signed size and the fee rate cannot be known; allow a high fee explicitly to \
+                 sign anyway"
+            ),
+            Refusal::FeeRate(rate) => format!(
+                "the fee rate of {rate} units/vB is above the limit of {MAX_FEE_RATE}; allow a \
+                 high fee explicitly if this is intended"
+            ),
+            Refusal::FeeAboveSent => format!(
+                "the fee ({}) is larger than the amount sent ({}); allow a high fee \
+                 explicitly if this is intended",
+                self.wallet_fee().unwrap_or(Amount::ZERO),
+                self.sent_away
+            ),
+        }
+    }
+}
+
+/// Why a signer refuses a PSLT ([`PsltReview::refusal_kind`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// This output is labelled change but does not pay the wallet. Never overridden.
+    FalseChange(usize),
+    /// The outputs exceed the inputs: a negative fee. Never overridden.
+    OutputsExceedInputs,
+    /// This multisig input's policy is not in the PSLT, so the fee rate is not known.
+    UnsizedInput(usize),
+    /// The fee rate (units/vB) is above [`MAX_FEE_RATE`].
+    FeeRate(u64),
+    /// The fee the wallet pays is larger than what it sends to others.
+    FeeAboveSent,
+}
+
+impl Refusal {
+    /// Its stable `snake_case` name.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::FalseChange(_) => "false_change",
+            Self::OutputsExceedInputs => "outputs_exceed_inputs",
+            Self::UnsizedInput(_) => "unsized_multisig_input",
+            Self::FeeRate(_) => "fee_rate_above_limit",
+            Self::FeeAboveSent => "fee_above_amount_sent",
+        }
+    }
+
+    /// Whether `allow_high_fee` lifts it: only the fee limits, never a false change label or a
+    /// negative fee.
+    pub const fn overridable(self) -> bool {
+        !matches!(self, Self::FalseChange(_) | Self::OutputsExceedInputs)
     }
 }
 
@@ -1860,5 +1919,63 @@ mod tests {
         assert_eq!(cross.signatures(0), 2);
         assert!(cross.strip_invalid_witness(0).unwrap());
         assert_eq!(cross.signatures(0), 1);
+    }
+
+    /// The named refusal ([`PsltReview::refusal_kind`]) is the English one's, in the same order, and only
+    /// the fee limits are lifted by an override (docs/SIGNER.md, section 6).
+    #[test]
+    fn a_refusal_has_a_name_and_only_fee_limits_are_overridable() {
+        // covers: [WAL-4]
+        let units = Amount::from_units;
+        let review =
+            |false_change: Vec<usize>, fee: Option<u64>, sent: u64, leaves: u64, weight: u64| {
+                PsltReview {
+                    destinations: Vec::new(),
+                    false_change,
+                    own_inputs: Vec::new(),
+                    leaves_wallet: units(leaves),
+                    sent_away: units(sent),
+                    fee: fee.map(units),
+                    signed_weight: weight,
+                    unsized_inputs: Vec::new(),
+                    verified: true,
+                    own_paths: Vec::new(),
+                }
+            };
+        // A false change label wins over everything, and no override lifts it.
+        let r = review(vec![2], Some(10), 0, 10, 4_000);
+        assert_eq!(r.refusal_kind(true), Some(Refusal::FalseChange(2)));
+        assert_eq!(Refusal::FalseChange(2).reason(), "false_change");
+        assert!(!Refusal::FalseChange(2).overridable());
+        assert!(r.refusal(true).unwrap().contains("labelled change"));
+        // A negative fee: neither.
+        let r = review(Vec::new(), None, 0, 0, 4_000);
+        assert_eq!(r.refusal_kind(true), Some(Refusal::OutputsExceedInputs));
+        assert!(!Refusal::OutputsExceedInputs.overridable());
+        // 1,000 units/vB signs; 1,001 is refused unless overridden (vsize 1,000).
+        let r = review(Vec::new(), Some(1_000_000), 5_000_000, 6_000_000, 4_000);
+        assert_eq!(r.refusal_kind(false), None);
+        let r = review(Vec::new(), Some(1_001_000), 5_000_000, 6_001_000, 4_000);
+        assert_eq!(r.refusal_kind(false), Some(Refusal::FeeRate(1_001)));
+        assert!(Refusal::FeeRate(1_001).overridable());
+        assert_eq!(r.refusal_kind(true), None);
+        assert_eq!(
+            r.refusal(false).unwrap(),
+            "the fee rate of 1001 units/vB is above the limit of 1000; allow a high fee explicitly if this is intended"
+        );
+        // A fee equal to the amount sent signs; one unit more is refused unless overridden.
+        let r = review(Vec::new(), Some(500), 500, 1_000, 40_000);
+        assert_eq!(r.refusal_kind(false), None);
+        let r = review(Vec::new(), Some(501), 500, 1_001, 40_000);
+        assert_eq!(r.refusal_kind(false), Some(Refusal::FeeAboveSent));
+        assert_eq!(Refusal::FeeAboveSent.reason(), "fee_above_amount_sent");
+        assert!(
+            r.refusal(false)
+                .unwrap()
+                .starts_with("the fee (0.00000501) is larger than the amount sent (0.00000500)")
+        );
+        // Nothing leaves the wallet: only the rate limit applies.
+        let r = review(Vec::new(), Some(800), 0, 800, 40_000);
+        assert_eq!(r.refusal_kind(false), None);
     }
 }

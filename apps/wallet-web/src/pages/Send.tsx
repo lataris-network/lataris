@@ -859,7 +859,15 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
             <span>{tr("send.i_have_compared_every_character")}</span>
           </label>
         )}
-        {locked ? (
+        {info?.kind === "watchonly" ? (
+          // A watch-only wallet holds no key: the offline phone signs (docs/SIGNER.md, "A phone as offline signer").
+          <Card title={tr("send.sign_on_your_offline_phone")}>
+            <p>{tr("send.watch_only_signs_elsewhere")}</p>
+            <div className="actions confirm-send">
+              <ShowToPhone mayGo={mayGo} pslt={created.pslt} />
+            </div>
+          </Card>
+        ) : locked ? (
           <Card title={tr("send.confirm_with_your_password")}>
             <UnlockFields
               busy={busy}
@@ -888,7 +896,7 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
           <button type="button" className="button-quiet" onClick={onBack} disabled={busy}>
             {tr("send.change_something")}
           </button>
-          {can("transfer") && (
+          {can("transfer") && info?.kind !== "watchonly" && (
             <Link to="/transfer" state={{ pslt: created.pslt }} className="button button-quiet">
               {tr("send.sign_on_another_device")}
             </Link>
@@ -981,5 +989,25 @@ function SentStep({ txid, draft, decoded, onAgain }: { txid: string; draft: Draf
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * A watch-only wallet's way to its offline phone: the PSLT goes to Transfer only when the review lets the payment go
+ * (`mayGo`: the wallet would sign it, and any look-alike address was compared character by character). Until then
+ * it is a disabled button, as the signing wallet's "Send" is.
+ */
+export function ShowToPhone({ mayGo, pslt }: { mayGo: boolean; pslt: string }) {
+  if (!mayGo) {
+    return (
+      <button type="button" className="button key-tag" disabled aria-disabled="true">
+        {tr("send.show_it_to_your_phone")}
+      </button>
+    );
+  }
+  return (
+    <Link to="/transfer" state={{ pslt }} className="button key-tag">
+      {tr("send.show_it_to_your_phone")}
+    </Link>
   );
 }

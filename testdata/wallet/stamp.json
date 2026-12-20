@@ -1,0 +1,135 @@
+{
+  "about": "File stamps: payload = \"LTRS\" || 0x01 || TaggedHash(\"LTR/stamp\", file). Written by scripts/vectors/stamp_ref.py.",
+  "tag": "LTR/stamp",
+  "marker_hex": "4c545253",
+  "version": 1,
+  "payload_len": 37,
+  "files": [
+    {
+      "name": "empty file",
+      "hex": "",
+      "digest": "7e50df86ff91de8a8fa239161db96a67f07cd5ddee4972645ed4eb270b2c24da",
+      "payload": "4c545253017e50df86ff91de8a8fa239161db96a67f07cd5ddee4972645ed4eb270b2c24da"
+    },
+    {
+      "name": "abc",
+      "text": "abc",
+      "digest": "594fe0baba36c1979d61f960d3f7a9c93d23665cbe5b2e5e7086ea9f411cb4bc",
+      "payload": "4c54525301594fe0baba36c1979d61f960d3f7a9c93d23665cbe5b2e5e7086ea9f411cb4bc"
+    },
+    {
+      "name": "a sentence",
+      "text": "The quick brown fox jumps over the lazy dog",
+      "digest": "51ccc48e400b8671995ab937198b0652b6489bd9abdf41f6c7910d284d7948f8",
+      "payload": "4c5452530151ccc48e400b8671995ab937198b0652b6489bd9abdf41f6c7910d284d7948f8"
+    },
+    {
+      "name": "one changed letter",
+      "text": "The quick brown fox jumps over the lazy cog",
+      "digest": "5070cafb1eed68d1885226ec8723d59dbfca38eb538dbb0edd3660f0ce61fb97",
+      "payload": "4c545253015070cafb1eed68d1885226ec8723d59dbfca38eb538dbb0edd3660f0ce61fb97"
+    },
+    {
+      "name": "every byte value",
+      "hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+      "digest": "8b4137072773366114f5f3ac813d32e255416290846ef17414d2bf3e6941a3d9",
+      "payload": "4c545253018b4137072773366114f5f3ac813d32e255416290846ef17414d2bf3e6941a3d9"
+    },
+    {
+      "name": "55 bytes",
+      "repeat_hex": "78",
+      "count": 55,
+      "digest": "84ff4fde0bf63d16aa14333f8c75515e28993dc1c2493b1c8190206e32cdcd6d",
+      "payload": "4c5452530184ff4fde0bf63d16aa14333f8c75515e28993dc1c2493b1c8190206e32cdcd6d"
+    },
+    {
+      "name": "56 bytes",
+      "repeat_hex": "78",
+      "count": 56,
+      "digest": "c5479078f2f2d8fd13765dc6561c0a89757bec914d6ca3ce866d83d328ab197e",
+      "payload": "4c54525301c5479078f2f2d8fd13765dc6561c0a89757bec914d6ca3ce866d83d328ab197e"
+    },
+    {
+      "name": "63 bytes",
+      "repeat_hex": "78",
+      "count": 63,
+      "digest": "9b21349219191daa6db5e24055fbd0fa9c2a215f0432be923de494b044335b2e",
+      "payload": "4c545253019b21349219191daa6db5e24055fbd0fa9c2a215f0432be923de494b044335b2e"
+    },
+    {
+      "name": "64 bytes",
+      "repeat_hex": "78",
+      "count": 64,
+      "digest": "5f0fee56053bd325f0909fe9133d69b72baecf9ba8721da93f20b7cd832f07d0",
+      "payload": "4c545253015f0fee56053bd325f0909fe9133d69b72baecf9ba8721da93f20b7cd832f07d0"
+    },
+    {
+      "name": "65 bytes",
+      "repeat_hex": "78",
+      "count": 65,
+      "digest": "6d0174a110b78eeec55205dbe9fb136606b70142b61460c7a5d55fbefb9dacd4",
+      "payload": "4c545253016d0174a110b78eeec55205dbe9fb136606b70142b61460c7a5d55fbefb9dacd4"
+    },
+    {
+      "name": "119 bytes",
+      "repeat_hex": "00",
+      "count": 119,
+      "digest": "17f5b45f76d4d31f24d7f21c9fd57b82b052c26c7cb79ab025722ca87f1bc850",
+      "payload": "4c5452530117f5b45f76d4d31f24d7f21c9fd57b82b052c26c7cb79ab025722ca87f1bc850"
+    },
+    {
+      "name": "120 bytes",
+      "repeat_hex": "00",
+      "count": 120,
+      "digest": "2e5bf8d3e9c102493a09d513cfd4d8abb112b023f999bf19161d822c63dc2b76",
+      "payload": "4c545253012e5bf8d3e9c102493a09d513cfd4d8abb112b023f999bf19161d822c63dc2b76"
+    },
+    {
+      "name": "one million bytes",
+      "repeat_hex": "61",
+      "count": 1000000,
+      "digest": "ff30175b56ad47daf1ede1182e15b72fa2f6b7dbb8eeedee3475a637fc4a37e2",
+      "payload": "4c54525301ff30175b56ad47daf1ede1182e15b72fa2f6b7dbb8eeedee3475a637fc4a37e2"
+    },
+    {
+      "name": "UTF-8 text",
+      "text": "Lataris – ¥ 文件 ✓",
+      "digest": "6f984bf7e40a6cd8621b948186e577789c3db88e7afc9e87fdc70d0c3ae319b9",
+      "payload": "4c545253016f984bf7e40a6cd8621b948186e577789c3db88e7afc9e87fdc70d0c3ae319b9"
+    }
+  ],
+  "not_stamps": [
+    {
+      "name": "empty program",
+      "program": ""
+    },
+    {
+      "name": "marker only",
+      "program": "4c545253"
+    },
+    {
+      "name": "one byte short",
+      "program": "4c5452530100000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "one byte long",
+      "program": "4c54525301000000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "version 2",
+      "program": "4c545253020000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "version 0",
+      "program": "4c545253000000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "lower-case marker",
+      "program": "6c747273010000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "a rescue commitment prefix",
+      "program": "4c545252000000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ]
+}
