@@ -7,6 +7,7 @@ import { type FormEvent, useId, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { t } from "../../i18n/t";
 import { checkNewPassword } from "../../pages/common";
+import { SheetsEntry } from "../../pages/SheetsEntry";
 import { useBrowserTitle, useFocusHeading, useOnboarding, vaultErrorText } from "../BrowserLayout";
 import { type Restored, type ScanProgress, useVault } from "../vault";
 import { ServiceLine } from "./CreatePassword";
@@ -55,6 +56,8 @@ export function VaultRestore() {
   const { hold, release } = useOnboarding();
   const heading = useFocusHeading();
   const id = useId();
+  // What the wallet is restored from: its 24 words, or sheets of split recovery words (docs/WALLET.md).
+  const [mode, setMode] = useState<"words" | "sheets">("words");
   const [text, setText] = useState("");
   const [phrase, setPhrase] = useState("");
   const [pw, setPw] = useState("");
@@ -86,13 +89,8 @@ export function VaultRestore() {
     }
   };
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setTried(true);
-    if (count !== 24 || errors.password || errors.confirm) return;
-    const words = splitWords(text).join(" ");
-    const secret = { phrase, pw };
-    // Cleared at once: nothing typed stays in the page while the scan runs.
+  /** Start the restore with what was typed: nothing typed stays in the page while the scan runs. */
+  const launch = async (call: (o: { replace: boolean; onProgress: (p: ScanProgress) => void }) => Promise<Restored>) => {
     setText("");
     setPhrase("");
     setPw("");
@@ -105,7 +103,7 @@ export function VaultRestore() {
     // The person's tap: the browser may ask to keep the data now. Nobody waits for the answer.
     void vault.requestPersist().catch(() => null);
     try {
-      setRestored(await vault.restore(words, secret.phrase, secret.pw, { replace, onProgress: setProgress }));
+      setRestored(await call({ replace, onProgress: setProgress }));
     } catch (err) {
       release();
       setError(vaultErrorText(err));
@@ -113,6 +111,49 @@ export function VaultRestore() {
       setScanning(false);
     }
   };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setTried(true);
+    if (count !== 24 || errors.password || errors.confirm) return;
+    const words = splitWords(text).join(" ");
+    const secret = { phrase, pw };
+    await launch((o) => vault.restore(words, secret.phrase, secret.pw, o));
+  };
+
+  // Sheets: the core reads each as it is entered (a word that is not on the list is named by its position, and the
+  // first valid sheet says how many are needed); once the last is in, the restore starts.
+  const runSheets = async (list: string[]) => {
+    const problem = await vault.sheetsProblem(list);
+    if (problem !== null) return problem;
+    const secret = { phrase, pw };
+    void launch((o) => vault.restoreSheets(list, secret.phrase, secret.pw, o));
+    return null;
+  };
+
+  const passphraseField = (note: boolean) => (
+    <details className="advanced">
+      <summary>
+        <Icon name="disclosure" size={18} />
+        {t("vaultrestore.advanced")}
+      </summary>
+      <Field
+        id={`${id}-phrase`}
+        label={t("vaultrestore.passphrase_optional")}
+        hint={
+          note ? (
+            <>
+              {t("vaultrestore.only_if_you_set_one_when")} {t("sheets.passphrase_never_on_a_sheet")}
+            </>
+          ) : (
+            t("vaultrestore.only_if_you_set_one_when")
+          )
+        }
+      >
+        {(p) => <input {...p} {...secretInput} type="password" value={phrase} onChange={(e) => setPhrase(e.target.value)} />}
+      </Field>
+    </details>
+  );
 
   const finish = () => {
     release();
@@ -164,6 +205,53 @@ export function VaultRestore() {
               <ScanStatus progress={progress} restored={null} />
             </>
           ) : (
+            <>
+              <fieldset className="restore-with">
+                <legend>{t("sheets.restore_with")}</legend>
+                <label className="check">
+                  <input type="radio" name="restore-with" checked={mode === "words"} onChange={() => setMode("words")} />
+                  <span>{t("sheets.the_24_words")}</span>
+                </label>
+                <label className="check">
+                  <input type="radio" name="restore-with" checked={mode === "sheets"} onChange={() => setMode("sheets")} />
+                  <span>{t("sheets.sheets")}</span>
+                </label>
+              </fieldset>
+              {mode === "sheets" ? (
+                <div className="stack-s">
+                  <p>{t("sheets.enter_the_sheets_one_at_a_time")}</p>
+                  {error && (
+                    <p className="field-error" role="alert">
+                      {error}
+                    </p>
+                  )}
+                  <SheetsEntry
+                    run={runSheets}
+                    fail={vaultErrorText}
+                    onFinished={() => undefined}
+                    lastLabel={t("vaultrestore.restore_the_wallet")}
+                    canSubmit={!errors.password && !errors.confirm}
+                    extra={
+                      <>
+                        {passphraseField(true)}
+                        <Field
+                          id={`${id}-pw`}
+                          label={t("vaultrestore.new_wallet_password")}
+                          hint={t("vaultrestore.at_least_10_characters_it_unlocks_the")}
+                          error={pw ? errors.password : null}
+                        >
+                          {(p) => <input {...p} {...passwordInput("new-password")} type="password" value={pw} onChange={(e) => setPw(e.target.value)} />}
+                        </Field>
+                        <Field id={`${id}-again`} label={t("vaultrestore.type_it_again")} error={again ? errors.confirm : null}>
+                          {(p) => (
+                            <input {...p} {...passwordInput("new-password")} type="password" value={again} onChange={(e) => setAgain(e.target.value)} />
+                          )}
+                        </Field>
+                      </>
+                    }
+                  />
+                </div>
+              ) : (
             <form className="form" onSubmit={(e) => void submit(e)} noValidate>
               <Field
                 id={`${id}-words`}
@@ -188,19 +276,7 @@ export function VaultRestore() {
                   <input {...p} {...passwordInput("new-password")} type="password" value={again} onChange={(e) => setAgain(e.target.value)} />
                 )}
               </Field>
-              <details className="advanced">
-                <summary>
-                  <Icon name="disclosure" size={18} />
-                  {t("vaultrestore.advanced")}
-                </summary>
-                <Field
-                  id={`${id}-phrase`}
-                  label={t("vaultrestore.passphrase_optional")}
-                  hint={t("vaultrestore.only_if_you_set_one_when")}
-                >
-                  {(p) => <input {...p} {...secretInput} type="password" value={phrase} onChange={(e) => setPhrase(e.target.value)} />}
-                </Field>
-              </details>
+              {passphraseField(false)}
               {error && (
                 <p className="field-error" role="alert">
                   {error}
@@ -212,6 +288,8 @@ export function VaultRestore() {
                 </button>
               </div>
             </form>
+              )}
+            </>
           )}
         </div>
         <aside className="flow-aside">

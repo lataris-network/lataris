@@ -4,6 +4,8 @@
 //! directly and need no node or network, so they can run on an air-gapped signer:
 //!
 //! - `create` / `restore`: make a wallet (the mnemonic is printed once, by `create`)
+//! - `restore --sheets`: make a wallet from split recovery words (SPEC [WAL-16]), one sheet per line
+//!   on standard input
 //! - `export-watch`: a bundle of public keys for a watch-only copy (`createwatchonly`, later
 //!   `importwatchkeys`, on the online side)
 //! - `sign`: sign an PSLT, after showing what it really pays and asking (`--yes` to skip)
@@ -29,6 +31,11 @@
 //! `stamp` and `verify-stamp` are file stamps (docs/WALLET.md, "File stamps"): the file's digest
 //! is worked out here and the file never leaves the machine; `stamp` sends through the running
 //! service, `verify-stamp` asks a node or an explorer.
+//!
+//! `split-words` asks the running service for the wallet's recovery words split into sheets, any
+//! `--threshold` of `--count` of which restore it (SPEC [WAL-16]); `check-sheets` checks sheets
+//! read from standard input against the running wallet (`testrestore` with sheets) without
+//! restoring anything. Sheets, like the words, are only ever read from standard input.
 //!
 //! `addresses` and `check-address` work offline on a wallet directory: the addresses a wallet or
 //! multisig setup hands out at given indices, and whether a given address is one of them (SPEC
@@ -426,8 +433,44 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         birth_height: u32,
     },
-    /// Restore a wallet from a mnemonic read from standard input.
-    Restore,
+    /// Restore a wallet from a mnemonic read from standard input; with --sheets, from split
+    /// recovery words (SPEC [WAL-16]): enough sheets of one set, one sheet per line.
+    Restore {
+        /// Read split recovery words (one sheet per line) instead of the 24 words.
+        #[arg(long)]
+        sheets: bool,
+        /// Also read sheets made by another SLIP-39 tool with an iteration exponent above the
+        /// usual limit (SPEC [WAL-16]): each step up doubles the time they take to read.
+        #[arg(long, requires = "sheets")]
+        allow_slow_sheets: bool,
+    },
+    /// Print the wallet's recovery words split into sheets (SPEC [WAL-16]): any `--threshold` of
+    /// the `--count` sheets restore the wallet, fewer reveal nothing of it. Through the running
+    /// ltr-walletd, with the wallet password (counted like every password try). Each call makes a
+    /// new set; sheets of different sets do not combine. The words go to standard output only.
+    SplitWords {
+        /// Sheets needed to restore the wallet (2 to the number of sheets).
+        #[arg(long, default_value_t = ltr_wallet::split::DEFAULT_THRESHOLD)]
+        threshold: u8,
+        /// Sheets to make (at most 16).
+        #[arg(long, default_value_t = ltr_wallet::split::DEFAULT_COUNT)]
+        count: u8,
+        #[command(flatten)]
+        connect: Connect,
+    },
+    /// Check split recovery words against the running wallet without restoring anything: reads the
+    /// sheets from standard input, one per line, and prints the self-test address they give and
+    /// whether it is this wallet's (`testrestore` with sheets; the recovery passphrase, if any,
+    /// from `LTR_WALLET_PASSPHRASE`).
+    CheckSheets {
+        /// Also read sheets made by another SLIP-39 tool with an iteration exponent above the
+        /// usual limit (SPEC [WAL-16]): they are then read here, and only the words they give are
+        /// sent to the running service.
+        #[arg(long)]
+        allow_slow_sheets: bool,
+        #[command(flatten)]
+        connect: Connect,
+    },
     /// Print a bundle of public keys for a watch-only copy of this wallet (JSON). Keys not yet
     /// derived need the password.
     ExportWatch {
@@ -596,12 +639,14 @@ fn walletdir(args: &Args) -> Fallible<PathBuf> {
 /// Methods whose parameters include a password.
 const PASSWORD_METHODS: &[&str] = &[
     "changepassword",
+    "checkrecoverysheets",
     "checkrecoverywords",
     "createmultisig",
     "createwallet",
     "decryptwalletdb",
     "encryptwalletdb",
     "revealmnemonic",
+    "splitrecoverywords",
     "unlock",
 ];
 
@@ -838,6 +883,82 @@ fn stdin_text() -> Fallible<String> {
         .read_to_string(&mut s)
         .map_err(|e| format!("cannot read standard input: {e}"))?;
     Ok(s)
+}
+
+/// The sheets in `text`: one per line, blank lines skipped (SPEC [WAL-16]).
+fn sheet_lines(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// `split-words`: the wallet's recovery words as sheets, from the running service. The sheets go
+/// to standard output, one per line; what they are, to standard error.
+fn split_words(
+    args: &Args,
+    threshold: u8,
+    count: u8,
+    connect: &Connect,
+) -> Fallible<Option<String>> {
+    let pw = password(args)?;
+    let v = service(
+        args,
+        connect,
+        "splitrecoverywords",
+        &serde_json::json!({ "password": pw.as_str(), "threshold": threshold, "count": count }),
+    )
+    .map_err(|e| error_text(&e))?;
+    let sheets: Vec<&str> = v
+        .get("sheets")
+        .and_then(Value::as_array)
+        .ok_or("the wallet service sent no sheets")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    eprintln!(
+        "Your split recovery words: any {threshold} of these {count} sheets restore this wallet, \
+         fewer reveal nothing of it. Write each sheet down on its own, keep them offline and in \
+         different places, and check them (check-sheets) before you rely on them."
+    );
+    if v.get("has_passphrase") == Some(&Value::Bool(true)) {
+        eprintln!(
+            "This wallet also has a recovery passphrase: it is not on the sheets, keep it too."
+        );
+    }
+    for (i, sheet) in sheets.iter().enumerate() {
+        eprintln!("Sheet {} of {count}:", i + 1);
+        println!("{sheet}");
+    }
+    Ok(None)
+}
+
+/// The highest SLIP-39 iteration exponent the command line reads: the usual limit, or with
+/// `--allow-slow-sheets` any the format holds (SPEC [WAL-16]).
+fn sheet_exponent(allow_slow: bool) -> u8 {
+    if allow_slow {
+        ltr_wallet::split::ANY_ITERATION_EXPONENT
+    } else {
+        ltr_wallet::split::MAX_ITERATION_EXPONENT
+    }
+}
+
+/// `check-sheets`: whether sheets from standard input restore the running wallet (`testrestore`
+/// with sheets). With `allow_slow`, the sheets are combined here (the service reads only sets
+/// within the usual limit) and the words they give are checked.
+fn check_sheets(args: &Args, allow_slow: bool, connect: &Connect) -> Fallible<Option<String>> {
+    let text = Zeroizing::new(stdin_text()?);
+    let passphrase = Zeroizing::new(std::env::var("LTR_WALLET_PASSPHRASE").unwrap_or_default());
+    let lines = sheet_lines(&text);
+    let params = if allow_slow {
+        let m = ltr_wallet::split::mnemonic_from_sheets_up_to(&lines, sheet_exponent(true))
+            .map_err(|e| e.to_string())?;
+        serde_json::json!({ "words": m.phrase(), "passphrase": passphrase.as_str() })
+    } else {
+        serde_json::json!({ "shares": lines, "passphrase": passphrase.as_str() })
+    };
+    let v = service(args, connect, "testrestore", &params).map_err(|e| error_text(&e))?;
+    Ok(Some(pretty(&v)))
 }
 
 fn pslt_arg(s: &str) -> Fallible<Pslt> {
@@ -1889,9 +2010,21 @@ fn run(args: &Args) -> Fallible<Option<String>> {
             cosigners,
         } => create_multisig(args, net, *threshold, cosigners),
         Command::Combine { pslts } => combine(pslts),
-        Command::Restore => {
+        Command::Restore {
+            sheets,
+            allow_slow_sheets,
+        } => {
             let pw = password_for(args, Ask::New)?;
-            let m = Mnemonic::parse(stdin_text()?.trim()).map_err(|e| e.to_string())?;
+            let text = Zeroizing::new(stdin_text()?);
+            let m = if *sheets {
+                ltr_wallet::split::mnemonic_from_sheets_up_to(
+                    &sheet_lines(&text),
+                    sheet_exponent(*allow_slow_sheets),
+                )
+            } else {
+                Mnemonic::parse(text.trim())
+            }
+            .map_err(|e| e.to_string())?;
             let passphrase = std::env::var("LTR_WALLET_PASSPHRASE").unwrap_or_default();
             let dir = walletdir(args)?;
             // As `createwallet` with words ([WAL-8]): invoices are not in the words, so it hands
@@ -1932,6 +2065,15 @@ fn run(args: &Args) -> Fallible<Option<String>> {
         Command::Labels(cmd) => labels(args, cmd),
         Command::Frames(cmd) => frames(cmd),
         Command::Message(cmd) => message(args, cmd),
+        Command::SplitWords {
+            threshold,
+            count,
+            connect,
+        } => split_words(args, *threshold, *count, connect),
+        Command::CheckSheets {
+            allow_slow_sheets,
+            connect,
+        } => check_sheets(args, *allow_slow_sheets, connect),
         Command::Health { connect } => ask(args, connect, "getwallethealth"),
         Command::Events { connect } => ask(args, connect, "listwalletevents"),
         Command::ExportTransactions { file, connect } => export_transactions(args, file, connect),
@@ -1983,7 +2125,7 @@ fn main() -> ExitCode {
 mod tests {
     use clap::Parser;
 
-    use super::{Args, Command, may_prompt, passwords_from};
+    use super::{Args, Command, PASSWORD_METHODS, may_prompt, passwords_from, sheet_lines};
 
     #[test]
     fn a_new_password_is_never_an_argument() {
@@ -2004,6 +2146,87 @@ mod tests {
             Args::try_parse_from(["ltr-wallet-cli", "changepassword", "old", "new"]).is_err(),
             "no positional passwords"
         );
+    }
+
+    #[test]
+    fn sheets_come_from_standard_input_and_split_words_takes_its_numbers() {
+        assert_eq!(
+            sheet_lines("\n first sheet \n\nsecond sheet\r\n"),
+            vec!["first sheet", "second sheet"]
+        );
+        let a = Args::try_parse_from([
+            "ltr-wallet-cli",
+            "split-words",
+            "--threshold",
+            "3",
+            "--count",
+            "5",
+        ])
+        .unwrap();
+        assert!(matches!(
+            a.command,
+            Command::SplitWords {
+                threshold: 3,
+                count: 5,
+                ..
+            }
+        ));
+        let a = Args::try_parse_from(["ltr-wallet-cli", "split-words"]).unwrap();
+        assert!(matches!(
+            a.command,
+            Command::SplitWords {
+                threshold: 2,
+                count: 3,
+                ..
+            }
+        ));
+        let a = Args::try_parse_from(["ltr-wallet-cli", "restore", "--sheets"]).unwrap();
+        assert!(matches!(
+            a.command,
+            Command::Restore {
+                sheets: true,
+                allow_slow_sheets: false
+            }
+        ));
+        // Slow sheets only by an explicit choice, and only with --sheets.
+        let a = Args::try_parse_from([
+            "ltr-wallet-cli",
+            "restore",
+            "--sheets",
+            "--allow-slow-sheets",
+        ])
+        .unwrap();
+        assert!(matches!(
+            a.command,
+            Command::Restore {
+                allow_slow_sheets: true,
+                ..
+            }
+        ));
+        assert!(
+            Args::try_parse_from(["ltr-wallet-cli", "restore", "--allow-slow-sheets"]).is_err()
+        );
+        let a = Args::try_parse_from(["ltr-wallet-cli", "check-sheets", "--allow-slow-sheets"])
+            .unwrap();
+        assert!(matches!(
+            a.command,
+            Command::CheckSheets {
+                allow_slow_sheets: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            super::sheet_exponent(false),
+            ltr_wallet::split::MAX_ITERATION_EXPONENT
+        );
+        assert_eq!(super::sheet_exponent(true), 15);
+        assert!(
+            Args::try_parse_from(["ltr-wallet-cli", "check-sheets", "some words"]).is_err(),
+            "sheets are never an argument"
+        );
+        for m in ["splitrecoverywords", "checkrecoverysheets"] {
+            assert!(PASSWORD_METHODS.contains(&m), "{m}");
+        }
     }
 
     #[test]

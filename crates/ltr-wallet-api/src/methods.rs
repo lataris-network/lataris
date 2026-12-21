@@ -31,12 +31,14 @@ use crate::node::DEFAULT_CONF_TARGET;
 mod control;
 mod everyday;
 mod savings;
+mod sheets;
 mod signer;
 mod stamp;
 mod tools;
 mod vaults;
 mod work;
 
+pub use sheets::{MAX_SHEETS_GIVEN, WordsAccess, check_recovery_sheets, split_recovery_words};
 pub use signer::{DEFAULT_SIGNER_EXPORT, DEFAULT_WATCH_FRAME_BYTES, MAX_SIGNER_EXPORT};
 pub use tools::HEALTH_NOTE;
 pub use work::WORK_NOTE;
@@ -91,6 +93,7 @@ pub const METHODS: &[&str] = &[
     "cancelpayment",
     "cancelswap",
     "changepassword",
+    "checkrecoverysheets",
     "combinepslt",
     "cpfp",
     "createbumppslt",
@@ -165,6 +168,7 @@ pub const METHODS: &[&str] = &[
     "signmessage",
     "signpslt",
     "spendvault",
+    "splitrecoverywords",
     "startswap",
     "stop",
     "sweepswapdeposit",
@@ -629,6 +633,8 @@ pub fn call_as(svc: &dyn Host, method: &str, params: &Value, own: Option<&Unlock
         "freezecoins" => control::set_frozen(svc, &p, true),
         "unfreezecoins" => control::set_frozen(svc, &p, false),
         "getrecoverycard" => control::recovery_card(svc),
+        "splitrecoverywords" => split_recovery_words(svc, params, WordsAccess::Any),
+        "checkrecoverysheets" => check_recovery_sheets(svc, params),
         "testrestore" => control::test_restore(svc, &p),
         "encodepsltframes" => control::encode_frames(&p),
         "signmessage" => tools::sign_message(svc, &p, own),
@@ -918,8 +924,10 @@ fn create_wallet(svc: &dyn Host, p: &Params<'_>, from_page: bool) -> R {
     }
     let password = p.str(0, "password")?;
     let passphrase = p.opt_str(2, "passphrase")?.unwrap_or("");
-    let (mnemonic, restored) = match p.opt_str(1, "mnemonic")? {
-        Some(words) => (Mnemonic::parse(words).map_err(|e| wallet_err(&e))?, true),
+    // The words, or the split recovery words that restore them ([WAL-16]): a page that restores
+    // from sheets never sees the 24 words.
+    let (mnemonic, restored) = match sheets::words_or_sheets(p, 1, "mnemonic")? {
+        Some(m) => (m, true),
         None => (Mnemonic::generate().map_err(|e| wallet_err(&e))?, false),
     };
     // A restore scans from genesis; a new wallet can have received nothing before now. Its birth

@@ -5,11 +5,59 @@
 import { NodeGlyph, secretInput } from "@ltr/ui-kit";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { t } from "../../i18n/t";
+import { SheetsEntry } from "../../pages/SheetsEntry";
+import type { MadeSheets } from "../../pages/SheetsMaker";
+import type { Answer } from "../../sheets";
 import { useBrowserTitle, useFocusHeading, vaultErrorText } from "../BrowserLayout";
 import { useVault } from "../vault";
 import { CreateSteps } from "./CreateWords";
 
-export function CreateCheck({ onBack, onDone }: { onBack: () => void; onDone: () => void }) {
+/**
+ * Create, step 2 once sheets were made (docs/WALLET.md, "Split recovery words"): as many sheets as the set needs,
+ * typed in full one at a time, in place of three words. The core reads each sheet first (`sheetsProblem`: a sheet
+ * with a wrong word is named by its position), and the worker holds the words and says whether they match.
+ */
+function CreateSheetsCheck({ made, onBack, onDone }: { made: MadeSheets; onBack: () => void; onDone: () => void }) {
+  useBrowserTitle(t("sheets.check_your_sheets"));
+  const vault = useVault();
+  const heading = useFocusHeading();
+  const run = async (list: string[]): Promise<Answer> => {
+    const problem = await vault.sheetsProblem(list);
+    if (problem !== null) return problem;
+    return (await vault.confirmSheets(list)) ? null : "mismatch";
+  };
+  return (
+    <div className="stack create">
+      <div className="page-head flow-head">
+        <h1 ref={heading} tabIndex={-1}>
+          {t("sheets.check_your_sheets")}
+        </h1>
+        <CreateSteps current={1} />
+      </div>
+      <div className="flow">
+        <div className="panel flow-plate stack-s">
+          <p className="lead-in">{t("sheets.to_make_sure_your_paper_is_right", { threshold: made.threshold })}</p>
+          <SheetsEntry needed={made.threshold} run={run} fail={vaultErrorText} onFinished={onDone} lastLabel={t("sheets.check_the_sheets")} />
+          <div className="actions">
+            <button type="button" className="button-quiet" onClick={onBack}>
+              {t("sheets.back_to_the_24_words")}
+            </button>
+          </div>
+        </div>
+        <aside className="flow-aside">
+          <p className="hint">{t("sheets.each_sheet_is_typed_in_full")}</p>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+/** The check of a new wallet's backup: its sheets when they were made, else three of its words. */
+export function CreateCheck({ made, onBack, onDone }: { made: MadeSheets | null; onBack: () => void; onDone: () => void }) {
+  return made ? <CreateSheetsCheck made={made} onBack={onBack} onDone={onDone} /> : <CreateWordsCheck onBack={onBack} onDone={onDone} />;
+}
+
+function CreateWordsCheck({ onBack, onDone }: { onBack: () => void; onDone: () => void }) {
   useBrowserTitle(t("createcheck.check_your_recovery_words"));
   const vault = useVault();
   const heading = useFocusHeading();

@@ -211,6 +211,15 @@ mod tests {
         assert_eq!(made["keys"], 40, "{made}");
         let info = methods::call(&computer, "getwalletinfo", &json!([])).unwrap();
         assert_eq!(info["kind"], "watchonly");
+        // A watch-only wallet has no recovery words to split or check ([WAL-16]).
+        for m in ["splitrecoverywords", "checkrecoverysheets"] {
+            let e = methods::call(&computer, m, &json!([PW, []])).unwrap_err();
+            assert_eq!(
+                e.data.as_ref().and_then(|d| d.get("reason")),
+                Some(&json!("no_recovery_words")),
+                "{m}: {e:?}"
+            );
+        }
         let address = methods::call(&computer, "getreceiveaddress", &json!([])).unwrap();
         assert_eq!(address, x["first_address"]);
         let mine = methods::call(&phone, "validateaddress", &json!([address])).unwrap();

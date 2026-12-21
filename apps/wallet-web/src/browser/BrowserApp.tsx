@@ -14,6 +14,7 @@ import { Loading } from "@ltr/ui-kit";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
 import { t } from "../i18n/t";
+import type { MadeSheets } from "../pages/SheetsMaker";
 import { ContactsPage } from "../pages/Contacts";
 import { HistoryPage } from "../pages/History";
 import { ReceivePage } from "../pages/Receive";
@@ -86,16 +87,30 @@ function CreateFlow() {
   const { release } = useOnboarding();
   const [step, setStep] = useState<"words" | "check" | "password" | "keep">("words");
   const [again, setAgain] = useState(false);
+  // Sheets of the recovery words were made (the optional second backup): checked next, in place of three words.
+  const [made, setMade] = useState<MadeSheets | null>(null);
   const finish = () => {
     release();
     void navigate("/", { replace: true });
   };
   switch (step) {
     case "words":
-      return <CreateWords key={again ? "again" : "first"} again={again} onNext={() => setStep("check")} />;
+      return (
+        <CreateWords
+          key={again ? "again" : "first"}
+          again={again}
+          made={made}
+          onMade={(m) => {
+            setMade(m);
+            setStep("check");
+          }}
+          onNext={() => setStep("check")}
+        />
+      );
     case "check":
       return (
         <CreateCheck
+          made={made}
           onBack={() => {
             setAgain(true);
             setStep("words");
@@ -106,7 +121,9 @@ function CreateFlow() {
     case "password":
       return (
         <CreatePassword
+          sheets={made !== null}
           onCreated={(persisted) => {
+            setMade(null);
             markJustCreated();
             if (persisted === false) setStep("keep");
             else finish();

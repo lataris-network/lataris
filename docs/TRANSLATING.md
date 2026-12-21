@@ -473,3 +473,46 @@ spaces, German "gegen" for "in" in the swap sentence, and Japanese "only from tw
 checked every draft before it was applied: the key set, the placeholders, the link targets, the code spans and bold
 marks equal to the English, and the three names in the two swap texts. The Codex binary of 0.177.1 was replaced by
 0.177.4 during the work; the second half of the checks ran on it.
+
+### Split recovery words (2026-12-21)
+
+The screens for splitting the recovery words into sheets (create, check, restore, print, Settings) added 60 keys to
+the wallet's catalogue, in the 12 other languages (720 texts): 46 `sheets.*` keys and 14 `err.*` keys, one per
+refusal reason of the sheets (`err.share_unknown_word`, `err.share_length`, `err.share_checksum`, `err.share_invalid`,
+`err.shares_mixed_sets`, `err.share_duplicate`, `err.shares_too_few`, `err.shares_too_many`, `err.shares_groups`,
+`err.shares_digest`, `err.shares_not_wallet`, `err.shares_iteration_exponent`, `err.split_parameters`,
+`err.no_recovery_words`). Translated literally against the glossary; Lataris and LTR are never changed or declined,
+and the recovery words themselves are never translated. Arabic words and numbers stay left to right.
+
+**One word for "sheet" per language, used in every text:** English sheet, Spanish hoja, Brazilian Portuguese folha,
+French feuille, German Blatt, Simplified Chinese 备份页, Japanese シート, Italian foglio, Turkish sayfa, Korean 시트,
+Russian лист, Arabic ورقة, Albanian fletë.
+
+**Safety-critical sentences** (translated literally, same meaning in every language):
+- `sheets.any_t_of_n_restore`: any T of these N sheets restore the wallet; one sheet alone restores nothing.
+- `sheets.either_the_words_or_sheets_restore`: either the 24 words or any T of the N sheets restore the wallet;
+  whoever holds enough sheets to restore it holds the wallet.
+- `sheets.passphrase_never_on_a_sheet` and `sheets.this_wallet_has_a_passphrase`: a passphrase is never on a sheet;
+  keep it separately; it is needed, with the sheets, to restore the wallet.
+- `sheets.sheets_do_not_match`, `sheets.your_sheets_restore_this_wallet`, `sheets.sheet_n_of_total_any_t_restore`
+  (the printed title) and `sheets.keep_each_sheet_in_a_different_place`.
+
+**Check:** a fresh-context `gpt-6-luna` call per language (12 calls; the English and the language's text of these
+eight keys, asking for a back-translation and any change of meaning). No language changed the meaning of the
+sentences on what restores the wallet, that one sheet restores nothing, that whoever holds enough sheets holds the
+wallet, or that the passphrase is on no sheet. Flagged and applied: the printed title `sheet_n_of_total_any_t_restore`
+now names the noun after the number in Spanish, French, German, Italian and Albanian ("any 2 sheets restore", as the
+English sentence reads once filled); Italian "Chiunque abbia" for "whoever holds" in `either_the_words_or_sheets_restore`.
+Declined: Spanish "bastan" (the verb is a rewording; "restauran" is the English verb).
+
+**For native review** (the wording is correct to the glossary but a native speaker should read it once; none is a
+doubt about the safety meaning):
+- All languages: `sheets.sheet_n_of_total_any_t_restore`, the short title printed on each sheet.
+- Chinese (zh-CN): the choice of 备份页 for "sheet" and `sheets.any_t_of_n_restore`, `sheets.either_the_words_or_sheets_restore`.
+- Japanese (ja): the loan word シート for "sheet", and `sheets.either_the_words_or_sheets_restore`.
+- Korean (ko): the loan word 시트 for "sheet", and the particles in `sheets.any_t_of_n_restore`.
+- Turkish (tr): `sheets.any_t_of_n_restore` and `sheets.either_the_words_or_sheets_restore` (word order and suffixes around the numbers).
+- Arabic (ar): numbers and plurals around ورقة in `sheets.any_t_of_n_restore`, `sheets.sheet_n_of_total_any_t_restore` and `err.shares_too_few`.
+- Russian (ru): case of лист after numbers in `sheets.any_t_of_n_restore` and `err.shares_too_few`.
+- Albanian (sq): `sheets.either_the_words_or_sheets_restore` and `sheets.sheet_n_of_total_any_t_restore`.
+- Brazilian Portuguese (pt-BR) and Spanish (es): "folha" and "hoja" for a sheet of paper with words, in all 46 keys.

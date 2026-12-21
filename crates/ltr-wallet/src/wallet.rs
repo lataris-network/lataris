@@ -2082,13 +2082,22 @@ impl Wallet {
     /// kept. Refused for a wallet without a self-test address (multisig, watch-only): there is
     /// nothing to compare with, and "no match" would wrongly say the words are not this wallet's.
     pub fn test_restore(&self, words: &str, passphrase: &str) -> Result<(Address, bool)> {
-        let mnemonic = Mnemonic::parse(words)?;
+        self.test_restore_mnemonic(&Mnemonic::parse(words)?, passphrase)
+    }
+
+    /// [`Self::test_restore`] of recovery words already read (from split recovery words,
+    /// [WAL-16]).
+    pub fn test_restore_mnemonic(
+        &self,
+        mnemonic: &Mnemonic,
+        passphrase: &str,
+    ) -> Result<(Address, bool)> {
         let own = self.self_test_address().ok_or_else(|| {
             WalletError::Invalid(
                 "only a single-key wallet with recovery words has a self-test address".into(),
             )
         })?;
-        let derived = first_receive_address(&mnemonic, passphrase, self.network())?;
+        let derived = first_receive_address(mnemonic, passphrase, self.network())?;
         Ok((derived, derived == own))
     }
 

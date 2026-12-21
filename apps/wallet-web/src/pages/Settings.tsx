@@ -15,6 +15,7 @@ import { NetworkConnection, NetworkSettings } from "./NetworkSettings";
 import { SignerConnection, SignerModeSettings } from "./Signer";
 import { useMode } from "../signer";
 import { checkNewPassword, errorText, NewPassword, Section } from "./common";
+import { problemOf, SheetsEntry } from "./SheetsEntry";
 import { WalletLanguageMenu } from "../i18n/language";
 import { t } from "../i18n/t";
 
@@ -162,6 +163,82 @@ function CheckWords() {
       </div>
     </form>
     </SecretScreen>
+  );
+}
+
+/**
+ * Check your sheets (split recovery words, docs/WALLET.md): enter as many sheets as the set needs, one at a time, and
+ * the service says whether they restore this wallet (`checkrecoverysheets`, with the wallet password). Nothing is
+ * shown and nothing changes. A browser session may do this only while a new wallet's backup is still being checked
+ * (R-11); after that the service refuses, and the sentence says where the check can still be made.
+ */
+function CheckSheets() {
+  const id = useId();
+  const [password, setPassword] = useState("");
+  const [open, setOpen] = useState(false);
+  const [passed, setPassed] = useState(false);
+  const run = async (list: string[]) => {
+    try {
+      const r = await wallet.checkRecoverySheets(password, list);
+      return r.correct ? null : ("mismatch" as const);
+    } catch (err) {
+      const p = problemOf(err);
+      if (p !== null) return p;
+      throw err;
+    }
+  };
+  if (!open) {
+    return (
+      <div className="stack">
+        {passed && <p role="status">{t("sheets.your_sheets_restore_this_wallet")}</p>}
+        <p>{t("sheets.check_that_your_sheets_restore_this_wallet")}</p>
+        <div className="actions">
+          <button
+            type="button"
+            className="button-secondary"
+            onClick={() => {
+              setPassed(false);
+              setOpen(true);
+            }}
+          >
+            {t("sheets.check_my_sheets")}
+          </button>
+        </div>
+      </div>
+    );
+  }
+  // Sheets are typed here: a secret screen (no screenshot in the app).
+  return (
+    <SecretScreen>
+      <SheetsEntry
+        run={run}
+        lastLabel={t("sheets.check_the_sheets")}
+        canSubmit={password !== ""}
+        onFinished={() => {
+          setPassword("");
+          setPassed(true);
+          setOpen(false);
+        }}
+        extra={
+          <Field id={`${id}-pw`} label={t("settings.wallet_password")}>
+            {(p) => (
+              <input {...p} {...passwordInput("current-password")} type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+            )}
+          </Field>
+        }
+      />
+    </SecretScreen>
+  );
+}
+
+/** "Check your sheets", for a wallet that has recovery words (a watch-only or shared wallet has none to split). */
+function SheetsSection() {
+  const info = useWalletInfo().data;
+  if (info?.loaded !== true || info.kind !== "hd") return null;
+  return (
+    <Section title={t("sheets.check_your_sheets")}>
+      <CheckSheets />
+    </Section>
   );
 }
 
@@ -449,6 +526,7 @@ export function SettingsPage() {
                 <Link to="/recovery-card">{t("settings.print_a_recovery_card")}</Link>{t("settings.to_write_the_words_on_it")}
               </p>
             </Section>
+            <SheetsSection />
             <Section title={t("settings.change_password")}>
               <ChangePassword />
             </Section>
@@ -486,6 +564,7 @@ export function SettingsPage() {
               <Link to="/recovery-card">{t("settings.print_a_recovery_card")}</Link>{t("settings.to_write_the_words_on_it")}
             </p>
           </Section>
+          <SheetsSection />
           <Section title={t("settings.change_password")}>
             <ChangePassword />
           </Section>

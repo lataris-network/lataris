@@ -103,7 +103,7 @@ by a restore, which rescans from block 0.
 ### Password attempts
 Every method that checks the wallet password counts wrong ones in one count per wallet, whether it comes from
 the command line or a browser: `unlock`, `changepassword`, `revealmnemonic`, `checkrecoverywords`,
-`encryptwalletdb` and `decryptwalletdb`. Three wrong passwords in a row cost only the key derivation. After the
+`splitrecoverywords`, `checkrecoverysheets`, `encryptwalletdb` and `decryptwalletdb`. Three wrong passwords in a row cost only the key derivation. After the
 third, each try waits: the next one may come 1 s later, then 2 s, 4 s, 8 s and so on up to 60 s between tries.
 A try made sooner is refused with error -52, "too many attempts, try again in N s", without the password being
 looked at (a right password is refused too until the wait has passed). A right password starts the count
@@ -276,7 +276,7 @@ Results give every amount twice: `"amount": "1.50000000"` and `"amount_units": 1
 | Method | Params | Result |
 |---|---|---|
 | `getwalletinfo` | | `loaded`, `network`, `kind` (hd/watchonly), `locked`, `unlocked_for`, `synced_height`, `birth_height`, `keypool`, `next_index`, `txcount`, `gap_exceeded`, `restore_scanning` (a wallet restored from its words that has not finished its first scan: it hands out no address yet; see "After a restore"), `rescanning` (a rescan has not reached the node's tip yet: no address is handed out; see "The address window"), `pre_restore_receive_end` (in a restored wallet, receive indexes below it are from before the restore; `null` otherwise), `words_unchecked` (a wallet made from the web wallet's page whose recovery words have never been checked; the page holds every route on finishing that, and only then may a browser session see the words again, R-11), `encrypted_db`, `db_locked` (encrypted and locked: the other numbers are zero, not the wallet's; see "Encrypted wallet database"), `keys_left` (unused keys per chain), `warnings` (a watch-only wallet with fewer than 100 unused keys on a chain: where to export more from), `node_height` (the node's tip at the last sync), `sync_error`, `balances`, `request_ids: true` (`send`, `sendmany`, `sendall` and `sendstamp` keep a `request_id`; see "Paying once"; also without a wallet) |
-| `createwallet` | `password`, `mnemonic`?, `passphrase`?, `birth_height`?, `encrypt_db`? (default false) | new: `mnemonic` (shown once), `birth_height` = the node's tip as known without waiting (on the light client the last scanned height, 0 while there is none); restore: `restored: true`, scans from 0, and hands out no address until that scan reaches the node's tip with the node out of its initial block download, then none from before the restore (see "After a restore") |
+| `createwallet` | `password`, `mnemonic`? (or `shares`: split recovery words, a list of sheets; positionally a list in place of the words), `passphrase`?, `birth_height`?, `encrypt_db`? (default false) | new: `mnemonic` (shown once), `birth_height` = the node's tip as known without waiting (on the light client the last scanned height, 0 while there is none); restore: `restored: true`, scans from 0, and hands out no address until that scan reaches the node's tip with the node out of its initial block download, then none from before the restore (see "After a restore") |
 | `createwatchonly` | `keys` (a bundle from `exportwatchkeys` or `export-watch`, or the `LTRW/` frames of an offline signer's watch-only export, [SIGNER.md](SIGNER.md) section 11), `birth_height`? | number of keys |
 | `createmultisig` | `threshold`, `cosigners` (each cosigner's `exportmultisigkeys` bundle, in the order every cosigner uses), `password`?, `mnemonic`?, `passphrase`?, `birth_height`?, `encrypt_db`? (default false; a cosigner's wallet only) | `threshold`, `cosigners`, `own_slot`: with `mnemonic` (and `password`), this cosigner's wallet, which signs its share; without, a coordinator that watches and builds (SPEC [WAL-7]) |
 | `importwatchkeys` | `keys` (a bundle, or the `LTRW/` frames of a watch-only export) | `added`, `keys_left`: adds a later export to a watch-only wallet; keys it has are skipped |
@@ -291,6 +291,8 @@ Results give every amount twice: `"amount": "1.50000000"` and `"amount_units": 1
 | `websignin` | | `token` for one web sign-in within `expires_in` (600) seconds (command line only; `weburl` uses it) |
 | `getrecoverychallenge` | | browser only: `positions`, three word positions (1-based) to check a paper copy against |
 | `checkrecoverywords` | `password`, `words` (the words at those positions) | browser only: `correct`; answers the open challenge once, never returns words |
+| `splitrecoverywords` | `password`, `threshold`? (default 2), `count`? (default 3) | `threshold`, `count`, `words_per_sheet` (33), `has_passphrase`, `sheets`: the recovery words split into `count` sheets, any `threshold` of which restore the wallet (`2 ≤ threshold ≤ count ≤ 16`; SPEC [WAL-16]); a new set on every call. Single-key wallets only. Parameters are checked before the password; the password counts as a try. To a browser session only under the rule of `revealmnemonic` (see "Split recovery words") |
+| `checkrecoverysheets` | `password`, `shares` (the sheets, each a string of words) | `correct`: whether the sheets restore this wallet's words; never returns words. A damaged sheet is refused with its reason before the password is tried; a pass counts as a backup check. Open to a browser session at any time, as `checkrecoverywords` is |
 | `getnewaddress` | `label`?, `change`?, `kind`? (`p2pqh`, the default; or a savings kind, `hybrid` (also `p2hyb`) or `p2slh`) | address. A savings kind gives a new savings lock's address (`rlt1y…`, `rlt1r…`, ADR 0020), only where savings are active; elsewhere refused (-8) with the reason, as is `change` with a savings kind. See "Savings" |
 | `setlabel` | `ref` (or `address`): an address, a txid or `<txid>:<vout>`; `label` (empty clears) | null; refused for another network's address or a label that breaks the text rules (see "Labels") |
 | `listlabels` | | `{address: label}` (address labels; `exportlabels` has all of them) |
@@ -334,7 +336,7 @@ Results give every amount twice: `"amount": "1.50000000"` and `"amount_units": 1
 | `validateaddress` | `address` | `{valid: true, address, kind, savings, mine?, label?, chain?, index?, path?}` or `{valid: false, error}`; `kind` is `p2pqh`, `p2pqms`, `p2slh` or `p2hyb`, `savings` true for the last two (valid only where savings are active, ADR 0020); `chain`, `index` and `path` say where one of the wallet's own addresses (or savings keys) is, from the keys it holds (compare with `ltr-wallet-cli check-address` offline) |
 | `estimatefees` | | `fast`, `normal`, `slow`: `{fee_rate, blocks}` for 1, 6 and 144 blocks (each at least 1 and at least the slower one's), `estimated` (false while the node has no fee history), `spend_cost` (`fee_rate`: the normal estimate, `input_weight`: the weight of one signed P2PQH input, `amount`: what spending one output costs at that rate), `fee_cap` (`max_fee_rate`, `max_fee`: the defaults) |
 | `getrecoverycard` | | the non-secret fields of a recovery card (SPEC [WAL-9]): `network`, `words` (24), `scheme`, `derivation`, `wallet_file_version`, `software`, `created` (Unix time, null for wallets made before it was kept), `birth_height`, `self_test_address`, `self_test_path`; single-key wallets only. Never the words |
-| `testrestore` | `words`, `passphrase`? | `address` (the receive address at index 0 the words give), `matches` (it is this wallet's self-test address); imports and keeps nothing; words that are not 24 valid words with a correct checksum are refused (-8), and so is a wallet without a self-test address (multisig, watch-only), as for `getrecoverycard`. Not available to a browser session (finding R-11) |
+| `testrestore` | `words` (or `shares`: split recovery words, a list of sheets), `passphrase`? | `address` (the receive address at index 0 the words give), `matches` (it is this wallet's self-test address); imports and keeps nothing; words that are not 24 valid words with a correct checksum are refused (-8), and so is a wallet without a self-test address (multisig, watch-only), as for `getrecoverycard`. Not available to a browser session (finding R-11) |
 | `encodepsltframes` | `pslt`, `frame_bytes`? (default 300, 1 to 2,500) | `frames`: the PSLT as animated-QR frames (SPEC [WAL-10]) |
 | `decodepsltframes` | `frames` (any order, copies allowed) | `pslt`; refused when a frame is missing, malformed, of another PSLT, or the checksum does not match |
 | `signmessage` | `address`, `message` | the signature (base64, SPEC [WAL-11]); the wallet must be unlocked and the address one of its own single-key addresses (see "Signing messages") |
@@ -600,6 +602,84 @@ restore" says that it runs on the wallet service's computer (with no command lin
 Settings' three-word check for a check from the browser.
 `getrecoverycard` gives the card's fields from the command line too.
 
+### Split recovery words
+A wallet's recovery words can also be kept as **sheets**: any `T` of `N` sheets restore the wallet, and fewer
+reveal nothing of it (SPEC [WAL-16]). Two of three is the default; up to 16 sheets, and at least 2 needed. Give
+the sheets to different people or keep them in different places: one lost sheet does not lose the wallet, and
+one found sheet does not give it away.
+
+The sheets follow SLIP-39, the published standard for Shamir's secret sharing of wallet backups (SatoshiLabs,
+"Shamir's Secret-Sharing for Mnemonic Codes"), with its own list of 1,024 words. What is shared is the 32 bytes
+of BIP39 entropy behind the 24 recovery words ([WAL-1]): combining the sheets gives those 32 bytes back, and
+from them the same 24 words and the same wallet. A Lataris set is one group of `T` of `N` member sheets with
+the extendable backup flag set, iteration exponent 1 and an empty SLIP-39 passphrase; each sheet has 33 words,
+and every sheet of a set starts with the same two words. The wallet's recovery passphrase, if one was set at
+creation, is never on a sheet: keep it as before, and give it at a restore.
+
+What works elsewhere, exactly: any SLIP-39 tool combines Lataris sheets to the same 32-byte master secret,
+and that secret, read as BIP39 entropy, gives the 24 words. A hardware wallet or app that takes SLIP-39 shares
+and derives its keys from the master secret directly (as SLIP-39 wallets of other coins do) does not show this
+wallet: it would derive other keys from the same 32 bytes. Lataris reads sheets made by other SLIP-39 tools too
+(several groups, either flag value, any length), but only a set whose secret is 32 bytes restores a wallet.
+A set's iteration exponent sets how long its sheets take to read, each step doubling it: the wallet service and
+the browser wallet read sets up to exponent 4 (Lataris writes 1), and `ltr-wallet-cli restore --sheets
+--allow-slow-sheets` or `check-sheets --allow-slow-sheets` reads any.
+
+**Making the sheets.** From the command line, `ltr-wallet-cli split-words --threshold 2 --count 3` (the
+running service, the wallet password asked as for every command) prints each sheet on its own line of standard
+output, with what it is on standard error; each call makes a new set, and sheets of different sets do not
+combine. A multisig or watch-only wallet has no recovery words to split. A browser session may make sheets
+only under the rule that lets it see the words again (see "The web wallet"): for a wallet made from the page
+whose words have never been checked. The browser wallet makes them only while a wallet is being created,
+before it is sealed.
+
+**Checking them.** `ltr-wallet-cli check-sheets` reads `T` sheets from standard input, one per line, and says
+whether they restore the running wallet (the restore test, `testrestore` with `shares`; a recovery passphrase
+comes from `LTR_WALLET_PASSPHRASE`). `checkrecoverysheets` compares them with the wallet's words using the
+password, and in a browser takes the place of the three-word check at creation; a browser may also use it at any
+later time, as it may check the words. Neither returns the words; a pass counts as a backup check for "Wallet
+health".
+
+**Restoring from them.** `ltr-wallet-cli restore --sheets` reads the sheets from standard input, one per line
+(a recovery passphrase from `LTR_WALLET_PASSPHRASE`); `createwallet` takes `shares` in place of `mnemonic`, so a
+page that restores from sheets never sees the 24 words; the browser wallet restores from sheets the same way.
+Give exactly as many sheets as the set needs, in any order; case and extra spaces do not matter.
+
+**The screens.** The web wallet (also shown by the desktop and Android apps) and the browser wallet offer the
+same flow. At creation, beside the 24 words and while they are not yet checked, "Split the backup into sheets" asks
+for the number of sheets (2 to 16, default 3) and how many restore (default 2), says in one sentence what the choice
+means, and shows the sheets one at a time ("Sheet 1 of 3"), each with a print view of one sheet per page and the
+line to keep each sheet in a different place. The check that follows takes the needed number of sheets in full, one
+at a time; a refused sheet is explained by its reason from the list below, and a wrong word is named by its
+position. Restore offers "24 words" or "Sheets", the first valid sheet says how many are needed, and the
+passphrase field stays, with the sentence that a passphrase is never on a sheet. The screens ship no word list:
+they follow the service's answers (`shares_too_few` after a valid sheet means "read, more needed"; the browser
+wallet asks its own core). The browser wallet cannot show a set a second time (each call makes a new set), so it
+drops the sheets when the tab is hidden and asks for a new set. Settings has "Check your sheets" beside "Check your
+recovery words", for wallets with recovery words; because a browser session may check sheets only while a new
+wallet's backup is unchecked (finding R-11), it answers with a pointer to `ltr-wallet-cli check-sheets` once the
+backup is checked.
+
+**When a sheet is refused** the answer names the problem (`error.data.reason`, docs/RPC.md, "Error reasons"),
+with the sheet's number in the order given (`share`) and, for a word, its position (`position`):
+`share_unknown_word` (a word not on the sheets' list), `share_length` (`words`: a sheet has 33 words),
+`share_checksum` (a word is wrong or two are swapped: the checksum detects any three wrong words),
+`share_invalid` (it passes its checksum but is not well formed), `shares_mixed_sets` (a sheet of another set:
+its first two words differ), `share_duplicate` (`first`: the same sheet twice), `shares_too_few` and
+`shares_too_many` (`needed`, `got`), `shares_groups` (a set of several groups given without the groups it
+needs), `shares_digest` (the sheets pass every check but do not combine: one was altered or is not from this
+set), `shares_not_wallet` (`bytes`: the set holds a secret that is not 32 bytes), `shares_iteration_exponent`
+(`exponent`, `max`: a set made by another tool that is slower to read than this wallet allows; see above) and
+`split_parameters`
+(`threshold`, `count`, `max`). `no_recovery_words` refuses both methods in a multisig or watch-only wallet.
+
+**Recovery without Lataris software.** On an offline computer: combine the sheets with any SLIP-39 tool that
+shows the master secret in hexadecimal, for example the reference implementation's `shamir recover` command
+(python-shamir-mnemonic), with an empty passphrase. Turn the 64 hexadecimal digits into 24 words with any BIP39
+tool that accepts entropy (English list): those are the recovery words, and with them (and the recovery
+passphrase, if one was set) the wallet restores like any other. The independent check
+`scripts/vectors/split_ref.py` holds the same steps in plain Python.
+
 ### Animated QR codes for PSLTs
 An unsigned PSLT is a few hundred bytes; a signed P2PQH input adds an ML-DSA-65 signature and key (about
 5 KB). That is too much for one QR code, so a PSLT travels as frames shown one after another (SPEC [WAL-10]):
@@ -693,7 +773,7 @@ what the wallet can see now (it does not show the service's `note`, the key coun
 
 | Check | What it reports |
 |---|---|
-| Backup | when the recovery words last matched: a right `checkrecoverywords` answer or a `testrestore` that matches records the time; otherwise "never". A reminder after 90 days. It cannot know whether the paper is still where you keep it |
+| Backup | when the recovery words last matched: a right `checkrecoverywords` or `checkrecoverysheets` answer or a `testrestore` that matches (from the words or from sheets) records the time; otherwise "never". A reminder after 90 days. It cannot know whether the paper is still where you keep it |
 | Keys left | unused receive and change keys; an HD wallet derives more when unlocked, a watch-only or multisig wallet has only the keys it was given (the `getwalletinfo` warning below 100) |
 | Waiting payments | payments not in a block for more than 24 hours: since the wallet first saw them, or since a reorganisation took them out of a block. For the wallet's own payments it suggests `bumpfee` or `cpfp`; for incoming ones `cpfp` (only the sender can replace them). `over_24h` marks each `outgoing`. Not reported while the wallet is not up to date with the node, when "pending" may only mean "not synced yet" |
 | Webhooks | events given up on (`webhooks/failed/`), and whether delivery is failing now; counts only, never the address or error text |
@@ -1308,7 +1388,11 @@ R-11 has one opening, so that a creation cut short does not leave a person stuck
 `revealmnemonic` only while the wallet was made from the web wallet's page (`createwallet` from a browser session or
 the app's page, not the command line) and its words have never been checked, and only with the right wallet
 password, which counts against the same limit of wrong passwords as every other check. The answer is the words and
-whether a recovery passphrase was set (`has_passphrase`), never the passphrase. The rule is in the wallet service,
+whether a recovery passphrase was set (`has_passphrase`), never the passphrase. Making split recovery words follows
+the same rule (`WEB_SHEETS_RULE`): a browser session may make sheets (`splitrecoverywords`) only for such a wallet,
+with the password. Checking sheets (`checkrecoverysheets`) is open to a browser session at any time, as checking the
+words is: it needs the password, counted, and answers only whether the sheets given restore the wallet; a check
+that passes ends the opening like a check of the words. The rule is in the wallet service,
 where the page's method list is enforced (`bins/ltr-walletd/src/web.rs`, `WEB_REVEAL_RULE`), so the Android app's page
 gets it through its bridge too. The record is written in the same database commit that creates the wallet and
 removed by the first check that passes, from the page (`checkrecoverywords`) or the command line (`testrestore`).
@@ -1330,7 +1414,7 @@ How the browser side is protected:
 | A stolen session | sessions live in memory: a restart ends them, and so do 8 idle hours or 12 hours after sign-in, whichever comes first (at most 32 at once). `Sign out` ends every browser session, not only its own; a new password (`changepassword`) ends every one but the session that set it (from the command line, every one) |
 | A page trying many passwords | `/api/rpc` takes one call per request (a JSON-RPC batch is refused whole, -32600) and at most 1 MiB, as `/api/session` does; wrong passwords share the wallet's count with the command line (see "Password attempts") |
 | The command line's unlock used from a browser | a browser session signs and spends (`signpslt`, `signmessage`, a `migrate` run, a `rescan` with `gap`) only with an unlock it made itself, with the password typed there. While the wallet is unlocked from the command line or by another browser session, `getwalletinfo` tells it the wallet is locked, so the page asks for the password; its unlock then replaces the other one (at most 5 minutes). A later unlock from the command line takes the browser's away again, and signing out locks a browser's unlock |
-| Methods a page should not have | `/api/rpc` allows only the methods the pages use: not `stop`, `exportwatchkeys`, `encodewatchframes`, `importwatchkeys` (it takes a key for an index the wallet already has a key for, so a page could change which address the wallet hands out next), `createmultisig`, `exportmultisigkeys`, `importmultisigkeys`, `combinepslt`, `sendmany`, `sendall`, `cancelpayment`, `revealmnemonic` (but for its one opening: the words of a wallet made from the page, with the password, until they are first checked), `testrestore` or `websignin` (the last two that sign and send in one call, `sendall` and `cancelpayment`, because the page must show the exact PSLT before anything is signed; it builds them with `createsendallpslt` and `createcancelpslt`, which only build). It does allow `createwatchonly` and `decodewatchframes` (a watch-only wallet made from an offline phone's export, "Watch a wallet kept on an offline phone": public keys only, and only while no wallet is loaded), `listrecipients` (read only),  `signmessage` (needs the wallet unlocked; the page unlocks for that signature only), `verifymessage`, `getwallethealth` (webhook counts only), `exporttransactions`, `listwalletevents`, `getsavingsinfo`, `getsavingslock` and `migrate` (a run needs the wallet unlocked; the page unlocks for that run only), `getvaultinfo`, `createvault`, `spendvault`, `getvaultsheet`, `importvaultsheet` and `getvaultrecoverykey` (those that sign or read keys need the wallet unlocked; the page unlocks for that step only), and `rescan` (Settings, "Look further for payments": it moves no coin; only with `gap` and with the wallet unlocked, so a session without the password cannot make the wallet forget its synced blocks; a plain rescan is the command line's; the page unlocks the wallet for the scan and locks it again when the scan is done. An unlocked session can still rescan again and again, or keep a window of up to 5,000, as it could also spend) |
+| Methods a page should not have | `/api/rpc` allows only the methods the pages use: not `stop`, `exportwatchkeys`, `encodewatchframes`, `importwatchkeys` (it takes a key for an index the wallet already has a key for, so a page could change which address the wallet hands out next), `createmultisig`, `exportmultisigkeys`, `importmultisigkeys`, `combinepslt`, `sendmany`, `sendall`, `cancelpayment`, `revealmnemonic` and `splitrecoverywords` (but for their one opening: the words or sheets of a wallet made from the page, with the password, until they are first checked), `testrestore` or `websignin` (the last two that sign and send in one call, `sendall` and `cancelpayment`, because the page must show the exact PSLT before anything is signed; it builds them with `createsendallpslt` and `createcancelpslt`, which only build). It does allow `checkrecoverysheets` (with the password, counted; it answers only whether the sheets given restore the wallet, as `checkrecoverywords` answers for three words), `createwatchonly` and `decodewatchframes` (a watch-only wallet made from an offline phone's export, "Watch a wallet kept on an offline phone": public keys only, and only while no wallet is loaded), `listrecipients` (read only),  `signmessage` (needs the wallet unlocked; the page unlocks for that signature only), `verifymessage`, `getwallethealth` (webhook counts only), `exporttransactions`, `listwalletevents`, `getsavingsinfo`, `getsavingslock` and `migrate` (a run needs the wallet unlocked; the page unlocks for that run only), `getvaultinfo`, `createvault`, `spendvault`, `getvaultsheet`, `importvaultsheet` and `getvaultrecoverykey` (those that sign or read keys need the wallet unlocked; the page unlocks for that step only), and `rescan` (Settings, "Look further for payments": it moves no coin; only with `gap` and with the wallet unlocked, so a session without the password cannot make the wallet forget its synced blocks; a plain rescan is the command line's; the page unlocks the wallet for the scan and locks it again when the scan is done. An unlocked session can still rescan again and again, or keep a window of up to 5,000, as it could also spend) |
 | A session left open, or taken over | unlocks from a browser last at most 5 minutes, and sending asks for the password when locked; the recovery words are never sent to a browser after creation, nor asked for in one but three at a time (the restore test is the command line's) |
 
 The service still binds to loopback only. If it is bound elsewhere on purpose (a container network),
@@ -1415,7 +1499,8 @@ coins.
 runs in a dedicated Web Worker. The page sends it operations and wallet calls (`src/backend/protocol.ts`) and
 gets back results that never hold the seed, a key, the rows' key or a decrypted row. The password and the
 words go in as bytes the worker wipes after the core copied them; the words come out only while a wallet is
-being created (24 words, then a check of three, then the password). The page fetches the worker's script and
+being created (24 words, or sheets of split recovery words, then a check of three words or of the sheets,
+then the password). A vault can be restored from sheets; the 24 words they give stay in the core. The page fetches the worker's script and
 checks its SHA-384 against a constant in its own (SRI-checked) bundle, then starts it from a Blob URL through
 the Trusted Types policy `lataris-vault`; the worker checks the core's wasm the same way.
 

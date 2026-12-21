@@ -22,7 +22,13 @@ export type Op =
   | { op: "showwords" }
   | { op: "quiz" }
   | { op: "confirmwords"; words: Secret }
+  /** The words being created as sheets (docs/WALLET.md, "Split recovery words"): only before the vault is sealed. */
+  | { op: "newsheets"; threshold: number; count: number }
+  | { op: "confirmsheets"; sheets: Secret }
+  /** Null, or why the sheets (one per line) do not restore a wallet: the reason and figures, as JSON. */
+  | { op: "sheetsproblem"; sheets: Secret }
   | { op: "create"; password: Secret; passphrase: Secret }
+  | { op: "restoresheets"; sheets: Secret; passphrase: Secret; password: Secret; replace: boolean }
   | { op: "restore"; words: Secret; passphrase: Secret; password: Secret; replace: boolean; failAt?: number }
   | { op: "import"; file: Uint8Array; password: Secret; newPassword: Secret; replace: boolean }
   | { op: "unlock"; password: Secret }

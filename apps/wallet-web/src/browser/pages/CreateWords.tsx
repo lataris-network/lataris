@@ -6,6 +6,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { t } from "../../i18n/t";
 import { Steps } from "../../pages/common";
+import { SheetsOffer } from "../../pages/SheetParts";
+import { type MadeSheets, SheetsMaker } from "../../pages/SheetsMaker";
+import { BROWSER_NETWORK } from "../network";
 import { useBrowserTitle, useFocusHeading, vaultErrorText } from "../BrowserLayout";
 import { useVault } from "../vault";
 
@@ -38,7 +41,19 @@ export function PaperRules() {
   );
 }
 
-export function CreateWords({ again, onNext }: { again: boolean; onNext: () => void }) {
+export function CreateWords({
+  again,
+  made,
+  onMade,
+  onNext,
+}: {
+  again: boolean;
+  /** Sheets were made for this wallet (their words are gone): they are checked next, in place of three of the words. */
+  made: MadeSheets | null;
+  /** The sheets are all written (optional second backup, docs/WALLET.md, "Split recovery words"): on to their check. */
+  onMade: (made: MadeSheets) => void;
+  onNext: () => void;
+}) {
   useBrowserTitle(t("createwords.write_down_your_recovery_words"));
   const vault = useVault();
   const heading = useFocusHeading();
@@ -49,6 +64,7 @@ export function CreateWords({ again, onNext }: { again: boolean; onNext: () => v
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [everShown, setEverShown] = useState(false);
+  const [splitting, setSplitting] = useState(false);
 
   const show = useCallback(
     async (first: boolean) => {
@@ -101,6 +117,19 @@ export function CreateWords({ again, onNext }: { again: boolean; onNext: () => v
       </div>
       <div className="flow">
         <section className="panel flow-plate stack-s" aria-label={t("createwords.recovery_words")}>
+          {splitting ? (
+            <SheetsMaker
+              make={async (threshold, count) => ({ sheets: await vault.newSheets(threshold, count), passphrase: null })}
+              fail={vaultErrorText}
+              network={BROWSER_NETWORK}
+              address={null}
+              replacing={made !== null}
+              dropOnHide
+              onDone={onMade}
+              onBack={() => setSplitting(false)}
+            />
+          ) : (
+          <>
           <p className="lead-in">
             {words === null ? t("createwords.have_a_pen_and_paper_ready") : t("createwords.write_these_words_on_paper_in")}
           </p>
@@ -159,11 +188,23 @@ export function CreateWords({ again, onNext }: { again: boolean; onNext: () => v
             />
             <span>{t("createwords.i_have_written_down_all_24")}</span>
           </label>
+          {everShown && (
+            <SheetsOffer
+              made={made}
+              onSplit={() => {
+                // The words leave the page while the sheets are made; "Show the words" brings them back.
+                setWords(null);
+                setSplitting(true);
+              }}
+            />
+          )}
           <div className="actions">
             <button type="button" className="key-tag" disabled={!written} onClick={onNext}>
               {t("createwords.continue")}
             </button>
           </div>
+          </>
+          )}
         </section>
         <PaperRules />
       </div>

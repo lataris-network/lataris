@@ -30,6 +30,8 @@ function rustReasons(): Set<string> {
     "crates/ltr-wallet/src/treevault.rs",
     "crates/ltr-wallet-api/src/methods/vaults.rs",
     "crates/ltr-wallet/src/error.rs",
+    "crates/ltr-wallet/src/split.rs",
+    "crates/ltr-wallet-api/src/methods/sheets.rs",
     "crates/ltr-swap/src/error.rs",
     "crates/ltr-rpc/src/lib.rs",
     "crates/ltr-rpc/src/jsonrpc.rs",
@@ -43,6 +45,8 @@ function rustReasons(): Set<string> {
     for (const m of src.matchAll(/(?:with_reason|reasoned|QuoteFail::new)\(\s*"([a-z_]+)"/g)) found.add(m[1] as string);
     if (f.endsWith("wallet-api/src/methods.rs")) for (const m of src.matchAll(/Some\("([a-z_]+)"\)/g)) found.add(m[1] as string);
     for (const m of src.matchAll(/reason:\s*"([a-z_]+)"/g)) found.add(m[1] as string);
+    // The sheets' reasons are raised through a closure, `r("share_checksum")` (crates/ltr-wallet/src/split.rs).
+    if (f.endsWith("ltr-wallet/src/split.rs")) for (const m of src.matchAll(/\br\(\s*"([a-z_]+)"/g)) found.add(m[1] as string);
     for (const m of src.matchAll(/\(\s*"[^"]+",\s*"(swap_[a-z_]+)",?\s*\)/g)) found.add(m[1] as string);
     if (f.endsWith("ltr-swap/src/error.rs")) for (const m of src.matchAll(/map_or\(\s*"([a-z_]+)"/g)) found.add(m[1] as string);
     if (f.endsWith("ltr-swap/src/error.rs")) for (const m of src.matchAll(/=> "([a-z_]+)",/g)) found.add(m[1] as string);

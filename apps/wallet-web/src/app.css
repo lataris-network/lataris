@@ -1117,6 +1117,86 @@ textarea.mono {
   }
 }
 
+/* =====================================================================================================
+   Sheets of split recovery words: the recovery card's look, the words numbered in columns, left to right in every
+   language. Printed, one sheet to a page, white paper and black ink.
+   ===================================================================================================== */
+.sheet-card {
+  break-after: page;
+}
+.sheet-line {
+  margin: 0 0 var(--s-3);
+  font-size: var(--t-lead);
+  line-height: var(--lh-lead);
+  font-weight: 600;
+}
+.sheet-words {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: var(--s-4) 0;
+}
+@media (min-width: 40rem) {
+  .sheet-words {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.sheet-passphrase,
+.sheet-keep {
+  margin: var(--s-3) 0 0;
+}
+.sheet-keep {
+  font-weight: 600;
+}
+.sheet-focus:focus-visible {
+  outline: 2px solid var(--c-focus, currentColor);
+  outline-offset: 4px;
+}
+.sheet-choice-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-3) var(--s-6);
+}
+.sheets-read {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-4);
+}
+.restore-with {
+  border: 0;
+  margin: 0 0 var(--s-4);
+  padding: 0;
+}
+.restore-with legend {
+  padding: 0;
+  margin-bottom: var(--s-2);
+  font-weight: 600;
+}
+@media print {
+  .create .page-head,
+  .create .flow-head,
+  .create .flow-aside,
+  .create .paper-rules {
+    display: none !important;
+  }
+  .create .flow-plate,
+  .create .panel {
+    background: #fff !important;
+    border: 0 !important;
+    box-shadow: none !important;
+  }
+  .sheet-card,
+  .sheet-card * {
+    color: #000 !important;
+    background: #fff;
+  }
+  .sheet-card .words li {
+    box-shadow: none;
+    border-color: #000;
+  }
+}
+
 /* The payee under the amount plate: "To" (and the address-book name) set as a label before the address. */
 .payee-main .payee-to {
   display: block;

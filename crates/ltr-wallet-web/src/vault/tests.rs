@@ -12,7 +12,7 @@ use ltr_wallet::file::KdfParams;
 use ltr_wallet::{Mnemonic, VaultChanges, VaultImage, Wallet, WalletOptions};
 use serde_json::{Value, json};
 
-use super::{BROWSER_METHODS, Code, VaultCore};
+use super::{BROWSER_METHODS, Code, CoreError, VaultCore};
 
 const NET: Network = Network::Regtest;
 const PW: &str = "a long test password";
@@ -101,6 +101,62 @@ fn create_needs_the_check_and_a_wrong_answer_fails_it() {
     assert_eq!(info["backed_up"], json!(true));
     assert_eq!(info["vault"]["id"], json!(hex::encode(ID)));
     c.call("getreceiveaddress", &json!({})).unwrap();
+}
+
+/// Split recovery words ([WAL-16]) in the browser wallet: made and checked only while the words
+/// are being created (R-11: once sealed, neither words nor sheets leave the core), and a vault
+/// restored from them is the same wallet.
+#[test]
+fn sheets_are_made_only_while_creating_and_restore_the_same_wallet() {
+    // covers: [WAL-16]
+    let reason = |e: &CoreError| {
+        e.data
+            .as_ref()
+            .and_then(|d| d["reason"].as_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let mut c = VaultCore::for_tests(NET);
+    assert_eq!(c.new_sheets(2, 3).unwrap_err().code, Code::OUT_OF_ORDER);
+    let words = c.new_words().unwrap().to_string();
+    assert_eq!(reason(&c.new_sheets(1, 3).unwrap_err()), "split_parameters");
+    let set = c.new_sheets(2, 3).unwrap();
+    assert_eq!(set.len(), 3);
+    assert!(set.iter().all(|s| s.split(' ').count() == 33));
+    let one = [set[0].as_str()];
+    assert_eq!(
+        reason(&c.confirm_sheets(&one).unwrap_err()),
+        "shares_too_few"
+    );
+    let problem = VaultCore::sheets_problem(&one).unwrap();
+    assert_eq!(problem.data.as_ref().unwrap()["needed"], json!(2));
+    assert!(VaultCore::sheets_problem(&[set[0].as_str(), set[2].as_str()]).is_none());
+    // Another wallet's sheets do not pass the check.
+    let other = ltr_wallet::split::split_mnemonic(&Mnemonic::generate().unwrap(), 2, 2).unwrap();
+    assert!(
+        !c.confirm_sheets(&[other[0].as_str(), other[1].as_str()])
+            .unwrap()
+    );
+    assert_eq!(c.create(ID, PW, "").unwrap_err().code, Code::OUT_OF_ORDER);
+    assert!(
+        c.confirm_sheets(&[set[2].as_str(), set[1].as_str()])
+            .unwrap()
+    );
+    c.create(ID, PW, "").unwrap();
+    assert_eq!(
+        c.new_sheets(2, 3).unwrap_err().code,
+        Code::OUT_OF_ORDER,
+        "never once sealed"
+    );
+    assert!(
+        c.first_address_matches_sheets(&[set[0].as_str(), set[1].as_str()], "")
+            .unwrap()
+    );
+    let mut r = VaultCore::for_tests(NET);
+    r.restore_sheets([6; 16], &[set[1].as_str(), set[0].as_str()], "", PW)
+        .unwrap();
+    assert_eq!(r.state(), "unlocked");
+    assert!(r.first_address_matches(&words, "").unwrap());
 }
 
 #[test]

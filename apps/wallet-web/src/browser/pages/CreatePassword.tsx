@@ -15,7 +15,7 @@ export function ServiceLine() {
   return <p className="hint service-line">{t("createpassword.the_wallet_service_sees_the_addresses")}</p>;
 }
 
-export function CreatePassword({ onCreated }: { onCreated: (persisted: boolean | null) => void }) {
+export function CreatePassword({ sheets = false, onCreated }: { sheets?: boolean; onCreated: (persisted: boolean | null) => void }) {
   useBrowserTitle(t("createpassword.set_a_password"));
   const vault = useVault();
   const { hold, release } = useOnboarding();
@@ -92,6 +92,7 @@ export function CreatePassword({ onCreated }: { onCreated: (persisted: boolean |
               </summary>
               <div className="form">
                 <p className="notice notice-warn">{t("createpassword.with_a_passphrase_the_words_alone_will")}</p>
+                {sheets && <p className="notice notice-warn">{t("sheets.passphrase_never_on_a_sheet")}</p>}
                 <Field
                   id={`${id}-phrase`}
                   label={t("createpassword.passphrase_optional")}

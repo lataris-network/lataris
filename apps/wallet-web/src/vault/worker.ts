@@ -551,6 +551,24 @@ async function handle(req: Request): Promise<{ result: unknown; transfer?: Trans
       } finally {
         wipe(req.words);
       }
+    case "newsheets": {
+      // Only while the words are being created, as `newwords`: the core refuses once the vault is sealed.
+      if (vaultId) throw new Fail(Code.BAD_PARAMETER, "vault_exists");
+      const b = c().new_sheets(req.threshold, req.count);
+      return { result: b, transfer: [b.buffer] };
+    }
+    case "confirmsheets":
+      try {
+        return { result: c().confirm_sheets(req.sheets) };
+      } finally {
+        wipe(req.sheets);
+      }
+    case "sheetsproblem":
+      try {
+        return { result: c().sheets_problem(req.sheets) ?? null };
+      } finally {
+        wipe(req.sheets);
+      }
     case "create": {
       if (vaultId) throw new Fail(Code.BAD_PARAMETER, "vault_exists");
       const id = newId();
@@ -572,6 +590,15 @@ async function handle(req: Request): Promise<{ result: unknown; transfer?: Trans
         return { result: out };
       } finally {
         wipe(words, passphrase, password);
+      }
+    }
+    case "restoresheets": {
+      const { sheets, passphrase, password } = req;
+      try {
+        const out = await restoreLike((id) => c().restore_sheets(id, sheets, passphrase, password), password, req.replace);
+        return { result: out };
+      } finally {
+        wipe(sheets, passphrase, password);
       }
     }
     case "import": {

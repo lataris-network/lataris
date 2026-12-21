@@ -18,6 +18,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { PasswordStep, QuizWords, RevealStep } from "./pages/Create";
 import { ConnectPage } from "./pages/Connect";
 import { RestorePage } from "./pages/Restore";
+import { SheetField } from "./pages/SheetParts";
+import { SheetsEntry } from "./pages/SheetsEntry";
 import { ChangePassword, PaperCopyWords } from "./pages/Settings";
 import { ModeChange } from "./pages/Signer";
 import { SessionProvider } from "./session";
@@ -83,6 +85,8 @@ const WORD_SCREENS: Record<string, () => ReactElement> = {
   "Settings, the check of the paper copy": () =>
     createElement(PaperCopyWords, { id: "check", positions: [4, 11, 20], answers: ["", "", ""], onAnswer: noop }),
   "Create, the passphrase": () => createElement(PasswordStep, { onCreated: noop }),
+  "Sheets, the field one sheet is typed into": () => createElement(SheetField, { id: "sheet", n: 1, total: null, value: "", onChange: noop }),
+  "Sheets, a check or a restore": () => createElement(SheetsEntry, { run: async () => null, onFinished: noop, lastLabel: "Check" }),
   "the sign-in page (a pasted login link)": () => createElement(ConnectPage),
 };
 

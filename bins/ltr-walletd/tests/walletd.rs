@@ -4121,6 +4121,54 @@ fn the_work_on_top_of_a_payment_and_invoices_after_a_restore() {
     );
 }
 
+/// `restore --sheets` makes the same wallet as the words from any two of three sheets (SPEC
+/// [WAL-16]), read from standard input one per line; a damaged sheet is named and nothing is made.
+#[test]
+fn the_command_line_restores_from_split_recovery_words() {
+    // covers: [WAL-16]
+    let tmp = tempfile::tempdir().unwrap();
+    let path = |name: &str| tmp.path().join(name).to_str().unwrap().to_owned();
+    let m = ltr_wallet::Mnemonic::generate().unwrap();
+    let set = ltr_wallet::split::split_mnemonic(&m, 2, 3).unwrap();
+    cli(
+        &["--walletdir", &path("words"), "restore"],
+        Some(m.phrase()),
+    );
+    let given = format!("\n{}\n\n  {}  \n", set[2].as_str(), set[0].as_str());
+    cli(
+        &["--walletdir", &path("sheets"), "restore", "--sheets"],
+        Some(&given),
+    );
+    let first = |dir: &str| -> Value {
+        let out = cli(&["--walletdir", dir, "addresses", "--count", "3"], None);
+        serde_json::from_str::<Value>(&out).unwrap()["addresses"].clone()
+    };
+    assert_eq!(first(&path("words")), first(&path("sheets")));
+    let mut words: Vec<&str> = set[1].split(' ').collect();
+    words[9] = "notaword";
+    let damaged = format!("{}\n{}\n", set[0].as_str(), words.join(" "));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ltr-wallet-cli"))
+        .args(["--network", "regtest", "--walletdir", &path("damaged")])
+        .args(["restore", "--sheets"])
+        .env("LTR_WALLET_PASSWORD", PW)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(damaged.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("sheet 2: word 10"), "{err}");
+    assert!(!tmp.path().join("damaged").join("wallet.ltw").exists());
+}
+
 /// The command line's new wallets meet the password floor before the words are asked for, and
 /// `--network testnet` is the test network (identifier `devnet`, addresses `tlt1…`).
 #[test]

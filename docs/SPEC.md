@@ -1484,6 +1484,23 @@ Identifiers are `[WAL-n]`; they are tested like consensus rules.
   regtest and the testnet; on main every vault method is refused while the wallet's one switch
   (`treevault::VAULTS_ON_MAIN`) is off, and a wallet there neither derives the memo key nor reads memos (the
   key is derived at the first unlock after the switch is on).
+- **[WAL-16]** Split recovery words (local). A wallet's [WAL-1] recovery words may be kept as sheets of
+  SLIP-39 words (SatoshiLabs SLIP-0039, "Shamir's Secret-Sharing for Mnemonic Codes", with its English list
+  of 1,024 words, SHA-256 `bcc4555340332d169718aed8bf31dd9d5248cb7da6e5d355140ef4f1e601eec3`). The shared
+  master secret is the 32 bytes of BIP39 entropy of the words; combining the sheets gives them back, and so the
+  same 24 words. A wallet makes one group (group threshold 1, group count 1) of `T` of `N` member shares,
+  `2 ≤ T ≤ N ≤ 16`, with the extendable backup flag 1, iteration exponent 1 and an empty SLIP-39 passphrase:
+  33 words a sheet. Random bytes are drawn from the generator of the words, in this order: the identifier (2
+  bytes, big-endian, top bit cleared), the digest's random part, the `T − 2` random share values. A reader
+  follows the whole specification (every check of "Combining the shares", any group layout, either flag
+  value), restores a wallet only from a set whose secret is 32 bytes and whose iteration exponent is at most 4
+  (any, by the command line's explicit `--allow-slow-sheets`), both checked before the encryption is undone,
+  and refuses a set with fewer or more sheets than it needs, two sheets of one index, sheets of different
+  sets, or a digest that does not match.
+  The [WAL-1] passphrase is never part of a sheet. Sheets are as secret as the words: a wallet makes
+  sheets for a browser only where it would show that browser the words (R-11); a browser may check sheets at
+  any time, with the wallet password, and learns only whether they restore the wallet. Vectors: the official
+  SLIP-39 vectors (`testdata/wallet/slip39_vectors.json`) and `testdata/wallet/split.json`.
 
 ## Node operations (non-consensus, local)
 

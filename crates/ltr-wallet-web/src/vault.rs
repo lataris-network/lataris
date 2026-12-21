@@ -8,6 +8,7 @@ use ltr_primitives::encode::Encode;
 use ltr_primitives::{Network, Transaction, decode};
 use ltr_wallet::addrsync::SyncStep;
 use ltr_wallet::file::{self, KdfParams};
+use ltr_wallet::split;
 use ltr_wallet::{
     KeyChain, MAX_RESCAN_GAP, Mnemonic, VaultChanges, VaultImage, Wallet, WalletError,
     WalletOptions, check_new_password, first_receive_address,
@@ -307,6 +308,45 @@ impl VaultCore {
         Ok(ok)
     }
 
+    /// The words of the wallet being created as split recovery words ([WAL-16]): `count` sheets,
+    /// any `threshold` of which restore it (`2 ≤ threshold ≤ count ≤ 16`). Only while the words
+    /// are being created, as [`VaultCore::show_words`]: once the vault is sealed neither the words
+    /// nor sheets ever leave the core again (review finding R-11). Every call makes a new set.
+    pub fn new_sheets(&self, threshold: u8, count: u8) -> Result<Vec<Zeroizing<String>>> {
+        let p = self
+            .pending
+            .as_ref()
+            .ok_or_else(|| CoreError::new(Code::OUT_OF_ORDER, "no words to split"))?;
+        Ok(split::split_mnemonic(&p.words, threshold, count)?)
+    }
+
+    /// Whether `sheets` restore the words being created (a check in place of the three words):
+    /// a pass lets [`VaultCore::create`] seal them. A damaged sheet is refused with its reason.
+    pub fn confirm_sheets(&mut self, sheets: &[&str]) -> Result<bool> {
+        let p = self
+            .pending
+            .as_mut()
+            .ok_or_else(|| CoreError::new(Code::OUT_OF_ORDER, "no words to check"))?;
+        let given = split::mnemonic_from_sheets(sheets)?;
+        let (want, got) = (p.words.entropy(), given.entropy());
+        let ok = want
+            .iter()
+            .zip(got.iter())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0;
+        p.passed |= ok;
+        Ok(ok)
+    }
+
+    /// `None` when `sheets` restore a wallet; else the refusal (its reason and figures) that
+    /// [`VaultCore::restore_sheets`] would give, so a page can name the sheet and word at fault
+    /// before it asks for a password.
+    pub fn sheets_problem(sheets: &[&str]) -> Option<CoreError> {
+        split::mnemonic_from_sheets(sheets)
+            .err()
+            .map(CoreError::from)
+    }
+
     /// Seal the checked words under `password` (and `passphrase`) as vault `id`: open and
     /// unlocked, counted as backed up. The words are dropped.
     pub fn create(&mut self, id: [u8; 16], password: &str, passphrase: &str) -> Result<()> {
@@ -347,6 +387,20 @@ impl VaultCore {
     ) -> Result<()> {
         self.require_none()?;
         let m = Mnemonic::parse(words).map_err(CoreError::from)?;
+        self.restore_from(id, &m, passphrase, password)
+    }
+
+    /// Restore from split recovery words ([WAL-16]) as a new vault `id`, as
+    /// [`VaultCore::restore`]: the 24 words they restore never leave the core.
+    pub fn restore_sheets(
+        &mut self,
+        id: [u8; 16],
+        sheets: &[&str],
+        passphrase: &str,
+        password: &str,
+    ) -> Result<()> {
+        self.require_none()?;
+        let m = split::mnemonic_from_sheets(sheets)?;
         self.restore_from(id, &m, passphrase, password)
     }
 
@@ -453,6 +507,14 @@ impl VaultCore {
     /// derive: the check before a restored vault replaces the old one.
     pub fn first_address_matches(&self, words: &str, passphrase: &str) -> Result<bool> {
         let m = Mnemonic::parse(words).map_err(CoreError::from)?;
+        let want = first_receive_address(&m, passphrase, self.network)?;
+        let have = self.wallet(|w| w.addresses(KeyChain::Receive, 0, 1))??;
+        Ok(have.first().is_some_and(|(_, a)| *a == want))
+    }
+
+    /// [`VaultCore::first_address_matches`] for split recovery words ([WAL-16]).
+    pub fn first_address_matches_sheets(&self, sheets: &[&str], passphrase: &str) -> Result<bool> {
+        let m = split::mnemonic_from_sheets(sheets)?;
         let want = first_receive_address(&m, passphrase, self.network)?;
         let have = self.wallet(|w| w.addresses(KeyChain::Receive, 0, 1))??;
         Ok(have.first().is_some_and(|(_, a)| *a == want))

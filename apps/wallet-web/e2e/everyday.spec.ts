@@ -127,6 +127,59 @@ test("create: the recovery passphrase is advanced, collapsed, typed twice, and t
   await waitFor("coins to spend", 30_000, async () => ((await confirmed()) > 0 ? true : undefined));
 });
 
+test("create with sheets: split into 3, write them, check with 2, and 2 of them restore the same wallet", async ({ browser }) => {
+  const erinPw = "erin wallet password";
+  const context = await newContext(browser, { baseURL: s.erin.origin });
+  const tab = await context.newPage();
+  try {
+    await tab.goto(await loginLink(s.erin));
+    await tab.getByRole("link", { name: "Create a wallet" }).click();
+    await tab.getByLabel("Wallet password", { exact: true }).fill(erinPw);
+    await tab.getByLabel("Type it again", { exact: true }).fill(erinPw);
+    await tab.getByRole("button", { name: "Create the wallet" }).click();
+    await expect(tab.getByRole("heading", { level: 1, name: "Write down your recovery words" })).toBeVisible();
+    await tab.getByRole("button", { name: "Split the backup into sheets" }).click();
+    await expect(tab.getByText("Any 2 of these 3 sheets restore the wallet. One sheet alone restores nothing.")).toBeVisible();
+    await accessible(tab);
+    await tab.getByRole("button", { name: "Make the sheets" }).click();
+    const sheets: string[] = [];
+    for (const n of [1, 2, 3]) {
+      const card = tab.getByRole("region", { name: "Lataris wallet recovery sheet", exact: true });
+      await expect(card.getByText(`Sheet ${n} of 3: any 2 restore`)).toBeVisible();
+      await expect(card.getByText("Keep each sheet in a different place.")).toBeVisible();
+      const items = card.getByRole("list", { name: `Words of sheet ${n} of 3, in order` }).getByRole("listitem");
+      await expect(items).toHaveCount(33);
+      sheets.push((await items.allInnerTexts()).map((w) => w.trim()).join(" "));
+      await tab.getByLabel("I have written every word of this sheet, in order").check();
+      await tab.getByRole("button", { name: n < 3 ? "Next sheet" : "Check the sheets" }).click();
+    }
+    expect(new Set(sheets).size).toBe(3);
+
+    // The check takes two sheets, one at a time: a word that is not on the list is named by its position.
+    await expect(tab.getByRole("heading", { level: 1, name: "Check your sheets" })).toBeVisible();
+    const typo = (sheets[2] ?? "").split(" ");
+    typo[4] = "zzzz";
+    await tab.getByLabel(/^Sheet \d of 2$/).fill(typo.join(" "));
+    await tab.getByRole("button", { name: "Add this sheet" }).click();
+    await expect(tab.getByText("Sheet 1: word 5 is not on the list of sheet words. Check how it is spelled.")).toBeVisible();
+    await tab.getByLabel(/^Sheet \d of 2$/).fill(sheets[2] ?? "");
+    await tab.getByRole("button", { name: "Add this sheet" }).click();
+    await expect(tab.getByText("Sheet 1 was read correctly.")).toBeVisible();
+    await tab.getByLabel("Sheet 2 of 2").fill(sheets[0] ?? "");
+    await tab.getByRole("button", { name: "Check the sheets" }).click();
+    await expect(tab.getByRole("heading", { level: 1, name: "Your wallet is ready" })).toBeVisible();
+    await expect(tab.getByRole("list", { name: /^Words of sheet/ })).toHaveCount(0);
+
+    // Any two of the three restore this wallet; one alone does not.
+    const first = await rpc<string>(s.erin, "getnewaddress", []);
+    expect(first).not.toBe("");
+    expect((await rpc<{ matches: boolean }>(s.erin, "testrestore", { shares: [sheets[1], sheets[2]] })).matches).toBe(true);
+    expect((await rpc<{ matches: boolean }>(s.erin, "testrestore", { shares: [sheets[0], sheets[1]] })).matches).toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
 test("send everything: the address gets all the coins less the fee, and nothing is left", async () => {
   await openSend();
   await page.getByLabel("Pay to").fill(s.bob.address);

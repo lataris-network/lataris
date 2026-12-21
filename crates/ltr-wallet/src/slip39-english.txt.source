@@ -1,0 +1,5 @@
+SLIP-39 word list, copied byte for byte from the SatoshiLabs SLIP repository.
+source: https://github.com/satoshilabs/slips/blob/master/slip-0039/wordlist.txt
+raw:    https://raw.githubusercontent.com/satoshilabs/slips/master/slip-0039/wordlist.txt
+sha256: bcc4555340332d169718aed8bf31dd9d5248cb7da6e5d355140ef4f1e601eec3
+fetched: 2026-12-20

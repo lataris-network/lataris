@@ -6,6 +6,7 @@ import { wallet } from "../api";
 import { usePageTitle } from "../layout";
 import { SecretScreen } from "../screen";
 import { checkNewPassword, errorText, NewPassword } from "./common";
+import { problemOf, SheetsEntry } from "./SheetsEntry";
 import { t } from "../i18n/t";
 
 // Two facts the route in App.tsx needs. The service counts the wallet as loaded before it answers the
@@ -22,6 +23,8 @@ export function RestorePage() {
   usePageTitle(t("restore.restore_a_wallet"));
   const client = useQueryClient();
   const navigate = useNavigate();
+  // What the wallet is restored from: its 24 words, or sheets of split recovery words (docs/WALLET.md).
+  const [mode, setMode] = useState<"words" | "sheets">("words");
   const [words, setWords] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [pw, setPw] = useState("");
@@ -53,6 +56,48 @@ export function RestorePage() {
       setBusy(false);
     }
   };
+  // Sheets: each is read as it is entered; the last one restores the wallet (the 24 words are never typed or shown).
+  const runSheets = async (list: string[]) => {
+    restoreInFlight = true;
+    try {
+      await wallet.restoreFromSheets(pw, list, passphrase);
+      restoredHere = true;
+      void navigate("/", { state: { restored: true } });
+      void client.invalidateQueries({ queryKey: ["info"] });
+      return null;
+    } catch (err) {
+      const p = problemOf(err);
+      if (p !== null) return p;
+      throw err;
+    } finally {
+      restoreInFlight = false;
+    }
+  };
+  const passphraseField = (note: boolean) => (
+    <details>
+      <summary>
+        <Icon name="disclosure" size={18} />
+        {t("restore.advanced_recovery_passphrase")}
+      </summary>
+      <Field
+        id="passphrase"
+        label={t("restore.recovery_passphrase_optional")}
+        hint={
+          note ? (
+            <>
+              {t("restore.only_if_you_set_one_when")} {t("sheets.passphrase_never_on_a_sheet")}
+            </>
+          ) : (
+            t("restore.only_if_you_set_one_when")
+          )
+        }
+      >
+        {(p) => (
+          <input {...p} {...secretInput} type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} />
+        )}
+      </Field>
+    </details>
+  );
   // Recovery words and a recovery passphrase are typed here: a secret screen (no screenshot in the app).
   return (
     <SecretScreen>
@@ -71,6 +116,35 @@ export function RestorePage() {
         </div>
       </div>
       <Panel className="flow-plate">
+      <fieldset className="restore-with">
+        <legend>{t("sheets.restore_with")}</legend>
+        <label className="check">
+          <input type="radio" name="restore-with" checked={mode === "words"} onChange={() => setMode("words")} />
+          <span>{t("sheets.the_24_words")}</span>
+        </label>
+        <label className="check">
+          <input type="radio" name="restore-with" checked={mode === "sheets"} onChange={() => setMode("sheets")} />
+          <span>{t("sheets.sheets")}</span>
+        </label>
+      </fieldset>
+      {mode === "sheets" ? (
+        <div className="stack-s">
+          <p>{t("sheets.enter_the_sheets_one_at_a_time")}</p>
+          <SheetsEntry
+            key="sheets"
+            run={runSheets}
+            onFinished={() => undefined}
+            lastLabel={t("restore.restore_the_wallet")}
+            canSubmit={!pwErrors.password && !pwErrors.confirm}
+            extra={
+              <>
+                {passphraseField(true)}
+                <NewPassword value={pw} confirm={again} onChange={setPw} onConfirm={setAgain} errors={pw || again ? pwErrors : {}} />
+              </>
+            }
+          />
+        </div>
+      ) : (
       <form className="form" onSubmit={submit} noValidate>
         <Field
           id="words"
@@ -87,27 +161,7 @@ export function RestorePage() {
             />
           )}
         </Field>
-        <details>
-          <summary>
-            <Icon name="disclosure" size={18} />
-            {t("restore.advanced_recovery_passphrase")}
-          </summary>
-          <Field
-            id="passphrase"
-            label={t("restore.recovery_passphrase_optional")}
-            hint={t("restore.only_if_you_set_one_when")}
-          >
-            {(p) => (
-              <input
-                {...p}
-                {...secretInput}
-                type="password"
-                value={passphrase}
-                onChange={(e) => setPassphrase(e.target.value)}
-              />
-            )}
-          </Field>
-        </details>
+        {passphraseField(false)}
         <NewPassword value={pw} confirm={again} onChange={setPw} onConfirm={setAgain} errors={tried ? pwErrors : {}} />
         {error && (
           <p className="field-error" role="alert">
@@ -120,6 +174,7 @@ export function RestorePage() {
           </button>
         </div>
       </form>
+      )}
       </Panel>
       </div>
     </div>

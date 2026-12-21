@@ -561,6 +561,16 @@ export interface MigrationRequest {
   expect_batches?: string[][];
 }
 
+/** `splitrecoverywords`' answer: the sheets and what they are. */
+export interface SplitSheets {
+  threshold: number;
+  count: number;
+  words_per_sheet: number;
+  /** A recovery passphrase was set: it is on no sheet. */
+  has_passphrase: boolean;
+  sheets: string[];
+}
+
 export const wallet = {
   info: () => rpc<WalletInfo>("getwalletinfo"),
   create: (password: string) => rpc<{ mnemonic: string; birth_height: number }>("createwallet", { password }),
@@ -578,6 +588,17 @@ export const wallet = {
    * passphrase): answered to a browser session only until the words are first checked (R-11).
    */
   revealMnemonic: (password: string) => rpc<{ mnemonic: string; has_passphrase: boolean }>("revealmnemonic", { password }),
+  /**
+   * The words as sheets (SPEC [WAL-16]): `count` sheets, each a string of 33 words, any `threshold` of which restore the
+   * wallet. A browser session only for a wallet made from this page whose words are not yet checked (as `revealMnemonic`).
+   */
+  splitRecoveryWords: (password: string, threshold: number, count: number) =>
+    rpc<SplitSheets>("splitrecoverywords", { password, threshold, count }),
+  /** Whether exactly as many sheets as the set needs restore this wallet; the same rule for a browser session. */
+  checkRecoverySheets: (password: string, shares: string[]) => rpc<{ correct: boolean }>("checkrecoverysheets", { password, shares }),
+  /** Restore a wallet from sheets (and its recovery passphrase, if one was set): the 24 words are never typed. */
+  restoreFromSheets: (password: string, shares: string[], passphrase: string) =>
+    rpc<{ restored: true }>("createwallet", { password, shares, ...(passphrase ? { passphrase } : {}) }),
   receiveAddress: (label?: string) => rpc<string>("getreceiveaddress", label ? { label } : {}),
   newAddress: (label?: string) => rpc<string>("getnewaddress", label ? { label } : {}),
   receiveAddresses: () => rpc<ReceiveAddress[]>("listreceiveaddresses"),

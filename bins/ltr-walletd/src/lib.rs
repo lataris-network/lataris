@@ -87,6 +87,13 @@ async fn run_rpc(app: &App, body: &[u8], caller: &Caller) -> Value {
                     }))
                     .await
                 }
+                // The same opening for split recovery words ([WAL-16], web.rs).
+                (Caller::Web(_), m) if web::WEB_SHEETS_RULE.contains(&m) => {
+                    blocking(Box::new(move || {
+                        methods::web_sheets(&svc, &method, &params)
+                    }))
+                    .await
+                }
                 (Caller::Web(_), m) if !WEB_METHODS.contains(&m) => Err(RpcError::new(
                     ltr_rpc::error::METHOD_NOT_FOUND,
                     format!("{method} is not available to the web wallet"),
@@ -449,6 +456,224 @@ mod tests {
         assert_eq!(info["result"]["words_unchecked"], json!(false), "{info}");
         let r = rpc(Caller::Cli, "revealmnemonic", json!([PW])).await;
         assert_eq!(r["result"]["mnemonic"], json!(words.join(" ")), "{r}");
+    }
+
+    /// Split recovery words ([WAL-16]) follow the reveal rule in a browser (the Android app's
+    /// bridge included): made and checked only for a wallet made from the page whose words were
+    /// never checked, then never; the command line makes and checks them at any time, and both
+    /// restore a wallet from them, which then has the same words.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // one walk through the rule, step by step
+    async fn a_browser_handles_sheets_only_under_the_reveal_rule() {
+        // covers: [WAL-16]
+        use crate::service::tests::{PW, service_without_wallet};
+        use serde_json::{Value, json};
+        let tmp = tempfile::tempdir().unwrap();
+        let app_in = |dir: std::path::PathBuf| App {
+            service: service_without_wallet(&dir),
+            auth: Arc::new(Auth::create_cookie(&dir).unwrap()),
+            sessions: Arc::new(Sessions::new(0)),
+            web: Arc::new(WebConfig::default()),
+        };
+        let app = app_in(tmp.path().join("w"));
+        let rpc = |app: &App, caller: Caller, method: &str, params: Value| {
+            let app = app.clone();
+            let body = serde_json::to_vec(
+                &json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }),
+            )
+            .unwrap();
+            async move { run_rpc(&app, &body, &caller).await }
+        };
+        let (id, _) = app.sessions.create().unwrap();
+        let (other, _) = app.sessions.create().unwrap();
+        let web = || Caller::Web(id.clone());
+        let refused = |v: &Value| v["error"]["data"]["reason"] == json!("not_available_here");
+        let reason = |v: &Value| {
+            v["error"]["data"]["reason"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned()
+        };
+        let sheets_of = |v: &Value| -> Vec<String> {
+            v["result"]["sheets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s.as_str().unwrap().to_owned())
+                .collect()
+        };
+        for m in web::WEB_SHEETS_RULE {
+            assert!(!WEB_METHODS.contains(m), "{m}");
+            let r = rpc(&app, web(), m, json!([PW, []])).await;
+            assert!(refused(&r), "no wallet: {r}");
+        }
+        let made = rpc(&app, web(), "createwallet", json!([PW])).await;
+        let words = made["result"]["mnemonic"].as_str().unwrap().to_owned();
+        // Made from the page, words not checked: sheets, with the password.
+        let r = rpc(&app, web(), "splitrecoverywords", json!([PW])).await;
+        assert_eq!(r["result"]["threshold"], json!(2), "{r}");
+        assert_eq!(r["result"]["count"], json!(3), "{r}");
+        assert_eq!(r["result"]["words_per_sheet"], json!(33), "{r}");
+        assert_eq!(r["result"]["has_passphrase"], json!(false), "{r}");
+        let set = sheets_of(&r);
+        assert_eq!(set.len(), 3);
+        assert!(set.iter().all(|s| s.split(' ').count() == 33));
+        // Parameters are refused before the password is tried; a wrong password is counted.
+        let r = rpc(&app, web(), "splitrecoverywords", json!(["wrong", 1, 3])).await;
+        assert_eq!(reason(&r), "split_parameters", "{r}");
+        assert_eq!(r["error"]["data"]["max"], json!(16), "{r}");
+        let r = rpc(
+            &app,
+            web(),
+            "splitrecoverywords",
+            json!(["wrong password", 2, 3]),
+        )
+        .await;
+        assert_eq!(reason(&r), "wrong_password", "{r}");
+        // The check names what is wrong, and never answers the words.
+        let r = rpc(&app, web(), "checkrecoverysheets", json!([PW, [set[0]]])).await;
+        assert_eq!(reason(&r), "shares_too_few", "{r}");
+        assert_eq!(r["error"]["data"]["needed"], json!(2), "{r}");
+        assert_eq!(r["error"]["data"]["got"], json!(1), "{r}");
+        let r = rpc(
+            &app,
+            web(),
+            "checkrecoverysheets",
+            json!([PW, [set[0], set[0]]]),
+        )
+        .await;
+        assert_eq!(reason(&r), "share_duplicate", "{r}");
+        let mut typo: Vec<&str> = set[1].split(' ').collect();
+        typo[6] = "zzzz";
+        let r = rpc(
+            &app,
+            web(),
+            "checkrecoverysheets",
+            json!([PW, [set[0], typo.join(" ")]]),
+        )
+        .await;
+        assert_eq!(reason(&r), "share_unknown_word", "{r}");
+        assert_eq!(r["error"]["data"]["share"], json!(2), "{r}");
+        assert_eq!(r["error"]["data"]["position"], json!(7), "{r}");
+        let r = rpc(
+            &app,
+            web(),
+            "checkrecoverysheets",
+            json!([PW, [set[2], set[0]]]),
+        )
+        .await;
+        assert_eq!(r["result"], json!({ "correct": true }), "{r}");
+        assert!(!r.to_string().contains(&words), "never the words");
+        // Checked: making sheets is closed to every browser session, open to the command line.
+        assert_eq!(web::WEB_SHEETS_RULE, ["splitrecoverywords"]);
+        for caller in [web(), Caller::Web(other.clone())] {
+            let r = rpc(&app, caller.clone(), "splitrecoverywords", json!([PW])).await;
+            assert!(refused(&r), "{r}");
+        }
+        let r = rpc(&app, Caller::Cli, "splitrecoverywords", json!([PW, 3, 5])).await;
+        let five = sheets_of(&r);
+        assert_eq!(five.len(), 5, "{r}");
+        // Checking sheets stays open to every browser session, as checking the words does
+        // (checkrecoverywords): the password, counted, and only `correct` in the answer.
+        assert!(WEB_METHODS.contains(&"checkrecoverysheets"));
+        for caller in [web(), Caller::Web(other.clone())] {
+            let r = rpc(
+                &app,
+                caller.clone(),
+                "checkrecoverysheets",
+                json!([PW, [set[1], set[2]]]),
+            )
+            .await;
+            assert_eq!(r["result"], json!({ "correct": true }), "{r}");
+            let r = rpc(
+                &app,
+                caller.clone(),
+                "checkrecoverysheets",
+                json!([PW, [five[0], five[2], five[4]]]),
+            )
+            .await;
+            assert_eq!(r["result"], json!({ "correct": true }), "{r}");
+        }
+        let elsewhere =
+            ltr_wallet::split::split_mnemonic(&ltr_wallet::Mnemonic::generate().unwrap(), 2, 2)
+                .unwrap();
+        let elsewhere: Vec<&str> = elsewhere.iter().map(|s| s.as_str()).collect();
+        let r = rpc(&app, web(), "checkrecoverysheets", json!([PW, elsewhere])).await;
+        assert_eq!(r["result"], json!({ "correct": false }), "{r}");
+        // Fewer sheets than the set needs are refused before the password, from the sheets alone.
+        let r = rpc(
+            &app,
+            web(),
+            "checkrecoverysheets",
+            json!(["wrong", [five[3]]]),
+        )
+        .await;
+        assert_eq!(reason(&r), "shares_too_few", "{r}");
+        assert_eq!(r["error"]["data"]["needed"], json!(3), "{r}");
+        let r = rpc(
+            &app,
+            web(),
+            "checkrecoverysheets",
+            json!(["wrong password", [set[0], set[1]]]),
+        )
+        .await;
+        assert_eq!(reason(&r), "wrong_password", "{r}");
+        let r = rpc(
+            &app,
+            Caller::Cli,
+            "checkrecoverysheets",
+            json!({ "password": PW, "shares": [five[4], five[1], five[2]] }),
+        )
+        .await;
+        assert_eq!(r["result"]["correct"], json!(true), "{r}");
+        // Sheets of two sets do not mix; sheets of this wallet are not another wallet's.
+        let r = rpc(
+            &app,
+            Caller::Cli,
+            "checkrecoverysheets",
+            json!([PW, [set[0], five[1]]]),
+        )
+        .await;
+        assert_eq!(reason(&r), "shares_mixed_sets", "{r}");
+        // testrestore takes sheets in place of the words: the self-test address matches.
+        let r = rpc(
+            &app,
+            Caller::Cli,
+            "testrestore",
+            json!({ "shares": [five[0], five[3], five[2]] }),
+        )
+        .await;
+        assert_eq!(r["result"]["matches"], json!(true), "{r}");
+        let r = rpc(&app, Caller::Cli, "testrestore", json!([[set[1], set[2]]])).await;
+        assert_eq!(r["result"]["matches"], json!(true), "{r}");
+        let r = rpc(&app, web(), "testrestore", json!([[set[1], set[2]]])).await;
+        assert!(refused(&r), "testrestore stays the command line's: {r}");
+        // A restore from sheets (here by a browser, which never sees the 24 words) is this wallet.
+        let other_app = app_in(tmp.path().join("restored"));
+        let (oid, _) = other_app.sessions.create().unwrap();
+        let r = rpc(
+            &other_app,
+            Caller::Web(oid),
+            "createwallet",
+            json!({ "password": PW, "shares": [set[1], set[0]] }),
+        )
+        .await;
+        assert_eq!(r["result"]["restored"], json!(true), "{r}");
+        assert!(r["result"].get("mnemonic").is_none(), "{r}");
+        let r = rpc(&other_app, Caller::Cli, "revealmnemonic", json!([PW])).await;
+        assert_eq!(r["result"]["mnemonic"], json!(words), "{r}");
+        let empty = app_in(tmp.path().join("empty"));
+        let r = rpc(
+            &empty,
+            Caller::Cli,
+            "createwallet",
+            json!({ "password": PW, "mnemonic": words, "shares": [set[0]] }),
+        )
+        .await;
+        assert!(
+            r["error"]["message"].as_str().unwrap().contains("not both"),
+            "{r}"
+        );
     }
 
     #[test]

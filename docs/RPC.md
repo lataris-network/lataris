@@ -13,7 +13,7 @@ and child payments (`cpfp`, `createcpfppslt`) and a dust warning (an output wort
 it costs is refused unless `allow_uneconomic`; error −51), labels of addresses, transactions and outputs
 (`setlabel` with `ref`, `exportlabels`, `importlabels`, in the BIP-329 wallet-label format, JSON Lines; labels of other people's
 addresses, the address book, are held back unless `include_contacts`), the recovery card
-(`getrecoverycard`, `testrestore`, SPEC [WAL-9]; `testrestore` is refused to a browser session) and animated-QR frames of a PSLT (`encodepsltframes`,
+(`getrecoverycard`, `testrestore`, SPEC [WAL-9]; `testrestore` is refused to a browser session), split recovery words (`splitrecoverywords`, `checkrecoverysheets`, SPEC [WAL-16]) and animated-QR frames of a PSLT (`encodepsltframes`,
 `decodepsltframes`, SPEC [WAL-10]). With `--webhook-url` it also posts signed invoice events (HMAC-SHA256
 over `timestamp.body`, at-least-once with retries from an outbox on disk) to a receiver; `getwebhookinfo`
 and `getwebhooksecret` serve the command line only (`ltr-wallet-cli invoice webhooks|webhook-secret`), and
@@ -287,6 +287,17 @@ is added with its sentence in all thirteen catalogues.
 | `swaps_elsewhere` | -32601 (swap methods in a host without swaps) | |
 | `watch_only`, `wallet_exists`, `key_pool_empty`, `wallet_wrong_network`, `bad_wallet_file`, `weak_wallet_file`, `wallet_inconsistent`, `unknown_coin` | -4 | |
 | `watch_export_invalid`, `watch_export_wrong_network` | -4: `decodewatchframes`, and `createwatchonly` or `importwatchkeys` given the `LTRW/` frames of a watch-only export ([SIGNER.md](SIGNER.md) section 11) | |
+| `share_unknown_word` | -8: a sheet of split recovery words ([WALLET.md](WALLET.md), "Split recovery words") | `share` (the sheet's number in the order given), `position` (the word's) |
+| `share_length` | -8 | `share`, `words` |
+| `share_checksum`, `share_invalid` | -8 | `share` |
+| `shares_mixed_sets` | -8 | `share` (the first sheet not of the set of the sheets before it) |
+| `share_duplicate` | -8 | `share`, `first` (the earlier sheet it repeats) |
+| `shares_too_few`, `shares_too_many`, `shares_groups` | -8 | `needed`, `got` |
+| `shares_digest` | -8 | |
+| `shares_not_wallet` | -8 | `bytes` |
+| `shares_iteration_exponent` | -8: a set made by another SLIP-39 tool with an iteration exponent above the limit the service reads | `exponent`, `max` |
+| `split_parameters` | -8 | `threshold`, `count`, `max` |
+| `no_recovery_words` | -8: `splitrecoverywords`, `checkrecoverysheets` in a multisig or watch-only wallet | |
 | `vaults_unavailable`, `vaults_not_multisig`, `vault_*` | -8, the vault methods (docs/WALLET.md, "Vaults") | `max` (`vault_delay_out_of_range`), `tip` (`vault_height_passed`), `height` (`vault_locked`, `vault_not_claimable_yet`), `min_units` (`vault_amount_too_small`) |
 | `swap_*` | the swap methods | `getswapquotes` rows in `errors` also carry `reason` (and `min_units`, `max_units` for `swap_amount_range`) |
 

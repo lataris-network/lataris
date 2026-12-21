@@ -115,7 +115,7 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | CHAIN-5 | 7 | n/a (not consensus) |  |
 | CHAIN-6 | 7 | n/a (not consensus) |  |
 | CHAIN-7 | 8 | n/a (not consensus) |  |
-| WAL-1 | 2 | message_ref.py, wallet_ref.py |  |
+| WAL-1 | 2 | message_ref.py, split_ref.py, wallet_ref.py |  |
 | WAL-2 | 4 | message_ref.py, rescue_ref.py, slh_wallet_ref.py, wallet_ref.py |  |
 | WAL-3 | 3 | n/a (not consensus) |  |
 | WAL-4 | 4 | n/a (not consensus) |  |
@@ -130,6 +130,7 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | WAL-13 | 4 | n/a (not consensus) |  |
 | WAL-14 | 3 | n/a (not consensus) |  |
 | WAL-15 | 4 | n/a (not consensus) |  |
+| WAL-16 | 4 | split_ref.py |  |
 | OPS-1 | 5 | n/a (not consensus) |  |
 | OPS-2 | 2 | n/a (not consensus) |  |
 | OPS-3 | 3 | n/a (not consensus) |  |

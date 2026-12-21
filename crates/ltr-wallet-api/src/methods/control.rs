@@ -7,7 +7,7 @@ use ltr_primitives::{Address, Amount, OutPoint};
 use ltr_wallet::fees::{self, FeeLimits};
 use ltr_wallet::frames::{self, DEFAULT_FRAME_BYTES, MAX_FRAME_BYTES, MAX_FRAMES};
 use ltr_wallet::labels::{self, LabelRef, outpoint_string, parse_outpoint};
-use ltr_wallet::{CoinControl, Mnemonic, Pslt, SpendOptions, WalletKind};
+use ltr_wallet::{CoinControl, Pslt, SpendOptions, WalletKind};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -255,18 +255,19 @@ pub(super) fn recovery_card(svc: &dyn Host) -> R {
 }
 
 /// `testrestore` (`words`, `passphrase`?): the receive address at index 0 the words give, and
-/// whether it is this wallet's self-test address. The words are only used for this: not kept,
-/// not imported. Refused (-8) for a wallet without one (multisig, watch-only), as
+/// whether it is this wallet's self-test address. In place of `words`, `shares` (positionally a
+/// list): split recovery words that restore them ([WAL-16]). The words are only used for this:
+/// not kept, not imported. Refused (-8) for a wallet without one (multisig, watch-only), as
 /// `getrecoverycard` is.
 pub(super) fn test_restore(svc: &dyn Host, p: &Params<'_>) -> R {
-    let words = Zeroizing::new(p.str(0, "words")?.to_owned());
+    // Well-formed words (or sheets) are checked before the wallet is touched.
+    let mnemonic = super::sheets::words_or_sheets(p, 0, "words")?
+        .ok_or_else(|| RpcError::params("missing parameter: words (or shares)"))?;
     let passphrase = Zeroizing::new(p.opt_str(1, "passphrase")?.unwrap_or("").to_owned());
-    // A well-formed phrase is checked before the wallet is touched.
-    Mnemonic::parse(&words).map_err(|e| wallet_err(&e))?;
     let w = required(svc)?;
     let mut g = lock(&w);
     let (address, matches) = g
-        .test_restore(&words, &passphrase)
+        .test_restore_mnemonic(&mnemonic, &passphrase)
         .map_err(|e| wallet_err(&e))?;
     if matches {
         // For the health check's backup reminder (docs/WALLET.md, "Wallet health").

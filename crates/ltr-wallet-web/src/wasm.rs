@@ -33,6 +33,14 @@ fn text(bytes: &[u8]) -> Result<Zeroizing<String>, JsError> {
         .map_err(|_| bad("utf8"))
 }
 
+/// The sheets in `text`: one per line, blank lines skipped.
+fn lines(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
 fn json(s: &str) -> Result<Value, JsError> {
     serde_json::from_str(s).map_err(|_| bad("json"))
 }
@@ -119,6 +127,49 @@ impl Core {
         let w = text(words)?;
         let list: Vec<&str> = w.split_whitespace().collect();
         self.0.confirm_words(&list).map_err(|e| err(&e))
+    }
+
+    /// The words being created as split recovery words: `count` sheets, any `threshold` of which
+    /// restore them (UTF-8, one sheet per line).
+    pub fn new_sheets(&self, threshold: u8, count: u8) -> Result<Vec<u8>, JsError> {
+        let list = self.0.new_sheets(threshold, count).map_err(|e| err(&e))?;
+        let mut out = Zeroizing::new(String::with_capacity(list.len() * 34 * 9));
+        for (i, s) in list.iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            out.push_str(s);
+        }
+        Ok(out.as_bytes().to_vec())
+    }
+
+    /// Whether the sheets (UTF-8, one per line) restore the words being created.
+    pub fn confirm_sheets(&mut self, sheets: &[u8]) -> Result<bool, JsError> {
+        let t = text(sheets)?;
+        self.0.confirm_sheets(&lines(&t)).map_err(|e| err(&e))
+    }
+
+    /// `null` when the sheets (UTF-8, one per line) restore a wallet; else the refusal as JSON
+    /// `{"code", "message", "data": {"reason", …}}`, the sheet and word at fault among its figures.
+    pub fn sheets_problem(&self, sheets: &[u8]) -> Result<Option<String>, JsError> {
+        let t = text(sheets)?;
+        Ok(VaultCore::sheets_problem(&lines(&t)).map(|e| {
+            serde_json::json!({ "code": e.code, "message": e.message, "data": e.data }).to_string()
+        }))
+    }
+
+    /// Restore the sheets (UTF-8, one per line) as vault `id`, scanning.
+    pub fn restore_sheets(
+        &mut self,
+        id: &[u8],
+        sheets: &[u8],
+        passphrase: &[u8],
+        password: &[u8],
+    ) -> Result<(), JsError> {
+        let (s, pp, pw) = (text(sheets)?, text(passphrase)?, text(password)?);
+        self.0
+            .restore_sheets(id16(id)?, &lines(&s), &pp, &pw)
+            .map_err(|e| err(&e))
     }
 
     /// Seal the checked words as vault `id`.
@@ -237,6 +288,18 @@ impl Core {
     pub fn first_address_matches(&self, words: &[u8], passphrase: &[u8]) -> Result<bool, JsError> {
         let (w, pp) = (text(words)?, text(passphrase)?);
         self.0.first_address_matches(&w, &pp).map_err(|e| err(&e))
+    }
+
+    /// Whether the open vault's first address is the one the sheets (UTF-8, one per line) derive.
+    pub fn first_address_matches_sheets(
+        &self,
+        sheets: &[u8],
+        passphrase: &[u8],
+    ) -> Result<bool, JsError> {
+        let (s, pp) = (text(sheets)?, text(passphrase)?);
+        self.0
+            .first_address_matches_sheets(&lines(&s), &pp)
+            .map_err(|e| err(&e))
     }
 
     /// The words check (32 bytes) of the open, unlocked vault for the vault `id`, kept beside each

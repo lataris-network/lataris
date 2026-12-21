@@ -1,14 +1,17 @@
 import { Field, Icon, Panel, passwordInput, secretInput, useAnnounce } from "@ltr/ui-kit";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link, Navigate } from "react-router";
-import { createWalletWith, type WalletInfo, wallet } from "../api";
+import { createWalletWith, type RecoveryCard, type WalletInfo, wallet } from "../api";
 import { created, creationFailed, type CreateStep, getFlow, setFlow, startCreating, useCreateFlow, wordsChecked, wordsUnchecked } from "../backup";
 import { usePageTitle } from "../layout";
 import { SecretScreen, useSecretScreen } from "../screen";
 import { useMode } from "../signer";
 import { useWalletInfo } from "../wallet";
 import { checkNewPassword, errorText, NewPassword, Steps } from "./common";
+import { SheetsOffer } from "./SheetParts";
+import { type MadeSheets, SheetsMaker } from "./SheetsMaker";
+import { problemOf, SheetsEntry } from "./SheetsEntry";
 import { t } from "../i18n/t";
 
 /**
@@ -32,6 +35,17 @@ export function CreatePage() {
   // The Android app as an offline signer (signer.ts): the ready step leads to its export, not to Receive.
   const signer = useMode() === "signer";
   const heading = useRef<HTMLHeadingElement>(null);
+  // The optional second backup, sheets (docs/WALLET.md, "Split recovery words"): whether its screen is open, and what
+  // was made (never the words of a sheet: they are dropped as soon as the last is written).
+  const [splitting, setSplitting] = useState(false);
+  const [made, setMade] = useState<MadeSheets | null>(null);
+  const card = useQuery({
+    queryKey: ["recovery-card"],
+    queryFn: wallet.recoveryCard,
+    enabled: splitting,
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnWindowFocus: false,
+  });
   const go = (s: CreateStep) => {
     const f = getFlow();
     if (f) setFlow({ ...f, step: s });
@@ -48,7 +62,7 @@ export function CreatePage() {
   const titles: Record<CreateStep, string> = {
     password: resumed ? t("create.write_down_your_recovery_words") : t("create.create_a_wallet"),
     words: t("create.write_down_your_recovery_words"),
-    verify: t("create.check_your_recovery_words"),
+    verify: made ? t("sheets.check_your_sheets") : t("create.check_your_recovery_words"),
     done: t("create.your_wallet_is_ready"),
   };
   usePageTitle(titles[step]);
@@ -73,16 +87,44 @@ export function CreatePage() {
       {/* The words and their check are secret screens (no screenshot in the app). */}
       {step === "words" && (
         <SecretScreen>
-          <WordsStep words={words} passphrase={withPassphrase} again={resumed} onNext={() => go("verify")} />
+          {splitting ? (
+            <SheetsMaker
+              make={async (threshold, count) => {
+                const r = await wallet.splitRecoveryWords(flow?.password ?? "", threshold, count);
+                return { sheets: r.sheets, passphrase: r.has_passphrase };
+              }}
+              fail={errorText}
+              network={info?.network ?? ""}
+              address={(card.data as RecoveryCard | undefined)?.self_test_address ?? null}
+              replacing={made !== null}
+              onDone={(m) => {
+                setMade(m);
+                setSplitting(false);
+                go("verify");
+              }}
+              onBack={() => setSplitting(false)}
+            />
+          ) : (
+            <WordsStep
+              words={words}
+              passphrase={withPassphrase}
+              again={resumed}
+              made={made}
+              onSplit={() => setSplitting(true)}
+              onNext={() => go("verify")}
+            />
+          )}
         </SecretScreen>
       )}
       {step === "verify" && (
         <SecretScreen>
-          <VerifyStep
+          <Verify
             words={words}
             password={flow?.password ?? ""}
+            made={made}
             onBack={() => go("words")}
             onDone={async () => {
+              setMade(null);
               // Checked: the wallet's record is gone (the shell's hold with it; a poll asked before the check must
               // not bring it back), the words and the password leave this page's memory, and the wallet may be used.
               await client.cancelQueries({ queryKey: ["info"] });
@@ -258,7 +300,22 @@ export function RevealStep({ onRevealed }: { onRevealed: () => void }) {
 }
 
 /** The recovery words, to write down; `again`: shown again after a creation cut short (not "only now"). */
-function WordsStep({ words, passphrase, again, onNext }: { words: string[]; passphrase: boolean; again: boolean; onNext: () => void }) {
+function WordsStep({
+  words,
+  passphrase,
+  again,
+  made,
+  onSplit,
+  onNext,
+}: {
+  words: string[];
+  passphrase: boolean;
+  again: boolean;
+  /** Sheets were made for this wallet: they are checked next, in place of three of the words. */
+  made: MadeSheets | null;
+  onSplit: () => void;
+  onNext: () => void;
+}) {
   const [written, setWritten] = useState(false);
   return (
     <>
@@ -284,6 +341,7 @@ function WordsStep({ words, passphrase, again, onNext }: { words: string[]; pass
           <li key={i}>{w}</li>
         ))}
       </ol>
+      <SheetsOffer made={made} onSplit={onSplit} />
       <label className="check">
         <input type="checkbox" checked={written} onChange={(e) => setWritten(e.target.checked)} />
         <span>{passphrase ? t("create.i_have_written_down_all_24_and_the_passphrase") : t("create.i_have_written_down_all_24")}</span>
@@ -319,6 +377,52 @@ export function QuizWords({
       ))}
     </>
   );
+}
+
+/**
+ * The check once sheets were made: any `needed` of them typed in full, one at a time (`checkrecoverysheets`, with the
+ * wallet password the flow holds), in place of three of the 24 words. A pass removes the wallet's record of a backup
+ * never checked, as the words' check does. A sheet that is wrong is named by its position.
+ */
+function SheetsCheck({ made, password, onBack, onDone }: { made: MadeSheets; password: string; onBack: () => void; onDone: () => Promise<void> }) {
+  const run = async (list: string[]) => {
+    try {
+      const r = await wallet.checkRecoverySheets(password, list);
+      return r.correct ? null : ("mismatch" as const);
+    } catch (err) {
+      const p = problemOf(err);
+      if (p !== null) return p;
+      throw err;
+    }
+  };
+  return (
+    <div className="stack-s">
+      <p>{t("sheets.to_make_sure_your_paper_is_right", { threshold: made.threshold })}</p>
+      <SheetsEntry needed={made.threshold} run={run} onFinished={onDone} lastLabel={t("sheets.check_the_sheets")} />
+      <div className="actions">
+        <button type="button" className="button-quiet" onClick={onBack}>
+          {t("sheets.back_to_the_24_words")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** The check of a new wallet's backup: its sheets when they were made, else three of its words. */
+function Verify({
+  words,
+  password,
+  made,
+  onBack,
+  onDone,
+}: {
+  words: string[];
+  password: string;
+  made: MadeSheets | null;
+  onBack: () => void;
+  onDone: () => Promise<void>;
+}) {
+  return made ? <SheetsCheck made={made} password={password} onBack={onBack} onDone={onDone} /> : <VerifyStep words={words} password={password} onBack={onBack} onDone={onDone} />;
 }
 
 /**

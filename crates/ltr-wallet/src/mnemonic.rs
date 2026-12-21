@@ -52,7 +52,7 @@ fn push_wiped(s: &mut Zeroizing<String>, c: char) {
 
 /// `text` NFKD-normalized (and lower-cased with `lower`), in memory that is wiped when dropped,
 /// with no intermediate copy left behind.
-fn normalized(text: &str, lower: bool) -> Zeroizing<String> {
+pub(crate) fn normalized(text: &str, lower: bool) -> Zeroizing<String> {
     let mut out = Zeroizing::new(String::with_capacity(text.len().saturating_add(16)));
     for c in text.nfkd() {
         if lower {
@@ -173,6 +173,26 @@ impl Mnemonic {
             joined.push_str(w);
         }
         Ok(Self(joined))
+    }
+
+    /// The 32 bytes of entropy the words encode (the secret that split recovery words share,
+    /// [WAL-16]).
+    pub fn entropy(&self) -> Zeroizing<[u8; 32]> {
+        let list = wordlist();
+        let mut entropy = Zeroizing::new([0u8; 32]);
+        let mut bit = 0usize;
+        // The phrase is always 24 words of the list (it was parsed or encoded): the first 256
+        // of its 264 bits are the entropy, the rest the checksum.
+        for w in self.0.split(' ') {
+            let index = list.binary_search(&w).unwrap_or_default();
+            for j in (0..11).rev() {
+                if let Some(byte) = entropy.get_mut(bit / 8) {
+                    *byte |= u8::from((index >> j) & 1 == 1) << (7 - bit % 8);
+                }
+                bit += 1;
+            }
+        }
+        entropy
     }
 
     /// The phrase: 24 lowercase words separated by single spaces.

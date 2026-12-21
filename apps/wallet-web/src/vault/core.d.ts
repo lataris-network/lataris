@@ -13,6 +13,14 @@ declare module "virtual:ltr-wallet-core" {
     show_words(): Uint8Array;
     quiz(): Uint32Array;
     confirm_words(words: Uint8Array): boolean;
+    /** The words being created as sheets (UTF-8, one per line): `count` of them, any `threshold` restore the wallet. */
+    new_sheets(threshold: number, count: number): Uint8Array;
+    /** Whether the sheets (UTF-8, one per line) restore the words being created. */
+    confirm_sheets(sheets: Uint8Array): boolean;
+    /** Undefined when the sheets restore a wallet; else the refusal as JSON `{code, message, data: {reason, ...}}`. */
+    sheets_problem(sheets: Uint8Array): string | undefined;
+    restore_sheets(id: Uint8Array, sheets: Uint8Array, passphrase: Uint8Array, password: Uint8Array): void;
+    first_address_matches_sheets(sheets: Uint8Array, passphrase: Uint8Array): boolean;
     create(id: Uint8Array, password: Uint8Array, passphrase: Uint8Array): void;
     restore(id: Uint8Array, words: Uint8Array, passphrase: Uint8Array, password: Uint8Array): void;
     import_file(id: Uint8Array, file: Uint8Array, password: Uint8Array, newPassword: Uint8Array): void;

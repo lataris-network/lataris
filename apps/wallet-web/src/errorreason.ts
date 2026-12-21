@@ -124,6 +124,21 @@ export const REASONS = {
   vault_sheet_not_ours: none,
   vault_sheet_unavailable: none,
   vault_amount_too_small: (d) => ({ min: units(d.min_units) }),
+  // Split recovery words: sheets (docs/WALLET.md, "Split recovery words"). `share` is the sheet's number in the order given.
+  share_unknown_word: (d) => ({ share: num(d.share), position: num(d.position) }),
+  share_length: (d) => ({ share: num(d.share), words: num(d.words) }),
+  share_checksum: (d) => ({ share: num(d.share) }),
+  share_invalid: (d) => ({ share: num(d.share) }),
+  shares_mixed_sets: (d) => ({ share: num(d.share) }),
+  share_duplicate: (d) => ({ share: num(d.share), first: num(d.first) }),
+  shares_too_few: (d) => ({ needed: num(d.needed), got: num(d.got) }),
+  shares_too_many: (d) => ({ needed: num(d.needed), got: num(d.got) }),
+  shares_groups: (d) => ({ needed: num(d.needed), got: num(d.got) }),
+  shares_digest: none,
+  shares_not_wallet: (d) => ({ bytes: num(d.bytes) }),
+  shares_iteration_exponent: (d) => ({ exponent: num(d.exponent), max: num(d.max) }),
+  split_parameters: (d) => ({ max: num(d.max) }),
+  no_recovery_words: none,
 } as const satisfies Record<string, Fill>;
 
 export type Reason = keyof typeof REASONS;
@@ -161,10 +176,16 @@ export function reasonOf(e: ApiError): Reason | null {
   return null;
 }
 
+/** The sentence of a reason with the figures of its `data`, in the reader's language; null for a reason not known here. */
+export function reasonSentence(reason: unknown, data: Readonly<Record<string, unknown>> = {}, message = ""): string | null {
+  if (!isReason(reason)) return null;
+  const fill: Fill = REASONS[reason];
+  return t(reasonKey(reason), fill(data, message));
+}
+
 /** The sentence for the failure in the reader's language, or null when it has no known reason. */
 export function failureText(e: ApiError): string | null {
   const r = reasonOf(e);
   if (r === null) return null;
-  const fill: Fill = REASONS[r];
-  return t(reasonKey(r), fill(e.data ?? {}, e.message));
+  return reasonSentence(r, e.data ?? {}, e.message);
 }

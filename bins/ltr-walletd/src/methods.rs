@@ -170,6 +170,21 @@ pub fn web_reveal_mnemonic(svc: &Service, params: &Value) -> R {
     Ok(json!({ "mnemonic": m.phrase(), "has_passphrase": !passphrase.is_empty() }))
 }
 
+/// A browser's `splitrecoverywords` ([`crate::web::WEB_SHEETS_RULE`], [WAL-16]): only under the
+/// reveal rule ([`WordsAccess::UncheckedOnly`]); any other method name gets the allowlist's
+/// refusal.
+pub fn web_sheets(svc: &Service, method: &str, params: &Value) -> R {
+    match method {
+        "splitrecoverywords" => split_recovery_words(svc, params, WordsAccess::UncheckedOnly),
+        _ => Err(RpcError::new(
+            ltr_rpc::error::METHOD_NOT_FOUND,
+            format!("{method} is not available to the web wallet"),
+        )
+        .with_reason("not_available_here")
+        .with_data("method", json!(method))),
+    }
+}
+
 /// A browser's `unlock` by session `session`: at most `max` seconds, and `max` when no timeout
 /// is given (R-11). Only that session may sign with it.
 pub fn web_unlock(svc: &Service, session: &str, params: &Value, max: u64) -> R {

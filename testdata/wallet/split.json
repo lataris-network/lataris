@@ -1,0 +1,241 @@
+{
+  "comment": "Split recovery words ([WAL-16]): SLIP-39 sets of fixed BIP39 entropies with recorded randomness. Written by scripts/vectors/split_ref.py.",
+  "slip39_wordlist_sha256": "bcc4555340332d169718aed8bf31dd9d5248cb7da6e5d355140ef4f1e601eec3",
+  "vectors": [
+    {
+      "name": "2 of 3, counting bytes",
+      "entropy": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "mnemonic": "abandon amount liar amount expire adjust cage candy arch gather drum bullet absurd math era live bid rhythm alien crouch range attend journey unaware",
+      "threshold": 2,
+      "count": 3,
+      "iteration_exponent": 1,
+      "randomness": "e7be46f9b84da25161f8a54149fa9f2dd6bdcae397016272641445dad322",
+      "shares": [
+        "smell vexed academic acid anatomy bracelet writing owner wolf emperor index picture problem scene early undergo mayor exchange friendly ambition dynamic flea gesture frost secret extend spray percent alien arcade petition husband reject",
+        "smell vexed academic agency avoid intend triumph join clock leader fiction yoga pink evil demand aviation boundary unkind deny pumps step burden oven invasion western hanger python vintage crush species trust mixed enemy",
+        "smell vexed academic always airline modify squeeze discuss unfold average dryer boring payroll spirit clinic crunch busy medical library boundary upgrade tadpole legal arena campus permit burning alto elbow improve playoff lungs flexible"
+      ],
+      "restoring_subsets": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          2
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          1
+        ]
+      ]
+    },
+    {
+      "name": "3 of 5, all ones",
+      "entropy": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "mnemonic": "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote",
+      "threshold": 3,
+      "count": 5,
+      "iteration_exponent": 1,
+      "randomness": "4b49831fb513de0330818c86f06b24bf35ab7ee5194254aadbf1c6a090da37c0379aa3a94aa6243fdf771e6c87b60722570ddcbf20fa15c8085b9b3e8807",
+      "shares": [
+        "muscle evoke academic acne advance upgrade dining havoc domain famous pharmacy metric wrap sympathy capture pupal jury legs chemical fragment sympathy deadline center training freshman adequate founder herd transfer adapt trial ecology fragment",
+        "muscle evoke academic agree award rhyme tricycle biology lamp quick viral declare mineral prize grownup mouse quarter custody switch broken observe morning early timber skin human spider device obesity flame easel sack glad",
+        "muscle evoke academic amazing auction vitamins scholar chubby romp iris physics fumes knife drove nail downtown woman kitchen story fancy intimate priority forecast duration debris wrap violence adorn climate dough uncover enlarge method",
+        "muscle evoke academic arcade adorn regular breathe frost lilac muscle view zero beard execute union calcium destroy snapshot club bracelet deal body empty depart pajamas method junction fraction fishing holy dough shaped prisoner",
+        "muscle evoke academic axle average soldier pacific duckling spit mother aluminum tracks width stilt taxi jewelry guest yoga receiver fiscal painting daughter tadpole iris mouse dish lobe scene fantasy hawk dive sprinkle round"
+      ],
+      "restoring_subsets": [
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          3
+        ],
+        [
+          0,
+          1,
+          4
+        ],
+        [
+          4,
+          3,
+          2
+        ]
+      ]
+    },
+    {
+      "name": "2 of 2, all zeros",
+      "entropy": "0000000000000000000000000000000000000000000000000000000000000000",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+      "threshold": 2,
+      "count": 2,
+      "iteration_exponent": 1,
+      "randomness": "12bca3e17fb9c28b15b6ea2d53e32329031ec3c58dd08ed7cbe71826fdb3",
+      "shares": [
+        "clock thorn academic acid acquire medal location manager warmth very fragment species clogs holy ultimate strategy cage closet herald manual merchant visual branch evoke alive axis envelope review slice erode loan safari belong",
+        "clock thorn academic agency acrobat daughter view rhythm axle genre surprise cylinder traveler worthy identify employer kitchen hush strategy forget miracle general voting stay cradle evil paces trash purchase epidemic welcome bundle skin"
+      ],
+      "restoring_subsets": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "name": "1 of 1",
+      "entropy": "00431e5108fa0efb68707a3d5f316117df9ad5df6546af31537942cf7fcfa913",
+      "mnemonic": "able body nephew ball path laundry peace aunt diary wet flame cook whale helmet laugh potato quality melody tattoo machine wave treat picture hour",
+      "threshold": 1,
+      "count": 1,
+      "iteration_exponent": 1,
+      "randomness": "99c4",
+      "shares": [
+        "depict cleanup academic academic adequate laundry index alpha fancy orange obtain prevent robin modify disease making level survive lecture industry husky senior hazard vegan trust browser patent fitness formal provide result keyboard course"
+      ],
+      "restoring_subsets": [
+        [
+          0
+        ],
+        [
+          0
+        ]
+      ]
+    },
+    {
+      "name": "5 of 16",
+      "entropy": "cfe59b7cee0e45e7dfc407af9229dc74b919b832b4e25043beef1a1cf0f36769",
+      "mnemonic": "soup coast tennis swing tone view lecture liberty question mule jacket truly muscle swing skull ordinary expect bulb rookie crouch someone keen oval depth",
+      "threshold": 5,
+      "count": 16,
+      "iteration_exponent": 1,
+      "randomness": "1bde6515bca67b48616448247468404177a0412a8502b4060acad019cf699038f0c42d01471f3cf8087735c81d2aaed240bd2d94f09277793e7cf7fa867d0ef9ecc7eccb235ae20da8439620a040eb730463476c2f275990118d0849afef8509c62abbdedcdb245afbbefc113eba4e12d37bfdcca43f116ff78e7df6f987",
+      "shares": [
+        "dining vexed academic acrobat amount aspect usher axle smoking fake careful very learn capacity device cause source preach soul adorn space gravity username equip iris explain kitchen taste pipeline pacific pregnant tendency teacher",
+        "dining vexed academic aircraft acquire rhythm ultimate carpet skin shame formal lunch submit beam mule level again domestic include become desert suitable darkness order news agency marvel ceramic object wireless bulge harvest memory",
+        "dining vexed academic amount always elder screw plunge reward rebound suitable mild program unusual wisdom emission twice modify belong excuse romantic include pecan withdraw boring wrap mayor voting humidity genuine budget disaster imply",
+        "dining vexed academic argue august silent ultimate birthday location fitness lilac average born dragon hand formal improve cylinder calcium closet blanket pulse puny penalty amuse capacity dramatic firefly platform kind execute mouse genre",
+        "dining vexed academic beard adorn browser chubby vexed robin health distance frozen vegan wavy pencil terminal rapids revenue priest demand problem finance sack rebound grownup wrap military increase fumes broken work kitchen orange",
+        "dining vexed academic blanket ancient demand manager lend source plains cause pecan fitness gray quantity photo texture math says frozen payment universe moment clay process lizard usual venture column client flame ending permit",
+        "dining vexed academic broken avoid artist rival sidewalk aunt spine cultural bucket analysis short screw smoking dilemma wrote geology grocery grasp venture pacific staff dynamic evoke excuse animal result judicial desire realize intend",
+        "dining vexed academic camera aluminum cargo cause argue emission hospital cylinder album exhaust medical tracks course crush texture peasant idle client desire acquire shaft album package hour spider declare drug kidney plot deploy",
+        "dining vexed academic ceramic always nail jacket reaction dilemma epidemic explain lyrics election painting nylon corner crowd elephant estimate aviation script material adequate join tidy campus makeup argue trust glasses mouse diagnose have",
+        "dining vexed academic clinic angry garlic force elegant garden boundary amount station frozen slap already trouble negative pharmacy identify spit playoff tactics script mason mountain provide capture screw perfect epidemic cards teaspoon fishing",
+        "dining vexed academic cover adequate skin numerous boring provide regular frost liquid desire blind lilac subject garden privacy plains shame aluminum iris harvest detailed merchant toxic orange capital temple furl spirit clock nuclear",
+        "dining vexed academic cultural avoid adjust math fangs round paces adapt earth shrimp parcel deadline penalty omit guard dramatic hamster corner float golden exceed become temple evening mailman fraction argue response spider stilt",
+        "dining vexed academic decision alcohol amuse lilac canyon human welcome quantity recall soul smart climate method remember fraction evoke move parcel treat goat evening preach pulse apart episode papa fragment decision iris triumph",
+        "dining vexed academic destroy airline gravity believe method epidemic yelp plastic guitar declare density argue radar lying cargo remove debris coding rocky custody watch wrap deadline analysis wisdom pecan darkness photo bedroom learn",
+        "dining vexed academic dismiss acquire ancestor slim dismiss desert fatigue idle paces hush repair military describe estate slap parcel equip shame payroll adapt space tolerate enlarge desire angry medal yoga aunt involve general",
+        "dining vexed academic drink apart galaxy hormone airport device deadline image petition image pacific maximum presence desktop permit window mustang adjust maiden living umbrella echo knife improve teacher large vintage jury dining island"
+      ],
+      "restoring_subsets": [
+        [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        [
+          0,
+          1,
+          2,
+          3,
+          5
+        ],
+        [
+          0,
+          1,
+          2,
+          3,
+          6
+        ],
+        [
+          15,
+          14,
+          13,
+          12,
+          11
+        ]
+      ]
+    },
+    {
+      "name": "16 of 16",
+      "entropy": "1303b46916bdb3515414dc231e47418e330f1eeba0f85ca2e01cc8f577fe8020",
+      "mnemonic": "basic buffalo bottom coin swamp post expect oppose cart vendor spare broccoli couch month purse business frequent blade already music first young above bachelor",
+      "threshold": 16,
+      "count": 16,
+      "iteration_exponent": 1,
+      "randomness": "fdd1a1f56e297f29195fa6eb48667e349d0f66ace77c06000726ff135de35a0037646cd4a971757780e6ce7957f821e75e46f9bb75f03ec04039d9b2ebcd30f48f8b1488bcb361d8897e04561044b534795088e4bba34f7b7478991fe7562368ee7a0c8bf7c6e416801c0b62984c969ba9e78a0bf55181e7f8ced3a1c6351cb8e71d9a1b23060d892bc251c6203f0487cb404955d6f6821305905e6be3feec3244b44ebe46a00b795fda043299296da435d27ba2ab8a289efa17c7126c06ab8b2c3f18051a92818e162e72bdc5012d5487ba20e439e6a6e74d19dd98d69e2e420179ea7abf4e575dffd93654d75547ed56a9b688d4b6248cf4453b20d553d12735ba3b3780747373896b51296de5902e109d5e747c2b8ca1182d7816631b3d97690f1a2f825ba9cbe301b06093fc70978c38c9985f1ff90ac02926cfecc5bc2fe7c08443f4c46d1a4b43248b353acb6b992495d8d9cb7c6594370bf8d21d4e329fcc23f480aa920912ded0551c16e46308614e0bf8ac7a3febc410887d098b0eec6ee3a37ba4ae70ef552d3f16db5d5694e3cfc79fde408c10f54ad5131712797a8811eed1fdc950efce707eaf636bb9788b6e7e5d4e92a56974c3e336c211af56f7c0405b5571716a77ca43aab663fc26271fd63b472d38d54e730cc569",
+      "shares": [
+        "wine marathon academic afraid airport leader diminish military slavery credit identify spray isolate distance slow ticket laundry always total jerky humidity hour insect royal type away dive gross damage verdict campus trouble grocery",
+        "wine marathon academic alto adult drink memory crush envelope darkness quarter loyalty luxury game agency flexible agency curious desert ticket amazing dismiss research marvel voter swing ivory graduate writing spit divorce become exotic",
+        "wine marathon academic anxiety adequate style unhappy traffic shaft wrap seafood merit guest alive answer main liquid clogs ocean piece ivory liberty vintage ending capture wrist smart exhaust buyer mason course fawn squeeze",
+        "wine marathon academic award adapt cylinder tolerate install parcel shame alarm devote mixed username fake breathe afraid ruin lunar cultural agree finance stadium style ceramic ruler merit join rhyme yoga screw society beyond",
+        "wine marathon academic bike aunt arcade emerald sniff twin military painting custody much vitamins again should mixed forward pecan standard column transfer preach counter maiden rich bracelet buyer coal actress jump voter universe",
+        "wine marathon academic bracelet angel texture crunch withdraw leaf endorse mixed alarm temple mandate improve voice extend evaluate fiber cards party dismiss dive obesity hormone speak bucket install mason piece elephant kind trouble",
+        "wine marathon academic burning adorn method activity toxic piece promise exercise friendly taste visual diagnose fantasy injury fake uncover forget obtain party spider step envy drink emperor ugly armed fiction capital husband item",
+        "wine marathon academic carve argue equip detect trash quarter taught industry slice disease formal fact petition system golden cylinder elder spray orbit keyboard prisoner short ending curious taxi grill seafood cowboy preach race",
+        "wine marathon academic class afraid grief hairy dream payment teacher founder pickup rhyme roster provide length easel busy nail decent march grill fused lawsuit method prospect cover observe year declare enemy involve goat",
+        "wine marathon academic company anxiety anxiety tracks adequate else woman scared racism pencil snapshot client cubic fatal python health grant episode inside strike custody script gravity dilemma deadline marvel loyalty adjust estimate step",
+        "wine marathon academic crucial aide march paid debut early category plot enlarge midst recall smug fawn ruler relate glasses change black liberty warn puny peasant width scandal elbow lunar elder listen swimming pitch",
+        "wine marathon academic deadline amazing saver typical research divorce tactics pencil remove aunt spirit cultural withdraw holiday standard fiscal fatal drift vampire paid jerky ambition again vintage critical fact scramble soldier patrol husband",
+        "wine marathon academic deploy acrobat oven junction cause cards racism wrap clock aunt verify hush western visitor sugar remember tension realize package friendly document credit forecast inform avoid depend prune require aircraft armed",
+        "wine marathon academic diploma acrobat hearing fishing tadpole again boring finance scramble bolt organize should august prayer network wisdom nervous image violence dough cage species detailed exercise single sister forecast literary elite mustang",
+        "wine marathon academic dragon alto webcam hush parking golden desktop railroad group evidence benefit cylinder slow year switch dream display provide music herd wrap intend chest promise mixed space tendency snake spine welcome",
+        "wine marathon academic easel already liberty club therapy spark involve smug shaft hanger cubic ajar various employer process lamp loyalty focus training identify domain hand exotic admit vampire elder medical quantity gray crowd"
+      ],
+      "restoring_subsets": [
+        [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        [
+          15,
+          14,
+          13,
+          12,
+          11,
+          10,
+          9,
+          8,
+          7,
+          6,
+          5,
+          4,
+          3,
+          2,
+          1,
+          0
+        ]
+      ]
+    }
+  ]
+}

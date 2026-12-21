@@ -23,6 +23,7 @@ pub mod payreq;
 pub mod perms;
 pub mod pslt;
 pub mod savings;
+pub mod split;
 pub mod store;
 pub mod sync;
 pub mod treevault;

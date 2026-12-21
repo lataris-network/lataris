@@ -10,6 +10,7 @@ import { setBackend } from "../backend";
 import { browserBackend, VaultClient, WorkerError } from "../backend/browser";
 import { type Event, secret, type Status } from "../backend/protocol";
 import { buildHash as buildHashOf } from "../sw/tripwire";
+import { parseProblem, type SheetProblem, sheetLines } from "../sheets";
 import { BROWSER_NETWORK } from "./network";
 
 /**
@@ -113,6 +114,15 @@ export interface VaultApi {
   quiz(): Promise<number[]>;
   /** True when `words` are the words at the quiz's positions, in order. */
   confirmWords(words: string[]): Promise<boolean>;
+  /**
+   * Create: the words being created as sheets (docs/WALLET.md, "Split recovery words"), `count` of them, any `threshold`
+   * of which restore the wallet. Only while a wallet is being created, before it is sealed; each call is a new set.
+   */
+  newSheets(threshold: number, count: number): Promise<string[]>;
+  /** Null when the sheets restore a wallet; else why not: the reason and its figures (read this before the calls below). */
+  sheetsProblem(sheets: string[]): Promise<SheetProblem | null>;
+  /** True when the sheets are the words being created (a check in place of the three words). */
+  confirmSheets(sheets: string[]): Promise<boolean>;
   /** Seal the checked words under `password` (with an optional passphrase) as this browser's wallet. */
   create(password: string, passphrase: string): Promise<void>;
   /**
@@ -122,6 +132,13 @@ export interface VaultApi {
    */
   restore(
     words: string,
+    passphrase: string,
+    password: string,
+    opts: { replace: boolean; onProgress?: (p: ScanProgress) => void },
+  ): Promise<Restored>;
+  /** As {@link restore}, from the sheets that restore the words. */
+  restoreSheets(
+    sheets: string[],
     passphrase: string,
     password: string,
     opts: { replace: boolean; onProgress?: (p: ScanProgress) => void },
@@ -180,6 +197,13 @@ function asVaultError(e: unknown): VaultError {
 /** Decode words the worker sent, and wipe its buffer. */
 function words(bytes: Uint8Array): string[] {
   const out = new TextDecoder().decode(bytes).split(" ");
+  bytes.fill(0);
+  return out;
+}
+
+/** Decode the sheets the worker sent (one per line), and wipe its buffer. */
+function sheetsOf(bytes: Uint8Array): string[] {
+  const out = new TextDecoder().decode(bytes).split("\n");
   bytes.fill(0);
   return out;
 }
@@ -408,6 +432,15 @@ export function VaultProvider({ children, onTripwire }: { children: ReactNode; o
         const b = bytes(w.join(" "));
         return op<boolean>({ op: "confirmwords", words: b }, [b.buffer]);
       },
+      newSheets: async (threshold, count) => sheetsOf(await op<Uint8Array>({ op: "newsheets", threshold, count })),
+      sheetsProblem: async (sheets) => {
+        const b = bytes(sheetLines(sheets));
+        return parseProblem(await op<string | null>({ op: "sheetsproblem", sheets: b }, [b.buffer]));
+      },
+      confirmSheets: (sheets) => {
+        const b = bytes(sheetLines(sheets));
+        return op<boolean>({ op: "confirmsheets", sheets: b }, [b.buffer]);
+      },
       create: async (password, passphrase) => {
         const [p, pp] = [bytes(password), bytes(passphrase)];
         await op<null>({ op: "create", password: p, passphrase: pp }, [p.buffer, pp.buffer]);
@@ -418,6 +451,14 @@ export function VaultProvider({ children, onTripwire }: { children: ReactNode; o
         return scan(
           { op: "restore", words: wb, passphrase: pp, password: p, replace: o.replace, ...(failAt ? { failAt } : {}) },
           [wb.buffer, pp.buffer, p.buffer],
+          o.onProgress,
+        );
+      },
+      restoreSheets: (sheets, passphrase, password, o) => {
+        const [sb, pp, p] = [bytes(sheetLines(sheets)), bytes(passphrase), bytes(password)];
+        return scan(
+          { op: "restoresheets", sheets: sb, passphrase: pp, password: p, replace: o.replace },
+          [sb.buffer, pp.buffer, p.buffer],
           o.onProgress,
         );
       },

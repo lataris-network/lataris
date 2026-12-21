@@ -74,6 +74,24 @@ pub const CHALLENGE_WORDS: usize = 3;
 /// bridge goes through the same router, so the same rule.
 pub const WEB_REVEAL_RULE: &str = "revealmnemonic";
 
+/// Split recovery words ([WAL-16], docs/WALLET.md, "Split recovery words") under the same rule as
+/// [`WEB_REVEAL_RULE`]: sheets are as secret as the words (any threshold of them is the wallet), so
+/// a browser session may make them (`splitrecoverywords`) only while the wallet was made from the
+/// web wallet's page and its recovery words have never been checked, with the wallet password,
+/// counted like every other password try. A check that passes, of the sheets or of the words, ends
+/// it. Any other wallet gets the refusal of a method off the allowlist, before the password is
+/// tried ([`ltr_wallet_api::methods::WordsAccess`]). It is not in [`WEB_METHODS`].
+///
+/// Checking sheets (`checkrecoverysheets`) is not under this rule: it is in [`WEB_METHODS`], as
+/// checking the words (`checkrecoverywords`) is. It takes the wallet password, counted like every
+/// try, and answers only whether the sheets given restore the wallet's 32 bytes, so it tells a
+/// caller nothing a guess of the whole secret would not (`checkrecoverywords` tells more: three
+/// words at a time). Every refusal it gives before the password (a word, a checksum, the set's
+/// count, size, iteration exponent or digest) depends on the sheets given alone, as any SLIP-39
+/// tool would say offline. A browser may also restore a wallet from sheets with `createwallet`, as
+/// it may from the words: the person types them into the page that restores.
+pub const WEB_SHEETS_RULE: &[&str] = &["splitrecoverywords"];
+
 /// The wallet methods a browser session may call. Not `stop`, the key-export methods, adding
 /// keys to a watch-only wallet (`importwatchkeys`: a key given for an index it already holds would
 /// replace its address there), nor `revealmnemonic` and `testrestore` (a browser never handles the recovery words
@@ -92,6 +110,7 @@ pub const WEB_METHODS: &[&str] = &[
     "addswapmaker",
     "cancelswap",
     "changepassword",
+    "checkrecoverysheets",
     "checkrecoverywords",
     "createbumppslt",
     "createcancelpslt",
