@@ -641,7 +641,7 @@ mod tests {
         w.lock();
         let later = [multisig_bundle(7, 3), multisig_bundle(8, 3)];
         let err = w.import_multisig_keys(&later).unwrap_err();
-        assert!(err.to_string().contains("unlock the wallet first"), "{err}");
+        assert!(matches!(err, WalletError::Locked), "{err}");
         w.unlock(PW, None).unwrap();
         let mut bad = multisig_bundle(7, 3);
         bad[2].public_key = TestKey::new(10).pk.clone();

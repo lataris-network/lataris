@@ -18,6 +18,11 @@ import { SavingsPage } from "./pages/Savings";
 import { VaultsPage } from "./pages/Vaults";
 import { vaultsOffered } from "./vaults";
 import { SendPage } from "./pages/Send";
+import { SharedCreatePage } from "./pages/SharedCreate";
+import { SharedSignPage } from "./pages/SharedPay";
+import { KeyFilePage } from "./pages/SharedKeyFile";
+import { SharedRestorePage } from "./pages/SharedRestore";
+import { SetupFilePage } from "./pages/SharedSetupFile";
 import { SettingsPage } from "./pages/Settings";
 import { SwapPage } from "./pages/Swap";
 import { SwapListPage } from "./pages/SwapList";
@@ -33,6 +38,7 @@ import { inAndroidApp } from "./network";
 import { PHONE_SIGNER_OFFERED, signerBridge, useMode } from "./signer";
 import { ScreenReporter } from "./screen";
 import { useSession } from "./session";
+import { isShared, keysPending } from "./shared";
 import { useWalletChanges, useWalletInfo } from "./wallet";
 import { t } from "./i18n/t";
 
@@ -86,14 +92,28 @@ function SignedIn() {
     );
   }
   const loaded = info.data.loaded;
-  const setup = pathname === "/create" || pathname === "/restore";
+  const shared = isShared(info.data);
+  const sharedCreate = pathname === "/shared/create";
+  const sharedRestore = pathname === "/shared/restore";
+  const setup = pathname === "/create" || pathname === "/restore" || sharedCreate || sharedRestore;
+  // This device's keys wait for their shared wallet: no other wallet is made (the service refuses it too). The start page
+  // says how to go on, or to start over.
+  const waiting = hold === null && can("multisig") && keysPending(info.data);
   // The creation page keeps its place in the tree whether or not it holds the routes, so that nothing of it is lost
   // when the hold begins.
   const creating = hold !== null || pathname === "/create";
+  // The shared wallet's creation keeps its place too: its last steps (the setup file) are shown with the wallet loaded.
+  // So does its restore, whose way to the overview carries the notice.
   return (
     <Layout nav={loaded && !setup && hold === null} held={hold !== null}>
-      {creating ? (
+      {waiting && ((setup && !sharedCreate) || pathname === "/watch-only") ? (
+        <Navigate to="/" replace />
+      ) : creating ? (
         <CreatePage />
+      ) : sharedRestore && hold === null && can("multisig") ? (
+        <SharedRestorePage />
+      ) : sharedCreate && hold === null && can("multisig") ? (
+        <SharedCreatePage />
       ) : (
       <Routes>
         <Route path="/restore" element={loaded && !isRestoring() ? <Navigate to="/" replace state={restoredState()} /> : <RestorePage />} />
@@ -112,19 +132,21 @@ function SignedIn() {
             <Route path="/" element={<OverviewPage />} />
             <Route path="/send" element={<SendPage />} />
             <Route path="/receive" element={<ReceivePage />} />
-            <Route path="/requests" element={<RequestsPage />} />
-            <Route path="/requests/:id" element={<RequestPage />} />
-            <Route path="/swap" element={<SwapPage />} />
-            <Route path="/swaps" element={<SwapListPage />} />
-            <Route path="/swaps/:id" element={<SwapProgressPage />} />
+            {!shared && <Route path="/requests" element={<RequestsPage />} />}
+            {!shared && <Route path="/requests/:id" element={<RequestPage />} />}
+            {!shared && <Route path="/swap" element={<SwapPage />} />}
+            {!shared && <Route path="/swaps" element={<SwapListPage />} />}
+            {!shared && <Route path="/swaps/:id" element={<SwapProgressPage />} />}
             <Route path="/history" element={<HistoryPage />} />
             <Route path="/tx/:txid" element={<TxPage />} />
             <Route path="/contacts" element={<ContactsPage />} />
             <Route path="/settings" element={<SettingsPage />} />
-            <Route path="/recovery-card" element={<RecoveryCardPage />} />
-            <Route path="/transfer" element={<TransferPage />} />
-            <Route path="/messages" element={<MessagesPage />} />
-            <Route path="/savings" element={<SavingsPage />} />
+            {!shared && <Route path="/recovery-card" element={<RecoveryCardPage />} />}
+            {!shared && <Route path="/transfer" element={<TransferPage />} />}
+            {!shared && <Route path="/messages" element={<MessagesPage />} />}
+            {!shared && <Route path="/savings" element={<SavingsPage />} />}
+            {shared && <Route path="/shared/sign" element={<SharedSignPage />} />}
+            {shared && <Route path="/shared/setup-file" element={<SetupFilePage />} />}
             {vaultsOffered() && <Route path="/vaults" element={<VaultsPage />} />}
             <Route path="/unlock" element={<UnlockPage />} />
             <Route path="*" element={<NotFoundPage />} />
@@ -134,6 +156,7 @@ function SignedIn() {
         ) : (
           <>
             {signerBridge() !== null && <Route path="/signer/setup" element={<SignerSetupPage />} />}
+            {can("multisig") && <Route path="/shared/key-file" element={<KeyFilePage />} />}
             {PHONE_SIGNER_OFFERED && can("watchonly") && !inAndroidApp() && (
               <Route path="/watch-only" element={<WatchOnlyPage />} />
             )}

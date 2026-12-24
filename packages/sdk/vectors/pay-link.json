@@ -1,0 +1,37 @@
+{
+  "about": "Known answers for signed pay links (docs/PAY.md): the TypeScript SDK's signPayLink and the wallet service's link check (bins/ltr-walletd/src/pay/link.rs) both run them. Computed with Python's hmac module.",
+  "key": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+  "now": 1767225600,
+  "base_url": "https://pay.example.com/",
+  "cases": [
+    {
+      "units": 150000000,
+      "reference": "1042",
+      "expires": 1767229200,
+      "message_hex": "6c6174617269732d7061792d6c696e6b2d7631000000000931353030303030303000000004313034320000000a3137363732323932303000000000",
+      "sig": "9c9cbca18b80fe40e5c6b791622c84dfb19b9d29dcef8d756da3d40c641ab7ea",
+      "query": "v=1&units=150000000&ref=1042&exp=1767229200&sig=9c9cbca18b80fe40e5c6b791622c84dfb19b9d29dcef8d756da3d40c641ab7ea",
+      "url": "https://pay.example.com/pay?v=1&units=150000000&ref=1042&exp=1767229200&sig=9c9cbca18b80fe40e5c6b791622c84dfb19b9d29dcef8d756da3d40c641ab7ea"
+    },
+    {
+      "units": 250000000,
+      "reference": "order-1043",
+      "expires": 1767312000,
+      "text": "Two coffees + cake, table 4 (thank you!)",
+      "message_hex": "6c6174617269732d7061792d6c696e6b2d763100000000093235303030303030300000000a6f726465722d313034330000000a313736373331323030300000002854776f20636f6666656573202b2063616b652c207461626c65203420287468616e6b20796f752129",
+      "sig": "702fc6911ef198602c364d92105aa13e340d16e81991fb2d3e31474da2cb3c32",
+      "query": "v=1&units=250000000&ref=order-1043&exp=1767312000&text=Two%20coffees%20%2B%20cake%2C%20table%204%20%28thank%20you%21%29&sig=702fc6911ef198602c364d92105aa13e340d16e81991fb2d3e31474da2cb3c32",
+      "url": "https://pay.example.com/pay?v=1&units=250000000&ref=order-1043&exp=1767312000&text=Two%20coffees%20%2B%20cake%2C%20table%204%20%28thank%20you%21%29&sig=702fc6911ef198602c364d92105aa13e340d16e81991fb2d3e31474da2cb3c32"
+    },
+    {
+      "units": 5000,
+      "reference": "INV/2026/#77:a_b.c",
+      "expires": 1769817600,
+      "text": "Café 日本 ü",
+      "message_hex": "6c6174617269732d7061792d6c696e6b2d763100000000043530303000000012494e562f323032362f2337373a615f622e630000000a313736393831373630300000000f436166c3a920e697a5e69cac20c3bc",
+      "sig": "1301dafc1a59e0308e9bb206a0db5eb50e51d8cd45058588b7f7cc6cc8cc1016",
+      "query": "v=1&units=5000&ref=INV%2F2026%2F%2377%3Aa_b.c&exp=1769817600&text=Caf%C3%A9%20%E6%97%A5%E6%9C%AC%20%C3%BC&sig=1301dafc1a59e0308e9bb206a0db5eb50e51d8cd45058588b7f7cc6cc8cc1016",
+      "url": "https://pay.example.com/pay?v=1&units=5000&ref=INV%2F2026%2F%2377%3Aa_b.c&exp=1769817600&text=Caf%C3%A9%20%E6%97%A5%E6%9C%AC%20%C3%BC&sig=1301dafc1a59e0308e9bb206a0db5eb50e51d8cd45058588b7f7cc6cc8cc1016"
+    }
+  ]
+}

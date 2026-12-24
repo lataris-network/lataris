@@ -72,6 +72,28 @@ describe("WalletClient", () => {
     });
   });
 
+  it("says whether the node stands at the network's tip, and that it is not known where the service does not say", async () => {
+    const answer = {
+      loaded: true,
+      network: "regtest",
+      kind: "hd",
+      locked: true,
+      birth_height: 0,
+      txcount: 0,
+      gap_exceeded: false,
+      balances,
+    };
+    const tip = async (more: object) => {
+      const info = await new WalletClient(fake({ getwalletinfo: { ...answer, ...more } })).getWalletInfo();
+      return info.loaded ? info.atNetworkTip : undefined;
+    };
+    expect(await tip({ at_network_tip: true })).toBe(true);
+    expect(await tip({ at_network_tip: false })).toBe(false);
+    expect(await tip({ at_network_tip: null })).toBe(null);
+    expect(await tip({})).toBe(null);
+    await expect(tip({ at_network_tip: "yes" })).rejects.toBeInstanceOf(ResponseError);
+  });
+
   it("refuses an answer whose two amounts disagree, or that loses precision", async () => {
     const bad = fake({ getbalances: { ...balances, total_units: 150_000_001 } });
     await expect(new WalletClient(bad).getBalances()).rejects.toThrow(/disagree/);

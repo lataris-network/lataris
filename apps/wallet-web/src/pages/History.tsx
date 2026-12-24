@@ -26,7 +26,8 @@ function DownloadCsv({ network }: { network: string }) {
       a.href = url;
       a.download = csvFileName(network, new Date());
       a.click();
-      URL.revokeObjectURL(url);
+      // Later, not at once: WebKit reads the data after the click.
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
       announce(t("history.transactions_downloaded"));
     } catch (e) {
       setError(errorText(e));

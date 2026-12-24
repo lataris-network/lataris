@@ -526,8 +526,296 @@ doubt about the safety meaning):
 - Albanian (sq): `sheets.either_the_words_or_sheets_restore` and `sheets.sheet_n_of_total_any_t_restore`.
 - Brazilian Portuguese (pt-BR) and Spanish (es): "folha" and "hoja" for a sheet of paper with words, in all 46 keys.
 
+### Shared wallets (2026-12-21)
+
+The screens of the shared wallet (2-of-3 and other M-of-N; `apps/wallet-web/src/pages/Shared*.tsx`): 155 new keys,
+`shared.*` and 15 `err.multisig_*`, `err.cosigner_keys_needed`, `err.setup_id_*`, `err.not_multisig` sentences, in the
+12 other languages (1,860 texts). One word per language, used in every text:
+
+| Language | cosigner | shared wallet | fingerprint | key file | setup file |
+|---|---|---|---|---|---|
+| es | cofirmante | billetera compartida | huella | archivo de claves | archivo de configuración |
+| pt-BR | cossignatário | carteira compartilhada | impressão digital | arquivo de chaves | arquivo de configuração |
+| fr | cosignataire | portefeuille partagé | empreinte | fichier de clés | fichier de configuration |
+| de | Mitunterzeichner | gemeinsames Wallet | Fingerabdruck | Schlüsseldatei | Einrichtungsdatei |
+| zh-CN | 共同签名者 | 共享钱包 | 指纹 | 密钥文件 | 设置文件 |
+| ja | 共同署名者 | 共有ウォレット | フィンガープリント | 鍵ファイル | セットアップファイル |
+| it | cofirmatario | portafoglio condiviso | impronta | file delle chiavi | file di configurazione |
+| tr | ortak imzacı | ortak cüzdan | parmak izi | anahtar dosyası | kurulum dosyası |
+| ko | 공동 서명자 | 공유 지갑 | 지문 | 키 파일 | 설정 파일 |
+| ru | соподписант | общий кошелёк | отпечаток | файл ключей | файл настройки |
+| ar | شريك التوقيع | محفظة مشتركة | البصمة | ملف المفاتيح | ملف الإعداد |
+| sq | bashkënënshkrues | portofoli i përbashkët | gjurma | skedari i çelësave | skedari i konfigurimit |
+
+Safety-critical sentences (the meaning must be the same in every language; the English is the source):
+
+- `shared.threshold_means`: "Any {m} of the {n} devices must sign each payment. One device alone cannot spend."
+- `shared.threshold_one`: "Any one of the {n} devices can sign and spend alone. No second signature stops a payment."
+- `shared.these_24_words_are_your_share`: the 24 words are this device's share; with the words of enough other cosigners
+  and the setup file anyone can take the coins; without them this device's share cannot be recovered.
+- `shared.compare_it_on_every_device`: "Compare the fingerprint on every device."
+- `shared.this_page_cannot_prove_it`: "This page cannot prove that the fingerprint it shows is the real one."
+- `shared.the_fingerprint_is_the_same`: "The fingerprint is the same on every device" (the tick before the last step).
+- `shared.threshold_all`: "All {n} devices must sign each payment. One lost device locks the coins for good, unless that
+  person restores it from their 24 words and the setup file."
+- `shared.check_on_the_command_line`: the command to run on the computer of the wallet service, and `multisig.setup_id`
+  (the command, its options and `multisig.setup_id` stay as written; `shared.command_data_folder` too).
+- `shared.every_cosigner_keeps_the_setup_file`: each cosigner keeps two things, their own 24 words and the setup file;
+  together they restore that cosigner's wallet; the words alone cannot.
+- `shared.setup_file_not_saved`: without the setup file, the 24 words do not restore this wallet.
+- `shared.the_key_file_holds_only_public_keys`: nobody can spend with it; one key file alone does not show the wallet's
+  addresses; the key files of all cosigners together, or the setup file, show all of them, and so every payment.
+- `shared.discard_warning`: if a shared wallet already uses the key file, the keys must not be discarded; `shared.discard_kept`:
+  they are not deleted, but stay in the wallet folder, locked with their password.
+- `shared.compare_the_restored` and `shared.this_is_my_shared_wallet`: all 40 digits, compared with another cosigner's wallet.
+- `shared.each_device_counts_addresses`: two devices can show the same next address; the coins arrive either way; addresses
+  are given to payers from one device only.
+- `shared.not_signed_because_refused` and `signer.refusal_false_change`: the device will not sign a payment whose change
+  goes to an address that is not the wallet's own.
+- `err.setup_id_mismatch`: the two fingerprints differ; nothing is made.
+
+For native review (a person who reads the language, before a release that offers these screens to its speakers):
+the five terms above in every language; `shared.threshold_means` and `shared.threshold_one` (that "one device alone
+cannot spend" and its opposite read unmistakably different); `shared.these_24_words_are_your_share`;
+`shared.this_page_cannot_prove_it`; `shared.every_cosigner_keeps_the_setup_file`; Arabic and Chinese in particular
+(right-to-left order of the grouped fingerprint and of "{m} of {n}").
+
+Drafts: the Codex CLI on `gpt-6-luna`, one call per language with the English, the glossary above and these rules.
+A script checked every draft: the key set, the placeholders equal to the English, valid JSON.
+
+Checked string by string on 2026-12-21: each of the 155 new texts in each of the 12 languages was read against the
+English and against how that catalogue already says the same things (1,860 texts read). A script (key set, placeholders,
+text identical to the English, exclamation marks, one word per term) found no missing key, no placeholder mismatch and
+no exclamation mark; the five terms above are used in every text of every language (what looks like a difference is
+only case, number or the definite article). `shared.these_24_words_are_your_share` ends where the page adds
+`create.only_now` ("only now") the same way as the ordinary create screen: that sentence is now one key, with
+`**only now**` marked for emphasis (the screen splits on `**` and sets the marked part in `<strong>`), in all 13
+languages; `create.only_now` stays for the ordinary create screen.
+
+Corrected (texts changed, of 155): es 8, pt-BR 6, fr 8, de 5, zh-CN 20, ja 6, it 21, tr 7, ko 5, ru 5, ar 8, sq 6 (105
+in all). The notable ones:
+
+- "Any {m} of the {n} devices" (`shared.threshold_means`, `threshold_one`, `welcome_door`): pt-BR and ja said "at
+  least {m}" ("Pelo menos", "{m}台以上"); ko lost "any" and said the payment cannot be "used" instead of the coins;
+  de, es, fr, it, sq, tr, ar had ungrammatical or weaker wordings ("Beliebiges einzelnes Gerät von {n}", "Cualquier
+  grupo de", Albanian "{m} nga {n} pajisjet", Arabic "{n} أجهزة" after a number that can be 11 or more). All now say
+  that any {m} devices, whichever they are, must sign, and that one device alone cannot spend.
+- "No second signature stops a payment" (`threshold_one`): ja and ko had said the second signature cannot stop it, the
+  opposite; now "there is no second signature that stops a payment".
+- `shared.these_24_words_are_your_share`: ar said "your share" instead of this device's share; tr, de, fr, ja, ko, zh-CN
+  ended in words that did not read with the bold "only now" that the page appends; es, pt-BR and zh-CN named
+  "enough other cosigners" without "other" or with the wrong pronoun.
+- Terms: zh-CN used "恢复词" and "QR 码" in places; the catalogue says "恢复助记词" and "二维码", now used. it: straight
+  apostrophes became the catalogue's typographic one (’). ar: "change" is "الباقي" as elsewhere in the catalogue, not
+  "التغيير". ru: "{m} соподписантов" did not agree with the number, rephrased. pt-BR "Passe" / "repasse" made one verb.
+- `err.multisig_cosigner_count` (tr said "between {max} and 2"), `err.multisig_keys_missing` ("neither ... nor" read as
+  both missing), `err.multisig_key_gap`, `err.setup_id_mismatch` (sq "Gjurmë ... është"), `shared.sign_lede` (what the
+  page signs, in es, fr, it; tr said where the payment goes, not what it pays), `shared.no_signature_added`
+  (the signature added no signature), `shared.not_a_key_file` (tr quoted a button that is worded differently).
+
+For native review (language, key, why): not repeated for the five terms in every language, which still need a native
+reader.
+
+- all: `shared.threshold_means`, `shared.threshold_one`: "any {m} of {n}" next to "one alone cannot spend" must read
+  unmistakably.
+- ar: `shared.these_24_words_are_your_share`, `shared.threshold_means`, `shared.n_of_m_signatures`: number agreement,
+  and order of the Latin placeholders in the right-to-left sentence.
+- zh-CN: `shared.m_of_n`, `shared.n_of_m_signatures` ("{m} / {n}"), "设置文件" for the setup file (also means "settings
+  file").
+- ja: `shared.m_of_n` ("{n}台中{m}台"), `shared.these_24_words_are_your_share` (the whole sentence, now one text).
+- ko: `shared.these_24_words_are_your_share` (whole sentence), `shared.welcome_door`.
+- tr: `shared.these_24_words_are_your_share` (whole sentence),
+  `shared.this_device_signs`, `shared.how_many_must_sign` ("imzacı" as a noun).
+- ru: `shared.signed_by`.
+- de, fr, zh-CN, ru, sq, it, es, pt-BR: `shared.these_24_words_are_your_share` (the whole sentence and where its
+  emphasis `**...**` falls).
+- es, pt-BR, it: `shared.welcome_door` ("any 2 of 3").
+- sq: `shared.threshold_means`, `shared.threshold_one` ("Çfarëdo {m} nga {n} pajisje", "Cilado nga {n} pajisje").
+
+Second pass (2026-12-23): 45 German and 42 Albanian texts of the shared wallet were in the informal register; they now
+address the reader as the rest of the wallet does (Sie, ju). Two German texts were corrected with it: the password asked
+for is the one chosen when the keys were made (`shared.key_file_again_lede`, `shared.your_keys_are_made_already` had read
+as a password chosen for saving or opening). `shared.making_your_keys` now says only what is happening, in every
+language, and the new `shared.making_your_keys_wait` ("This can take up to a minute on a slow computer. Keep this page
+open.") stands above it while the keys are made. For native review: the German and Albanian texts once more, and
+`shared.making_your_keys_wait` in all 12 languages.
+
+Third pass (2026-12-24), with the restore of a shared wallet, the check of words after a setup cut short, the setup file
+saved before "Continue", the order by key ID and the longer fingerprint. New: 41 keys (the restore, the setup file and
+what is wrong with one, keys set aside, key files that cannot be used, the addresses each device counts, a payment signed
+already, the refusals in a shared wallet's own words, and four `err.*` sentences). Reworded in every language: the 15
+texts whose English changed. Reworded in single languages: "the password you chose when these keys were made"
+(`shared.key_file_again_lede`, `shared.your_keys_are_made_already`; en, it, sq and, to the same meaning, the others), it
+`shared.threshold_one`, sq `shared.no_signature_added`, `shared.signed_pass_it_on`, `shared.or_paste_or_scan`. Removed: 7 keys
+no screen uses any more. A script checked every text: the key set, the placeholders and the emphasis marks equal to the
+English.
+
+Back-translation: the Codex CLI on `gpt-6-luna`, one fresh call per language (12 calls), over the 153 texts of a shared
+wallet that speak of keys, words, files, fingerprints, thresholds or signing. Only the key, the English and the translation
+were sent. Flagged: 39 of 1,836. One Albanian text (`shared.your_keys_are_made_already`) was missing from the answer; it was
+read again by hand. No language had a threshold, a warning or a consequence turned round; the one change of meaning was
+Japanese `shared.welcome_door` (it said that nothing is spent when a device is lost, not that the lost device alone cannot
+spend).
+
+- Applied (31): it `file_keys_repeated`; fr `restore_lede`; tr "the keys of cosigner {n}" in the five `err.multisig_*`
+  sentences that name one ("{n} numaralı ortak imzacının anahtarları"), `key_file_again_lede` and, with it,
+  `err.multisig_keys_exist`; ko `give_your_key_file_to_the_other_cosigners` ("your own key file"); de `err.cosigner_keys_needed`; ru
+  `each_cosigner_is_one_device`, `keys_made_for_up_to`, `files_too_large_together`, `err.setup_id_length`; zh-CN a stray space
+  before 二维码 (6 flagged, 11 corrected) and 丢弃 for "discard" (5); ar `signatures_missing`, `signed_by`, `threshold_all` (word
+  order: the devices sign the payment); ja `welcome_door`; sq `threshold_means` (and `threshold_one` the same way),
+  `file_keys_repeated`.
+- Declined (8): it `threshold_means` ("{m} qualsiasi dei {n}" is right for any {m}); tr `err.setup_id_length` (the two numbers
+  are in the right places); ko `signatures` (a label takes no plural), `the_key_file_holds_only_public_keys` (the same
+  meaning), `this_device_makes_its_own_keys` (the English says "only the key file"), `err.multisig_key_repeated` ("두 번 이상" is
+  "twice or more"); de `err.multisig_cosigner_count` ("zwischen 2 und 16" as a count takes the accusative); ru `n_keys` (a
+  number after a colon).
+
+Two more texts changed with it, in every language, because they were not true of a shared wallet: `err.no_recovery_words` (a
+cosigner has 24 words, but no sheets are made of them) and `err.wallet_inconsistent` (a shared wallet also needs its setup
+file). They and the texts corrected above went through a second pass, again one fresh `gpt-6-luna` call per language (12
+calls, 60 texts): 8 flagged. Applied (4): de `err.cosigner_keys_needed` ("a wallet that holds no keys"), tr
+`err.no_recovery_words`, ko `give_your_key_file_to_the_other_cosigners`, sq `err.wallet_inconsistent`. Declined (4): zh-CN 仅观察钱包 and ja
+シート (the words of these catalogues), tr "vazgeçmek" for "discard" (the proposed "silmek" is "delete", and the keys are not
+deleted), ru "знаков" for the digits of a fingerprint (they are figures and letters).
+
+For native review, besides the lists above: `shared.threshold_all`, `shared.discard_warning`, `shared.restore_lede`,
+`shared.compare_the_restored`, `shared.setup_file_not_saved` and `shared.each_device_counts_addresses` in all 12 languages; zh-CN
+丢弃 (keys set aside, not deleted); ru `shared.keys_made_for_up_to`; ar `shared.signed_by` and `shared.threshold_all`.
+
+### Shared wallets: later keys, large setup files, removal (2026-12-24)
+Fourteen new keys and three reworded ones, in all 13 languages, translated literally by Claude with the words of each
+catalogue: `shared.restore_on_the_command_line`, `restore_command_note`, `write_the_fingerprint_down`,
+`setup_file_save_failed`, `no_room_for_more_keys`, `setup_file_would_be_too_large`, `after_a_theft`,
+`remove_this_shared_wallet`, `remove_lede`, `remove_keeps_the_keys`, `no_address_was_given_out`, `err.wallet_has_history`,
+`err.multisig_key_twice`, `err.upload_too_slow`; reworded: `shared.compare_the_restored`, `file_of_another_setup`,
+`setup_file_too_large`. In single languages: "discard" (keys set aside, not deleted) is now tr "atmak" and sq "hedh", in place
+of words that only said "give up"; pt-BR `discard_kept` names the keys' own password; it `threshold_one`.
+
+Back-translation with one fresh `gpt-6-luna` call per language (12 calls, 214 texts): 23 flagged.
+- Applied (12): the sentence "only they show that a setup file is the right one" could be read as the 24 words, so the English
+  now says "only these digits", and 11 languages with it (flagged in es, pt-BR, de, zh-CN, it, sq); "The command line restores
+  it" is now "restores the wallet from it" in every language (de, ko, sq); es and zh-CN `compare_the_restored` ("other digits
+  can also mean"); sq `err.upload_too_slow` ("too long").
+- Declined (11): es `file_of_another_setup` (the cosigner is one person); pt-BR `discard_kept` (the proposal is the same text);
+  ja 取り除く for "remove" (4 texts: 削除 is "delete", and nothing is deleted) and `no_address_was_given_out` (the same
+  meaning); ko `file_of_another_setup` (keys take no plural) and `write_the_fingerprint_down` (it does say the 40 digits); ru
+  "знаков" (2) for the digits of a fingerprint (they are figures and letters).
+
+The corrected texts went through a second pass (12 calls, 27 texts): 4 flagged, all declined: de "Stellen", ru "знаков" and ar
+"خانات" are these catalogues' words for the digits of a fingerprint, and ja `setup_file_too_large` has the same meaning.
+
+`shared.remove_keeps_the_keys` then changed once more, in every language: of the removed wallet's files only the one with the
+24 words is locked with the password; its database, with the wallet's addresses, is not, unless it was encrypted.
+Back-translation with one fresh `gpt-6-luna` call per language (12 calls, 36 texts): 8 flagged, and every language says what the
+English says of the two files. Applied (2): zh-CN names the database in its last clause; ru "защищён паролем" for the locked
+file. Declined (6): ja (no article to show, and the state is meant), tr "ortak cüzdanlarını" (one wallet of several keys, as in
+`shared.welcome_door_pending`), ko (2, the same meaning), ar `shared.remove_lede` (the same condition), sq "presin". A second
+call for zh-CN and ru: 1 flagged and declined (ru: the condition is the English one, as its own back-translation shows).
+
+For native review: all of them in the 12 languages, first `shared.remove_lede`, `shared.remove_keeps_the_keys`,
+`shared.after_a_theft` and `shared.write_the_fingerprint_down`; tr and sq "discard" (`shared.discard_*`).
+
+### Desktop app: a file that could not be saved (2026-12-23)
+
+One new key of the desktop app, `native.file_not_saved` ("The file was not saved. Choose another folder and try
+again."), the message shown when a file of the wallet window (a key file, a setup file, a payment) could not be
+written where the person chose. Translated literally by Claude in the 12 other languages with each catalogue's own
+words for file, folder and "try again"; the desktop catalogue tests check it. For native review: all 12 languages.
+
+### The pay page (2026-12-23)
+
+The payment page of the wallet service (`apps/pay-page`, docs/PAY.md) has a catalogue of its own, `src/i18n`, in all
+thirteen languages. Translated literally against the glossary; Lataris and LTR are never changed or declined, amounts
+keep Latin digits, and in Arabic amounts, names and addresses stay left to right. The no-JavaScript lines of `index.html`
+are the catalogue's `shell.noscript`; a test compares them. The page that the service itself shows for a link that leads
+to no payment request (its reference was used with other details, it has expired, or no payment can be taken right now:
+409, 410, 503 and 429) has its two headings and four texts in `bins/ltr-walletd/src/pay/refused.rs`, in the same
+languages and terms.
+
+**Terms**, one word per language in every text:
+
+| Term | es | pt-BR | fr | de | zh-CN | ja | it | tr | ko | ru | ar | sq |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| shop | tienda | loja | boutique | Shop | 商家 | 店舗 | negozio | mağaza | 상점 | магазин | المتجر | dyqani |
+| payment (seen, received) | pago | pagamento | paiement | Zahlung | 付款 | 支払い | pagamento | ödeme | 결제 | платёж | الدفعة | pagesa |
+| confirmation | confirmación | confirmação | confirmation | Bestätigung | 确认 | 承認 | conferma | onay | 확인 | подтверждение | تأكيد | konfirmim |
+| time to pay | plazo para pagar | prazo para pagar | délai de paiement | Zahlungsfrist | 付款时间 | 支払い期限 | tempo per pagare | ödeme süresi | 결제 시간 | время на оплату | مهلة الدفع | koha për të paguar |
+
+**Safety-critical sentences** (same meaning in every language, compared word by word with the English):
+- `state.confirmed`: "Paid.", shown only with all the confirmations asked for, for a payment that came in time; no other
+  text of the page says that the request is paid.
+- `state.confirmed_late`: the same for a payment that came after the time to pay: received, and the shop decides whether to
+  accept it. "Received" is the word of `state.confirming`.
+- `state.mempool`: the payment is seen and not confirmed. Korean said 확인 ("confirmed") for "seen"; it now says 감지
+  ("detected"), and 확인 is kept for confirmations.
+- `state.expired`: expired, and do not pay to this address any more. Spanish now reads "Ya no pagues a esta dirección",
+  since "No pagues más" can also mean "do not pay a larger amount".
+- `state.underpaid`, `state.underpaid_sums`, then `state.rest_pay`, `state.rest_small` or `state.rest_ended`: not paid in
+  full; what arrived and what is missing; and what to do: pay the rest to the same address, or ask the shop, because the
+  rest is too small to send or the time to pay has ended. The first sentence is now "not paid in full" in Spanish, Portuguese, French, Italian, Japanese, Korean,
+  Arabic and Albanian, where it was a term such as "insufficient payment".
+- `state.overpaid`: what arrived is more than the amount; ask the shop about the difference.
+- `state.late`: the payment arrived after the time to pay; the shop decides whether to accept it.
+- `shell.footer`: the page is served by the shop's own wallet service, and payments go directly to the shop.
+- `state.unknown`: the payment cannot be shown, ask the shop. No language says or suggests that it is waiting.
+- `state.dropped`, then `state.dropped_check`: a payment was seen but is no longer on the network, the shop has not
+  received it, and look in the wallet before paying again. "Seen" is the word of `state.mempool` in each language,
+  "received" the word of `state.confirming`.
+- `err.retry`: this page cannot check the payment right now and tries again; if you have already paid, do not pay again. It
+  says nothing about the payment itself. Korean uses 조회 ("look up"): 확인 is kept for confirmations.
+- `pay.stale`: the code and the address are hidden until the page knows the state of the payment again. Korean avoids
+  확인 here, which is kept for confirmations.
+
+`gpt-6-luna` translated `state.unknown`, `state.dropped_check`, `pay.stale` and `pay.show`, and on 2026-12-24
+`state.dropped`, `err.retry`, `state.confirmed_late` and the texts of `refused.rs`, back in a fresh session for each
+language. Every back-translation had the English meaning, but for "payments cannot be taken" in Brazilian Portuguese,
+which said "receber" (receive) and now says "aceitar" (accept); its remarks on style are in the native-review list. `pay.stale` was reworded in Albanian, Russian, Turkish, Arabic, Korean and Simplified Chinese,
+where a page that "knows" or "learns" something read oddly: it now "gets" the state.
+
+**For native review** (correct to the glossary; a native speaker should read each once):
+- All languages: `state.expired`, `state.rest_ended`, `state.rest_small`, `state.overpaid`, `state.dropped`,
+  `state.dropped_check`, `state.unknown`, `state.confirmed_late`, `err.retry`, `pay.stale`, and the texts of `refused.rs`.
+- Japanese (ja) and Korean (ko): `pay.show`, which follows the heading `pay.how` (支払い方法, 결제 방법).
+- Albanian (sq): `pay.stale` ("derisa kjo faqe të marrë përsëri gjendjen e pagesës").
+- Korean (ko): `state.mempool`, and the particles around the amounts in `state.overpaid`.
+- Turkish (tr): `state.overpaid` ("bu {amount} tutarından fazla") and `net.notice` (the network after a colon).
+- Russian (ru): "new reference" on the 409 page is "новым номером заказа", since `pay.reference` is "Номер заказа".
+- Spanish (es): "expired" on the 410 page is "venció", the word of `state.expired`; `gpt-6-luna` prefers "caducó".
+- Albanian (sq): "in a minute" on the 429 page is "pas një minute"; `gpt-6-luna` proposed "pas një minutë".
+- Arabic (ar): the order on the 409 page is "طلبية الشراء", to tell it from the payment request ("طلب الدفع").
+- Russian (ru): `net.notice`, the case of the network's name after "относится к".
+- Arabic (ar): `state.underpaid_sums` ("لا يزال ناقصًا") and `state.rest_small`.
+- Japanese (ja): `state.underpaid` ("全額は支払われていません") and `state.mempool` (検知).
+- Albanian (sq): `state.rest_small` and `shell.footer`.
+- Brazilian Portuguese (pt-BR): `net.notice`, written as two sentences so that the network's name needs no article.
+- Simplified Chinese (zh-CN): `state.underpaid` ("未付足") and `state.underpaid_sums` ("仍差").
+
 ### Korean word spaces in the browser wallet (2026-12-23)
 85 Korean texts, nearly all of the browser wallet's own screens (`vault*`, `keepdata`, `openfile`, `othertab`, `tripwire`,
 `dashboard`), had lost the spaces between their words. `gpt-6-luna` proposed the spacing for the 190 texts of those screens
 and every other text with a long unbroken run; a text was taken only when it equals the old one with all spaces removed.
 `catalogue.test.ts` refuses a run of ten or more syllables.
+
+### Website: shared wallets and the pay page (2026-12-24)
+
+The Wallets page gained a section on shared wallets and one on the pay page (`wallets.shared.*`, `wallets.pay.*`,
+`wallets.backup.shared`), and the sentences that changed with them (the home page, the developers page, two FAQ answers,
+`wallets.multisig.p2`, the Wallets page's descriptions, `doc.pay`), in all 13 languages. Translated literally by Claude
+with the terms of "Shared wallets" and "The pay page" above, and read back sentence by sentence against the English, the
+thresholds, the two things each person keeps, the programs that do not have shared wallets and the shipping rule first.
+
+One term added, **pay page**: es página de pago, pt-BR página de pagamento, fr page de paiement, de Zahlungsseite,
+zh-CN 支付页面, ja 支払いページ, it pagina di pagamento, tr ödeme sayfası, ko 결제 페이지, ru страница оплаты,
+ar صفحة الدفع, sq faqja e pagesës.
+
+For native review: all of these texts in the 12 languages.
+
+### Website: the two web wallets told apart (2026-12-24)
+
+What only the web wallet of one's own `ltr-walletd` (and the desktop app) has was written as if
+wallet.lataris.com had it too. New keys `wallets.web.p2` and `wallets.web.li7` to `li11`; `li2` to `li6`
+rewritten; one sentence added to `wallets.coins.control`, `wallets.coins.labels`, `wallets.requests.li3`
+and `wallets.confirmations.p1`; `wallets.backup.p3` now gives the command (no browser runs the restore
+test); `wallets.qr.li2`, `security.limits.signin` and `developers.sdks.ts` say which web wallet. In every
+language the words for "the web wallet that your own `ltr-walletd` serves" are those of
+`wallets.shared.where`, and the "Choose coins" and "Move a payment" names stay as the wallet shows them.

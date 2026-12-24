@@ -136,6 +136,19 @@ export class RequestIdUnsupportedError extends LtrError {
   override name = "RequestIdUnsupportedError";
 }
 
+/** Which field of a pay link was refused. */
+export type PayLinkErrorReason = "key" | "amount" | "reference" | "expires" | "text" | "baseUrl";
+
+/** A pay link field the pay listener would refuse (docs/PAY.md). */
+export class PayLinkError extends LtrError {
+  override name = "PayLinkError";
+  readonly reason: PayLinkErrorReason;
+  constructor(reason: PayLinkErrorReason, message: string) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
 /** Credentials could not be read (a missing or malformed cookie file). */
 export class CredentialsError extends LtrError {
   override name = "CredentialsError";

@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::asmap::Asmap;
 use crate::onlynet::Reach;
@@ -32,8 +33,11 @@ pub const NEW_BUCKETS_PER_SOURCE: u64 = 32;
 pub const TRIED_BUCKETS_PER_GROUP: u64 = 8;
 
 const DAY: u64 = 24 * 60 * 60;
-const FILE_MAGIC: &[u8; 8] = b"LTRPEER2";
-/// The earlier format, without overlay names; still read.
+const FILE_MAGIC: &[u8; 8] = b"LTRPEER3";
+/// The earlier formats, still read: 2 is the same layout, but its attempts were counted for every
+/// dial, also while nothing at all could be reached, so they say nothing and are read as zero; 1 has
+/// no overlay names either.
+const FILE_MAGIC_V2: &[u8; 8] = b"LTRPEER2";
 const FILE_MAGIC_V1: &[u8; 8] = b"LTRPEER1";
 
 /// The group of an address an AS map covers ([P2P-28]): 10, then the AS number (big-endian).
@@ -162,7 +166,11 @@ struct Entry {
     source_group: Vec<u8>,
     last_try: u64,
     last_success: u64,
+    /// Failed connections since the last success, of those that say something about the address
+    /// ([`AddrMan::failed`]).
     attempts: u32,
+    /// When a failure was last counted; not saved.
+    last_counted: Option<Instant>,
     tried: bool,
 }
 
@@ -219,6 +227,7 @@ impl Decode for Entry {
             last_try: r.u64()?,
             last_success: r.u64()?,
             attempts: r.u32()?,
+            last_counted: None,
             tried: match r.u8()? {
                 0 => false,
                 1 => true,
@@ -576,17 +585,43 @@ impl AddrMan {
             last_try: 0,
             last_success: 0,
             attempts: 0,
+            last_counted: None,
             tried: false,
         };
         let pos = self.new_pos(&entry.addr, &entry.source_group);
         self.place(entry, pos, now)
     }
 
-    /// A connection attempt to `addr` is being made.
+    /// Learn a seed's address ([P2P-23]), as its own source; true if it was new and kept. One already
+    /// known is worth trying again, however often it failed before.
+    pub fn add_seed(&mut self, a: &TimedAddr, now: u64) -> bool {
+        if self.add(a, &a.addr.ip(), now) {
+            return true;
+        }
+        if let Some((e, _)) = self.entries.get_mut(&a.addr) {
+            e.attempts = 0;
+        }
+        false
+    }
+
+    /// A connection attempt to `addr` is being made. Whether it counts against the address is known
+    /// only when it has failed ([`AddrMan::failed`]).
     pub fn attempt(&mut self, addr: &SocketAddr, now: u64) {
         if let Some((e, _)) = self.entries.get_mut(addr) {
-            e.attempts = e.attempts.saturating_add(1);
             e.last_try = now;
+        }
+    }
+
+    /// The attempt to connect to `addr` failed at `at`, while the node had last heard at `heard` from
+    /// another peer it reaches the same way ([P2P-9]). It counts against the address, unless one
+    /// counted already since then: what fails when nothing is heard any more may be the node's own
+    /// network, and an outage then costs each address one count at most.
+    pub fn failed(&mut self, addr: &SocketAddr, at: Instant, heard: Instant) {
+        if let Some((e, _)) = self.entries.get_mut(addr)
+            && e.last_counted.is_none_or(|t| heard > t)
+        {
+            e.attempts = e.attempts.saturating_add(1);
+            e.last_counted = Some(at);
         }
     }
 
@@ -599,6 +634,7 @@ impl AddrMan {
         entry.last_try = now;
         entry.time = now;
         entry.attempts = 0;
+        entry.last_counted = None;
         entry.tried = true;
         let pos = self.tried_pos(addr);
         // A tried slot's occupant goes back to the new table to make room; its name goes only if it
@@ -742,12 +778,18 @@ impl AddrMan {
         let mut r = Reader::new(bytes);
         let magic = r.take(FILE_MAGIC.len())?;
         let v1 = magic == FILE_MAGIC_V1;
-        if magic != FILE_MAGIC && !v1 {
+        let old_counts = v1 || magic == FILE_MAGIC_V2;
+        if magic != FILE_MAGIC && !old_counts {
             return Err(DecodeError::Invalid("not a peers.dat file"));
         }
         let mut am = Self::new(r.array()?);
         am.asmap = asmap;
-        let entries: Vec<Entry> = r.vec("addresses", 1 << 20, 30)?;
+        let mut entries: Vec<Entry> = r.vec("addresses", 1 << 20, 30)?;
+        if old_counts {
+            for e in &mut entries {
+                e.attempts = 0;
+            }
+        }
         if !v1 {
             let n = r.length("overlay names", 1 << 20)?;
             for _ in 0..n {
@@ -831,6 +873,7 @@ mod forward_tests {
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
+    use std::time::Duration;
 
     const NOW: u64 = 2_000_000_000;
 
@@ -1056,7 +1099,7 @@ mod tests {
         assert_eq!(am.overlay(&IpAddr::V6(lost.internal_ip())), Some(lost));
 
         let saved = am.serialize();
-        assert_eq!(saved.get(..8), Some(&b"LTRPEER2"[..]));
+        assert_eq!(saved.get(..8), Some(&b"LTRPEER3"[..]));
         let re = AddrMan::deserialize(&saved, NOW).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(re.len(), 2);
         assert_eq!(re.overlay(&internal.ip()), Some(onion));
@@ -1077,6 +1120,16 @@ mod tests {
             AddrMan::deserialize(&v1, NOW).map(|m| m.len()).ok(),
             Some(1)
         );
+    }
+
+    /// Three failures of `addr` that count: the last chance of an address never connected to.
+    fn wear_out(am: &mut AddrMan, addr: &SocketAddr, now: u64) {
+        am.attempt(addr, now);
+        let start = Instant::now();
+        for i in 1..=3 {
+            let at = start + Duration::from_secs(i);
+            am.failed(addr, at, at);
+        }
     }
 
     fn onion(key: u8) -> Overlay {
@@ -1175,9 +1228,7 @@ mod tests {
             for port in 1..=20u16 {
                 am.add_overlay(&ta([0, 0, 0, 0], port), onion(k), &src, NOW);
                 if port % 2 == 0 {
-                    for _ in 0..3 {
-                        am.attempt(&internal(onion(k), port), NOW - 1_000);
-                    }
+                    wear_out(&mut am, &internal(onion(k), port), NOW - 1_000);
                 }
             }
         }
@@ -1377,11 +1428,71 @@ mod tests {
         let src = ip([9, 9, 9, 9]);
         let a = ta([1, 2, 3, 4], 5);
         am.add(&a, &src, NOW);
-        for _ in 0..3 {
-            am.attempt(&a.addr, NOW);
-        }
+        wear_out(&mut am, &a.addr, NOW);
         let mut rng = Rng::new();
         assert_eq!(am.select(&mut rng, NOW + 3600, |_| false), None);
         assert_eq!(am.sample(&mut rng, NOW + 3600, 10), Vec::<TimedAddr>::new());
+
+        // The count goes with the file, so a restart gives such an address no new chance.
+        let mut am = AddrMan::deserialize(&am.serialize(), NOW).unwrap();
+        assert_eq!(am.select(&mut rng, NOW + 3600, |_| false), None);
+        // Told of again by a peer, it stays so; as a seed ([P2P-23]) it is worth another try.
+        assert!(!am.add(&a, &src, NOW + 3600));
+        assert_eq!(am.select(&mut rng, NOW + 3600, |_| false), None);
+        assert!(!am.add_seed(&a, NOW + 3600), "known already");
+        assert_eq!(am.select(&mut rng, NOW + 3600, |_| false), Some(a.addr));
+        am.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn a_failure_counts_once_each_time_another_peer_was_heard_from() {
+        // covers: [P2P-9]
+        let mut am = AddrMan::new([4; 32]);
+        let a = ta([1, 2, 3, 4], 5);
+        am.add(&a, &ip([9, 9, 9, 9]), NOW);
+        let count = |am: &AddrMan| am.entries.get(&a.addr).unwrap().0.attempts;
+        // Dials alone say nothing, however many.
+        for i in 0..100 {
+            am.attempt(&a.addr, NOW + i);
+        }
+        assert_eq!(count(&am), 0);
+        // The network goes away after a peer was last heard from: one failure counts, not each.
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        for s in 1..100 {
+            am.failed(&a.addr, at(s), at(0));
+        }
+        assert_eq!(count(&am), 1);
+        // Peers are heard from again and the address still fails: it is the address.
+        am.failed(&a.addr, at(200), at(199));
+        am.failed(&a.addr, at(300), at(299));
+        assert_eq!(count(&am), 3);
+        assert_eq!(
+            am.select(&mut Rng::new(), NOW + 3600, |_| false),
+            None,
+            "given up"
+        );
+        // A success clears it.
+        am.good(&a.addr, NOW);
+        assert_eq!(count(&am), 0);
+        am.failed(&a.addr, at(301), at(299));
+        assert_eq!(count(&am), 1);
+    }
+
+    #[test]
+    fn a_file_whose_attempts_were_counted_without_a_network_is_read_with_none() {
+        // covers: [P2P-9]
+        let mut am = AddrMan::new([4; 32]);
+        let a = ta([1, 2, 3, 4], 5);
+        am.add(&a, &ip([9, 9, 9, 9]), NOW);
+        am.entries.get_mut(&a.addr).unwrap().0.attempts = 30;
+        let mut rng = Rng::new();
+        let mut bytes = am.serialize();
+        let new = AddrMan::deserialize(&bytes, NOW).unwrap();
+        assert_eq!(new.select(&mut rng, NOW + 3600, |_| false), None);
+        bytes.splice(..8, b"LTRPEER2".iter().copied());
+        let old = AddrMan::deserialize(&bytes, NOW).unwrap();
+        assert_eq!(old.select(&mut rng, NOW + 3600, |_| false), Some(a.addr));
+        assert_eq!(old.serialize().get(..8), Some(&FILE_MAGIC[..]));
     }
 }

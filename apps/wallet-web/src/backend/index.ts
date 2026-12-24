@@ -19,6 +19,7 @@ export type Capability =
   | "db_encryption"
   | "webhooks"
   | "rescan"
+  | "restore_test"
   | "multisig"
   | "watchonly"
   | "signin";
@@ -53,6 +54,7 @@ const BROWSER_LACKS: ReadonlySet<Capability> = new Set<Capability>([
   "db_encryption",
   "webhooks",
   "rescan",
+  "restore_test",
   "multisig",
   "watchonly",
   "signin",

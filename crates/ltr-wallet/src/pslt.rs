@@ -868,7 +868,9 @@ impl Pslt {
         Ok(())
     }
 
-    /// Take the witnesses from `other`, an PSLT of the same transaction signed elsewhere.
+    /// Take the witnesses from `other`, an PSLT of the same transaction signed elsewhere. A
+    /// multisig input's signatures are merged only where they verify ([`Self::strip_multisig`]):
+    /// a blob in a cosigner's place, in either copy, never keeps out that cosigner's signature.
     pub fn combine(&mut self, other: &Self) -> Result<()> {
         if other.genesis != self.genesis
             || other.tx.txid() != self.tx.txid()
@@ -876,6 +878,10 @@ impl Pslt {
         {
             return Err(WalletError::Pslt("not the same transaction".into()));
         }
+        let mut other = other.clone();
+        self.strip_multisig()?;
+        other.strip_multisig()?;
+        let other = &other;
         // Where an input's signature slots start: after the policy (multisig), after the leaf,
         // the path and the empty preimage item (policy tree); `None` for a single signature.
         let slots_from: Vec<Option<usize>> = (0..self.spent.len())
@@ -958,7 +964,35 @@ impl Pslt {
     /// block), once every witness verifies. Each policy-tree input keeps its first `m`
     /// signatures, and a version 1 leaf's input gets its preimage from `preimages`, `(input,
     /// preimage)` pairs held by the finalizer: a preimage never travels in a PSLT ([WAL-4]).
+    /// A multisig input's signatures are counted, and its first `m` kept, only among those that
+    /// verify ([`Self::strip_multisig`]).
     pub fn finalize_with(
+        &self,
+        rules: WitnessRules,
+        preimages: &[(usize, [u8; 32])],
+    ) -> Result<Transaction> {
+        let mut checked = self.clone();
+        checked.strip_multisig()?;
+        checked.finalize_checked(rules, preimages)
+    }
+
+    /// [`Self::strip_invalid_witness`] on every multisig input: what is left in each cosigner's
+    /// place is a signature that verifies, or nothing.
+    pub fn strip_multisig(&mut self) -> Result<()> {
+        for i in 0..self.spent.len() {
+            let multisig = matches!(
+                self.spent.get(i).map(|o| o.lock.kind()),
+                Some(LockKind::P2pqms(_))
+            );
+            if multisig && self.tree_input(i).is_none() {
+                self.strip_invalid_witness(i)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Self::finalize_with`] once the multisig inputs hold only signatures that verify.
+    fn finalize_checked(
         &self,
         rules: WitnessRules,
         preimages: &[(usize, [u8; 32])],

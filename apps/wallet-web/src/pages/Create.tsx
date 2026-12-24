@@ -7,6 +7,8 @@ import { created, creationFailed, type CreateStep, getFlow, setFlow, startCreati
 import { usePageTitle } from "../layout";
 import { SecretScreen, useSecretScreen } from "../screen";
 import { useMode } from "../signer";
+import { isShared } from "../shared";
+import { ShareOfWords } from "./SharedParts";
 import { useWalletInfo } from "../wallet";
 import { checkNewPassword, errorText, NewPassword, Steps } from "./common";
 import { SheetsOffer } from "./SheetParts";
@@ -25,6 +27,8 @@ export function CreatePage() {
   const loaded = info?.loaded === true;
   // A new wallet whose words were never checked, and no flow in this page's memory: the flow starts again.
   const resume = wordsUnchecked(info);
+  // A shared wallet has a cosigner's 24 words, which are not split here.
+  const shared = isShared(info);
   const client = useQueryClient();
   const flow = useCreateFlow();
   const step: CreateStep = flow?.step ?? "password";
@@ -110,7 +114,8 @@ export function CreatePage() {
               passphrase={withPassphrase}
               again={resumed}
               made={made}
-              onSplit={() => setSplitting(true)}
+              shared={shared}
+              {...(shared ? {} : { onSplit: () => setSplitting(true) })}
               onNext={() => go("verify")}
             />
           )}
@@ -305,6 +310,7 @@ function WordsStep({
   passphrase,
   again,
   made,
+  shared = false,
   onSplit,
   onNext,
 }: {
@@ -313,14 +319,19 @@ function WordsStep({
   again: boolean;
   /** Sheets were made for this wallet: they are checked next, in place of three of the words. */
   made: MadeSheets | null;
-  onSplit: () => void;
+  /** The words are a cosigner's, of a shared wallet. */
+  shared?: boolean;
+  /** Split the words into sheets as a second backup (absent where they cannot be split). */
+  onSplit?: () => void;
   onNext: () => void;
 }) {
   const [written, setWritten] = useState(false);
   return (
     <>
       <div className="notice notice-warn">
-        {again ? (
+        {shared ? (
+          <ShareOfWords />
+        ) : again ? (
           <p>{t("recoverycard.write_each_word_by_hand_in")}</p>
         ) : (
           <p>
@@ -341,7 +352,7 @@ function WordsStep({
           <li key={i}>{w}</li>
         ))}
       </ol>
-      <SheetsOffer made={made} onSplit={onSplit} />
+      {onSplit && <SheetsOffer made={made} onSplit={onSplit} />}
       <label className="check">
         <input type="checkbox" checked={written} onChange={(e) => setWritten(e.target.checked)} />
         <span>{passphrase ? t("create.i_have_written_down_all_24_and_the_passphrase") : t("create.i_have_written_down_all_24")}</span>
@@ -428,9 +439,10 @@ function Verify({
 /**
  * The check of the words: the wallet picks three positions (`getrecoverychallenge`) and, once the three typed here
  * match the words shown, says whether they match (`checkrecoverywords`, with the wallet password), which removes its
- * record of words never checked. A mismatch is shown here without using up the wallet's question.
+ * record of words never checked. A mismatch is shown here without using up the wallet's question. The words of a
+ * device's own keys for a shared wallet are checked the same way before that wallet exists (SharedCreate.tsx).
  */
-function VerifyStep({ words, password, onBack, onDone }: { words: string[]; password: string; onBack: () => void; onDone: () => Promise<void> }) {
+export function VerifyStep({ words, password, onBack, onDone }: { words: string[]; password: string; onBack: () => void; onDone: () => Promise<void> }) {
   // 0-based positions, from the wallet; null while asked.
   const [positions, setPositions] = useState<number[] | null>(null);
   const [given, setGiven] = useState<string[]>(["", "", ""]);

@@ -29,6 +29,10 @@ export interface State {
   carol: WalletService;
   /** A wallet service of its own for e2e/everyday.spec.ts: its wallet is made there, in the browser. */
   dave: WalletService;
+  /** Three wallet services with no wallet, one per cosigner of e2e/shared.spec.ts (a 2-of-3 shared wallet). */
+  shared: WalletService[];
+  /** A fourth one: the device that starts over, and restores one of theirs. */
+  spare: WalletService;
   /** A wallet service of its own for the split-sheets create test in e2e/everyday.spec.ts. */
   erin: WalletService;
 }

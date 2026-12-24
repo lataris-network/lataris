@@ -113,6 +113,9 @@ final class Evaluator {
 		if ( '' !== $reason && 'late' === $decision['note'] ) {
 			$decision['note'] = $reason;
 		}
+		if ( PaymentPolicy::EXPIRED === $target && PaymentPolicy::AWAITING === $decision['state'] ) {
+			$target = PaymentPolicy::AWAITING; // Not settled yet: the next check decides (see decide()).
+		}
 		return array(
 			'invoice'         => $invoice,
 			'target'          => $target,

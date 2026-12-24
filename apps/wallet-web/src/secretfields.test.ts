@@ -17,6 +17,9 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
 import { PasswordStep, QuizWords, RevealStep } from "./pages/Create";
 import { ConnectPage } from "./pages/Connect";
+import { KeysForm } from "./pages/SharedCreate";
+import { KeyFilePage } from "./pages/SharedKeyFile";
+import { AddKeys } from "./pages/SharedSettings";
 import { RestorePage } from "./pages/Restore";
 import { SheetField } from "./pages/SheetParts";
 import { SheetsEntry } from "./pages/SheetsEntry";
@@ -95,6 +98,13 @@ const PASSWORD_SCREENS: Record<string, () => ReactElement> = {
   "Create, the password": () => createElement(PasswordStep, { onCreated: noop }),
   "Create, the wallet password to show the words again": () => createElement(RevealStep, { onRevealed: noop }),
   "Settings, the change of password": () => createElement(ChangePassword),
+  "Shared wallet, the password of the new keys": () => createElement(KeysForm, { n: 3, pending: null, unchecked: false, onMade: noop, onBack: noop }),
+  "Shared wallet, the password of keys made earlier": () => createElement(KeysForm, { n: 3, pending: 1000, unchecked: false, onMade: noop, onBack: noop }),
+  "Shared wallet, save the key file again": () => createElement(KeyFilePage),
+  "Shared wallet, add more keys": () =>
+    createElement(AddKeys, {
+      setup: { threshold: 2, cosigners: 3, own_slot: 0, setup_id: "3fa902c1d8e7b4560f1e2d3c4b5a69788796a5b4", keys: { receive: 10, change: 10 }, cosigner_keys: [], first_address: null },
+    }),
   "the offline signer's change of mode": () => {
     holder.__LATARIS_SIGNER__ = { status: () => Promise.resolve({}), choose: () => Promise.resolve({}) };
     return createElement(ModeChange, { to: "online", needsPassword: true });

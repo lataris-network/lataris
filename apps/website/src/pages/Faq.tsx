@@ -67,7 +67,7 @@ export const qas = (x: I18n): Qa[] => [
     ),
   },
   { id: "slow-sync", q: x.t("faq.slow-sync.q"), a: <p>{x.t("faq.slow-sync.a")}</p> },
-  { id: "password", q: x.t("faq.password.q"), a: <p>{x.t("faq.password.a")}</p> },
+  { id: "password", q: x.t("faq.password.q"), a: <p>{x.rich("faq.password.a")}</p> },
   { id: "reset", q: x.t("faq.reset.q"), a: <p>{x.rich("faq.reset.a")}</p> },
   {
     id: "keeps",

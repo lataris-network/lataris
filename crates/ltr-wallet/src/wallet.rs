@@ -27,7 +27,7 @@ use crate::fees::FeeLimits;
 use crate::file::{self, KdfParams, Secrets};
 use crate::labels::{LabelFile, LabelRecord, LabelRef, outpoint_string, parse_outpoint};
 use crate::mnemonic::Mnemonic;
-use crate::multisig::{MULTISIG_ACCOUNT, MultisigSetup, multisig_path};
+use crate::multisig::{MULTISIG_ACCOUNT, MultisigSetup, SetupIds, multisig_path};
 use crate::payreq::{
     DEFAULT_INVOICE_EXPIRY, Invoice, InvoicePayment, InvoiceStatus, MAX_INVOICE_EXPIRY, PaymentUri,
     check_text, check_uri_len, invoice_status,
@@ -42,14 +42,17 @@ use crate::store::{DB_VERSION, DB_VERSION_ENCRYPTED};
 use home::Home;
 
 mod addrsync;
+#[cfg(feature = "native")]
+mod aside;
 mod events;
 pub mod everyday;
 mod export;
-mod home;
+pub(crate) mod home;
 mod migrate;
 mod rescue;
 mod restored;
 mod sealed;
+mod shop;
 mod sign;
 mod stamp;
 mod swaps;
@@ -474,6 +477,12 @@ pub struct Wallet {
     own_broadcasts: HashMap<Txid, Option<u64>>,
     /// A multisig wallet's setup ([WAL-7]).
     multisig: Option<Arc<MultisigSetup>>,
+    /// Its fingerprint and key ids, once asked for ([`Wallet::multisig_ids`]).
+    multisig_ids: std::sync::OnceLock<SetupIds>,
+    /// The fingerprint of the setup whose backup file was last saved ([`Wallet::setup_saved`]).
+    setup_saved: Option<String>,
+    /// The waiting key file this wallet was made from ([`Wallet::remove_taken_keys`]).
+    taken_keys: Option<[u8; 32]>,
     /// Which cosigner this wallet is, when it holds that cosigner's key.
     own_slot: Option<usize>,
     /// Payment requests ([WAL-8]), by id.
@@ -599,8 +608,6 @@ pub fn first_receive_address(
         .ok_or_else(|| WalletError::Invalid("address".into()))
 }
 
-/// Set (`Some`) or remove (`None`) a meta key in `batch`; the last change to a key wins, as it
-/// does in memory (a batch writes every insert before any removal).
 /// Where a new HD wallet's words come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NewWords {
@@ -613,6 +620,81 @@ enum NewWords {
     NewUnchecked,
 }
 
+/// What the words of a multisig wallet's signer are ([`Wallet::create_multisig_as`]).
+#[cfg(feature = "native")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MultisigWords {
+    /// Words the caller gives (none for a coordinator), first used with this shared wallet now.
+    Given,
+    /// The shared wallet was used before: it scans from its birth height and hands out no address
+    /// until that scan is done, then none from before ([WAL-8], as [`Wallet::create_restored`]).
+    Restored,
+    /// This device's own keys, which wait in the directory ([`crate::cosigner`]).
+    Own {
+        /// Their words were shown and not yet checked: the wallet keeps the same record as
+        /// [`Wallet::create_unchecked`] until the first check that passes.
+        unchecked: bool,
+        /// The key file they were read from ([`crate::cosigner::keys_file_id`]; `None`: none waits).
+        /// The wallet is made only while that one waits, and only that one is removed for it.
+        file: Option<[u8; 32]>,
+    },
+}
+
+/// What a batch of later keys changes of a shared wallet in memory, as it was before
+/// ([`Wallet::import_multisig_keys_if`]).
+struct BeforeBatch {
+    multisig: Option<Arc<MultisigSetup>>,
+    multisig_ids: std::sync::OnceLock<SetupIds>,
+    own_keys_verified: [usize; 2],
+    blocks: BTreeMap<u32, BlockHash>,
+    statuses: Vec<(Txid, TxStatus)>,
+    rescanning: bool,
+    gap_exceeded: bool,
+}
+
+impl BeforeBatch {
+    fn of(w: &Wallet) -> Self {
+        Self {
+            multisig: w.multisig.clone(),
+            multisig_ids: w.multisig_ids.clone(),
+            own_keys_verified: w.own_keys_verified,
+            blocks: w.blocks.clone(),
+            statuses: w.txs.iter().map(|(id, r)| (*id, r.status)).collect(),
+            rescanning: w.rescanning,
+            gap_exceeded: w.gap_exceeded,
+        }
+    }
+
+    /// Put `w` back as it was: `batch`, which was not written, added its keys.
+    fn put_back(self, w: &mut Wallet, batch: &Batch) {
+        for (program, entry) in &batch.keys {
+            w.keys.remove(program);
+            if let Some(p) = &entry.path {
+                w.by_path.remove(p);
+            }
+        }
+        for (id, status) in self.statuses {
+            if let Some(r) = w.txs.get_mut(&id) {
+                r.status = status;
+            }
+        }
+        w.multisig = self.multisig;
+        w.multisig_ids = self.multisig_ids;
+        w.own_keys_verified = self.own_keys_verified;
+        w.blocks = self.blocks;
+        w.rescanning = self.rescanning;
+        w.gap_exceeded = self.gap_exceeded;
+    }
+}
+
+/// The meta key of [`Wallet::setup_saved`]'s record.
+const SETUP_SAVED_META: &str = "multisig/saved";
+/// The meta key of the waiting key file a cosigner's wallet was made from: the file's id
+/// ([`crate::cosigner::keys_file_id`]), so that only that file is removed once the wallet is there.
+const TAKEN_KEYS_META: &str = "multisig/keys-file";
+
+/// Set (`Some`) or remove (`None`) a meta key in `batch`; the last change to a key wins, as it
+/// does in memory (a batch writes every insert before any removal).
 fn stage_meta(batch: &mut Batch, key: String, value: Option<Vec<u8>>) {
     batch.meta.retain(|(k, _)| *k != key);
     batch.meta_remove.retain(|k| *k != key);
@@ -833,34 +915,6 @@ fn meta_u32(meta: &HashMap<String, Vec<u8>>, key: &str) -> Result<u32> {
         .ok_or_else(|| WalletError::Db(format!("missing {key}")))
 }
 
-/// Refuse a multisig setup whose slot `slot` (this cosigner's) holds, from index `from` on each
-/// chain, a key `seed` does not derive there (review finding M6): a bundle altered on its way, or
-/// another wallet's.
-fn check_own_bundle(
-    setup: &MultisigSetup,
-    slot: usize,
-    seed: &[u8; 64],
-    network: Network,
-    from: [usize; 2],
-) -> Result<()> {
-    let lists = setup
-        .cosigners
-        .get(slot)
-        .ok_or_else(|| WalletError::Invalid("no such cosigner".into()))?;
-    for (chain, (list, start)) in KeyChain::ALL.into_iter().zip(lists.iter().zip(from)) {
-        for (i, pk) in list.iter().enumerate().skip(start) {
-            let path = multisig_path(network, chain, u32::try_from(i).unwrap_or(u32::MAX));
-            if derive_key(seed, &path).public_key() != *pk {
-                return Err(WalletError::Invalid(format!(
-                    "cosigner {slot}'s bundle, this wallet's own, has a key at {path} that its \
-                     recovery words do not derive: the bundle was altered or is another wallet's"
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Address cursor of one key chain.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Cursor {
@@ -1000,6 +1054,9 @@ impl Wallet {
             mempool_applied: 0,
             own_broadcasts: HashMap::new(),
             multisig: None,
+            multisig_ids: std::sync::OnceLock::new(),
+            setup_saved: None,
+            taken_keys: None,
             own_slot: None,
             invoices: BTreeMap::new(),
             tx_labels: BTreeMap::new(),
@@ -1038,16 +1095,50 @@ impl Wallet {
 
     /// Make `dir` private and hold its creation lock (finding W-2) for a new wallet: refused if
     /// a wallet is there. What an interrupted creation left is removed first: its temporary
-    /// files, and an empty `wallet.ltw` without `wallet.redb` (the name claimed where hard links
-    /// are not available, [`home::create_private`]), which holds nothing.
+    /// files, a [`DB_NEW_FILE`] without its `wallet.ltw`, and an empty `wallet.ltw` without
+    /// `wallet.redb` (the name claimed where hard links are not available,
+    /// [`home::create_private`]), which holds nothing.
+    /// Refused too (`multisig_keys_exist`): a directory where this device's cosigner keys wait for
+    /// their shared wallet ([`crate::cosigner`]), which only that wallet is made in.
     #[cfg(feature = "native")]
     fn check_new_dir(dir: &Path) -> Result<home::CreationLock> {
+        Self::check_new_dir_for(dir, false, || Ok(()))
+    }
+
+    /// [`Wallet::check_new_dir`]; with `from_waiting_keys`, for the wallet the waiting cosigner keys
+    /// are for. A shared wallet whose creation stopped before its last step is finished first, and
+    /// `clear_leftover` then removes what an earlier try to make this very wallet left.
+    #[cfg(feature = "native")]
+    fn check_new_dir_for(
+        dir: &Path,
+        from_waiting_keys: bool,
+        clear_leftover: impl FnOnce() -> Result<()>,
+    ) -> Result<home::CreationLock> {
+        let lock = Self::lock_new_dir(dir, clear_leftover)?;
+        if !from_waiting_keys && crate::cosigner::cosigner_keys_exist(dir) {
+            return Err(WalletError::reasoned(
+                "multisig_keys_exist",
+                "this device's cosigner keys wait here for their shared wallet: make that wallet, \
+                 or set the keys aside first",
+            ));
+        }
+        Ok(lock)
+    }
+
+    /// [`Wallet::check_new_dir_for`] but for the waiting cosigner keys.
+    #[cfg(feature = "native")]
+    fn lock_new_dir(
+        dir: &Path,
+        clear_leftover: impl FnOnce() -> Result<()>,
+    ) -> Result<home::CreationLock> {
         // Mode 0700: the files in it reveal the wallet even where they hold no key.
         if perms::create_private_dir(dir)? {
             tracing::warn!(dir = %dir.display(), "the wallet directory was readable by other users: made it private (0700)");
         }
         let lock = home::lock_creation(dir)?;
         home::remove_stale_temporaries(dir, Some(&lock));
+        Self::finish_creation_locked(dir)?;
+        clear_leftover()?;
         let secrets = dir.join(SECRETS_FILE);
         if !dir.join(DB_FILE).exists()
             && std::fs::symlink_metadata(&secrets).is_ok_and(|m| m.is_file() && m.len() == 0)
@@ -1058,7 +1149,88 @@ impl Wallet {
         if dir.join(DB_FILE).exists() || secrets.exists() {
             return Err(WalletError::AlreadyExists(dir.display().to_string()));
         }
+        // Without its `wallet.ltw`, the database of a shared wallet that was never made.
+        match std::fs::remove_file(dir.join(DB_NEW_FILE)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            Ok(()) => {
+                tracing::warn!(dir = %dir.display(), "removed the database of a shared wallet whose creation was cut short");
+            }
+            Err(_) => {}
+        }
         Ok(lock)
+    }
+
+    /// Finish a shared wallet's creation that stopped before its last step, the rename of its
+    /// complete database into place ([`Wallet::create_multisig_as`]). The wallet is then there as
+    /// if nothing had happened. Whether it did. One that stopped while it was being set aside
+    /// ([`Wallet::set_unused_multisig_aside`]) is set aside whole.
+    #[cfg(feature = "native")]
+    pub fn finish_creation(dir: &Path) -> Result<bool> {
+        if dir.join(DB_FILE).exists() {
+            return Ok(false);
+        }
+        if !dir.join(DB_NEW_FILE).exists() {
+            aside::finish(dir)?;
+            return Ok(false);
+        }
+        let _creating = home::lock_creation(dir)?;
+        Self::finish_creation_locked(dir)
+    }
+
+    /// [`Wallet::finish_creation`], with the creation lock held. Only a complete database (its
+    /// version is in the commit that writes its contents) of a shared wallet with its `wallet.ltw`
+    /// beside it takes its place: `wallet.ltw` is written after that database, so with both there
+    /// only the rename was left.
+    #[cfg(feature = "native")]
+    fn finish_creation_locked(dir: &Path) -> Result<bool> {
+        let (path, made) = (dir.join(DB_FILE), dir.join(DB_NEW_FILE));
+        let has_words = std::fs::symlink_metadata(dir.join(SECRETS_FILE))
+            .is_ok_and(|m| m.is_file() && m.len() > 0);
+        if path.exists() || !made.exists() || !has_words {
+            return Ok(false);
+        }
+        let complete = Store::open(&made).is_ok_and(|s| {
+            matches!(s.plain_meta("version"), Ok(Some(_)))
+                && matches!(s.plain_meta("kind"), Ok(Some(k)) if k == b"multisig")
+        });
+        if !complete {
+            return Ok(false);
+        }
+        std::fs::rename(&made, &path)?;
+        home::sync_dir(dir)?;
+        tracing::warn!(dir = %dir.display(), "finished making a shared wallet that was cut short");
+        Ok(true)
+    }
+
+    /// Remove a `wallet.ltw` without a database that an earlier try to make this very wallet left:
+    /// one that opens with `password` and holds the same words, sealed again a moment later. Any
+    /// other file stays, and the creation is then refused.
+    #[cfg(feature = "native")]
+    fn clear_own_leftover(
+        dir: &Path,
+        network: Network,
+        (password, mnemonic, passphrase): (&str, &Mnemonic, &str),
+        options: WalletOptions,
+    ) -> Result<()> {
+        let path = dir.join(SECRETS_FILE);
+        if dir.join(DB_FILE).exists()
+            || !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
+            return Ok(());
+        }
+        let floor = network != Network::Regtest && !options.allow_weak_kdf;
+        let left = Zeroizing::new(std::fs::read(&path)?);
+        let same = file::open_checked(&left, password, floor).is_ok_and(|s| {
+            s.kind.as_deref() == Some("multisig")
+                && s.network == network.name()
+                && *s.passphrase == *passphrase
+                && s.mnemonic().is_ok_and(|m| m.phrase() == mnemonic.phrase())
+        });
+        if same {
+            tracing::warn!(file = %path.display(), "removed the wallet file of a creation that was cut short: the same words are sealed again");
+            std::fs::remove_file(&path)?;
+        }
+        Ok(())
     }
 
     /// A new wallet's database in `dir`, encrypted under `crypt` if it gives a key; never opening
@@ -1247,6 +1419,71 @@ impl Wallet {
         w.finish_new_hd(mnemonic, passphrase, words)
     }
 
+    /// Refuse to make a wallet from the waiting key file `file` where another waits by now
+    /// (`multisig_keys_exist`), or none (`no_multisig_keys`): they were set aside since it was read.
+    /// The creation lock is held.
+    #[cfg(feature = "native")]
+    fn check_waiting_keys(dir: &Path, file: Option<[u8; 32]>) -> Result<()> {
+        match crate::cosigner::keys_file_id(dir)? {
+            now if now == file => Ok(()),
+            Some(_) => Err(WalletError::reasoned(
+                "multisig_keys_exist",
+                "other cosigner keys than the ones just read wait here for their shared wallet",
+            )),
+            None => Err(WalletError::reasoned(
+                "no_multisig_keys",
+                "the cosigner keys just read no longer wait here for their shared wallet",
+            )),
+        }
+    }
+
+    /// Record which waiting key file the wallet is made from ([`Wallet::remove_taken_keys`]).
+    #[cfg(feature = "native")]
+    fn note_waiting_keys(&mut self, file: Option<[u8; 32]>, batch: &mut Batch) {
+        self.taken_keys = file;
+        if let Some(id) = file {
+            batch.meta.push((TAKEN_KEYS_META.into(), id.to_vec()));
+        }
+    }
+
+    /// Remove the waiting key file this wallet was made from: the wallet holds those words. For the
+    /// maker of the wallet, once it is there; where a stop left the file, [`Wallet::open`] removes it.
+    /// Any other key file stays.
+    #[cfg(feature = "native")]
+    pub fn remove_taken_keys(&self) {
+        let (Some(id), Some(dir)) = (self.taken_keys, self.home.dir()) else {
+            return;
+        };
+        if !self.holds_secrets() || !self.home.has_secrets() {
+            return;
+        }
+        match crate::cosigner::remove_keys_file(dir, id) {
+            Ok(true) => {
+                tracing::info!("removed the waiting key file this shared wallet was made from");
+            }
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "the waiting key file this shared wallet was made from could not be removed");
+            }
+        }
+    }
+
+    /// Record that the wallet was restored and has its first scan to do ([WAL-8], [`restored`]).
+    fn start_restore_scan(&mut self, batch: &mut Batch) {
+        let scan = restored::RestoreScan::Scanning;
+        self.restore = Some(scan);
+        batch
+            .meta
+            .push((restored::RESTORE_META.into(), scan.encode()));
+    }
+
+    /// Record that the wallet's words are new and not yet checked
+    /// ([`Wallet::unchecked_since_create`]).
+    fn note_unchecked(&mut self, batch: &mut Batch) {
+        self.backup = events::Backup::NeverSinceCreate;
+        batch.meta.push((events::UNCHECKED_META.into(), vec![1]));
+    }
+
     /// The rest of making a new HD wallet, once its file and empty database exist: unlocked,
     /// its meta records and key pool written.
     fn finish_new_hd(
@@ -1264,18 +1501,9 @@ impl Wallet {
         let mut batch = Batch::default();
         self.base_meta(&mut batch);
         match words {
-            NewWords::Restored => {
-                let scan = restored::RestoreScan::Scanning;
-                self.restore = Some(scan);
-                batch
-                    .meta
-                    .push((restored::RESTORE_META.into(), scan.encode()));
-            }
-            NewWords::NewUnchecked => {
-                // New words, just shown: not yet on paper as far as the wallet knows.
-                self.backup = events::Backup::NeverSinceCreate;
-                batch.meta.push((events::UNCHECKED_META.into(), vec![1]));
-            }
+            NewWords::Restored => self.start_restore_scan(&mut batch),
+            // New words, just shown: not yet on paper as far as the wallet knows.
+            NewWords::NewUnchecked => self.note_unchecked(&mut batch),
             NewWords::New => {}
         }
         self.top_up(&mut batch);
@@ -1337,25 +1565,39 @@ impl Wallet {
         birth_height: u32,
         options: WalletOptions,
     ) -> Result<Self> {
+        Self::create_multisig_as(
+            dir,
+            network,
+            threshold,
+            bundles,
+            signer,
+            birth_height,
+            options,
+            MultisigWords::Given,
+        )
+    }
+
+    /// [`Wallet::create_multisig`], saying what the signer's words are ([`MultisigWords`]): this
+    /// device's own waiting keys ([`crate::cosigner`], the only wallet made in a directory where
+    /// such keys wait), or words the shared wallet was used with before.
+    #[cfg(feature = "native")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_multisig_as(
+        dir: &Path,
+        network: Network,
+        threshold: u8,
+        bundles: &[Vec<WatchKey>],
+        signer: Option<(&str, &Mnemonic, &str)>,
+        birth_height: u32,
+        options: WalletOptions,
+        words: MultisigWords,
+    ) -> Result<Self> {
         let setup = MultisigSetup::new(threshold, bundles, network)?;
         let own_slot = match signer {
             None => None,
             Some((password, mnemonic, passphrase)) => {
                 check_new_password(password)?;
-                let seed = mnemonic.to_seed(passphrase);
-                let first =
-                    |chain| derive_key(&seed, &multisig_path(network, chain, 0)).public_key();
-                let slot = setup
-                    .slot_of(&first(KeyChain::Receive), &first(KeyChain::Change))
-                    .ok_or_else(|| {
-                        WalletError::Invalid(
-                            "this mnemonic's multisig keys are not among the cosigners".into(),
-                        )
-                    })?;
-                // Review finding M6: every key of this cosigner's own slot, not only the first,
-                // must be the one its words derive there.
-                check_own_bundle(&setup, slot, &seed, network, [0, 0])?;
-                Some(slot)
+                Some(setup.signer_slot(&mnemonic.to_seed(passphrase), network)?)
             }
         };
         if options.lookahead < GAP_LIMIT {
@@ -1369,22 +1611,47 @@ impl Wallet {
                     .into(),
             ));
         }
-        let _creating = Self::check_new_dir(dir)?;
-        if let Some((password, mnemonic, passphrase)) = signer {
-            let mut secrets = Secrets::new(network, mnemonic, passphrase, now());
-            secrets.db_encrypted = Some(options.encrypt_db);
-            secrets.kind = Some("multisig".into());
-            let sealed = file::seal(&secrets, password, options.kdf)?;
-            home::create_private(&dir.join(SECRETS_FILE), &sealed)?;
+        let own = matches!(words, MultisigWords::Own { .. });
+        let _creating = Self::check_new_dir_for(dir, own, || match signer {
+            Some(s) => Self::clear_own_leftover(dir, network, s, options),
+            None => Ok(()),
+        })?;
+        if let MultisigWords::Own { file, .. } = words {
+            Self::check_waiting_keys(dir, file)?;
         }
-        let store = Self::create_store(
+        let made = Self::new_multisig(
             dir,
-            || match signer {
-                Some((password, _, _)) => sealed::new_key(password, options),
-                None => Ok(None),
-            },
-            signer.is_some(),
-        )?;
+            (network, setup, own_slot),
+            signer,
+            birth_height,
+            options,
+            words,
+        );
+        if made.is_err() {
+            // Nothing of a wallet that was not made stays (after the rename, it is made).
+            let _ = std::fs::remove_file(dir.join(DB_NEW_FILE));
+        }
+        made
+    }
+
+    /// The files of a new shared wallet in `dir`, whose creation lock is held: its complete
+    /// database under a name of its own ([`DB_NEW_FILE`]), then `wallet.ltw`, then the rename. A
+    /// stop before `wallet.ltw` leaves no wallet, one after it a wallet that
+    /// [`Wallet::finish_creation`] puts in its place.
+    #[cfg(feature = "native")]
+    fn new_multisig(
+        dir: &Path,
+        (network, setup, own_slot): (Network, MultisigSetup, Option<usize>),
+        signer: Option<(&str, &Mnemonic, &str)>,
+        birth_height: u32,
+        options: WalletOptions,
+        words: MultisigWords,
+    ) -> Result<Self> {
+        let crypt = match signer {
+            Some((password, _, _)) => sealed::new_key(password, options)?,
+            None => None,
+        };
+        let store = Store::create(&dir.join(DB_NEW_FILE), crypt)?;
         let mut w = Self::empty(
             Home::Dir(dir.to_owned()),
             store,
@@ -1409,47 +1676,147 @@ impl Wallet {
         }
         let mut batch = Batch::default();
         w.base_meta(&mut batch);
-        w.scan_first(&mut batch);
+        match words {
+            MultisigWords::Restored => w.start_restore_scan(&mut batch),
+            // Another cosigner's device may have been paid on the same keys already.
+            MultisigWords::Own { .. } | MultisigWords::Given => w.scan_first(&mut batch),
+        }
+        if let MultisigWords::Own { unchecked, file } = words {
+            if unchecked {
+                // New words, just shown: not yet on paper as far as the wallet knows.
+                w.note_unchecked(&mut batch);
+            }
+            w.note_waiting_keys(file, &mut batch);
+        }
         w.top_up(&mut batch);
         w.store.commit(&batch)?;
+        if let Some((password, mnemonic, passphrase)) = signer {
+            let mut secrets = Secrets::new(network, mnemonic, passphrase, now());
+            secrets.db_encrypted = Some(options.encrypt_db);
+            secrets.kind = Some("multisig".into());
+            let sealed = file::seal(&secrets, password, options.kdf)?;
+            home::create_private(&dir.join(SECRETS_FILE), &sealed)?;
+        }
+        if let Err(e) = w.place_new_db() {
+            if signer.is_some() && !dir.join(DB_FILE).exists() {
+                let _ = std::fs::remove_file(dir.join(SECRETS_FILE));
+            }
+            return Err(e);
+        }
         Ok(w)
     }
 
     /// Add later multisig key exports, one bundle per cosigner in setup order ([WAL-7]).
-    /// Returns how many keys were added.
+    /// Returns how many keys were added. A cosigner's wallet needs to be unlocked
+    /// ([`WalletError::Locked`] otherwise): it checks its own keys in the batch against its words.
     pub fn import_multisig_keys(&mut self, bundles: &[Vec<WatchKey>]) -> Result<usize> {
+        match self.import_multisig_keys_if(bundles, |_| Ok::<(), std::convert::Infallible>(()))? {
+            Ok(added) => Ok(added),
+            Err(never) => match never {},
+        }
+    }
+
+    /// [`Wallet::import_multisig_keys`], only if `agreed` accepts the setup the batch makes: given
+    /// its fingerprint and key ids, before anything is changed or written. Its refusal is the inner
+    /// error. After a write that failed, the wallet is as it was.
+    pub fn import_multisig_keys_if<E>(
+        &mut self,
+        bundles: &[Vec<WatchKey>],
+        agreed: impl FnOnce(&SetupIds) -> std::result::Result<(), E>,
+    ) -> Result<std::result::Result<usize, E>> {
+        let (setup, added) = self.extended_setup(bundles)?;
+        let ids = setup.ids();
+        if let Err(refused) = agreed(&ids) {
+            return Ok(Err(refused));
+        }
+        let before = BeforeBatch::of(self);
+        if let Some([receive, change]) = self.own_slot.and_then(|slot| setup.cosigners.get(slot)) {
+            self.own_keys_verified = [receive.len(), change.len()];
+        }
+        self.multisig = Some(Arc::new(setup));
+        self.multisig_ids = std::sync::OnceLock::from(ids);
+        let mut batch = Batch::default();
+        self.base_meta(&mut batch);
+        self.stage_whole_setup(&mut batch);
+        if let Err(e) = self.store.commit(&batch) {
+            before.put_back(self, &batch);
+            return Err(e);
+        }
+        Ok(Ok(added))
+    }
+
+    /// The setup [`Wallet::import_multisig_keys`] would make of `bundles`, with every check it
+    /// makes, and nothing written: its [`MultisigSetup::id`] is the fingerprint the cosigners
+    /// compare before the batch is added.
+    pub fn preview_multisig_keys(&mut self, bundles: &[Vec<WatchKey>]) -> Result<MultisigSetup> {
+        self.extended_setup(bundles).map(|(setup, _)| setup)
+    }
+
+    /// This wallet's setup with `bundles` added, checked, and how many keys they add.
+    fn extended_setup(&mut self, bundles: &[Vec<WatchKey>]) -> Result<(MultisigSetup, usize)> {
         let mut setup = self
             .multisig
             .as_deref()
             .cloned()
             .ok_or_else(|| WalletError::Invalid("not a multisig wallet".into()))?;
-        let added = setup.extend(bundles, self.network())?;
         // Review finding M6: a cosigner's wallet takes new keys in its own slot only if its own
         // words derive them, which needs the seed.
-        if let Some(slot) = self.own_slot {
-            let seed = self.seed().ok_or_else(|| {
-                WalletError::Invalid(
-                    "unlock the wallet first: a cosigner's wallet checks its own keys in the new \
-                     bundles against its recovery words"
-                        .into(),
-                )
-            })?;
-            check_own_bundle(&setup, slot, &seed, self.network(), self.own_keys_verified)?;
-            if let Some([receive, change]) = setup.cosigners.get(slot) {
-                self.own_keys_verified = [receive.len(), change.len()];
-            }
+        let seed = match self.own_slot {
+            Some(_) => Some(self.seed().ok_or(WalletError::Locked)?),
+            None => None,
+        };
+        let added = setup.extend(bundles, self.network())?;
+        if let (Some(slot), Some(seed)) = (self.own_slot, seed) {
+            setup.check_own_keys(slot, &seed, self.network(), self.own_keys_verified)?;
         }
-        self.multisig = Some(Arc::new(setup));
-        let mut batch = Batch::default();
-        self.base_meta(&mut batch);
-        self.top_up(&mut batch);
-        self.store.commit(&batch)?;
-        Ok(added)
+        Ok((setup, added))
+    }
+
+    /// `pslt` with the policy of each input that spends one of this wallet's own multisig
+    /// addresses filled in from its setup, where the PSLT does not carry it: so its signatures can
+    /// be counted against the right keys ([`Pslt::signatures`]). Only a policy that hashes to the
+    /// spent program is ever used.
+    pub fn with_own_policies(&self, pslt: Pslt) -> Pslt {
+        with_policies(pslt, self.multisig.as_deref())
     }
 
     /// The multisig setup, for a multisig wallet.
     pub fn multisig(&self) -> Option<&MultisigSetup> {
         self.multisig.as_deref()
+    }
+
+    /// The multisig setup's fingerprint and its cosigners' key ids, for a multisig wallet:
+    /// computed once over every key it holds, and again after a later batch.
+    pub fn multisig_ids(&self) -> Option<&SetupIds> {
+        let setup = self.multisig.as_deref()?;
+        Some(self.multisig_ids.get_or_init(|| setup.ids()))
+    }
+
+    /// Whether the setup as it is now is in a backup file the person says they saved
+    /// ([`Wallet::record_setup_saved`]): not once a later batch of keys changed it.
+    pub fn setup_saved(&self) -> bool {
+        self.setup_saved.is_some() && self.setup_saved.as_ref() == self.setup_id()
+    }
+
+    /// Record that the person saved the shared wallet's setup file, as the setup is now. Nothing
+    /// for any other wallet.
+    pub fn record_setup_saved(&mut self) -> Result<()> {
+        let Some(id) = self.setup_id().cloned() else {
+            return Ok(());
+        };
+        let mut batch = Batch::default();
+        stage_meta(
+            &mut batch,
+            SETUP_SAVED_META.to_owned(),
+            Some(id.clone().into_bytes()),
+        );
+        self.store.commit(&batch)?;
+        self.setup_saved = Some(id);
+        Ok(())
+    }
+
+    fn setup_id(&self) -> Option<&String> {
+        self.multisig_ids().map(|i| &i.setup)
     }
 
     /// Which cosigner this multisig wallet signs as, if any.
@@ -1551,6 +1918,7 @@ impl Wallet {
     /// read but its network and kind: addresses, history and labels load on [`Wallet::unlock`].
     #[cfg(feature = "native")]
     pub fn open(dir: &Path, network: Network, options: WalletOptions) -> Result<Self> {
+        Self::finish_creation(dir)?;
         Self::tighten_files(dir)?;
         home::remove_stale_temporaries(dir, None);
         let store = Store::open(&dir.join(DB_FILE))?;
@@ -1569,6 +1937,7 @@ impl Wallet {
             w.load_contents(loaded)?;
         }
         w.check_kind_against_secrets_file()?;
+        w.remove_taken_keys();
         Ok(w)
     }
 
@@ -1614,6 +1983,12 @@ impl Wallet {
                 .get("multisig")
                 .ok_or_else(|| WalletError::Db("multisig setup missing".into()))?;
             w.multisig = Some(Arc::new(MultisigSetup::decode(setup)?));
+            w.taken_keys = meta
+                .get(TAKEN_KEYS_META)
+                .and_then(|v| <[u8; 32]>::try_from(v.as_slice()).ok());
+            w.setup_saved = meta
+                .get(SETUP_SAVED_META)
+                .and_then(|v| String::from_utf8(v.clone()).ok());
             if meta.contains_key("multisig/own") {
                 w.own_slot = Some(meta_u32(&meta, "multisig/own")? as usize);
             }
@@ -1693,6 +2068,11 @@ impl Wallet {
         let all: Vec<Transaction> = w.txs.values().map(|r| r.tx.clone()).collect();
         for tx in &all {
             w.note_used(tx);
+        }
+        let mut batch = Batch::default();
+        w.stage_whole_setup(&mut batch);
+        if !batch.keys.is_empty() {
+            w.store.commit(&batch)?;
         }
         w.repair_heights()?;
         Ok(())
@@ -2394,18 +2774,36 @@ impl Wallet {
             .unwrap_or(0)
     }
 
+    /// Stage in `batch` every address of a multisig setup the wallet does not watch yet (all of
+    /// them are watched, see [`Wallet::top_up`]: a later batch adds some, and a wallet of 0.1.1
+    /// watched only a window of them). A block may already pay one, handed out by a device that
+    /// watched it earlier: the wallet then scans from its birth height, again if it had scanned
+    /// blocks before, and hands out no address until that is done ([`Wallet::rescanning`]).
+    fn stage_whole_setup(&mut self, batch: &mut Batch) {
+        if self.multisig.is_none() || !self.top_up(batch) {
+            return;
+        }
+        if !self.blocks.is_empty() {
+            self.stage_rollback(None, batch);
+        }
+        Self::stage_rescanning(batch);
+        self.rescanning = true;
+        self.gap_exceeded = false;
+        tracing::info!("the shared wallet watches more addresses: scanning from its birth height");
+    }
+
     /// Derive keys until each chain has the address window ([`Wallet::gap_window`]: the
     /// lookahead, or a larger window a rescan asked for) beyond the next and the highest used
-    /// index. Returns true if any key was added. Needs the wallet unlocked.
+    /// index. Returns true if any key was added. Needs the wallet unlocked, but for a multisig
+    /// wallet, which watches every address its setup holds: any cosigner's device hands out any of
+    /// them, however many it handed out before, and each device must see the payment and sign for it.
     fn top_up(&mut self, batch: &mut Batch) -> bool {
         let window = self.gap_window();
         if let Some(setup) = self.multisig.clone() {
             // Every cosigner's keys are in the setup: no secret is needed.
             let mut grew = false;
             for chain in KeyChain::ALL {
-                let c = self.cursors.get(chain);
-                let floor = c.next.max(c.used.map_or(0, |u| u + 1));
-                let want = floor.saturating_add(window).min(setup.available(chain));
+                let want = setup.available(chain);
                 let mut end = self.pool_end(chain);
                 while end < want {
                     let Some(policy) = setup.policy(chain, end) else {
@@ -2471,7 +2869,10 @@ impl Wallet {
             if !self.by_path.contains_key(&path) {
                 self.top_up(&mut batch);
             }
-            let program = *self.by_path.get(&path).ok_or(WalletError::KeyPoolEmpty)?;
+            let program = *self
+                .by_path
+                .get(&path)
+                .ok_or_else(|| self.no_addresses_left())?;
             // Used, whatever the records say about handing it out: skip it.
             if !self.has_history(&self.lock_for(&program)) {
                 break (path, program);
@@ -2521,8 +2922,18 @@ impl Wallet {
 
     /// This wallet's multisig keys ([WAL-7]) `start..start + count` on each chain, for the
     /// cosigners' multisig wallets: account 1, apart from its single-key addresses. Needs the
-    /// wallet unlocked.
+    /// wallet unlocked. An HD wallet exports them, and so does a cosigner's multisig wallet (its
+    /// own words, for a later batch); a coordinator, which holds no words, cannot.
     pub fn export_multisig_keys(&mut self, start: u32, count: u32) -> Result<Vec<WatchKey>> {
+        if self.kind == WalletKind::Multisig && self.holds_secrets() {
+            let seed = self.seed().ok_or(WalletError::Locked)?;
+            return Ok(crate::multisig::multisig_keys(
+                &seed,
+                self.network(),
+                start,
+                count,
+            ));
+        }
         let end = start.saturating_add(count);
         let mut out = self.watch_keys(KeyChain::Receive, start, end, MULTISIG_ACCOUNT)?;
         out.extend(self.watch_keys(KeyChain::Change, start, end, MULTISIG_ACCOUNT)?);
@@ -2644,6 +3055,19 @@ impl Wallet {
             .collect()
     }
 
+    /// Every key of the pool is used: what a shared wallet needs then is every cosigner's next keys.
+    fn no_addresses_left(&self) -> WalletError {
+        if self.kind == WalletKind::Multisig {
+            WalletError::reasoned(
+                "shared_keys_used_up",
+                "every address of this shared wallet is used: add every cosigner's next keys \
+                 (exportmultisigkeys, then importmultisigkeys)",
+            )
+        } else {
+            WalletError::KeyPoolEmpty
+        }
+    }
+
     /// The address change goes to ([WAL-5]): the first change index after the highest used one,
     /// so a transaction that is never broadcast cannot push later change beyond the gap.
     fn change_address(&mut self) -> Result<Address> {
@@ -2653,7 +3077,10 @@ impl Wallet {
         if !self.by_path.contains_key(&path) {
             self.top_up(&mut batch);
         }
-        let program = *self.by_path.get(&path).ok_or(WalletError::KeyPoolEmpty)?;
+        let program = *self
+            .by_path
+            .get(&path)
+            .ok_or_else(|| self.no_addresses_left())?;
         // The change of the payment being built: checked against the seed when unlocked (M5);
         // a locked wallet's PSLT is checked when it is signed ([`Self::review_pslt`]).
         self.check_own_lock(&self.lock_for(&program))?;
@@ -2702,7 +3129,9 @@ impl Wallet {
 
     /// Create an invoice for `amount` on a fresh receive address that no other invoice, and no
     /// later `receive_address`, uses. It waits `expires_in` seconds (default one day, at most a
-    /// year) from `now`. A label also becomes the address's label.
+    /// year) from `now`. A label also becomes the address's label. Refused for a multisig wallet
+    /// (`invoice_shared_wallet`): each of its devices counts the addresses it hands out itself, so
+    /// no device can keep an address for one invoice alone.
     pub fn create_invoice(
         &mut self,
         amount: Amount,
@@ -2711,6 +3140,27 @@ impl Wallet {
         expires_in: Option<u64>,
         now: u64,
     ) -> Result<Invoice> {
+        self.create_invoice_for(amount, label, message, expires_in, None, now)
+    }
+
+    /// [`Wallet::create_invoice`] for a program that must find its own invoices again: `maker`
+    /// names it ([`Invoice::maker`]).
+    pub fn create_invoice_for(
+        &mut self,
+        amount: Amount,
+        label: Option<&str>,
+        message: Option<&str>,
+        expires_in: Option<u64>,
+        maker: Option<&str>,
+        now: u64,
+    ) -> Result<Invoice> {
+        if self.kind == WalletKind::Multisig {
+            return Err(WalletError::reasoned(
+                "invoice_shared_wallet",
+                "a shared (multisig) wallet makes no invoices: every device of it hands out the \
+                 same addresses, so an address cannot belong to one invoice alone",
+            ));
+        }
         if amount.units() < DUST_LIMIT || !amount.is_valid_money() {
             return Err(WalletError::reasoned(
                 "invoice_amount_out_of_range",
@@ -2751,6 +3201,7 @@ impl Wallet {
             message,
             created: now,
             expires: now.saturating_add(expires_in),
+            maker: maker.map(str::to_owned),
         };
         let mut batch = Batch::default();
         batch
@@ -2956,7 +3407,10 @@ impl Wallet {
                 c.next = path.index + 1;
             }
             let needed = self.gap_needed(beyond_handed_out);
-            if self.pool_end(path.chain) < path.index.saturating_add(1).saturating_add(needed) {
+            // A multisig wallet watches every address there is: none can lie past them.
+            if self.kind != WalletKind::Multisig
+                && self.pool_end(path.chain) < path.index.saturating_add(1).saturating_add(needed)
+            {
                 self.gap_exceeded = true;
             }
         }

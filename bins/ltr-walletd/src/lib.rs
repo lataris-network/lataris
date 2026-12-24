@@ -7,19 +7,22 @@
 //!
 //! With `--web-dir` it also serves the web wallet (`apps/wallet-web`) and a browser API with
 //! sessions, CSRF tokens and origin checks: see [`web`]. With `--webhook-url` it posts signed
-//! invoice events to a receiver: see [`webhook`].
+//! invoice events to a receiver: see [`webhook`]. With `--pay-bind` it also serves a payment page
+//! for customers on a second listener of its own: see [`pay`].
 #![forbid(unsafe_code)]
 
 pub mod attempts;
 pub mod methods;
 pub mod node;
 pub mod offline;
+pub mod pay;
 pub mod service;
 pub mod stamp;
 pub mod web;
 pub mod webhook;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -46,6 +49,9 @@ struct App {
     auth: Arc<Auth>,
     sessions: Arc<Sessions>,
     web: Arc<WebConfig>,
+    /// The one turn for a browser's large calls ([`web::WEB_MAX_BUNDLE_BODY`],
+    /// [`web::WEB_HEAVY_METHODS`]).
+    large: Large,
 }
 
 /// Who sends a JSON-RPC body.
@@ -57,6 +63,23 @@ enum Caller {
     Web(String),
 }
 
+/// Run a method that may take a while off the server's own threads.
+async fn blocking(f: Box<dyn FnOnce() -> methods::R + Send>) -> methods::R {
+    tokio::task::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|e| Err(RpcError::internal(format!("handler failed: {e}"))))
+}
+
+/// The refusal of a method the web wallet's pages do not have.
+fn not_for_a_page(method: &str) -> RpcError {
+    RpcError::new(
+        ltr_rpc::error::METHOD_NOT_FOUND,
+        format!("{method} is not available to the web wallet"),
+    )
+    .with_reason("not_available_here")
+    .with_data("method", serde_json::json!(method))
+}
+
 /// Run a JSON-RPC body for `caller`.
 async fn run_rpc(app: &App, body: &[u8], caller: &Caller) -> Value {
     jsonrpc::handle(body, |method, params| {
@@ -64,11 +87,6 @@ async fn run_rpc(app: &App, body: &[u8], caller: &Caller) -> Value {
         let caller = caller.clone();
         async move {
             let svc = Arc::clone(&app.service);
-            let blocking = |f: Box<dyn FnOnce() -> methods::R + Send>| async move {
-                tokio::task::spawn_blocking(f)
-                    .await
-                    .unwrap_or_else(|e| Err(RpcError::internal(format!("handler failed: {e}"))))
-            };
             match (&caller, method.as_str()) {
                 (Caller::Cli, "websignin") => {
                     let token = app
@@ -94,15 +112,18 @@ async fn run_rpc(app: &App, body: &[u8], caller: &Caller) -> Value {
                     }))
                     .await
                 }
-                (Caller::Web(_), m) if !WEB_METHODS.contains(&m) => Err(RpcError::new(
-                    ltr_rpc::error::METHOD_NOT_FOUND,
-                    format!("{method} is not available to the web wallet"),
-                )
-                .with_reason("not_available_here")
-                .with_data("method", serde_json::json!(method))),
+                (Caller::Web(_), m) if !WEB_METHODS.contains(&m) => Err(not_for_a_page(m)),
                 // A new wallet made from the page keeps its record of words not yet checked.
                 (Caller::Web(_), "createwallet") => {
                     blocking(Box::new(move || methods::web_create_wallet(&*svc, &params))).await
+                }
+                // A shared wallet from the page: only as a cosigner, and from new words with the
+                // same record (web.rs).
+                (Caller::Web(_), "createmultisig") => {
+                    blocking(Box::new(move || {
+                        methods::web_create_multisig(&*svc, &params)
+                    }))
+                    .await
                 }
                 (Caller::Web(id), "rescan") => {
                     let id = id.clone();
@@ -163,6 +184,22 @@ async fn run_rpc(app: &App, body: &[u8], caller: &Caller) -> Value {
         }
     })
     .await
+}
+
+/// The one turn for a browser's large calls, and how long a call may take to send its body in it.
+#[derive(Clone)]
+struct Large {
+    turn: Arc<tokio::sync::Semaphore>,
+    body_time: Duration,
+}
+
+impl Default for Large {
+    fn default() -> Self {
+        Self {
+            turn: Arc::new(tokio::sync::Semaphore::new(1)),
+            body_time: web::WEB_BUNDLE_BODY_TIME,
+        }
+    }
 }
 
 /// Read a request body of at most `limit` bytes; `Err` is the 413 to answer.
@@ -265,20 +302,51 @@ async fn session_delete(State(app): State<App>, method: Method, headers: HeaderM
 }
 
 /// `POST /api/rpc`: the JSON-RPC API for a signed-in browser, limited to [`WEB_METHODS`]. The
-/// session and its token are checked before the body is read.
+/// session and its token are checked before the body is read. A body is at most [`WEB_MAX_BODY`],
+/// but for a call that names one of [`web::WEB_BUNDLE_METHODS`] in its header
+/// ([`web::METHOD_HEADER`]); one declared larger is refused unread. A body past it (or, with that
+/// header, of no declared length) is read, and a call of one of [`web::WEB_HEAVY_METHODS`] runs,
+/// only in the service's one turn for large calls, so many requests at once never make the service
+/// hold many bundles; a call keeps its turn until it ends, whether or not its browser still waits. In
+/// that turn a body has [`web::WEB_BUNDLE_BODY_TIME`] to arrive.
 async fn web_rpc(State(app): State<App>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let id = match web::check(&app.sessions, &parts.method, &parts.headers) {
         Ok(id) => id,
         Err(refused) => return refused,
     };
-    let body = match body_within(body, WEB_MAX_BODY).await {
+    let declared = parts
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok());
+    let large = web::bundle_method(&parts.headers);
+    let limit = match web::body_limit(large, declared) {
+        Ok(n) => n,
+        Err(why) => return web::error(StatusCode::PAYLOAD_TOO_LARGE, &why),
+    };
+    let mut turn = None;
+    if large.is_some() && declared.is_none_or(|n| n > WEB_MAX_BODY) {
+        match large_turn(&app).await {
+            Ok(t) => turn = Some(t),
+            Err(r) => return r,
+        }
+    }
+    let read = match &turn {
+        Some(_) => large_body_within(&app, body, limit).await,
+        None => body_within(body, limit).await,
+    };
+    let body = match read {
         Ok(b) => b,
         Err(r) => return r,
     };
+    if let Err(why) = web::check_large_body(&body, large) {
+        return web::error(StatusCode::PAYLOAD_TOO_LARGE, &why);
+    }
+    let parsed = serde_json::from_slice::<Value>(&body).ok();
     // One call per request: a batch would let one request try many passwords, or many
     // methods, past the per-request checks.
-    if serde_json::from_slice::<Value>(&body).is_ok_and(|v| v.is_array()) {
+    if parsed.as_ref().is_some_and(Value::is_array) {
         return axum::Json(jsonrpc::response(
             Value::Null,
             Err(RpcError::new(
@@ -288,7 +356,62 @@ async fn web_rpc(State(app): State<App>, req: Request) -> Response {
         ))
         .into_response();
     }
-    axum::Json(run_rpc(&app, &body, &Caller::Web(id)).await).into_response()
+    let heavy = parsed
+        .as_ref()
+        .and_then(|v| v.get("method"))
+        .and_then(Value::as_str)
+        .is_some_and(|m| web::WEB_HEAVY_METHODS.contains(&m));
+    drop(parsed);
+    if heavy && turn.is_none() {
+        match large_turn(&app).await {
+            Ok(t) => turn = Some(t),
+            Err(r) => return r,
+        }
+    }
+    // A method that has begun runs to its end, also where its browser has gone and this request with
+    // it: so it runs in a task of its own, which keeps the turn until then. The answer is made into
+    // bytes in the turn too, since a bundle's is large.
+    tokio::spawn(async move {
+        let answer = axum::Json(run_rpc(&app, &body, &Caller::Web(id)).await).into_response();
+        drop(turn);
+        answer
+    })
+    .await
+    .unwrap_or_else(|e| {
+        web::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("handler failed: {e}"),
+        )
+    })
+}
+
+/// [`body_within`] in the turn for large calls: a body not there in time is given up (408), so an
+/// upload that stalls does not keep the turn from every other large call.
+async fn large_body_within(app: &App, body: Body, limit: usize) -> Result<Bytes, Response> {
+    let time = app.large.body_time;
+    tokio::time::timeout(time, body_within(body, limit))
+        .await
+        .unwrap_or_else(|_| {
+            tracing::warn!(
+                seconds = time.as_secs(),
+                "gave up a large upload that did not finish in time"
+            );
+            Err(web::error(
+                StatusCode::REQUEST_TIMEOUT,
+                &format!(
+                    "the upload did not finish within {} seconds: send it again",
+                    time.as_secs()
+                ),
+            ))
+        })
+}
+
+/// Wait for the one turn for a browser's large calls.
+async fn large_turn(app: &App) -> Result<tokio::sync::OwnedSemaphorePermit, Response> {
+    Arc::clone(&app.large.turn)
+        .acquire_owned()
+        .await
+        .map_err(|_| web::error(StatusCode::SERVICE_UNAVAILABLE, "the service is stopping"))
 }
 
 /// The web app's files (`GET` anything else).
@@ -343,12 +466,18 @@ pub fn router(service: Arc<Service>, auth: Arc<Auth>, web: WebConfig) -> Router 
         auth,
         sessions: Arc::new(Sessions::new(web.port)),
         web: Arc::new(web),
+        large: Large::default(),
     };
+    routes(app)
+}
+
+fn routes(app: App) -> Router {
     Router::new()
         .route("/", post(rpc).get(files))
         // Each handler reads its own body, after its credentials are checked: the sign-in at
-        // most SIGN_IN_MAX_BODY, a browser session WEB_MAX_BODY, the cookie API MAX_BODY (for
-        // raw transactions and PSLTs of any size).
+        // most SIGN_IN_MAX_BODY, a browser session WEB_MAX_BODY (WEB_MAX_BUNDLE_BODY for a
+        // shared wallet's bundles, one at a time), the cookie API MAX_BODY (for raw transactions
+        // and PSLTs of any size).
         .route(
             "/api/session",
             get(session_get)
@@ -403,6 +532,7 @@ mod tests {
             auth: Arc::new(Auth::create_cookie(&dir).unwrap()),
             sessions: Arc::new(Sessions::new(0)),
             web: Arc::new(WebConfig::default()),
+            large: Large::default(),
         };
         let rpc = |caller: Caller, method: &str, params: Value| {
             let app = app.clone();
@@ -458,6 +588,644 @@ mod tests {
         assert_eq!(r["result"]["mnemonic"], json!(words.join(" ")), "{r}");
     }
 
+    /// A browser's shared-wallet rules ([WAL-7], web.rs): this device's keys before the wallet,
+    /// with their password; a wallet only as a cosigner (a coordinator is the command line's);
+    /// the words of new keys under the reveal rule; the next batch only with this session's own
+    /// unlock.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // one scenario, read top to bottom
+    async fn a_browser_makes_a_shared_wallet_only_as_a_cosigner() {
+        // covers: [WAL-7]
+        use crate::service::tests::{PW, service_without_wallet};
+        use ltr_primitives::Network;
+        use ltr_wallet::Mnemonic;
+        use ltr_wallet::multisig::multisig_keys;
+        use serde_json::{Value, json};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("w");
+        let app = App {
+            service: service_without_wallet(&dir),
+            auth: Arc::new(Auth::create_cookie(&dir).unwrap()),
+            sessions: Arc::new(Sessions::new(0)),
+            web: Arc::new(WebConfig::default()),
+            large: Large::default(),
+        };
+        let rpc = |caller: Caller, method: &str, params: Value| {
+            let app = app.clone();
+            let body = serde_json::to_vec(
+                &json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }),
+            )
+            .unwrap();
+            async move { run_rpc(&app, &body, &caller).await }
+        };
+        let reason = |v: &Value| v["error"]["data"]["reason"].clone();
+        let net = Network::Regtest;
+        let other = |b: u8, start: u32, count: u32| {
+            let keys = multisig_keys(
+                &Mnemonic::from_entropy(&[b; 32]).to_seed(""),
+                net,
+                start,
+                count,
+            );
+            ltr_wallet::watch_bundle_json(net, &keys)
+        };
+        let (id, _) = app.sessions.create().unwrap();
+        let (second, _) = app.sessions.create().unwrap();
+        let web = || Caller::Web(id.clone());
+
+        // Everything is checked before the words are sealed: a count past 1,000 per chain, or
+        // frames that cannot carry the bundle, leave nothing behind (the words would never have
+        // been shown).
+        let r = rpc(
+            web(),
+            "createmultisigkeys",
+            json!({ "password": PW, "count": 1001 }),
+        )
+        .await;
+        assert!(r["error"].is_object(), "{r}");
+        let r = rpc(
+            web(),
+            "createmultisigkeys",
+            json!({ "password": PW, "count": 300, "frame_bytes": 1000 }),
+        )
+        .await;
+        assert!(r["error"].is_object(), "{r}");
+        let info = rpc(web(), "getwalletinfo", json!([])).await;
+        assert_eq!(
+            info["result"]["multisig_keys_pending"],
+            json!(false),
+            "{info}"
+        );
+
+        // This device's keys first: the words once, the bundle, and the keys kept waiting.
+        let made = rpc(
+            web(),
+            "createmultisigkeys",
+            json!({ "password": PW, "count": 25 }),
+        )
+        .await;
+        let words = made["result"]["mnemonic"].as_str().unwrap().to_owned();
+        assert_eq!(words.split(' ').count(), 24, "{made}");
+        let own = made["result"]["bundle"].clone();
+        assert_eq!(own["keys"].as_array().unwrap().len(), 50);
+        let info = rpc(web(), "getwalletinfo", json!([])).await;
+        assert_eq!(info["result"]["loaded"], json!(false));
+        assert_eq!(
+            info["result"]["multisig_keys_pending"],
+            json!(true),
+            "{info}"
+        );
+        assert_eq!(info["result"]["multisig_keys_count"], json!(25));
+        assert_eq!(info["result"]["multisig_keys_unchecked"], json!(true));
+        // No other wallet is made meanwhile, new or restored.
+        for r in [
+            rpc(web(), "createwallet", json!([PW])).await,
+            rpc(web(), "createwallet", json!([PW, words])).await,
+        ] {
+            assert_eq!(reason(&r), json!("multisig_keys_exist"), "{r}");
+            assert_eq!(r["error"]["code"], json!(-4));
+        }
+        // The words again with their password, for a setup cut short before they were checked;
+        // never without it, and never the passphrase.
+        let r = rpc(web(), "revealmnemonic", json!(["wrong password"])).await;
+        assert_eq!(reason(&r), json!("wrong_password"), "{r}");
+        let r = rpc(web(), "revealmnemonic", json!([PW])).await;
+        assert_eq!(
+            r["result"],
+            json!({ "mnemonic": words, "has_passphrase": false })
+        );
+        let again = rpc(web(), "createmultisigkeys", json!({ "password": PW })).await;
+        assert_eq!(reason(&again), json!("multisig_keys_exist"), "{again}");
+        // The bundle again, with the password only.
+        let r = rpc(web(), "exportmultisigkeys", json!({ "count": 25 })).await;
+        assert!(r["error"].is_object(), "{r}");
+        // As many keys as were made, when no count is given.
+        let r = rpc(web(), "exportmultisigkeys", json!({ "password": PW })).await;
+        assert_eq!(r["result"]["keys"], own["keys"], "{r}");
+        let r = rpc(
+            web(),
+            "exportmultisigkeys",
+            json!({ "count": 25, "password": "wrong password" }),
+        )
+        .await;
+        assert_eq!(reason(&r), json!("wrong_password"), "{r}");
+        let r = rpc(
+            web(),
+            "exportmultisigkeys",
+            json!({ "count": 25, "password": PW, "frame_bytes": 1000 }),
+        )
+        .await;
+        assert_eq!(r["result"]["keys"], own["keys"], "{r}");
+        assert_eq!(r["result"]["key_id"], made["result"]["key_id"]);
+        assert_ne!(r["result"]["frames"].as_array().unwrap().len(), 0);
+        // A browser session exports at most 1,000 keys per chain in one call.
+        let r = rpc(
+            web(),
+            "exportmultisigkeys",
+            json!({ "count": 1001, "password": PW }),
+        )
+        .await;
+        assert!(r["error"].is_object(), "{r}");
+
+        let cosigners = json!([other(1, 0, 25), own, other(3, 0, 25)]);
+        // Never a coordinator from the page; a dry run of any setup is fine.
+        let r = rpc(
+            web(),
+            "createmultisig",
+            json!({ "threshold": 2, "cosigners": cosigners }),
+        )
+        .await;
+        assert_eq!(reason(&r), json!("cosigner_keys_needed"), "{r}");
+        let preview = rpc(
+            web(),
+            "createmultisig",
+            json!({ "threshold": 2, "cosigners": cosigners, "dry_run": true }),
+        )
+        .await;
+        let fingerprint = preview["result"]["setup_id"].clone();
+        assert_eq!(preview["result"]["own_slot"], Value::Null, "{preview}");
+        // With the keys' password the dry run knows this device's place; nothing is written yet.
+        let mine = rpc(web(), "createmultisig", json!({ "threshold": 2, "cosigners": cosigners, "dry_run": true, "own_keys": true, "password": PW })).await;
+        assert_eq!(mine["result"]["own_slot"], json!(1), "{mine}");
+        assert_eq!(mine["result"]["setup_id"], fingerprint);
+        assert_eq!(mine["result"]["cosigner_keys"][1]["own"], json!(true));
+        assert_eq!(mine["result"]["keys"]["receive"], json!(25));
+        // A setup without this device's keys is refused as a cosigner's wallet.
+        let without = json!([other(1, 0, 25), other(2, 0, 25), other(3, 0, 25)]);
+        let r = rpc(
+            web(),
+            "createmultisig",
+            json!({ "threshold": 2, "cosigners": without, "own_keys": true, "password": PW }),
+        )
+        .await;
+        assert_eq!(reason(&r), json!("multisig_not_a_cosigner"), "{r}");
+        // A fingerprint given with the call must be the setup's.
+        let r = rpc(web(), "createmultisig", json!({ "threshold": 2, "cosigners": cosigners, "own_keys": true, "password": PW, "setup_id": "0".repeat(40) })).await;
+        assert_eq!(reason(&r), json!("setup_id_mismatch"), "{r}");
+        assert_eq!(r["error"]["data"]["setup_id"], fingerprint);
+        // All of it: its first 16 digits alone are refused as too few, and nothing is made.
+        let all = fingerprint.as_str().unwrap();
+        assert_eq!(all.len(), 40);
+        let r = rpc(web(), "createmultisig", json!({ "threshold": 2, "cosigners": cosigners, "own_keys": true, "password": PW, "setup_id": &all[..16] })).await;
+        assert_eq!(reason(&r), json!("setup_id_length"), "{r}");
+        assert_eq!(r["error"]["data"]["digits"], json!(16));
+        let info = rpc(web(), "getwalletinfo", json!([])).await;
+        assert_eq!(info["result"]["loaded"], json!(false), "{info}");
+        // From a page, the wallet is written only with the fingerprint the cosigners compared.
+        let r = rpc(
+            web(),
+            "createmultisig",
+            json!({ "threshold": 2, "cosigners": cosigners, "own_keys": true, "password": PW }),
+        )
+        .await;
+        assert_eq!(reason(&r), json!("setup_id_needed"), "{r}");
+        let waiting = dir.join(ltr_wallet::cosigner::COSIGNER_KEYS_FILE);
+        let state = dir.join(ltr_wallet::cosigner::COSIGNER_STATE_FILE);
+        assert!(waiting.exists() && state.exists());
+        let made = rpc(web(), "createmultisig", json!({ "threshold": 2, "cosigners": cosigners, "own_keys": true, "password": PW, "setup_id": fingerprint })).await;
+        assert_eq!(made["result"]["own_slot"], json!(1), "{made}");
+        assert_eq!(made["result"]["setup_id"], fingerprint);
+        // The wallet holds the words now: their waiting file is gone, and its state file.
+        assert!(!waiting.exists() && !state.exists());
+        // With a wallet loaded, no key file is set aside: one put there is the person's to move.
+        std::fs::write(&waiting, b"a key file").unwrap();
+        let r = rpc(web(), "discardmultisigkeys", json!([])).await;
+        assert_eq!(reason(&r), json!("wallet_exists"), "{r}");
+        assert!(waiting.exists());
+        std::fs::remove_file(&waiting).unwrap();
+        let info = rpc(web(), "getwalletinfo", json!([])).await;
+        let m = &info["result"]["multisig"];
+        assert_eq!(m["setup_id"], fingerprint, "{info}");
+        assert_eq!(m["signs"], json!(true));
+        assert_eq!(m["keys"]["receive"], json!(25));
+        assert!(m["keys_left"]["receive"].as_u64().unwrap() > 0);
+        assert_eq!(info["result"]["words_unchecked"], json!(true));
+        // New words: the page may show them again with the password, until they are checked.
+        let r = rpc(web(), "revealmnemonic", json!([PW])).await;
+        assert_eq!(r["result"]["mnemonic"], json!(words), "{r}");
+        let backup = rpc(web(), "exportmultisigsetup", json!([])).await;
+        assert_eq!(backup["result"]["setup_id"], fingerprint, "{backup}");
+        assert_eq!(backup["result"]["format"], json!("lataris-multisig-setup"));
+        assert_eq!(
+            backup["result"]["cosigners"][1]["keys"],
+            cosigners[1]["keys"]
+        );
+
+        // The next batch: never without this session's own unlock.
+        let later = json!([other(1, 25, 10), other(2, 25, 10), other(3, 25, 10)]);
+        let r = rpc(
+            web(),
+            "importmultisigkeys",
+            json!({ "cosigners": later, "dry_run": true }),
+        )
+        .await;
+        assert_eq!(reason(&r), json!("wallet_locked"), "{r}");
+        rpc(Caller::Cli, "unlock", json!([PW, 60])).await;
+        let r = rpc(web(), "importmultisigkeys", json!({ "cosigners": later })).await;
+        assert_eq!(reason(&r), json!("unlocked_elsewhere"), "{r}");
+        let r = rpc(
+            web(),
+            "exportmultisigkeys",
+            json!({ "start": 25, "count": 10 }),
+        )
+        .await;
+        assert_eq!(reason(&r), json!("unlocked_elsewhere"), "{r}");
+        rpc(Caller::Cli, "lock", json!([])).await;
+        let r = rpc(web(), "unlock", json!([PW, 60])).await;
+        assert!(r["error"].is_null(), "{r}");
+        let r = rpc(
+            Caller::Web(second.clone()),
+            "importmultisigkeys",
+            json!({ "cosigners": later }),
+        )
+        .await;
+        assert_eq!(
+            reason(&r),
+            json!("unlocked_elsewhere"),
+            "another session: {r}"
+        );
+        // Cosigner 1's later keys in the batch are not this device's own: refused.
+        let r = rpc(
+            web(),
+            "importmultisigkeys",
+            json!({ "cosigners": later, "dry_run": true }),
+        )
+        .await;
+        assert_eq!(reason(&r), json!("multisig_own_key_differs"), "{r}");
+        let own_later = rpc(
+            web(),
+            "exportmultisigkeys",
+            json!({ "start": 25, "count": 10 }),
+        )
+        .await;
+        // The file says whose keys these are, and of which shared wallet.
+        assert_eq!(own_later["result"]["cosigner"], json!(1));
+        assert_eq!(own_later["result"]["setup_id"], fingerprint);
+        let later = json!([other(1, 25, 10), own_later["result"], other(3, 25, 10)]);
+        let preview = rpc(
+            web(),
+            "importmultisigkeys",
+            json!({ "cosigners": later, "dry_run": true }),
+        )
+        .await;
+        let next = preview["result"]["setup_id"].clone();
+        assert_ne!(next, fingerprint, "{preview}");
+        assert_eq!(preview["result"]["added"], json!(60));
+        let info = rpc(web(), "getwalletinfo", json!([])).await;
+        assert_eq!(
+            info["result"]["multisig"]["setup_id"], fingerprint,
+            "a dry run writes nothing"
+        );
+        rpc(web(), "recordsetupsaved", json!([])).await;
+        // Written only as the setup whose fingerprint was compared: a page must give it, and the
+        // service refuses another one, or a part of it, before it writes anything.
+        let r = rpc(web(), "importmultisigkeys", json!({ "cosigners": later })).await;
+        assert_eq!(reason(&r), json!("setup_id_needed"), "{r}");
+        for (id, why) in [
+            (&fingerprint, "setup_id_mismatch"),
+            (&json!(&next.as_str().unwrap()[..16]), "setup_id_length"),
+        ] {
+            for dry_run in [false, true] {
+                let ask = json!({ "cosigners": later, "setup_id": id, "dry_run": dry_run });
+                for caller in [web(), Caller::Cli] {
+                    if matches!(caller, Caller::Cli) && dry_run {
+                        continue;
+                    }
+                    let r = rpc(caller, "importmultisigkeys", ask.clone()).await;
+                    assert_eq!(reason(&r), json!(why), "{r}");
+                }
+            }
+        }
+        let info = rpc(web(), "getwalletinfo", json!([])).await;
+        let m = &info["result"]["multisig"];
+        assert_eq!(m["setup_id"], fingerprint, "nothing written: {m}");
+        assert_eq!(m["setup_saved"], json!(true));
+        let done = rpc(
+            web(),
+            "importmultisigkeys",
+            json!({ "cosigners": later, "setup_id": next }),
+        )
+        .await;
+        assert_eq!(done["result"]["setup_id"], next, "{done}");
+        let info = rpc(web(), "getwalletinfo", json!([])).await;
+        assert_eq!(
+            info["result"]["multisig"]["setup_saved"],
+            json!(false),
+            "another setup, another file"
+        );
+        assert_eq!(done["result"]["keys"]["receive"], json!(35));
+    }
+
+    /// The words of this device's waiting cosigner keys: checked once, a page sees them no more,
+    /// and the wallet made from them keeps no record of words to check. Setting the keys aside
+    /// makes room for new ones. Every device given the same key files, in whatever order, makes the
+    /// same setup with `by_key_id`; and the setup file and one cosigner's words, or sheets of them,
+    /// restore that cosigner's wallet.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // one setup from the keys to the restore, step by step
+    async fn a_shared_wallet_from_checked_words_in_any_order_and_its_restore() {
+        // covers: [WAL-7], [WAL-8]
+        use crate::service::tests::{PW, service_without_wallet};
+        use serde_json::{Value, json};
+        let tmp = tempfile::tempdir().unwrap();
+        let app_in = |name: &str| {
+            let dir = tmp.path().join(name);
+            let app = App {
+                service: service_without_wallet(&dir),
+                auth: Arc::new(Auth::create_cookie(&dir).unwrap()),
+                sessions: Arc::new(Sessions::new(0)),
+                web: Arc::new(WebConfig::default()),
+                large: Large::default(),
+            };
+            let (id, _) = app.sessions.create().unwrap();
+            (app, Caller::Web(id))
+        };
+        let rpc = |(app, caller): &(App, Caller), method: &str, params: Value| {
+            let (app, caller) = (app.clone(), caller.clone());
+            let body = serde_json::to_vec(
+                &json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }),
+            )
+            .unwrap();
+            async move { run_rpc(&app, &body, &caller).await }
+        };
+        let reason = |v: &Value| v["error"]["data"]["reason"].clone();
+        let devices = [app_in("a"), app_in("b"), app_in("c")];
+        let mut words = Vec::new();
+        let mut files = Vec::new();
+        for d in &devices {
+            let keys = json!({ "password": PW, "count": 25 });
+            let first = rpc(d, "createmultisigkeys", keys.clone()).await;
+            // Set aside, and made again: other keys, and the first are kept.
+            let r = rpc(d, "discardmultisigkeys", json!([])).await;
+            let kept = r["result"]["kept_as"].as_str().unwrap().to_owned();
+            assert!(d.0.service.dir().join(&kept).exists(), "{kept}");
+            let r = rpc(d, "discardmultisigkeys", json!([])).await;
+            assert_eq!(reason(&r), json!("no_multisig_keys"), "{r}");
+            let made = rpc(d, "createmultisigkeys", keys).await;
+            assert_ne!(made["result"]["key_id"], first["result"]["key_id"]);
+            // The check of the words: wrong ones first, then the right ones.
+            let phrase = made["result"]["mnemonic"].as_str().unwrap().to_owned();
+            for right in [false, true] {
+                let c = rpc(d, "getrecoverychallenge", json!([])).await;
+                let typed: Vec<&str> = c["result"]["positions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| {
+                        let i = usize::try_from(p.as_u64().unwrap()).unwrap() - 1;
+                        if right {
+                            phrase.split(' ').nth(i).unwrap()
+                        } else {
+                            "no"
+                        }
+                    })
+                    .collect();
+                let r = rpc(d, "checkrecoverywords", json!([PW, typed])).await;
+                assert_eq!(r["result"]["correct"], json!(right), "{r}");
+                let info = rpc(d, "getwalletinfo", json!([])).await;
+                assert_eq!(info["result"]["multisig_keys_unchecked"], json!(!right));
+            }
+            let r = rpc(d, "revealmnemonic", json!([PW])).await;
+            assert_eq!(reason(&r), json!("not_available_here"), "{r}");
+            words.push(phrase);
+            files.push(made["result"]["bundle"].clone());
+        }
+
+        // Each device lists the files in an order of its own; the setup is the same.
+        let mut ids = Vec::new();
+        for (i, d) in devices.iter().enumerate() {
+            let turned: Vec<Value> = (0..3).map(|k| files[(i + k) % 3].clone()).collect();
+            let ask = |more: Value| {
+                let mut v = json!({ "threshold": 2, "cosigners": turned, "own_keys": true,
+                                    "password": PW, "by_key_id": true });
+                for (k, x) in more.as_object().unwrap() {
+                    v[k] = x.clone();
+                }
+                v
+            };
+            let r = rpc(d, "createmultisig", ask(json!({ "dry_run": true }))).await;
+            let setup = r["result"].clone();
+            let keys = setup["cosigner_keys"].as_array().unwrap();
+            let key_ids: Vec<&str> = keys.iter().map(|k| k["key_id"].as_str().unwrap()).collect();
+            assert!(key_ids.is_sorted(), "{key_ids:?}");
+            let own = usize::try_from(setup["own_slot"].as_u64().unwrap()).unwrap();
+            assert_eq!(keys[own]["own"], json!(true));
+            let made = rpc(
+                d,
+                "createmultisig",
+                ask(json!({ "setup_id": setup["setup_id"] })),
+            )
+            .await;
+            assert_eq!(made["result"]["own_slot"], setup["own_slot"], "{made}");
+            assert_eq!(made["result"]["restored"], json!(false));
+            let info = rpc(d, "getwalletinfo", json!([])).await;
+            assert_eq!(info["result"]["words_unchecked"], json!(false), "{info}");
+            ids.push((
+                setup["setup_id"].clone(),
+                setup["first_address"].clone(),
+                own,
+            ));
+        }
+        assert_eq!((&ids[0].0, &ids[0].1), (&ids[1].0, &ids[1].1));
+        assert_eq!((&ids[0].0, &ids[0].1), (&ids[2].0, &ids[2].1));
+
+        // The setup file is not saved until the person says so.
+        let saved = |info: &Value| info["result"]["multisig"]["setup_saved"].clone();
+        let info = rpc(&devices[0], "getwalletinfo", json!([])).await;
+        assert_eq!(saved(&info), json!(false), "{info}");
+        let r = rpc(&devices[0], "recordsetupsaved", json!([])).await;
+        assert!(r["error"].is_null(), "{r}");
+        let info = rpc(&devices[0], "getwalletinfo", json!([])).await;
+        assert_eq!(saved(&info), json!(true), "{info}");
+
+        // B's device is lost: its words and the setup file any device saved bring its wallet back.
+        let backup = rpc(&devices[0], "exportmultisigsetup", json!([])).await["result"].clone();
+        let sheets = ltr_wallet::split::split_mnemonic(
+            &ltr_wallet::Mnemonic::parse(&words[1]).unwrap(),
+            2,
+            3,
+        )
+        .unwrap();
+        for (name, key, secret) in [
+            ("words", "mnemonic", json!(words[1])),
+            (
+                "sheets",
+                "shares",
+                json!([sheets[2].as_str(), sheets[0].as_str()]),
+            ),
+        ] {
+            let d = app_in(name);
+            let mut ask = json!({ "threshold": backup["threshold"], "cosigners": backup["cosigners"],
+                                  "password": PW, "setup_id": backup["setup_id"] });
+            ask[key] = secret;
+            ask["dry_run"] = json!(true);
+            let r = rpc(&d, "createmultisig", ask.clone()).await;
+            assert_eq!(r["result"]["setup_id"], ids[0].0, "{r}");
+            assert_eq!(r["result"]["own_slot"], json!(ids[1].2));
+            ask["dry_run"] = json!(false);
+            let r = rpc(&d, "createmultisig", ask.clone()).await;
+            assert_eq!(r["result"]["restored"], json!(true), "{r}");
+            let info = rpc(&d, "getwalletinfo", json!([])).await["result"].clone();
+            assert_eq!(info["restore_scanning"], json!(true), "{info}");
+            assert_eq!(info["words_unchecked"], json!(false));
+            assert_eq!(info["multisig"]["setup_id"], ids[0].0);
+            assert_eq!(info["multisig"]["signs"], json!(true));
+            assert_eq!(info["multisig"]["setup_saved"], json!(true));
+            // It hands out no address before the scan, and no invoice ever.
+            let r = rpc(&d, "getnewaddress", json!([])).await;
+            assert!(r["error"].is_object(), "{r}");
+            let r = rpc(&d, "createinvoice", json!({ "amount": "1" })).await;
+            assert_eq!(reason(&r), json!("invoice_shared_wallet"), "{r}");
+            assert_eq!(r["error"]["code"], json!(-4));
+        }
+        // Another person's words are not among the cosigners.
+        let d = app_in("other");
+        let stranger = ltr_wallet::Mnemonic::from_entropy(&[9; 32]);
+        let r = rpc(
+            &d,
+            "createmultisig",
+            json!({ "threshold": 2, "cosigners": backup["cosigners"], "password": PW,
+                    "mnemonic": stranger.phrase(), "dry_run": true }),
+        )
+        .await;
+        assert_eq!(reason(&r), json!("multisig_not_a_cosigner"), "{r}");
+    }
+
+    /// A large upload that stalls is given up after its time, and the next large call has its turn.
+    #[tokio::test]
+    async fn a_stalled_large_upload_ends_and_frees_the_turn() {
+        // covers: R-11 (the one turn for large calls)
+        use crate::service::tests::service_without_wallet;
+        use std::io::{Read, Write};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("w");
+        let app = App {
+            service: service_without_wallet(&dir),
+            auth: Arc::new(Auth::create_cookie(&dir).unwrap()),
+            sessions: Arc::new(Sessions::new(0)),
+            web: Arc::new(WebConfig::default()),
+            large: Large {
+                body_time: Duration::from_millis(300),
+                ..Large::default()
+            },
+        };
+        assert_eq!(Large::default().body_time, web::WEB_BUNDLE_BODY_TIME);
+        let (id, csrf) = app.sessions.create().unwrap();
+        let cookie = app.sessions.set_cookie(Some(&id));
+        let cookie = cookie.to_str().unwrap().split(';').next().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, routes(app)).await });
+        let head = |length: usize| {
+            format!(
+                "POST /api/rpc HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+                 Origin: http://127.0.0.1:{port}\r\nCookie: {cookie}\r\nX-CSRF-Token: {csrf}\r\n\
+                 Content-Type: application/json\r\nX-Ltr-Method: createmultisig\r\n\
+                 Connection: close\r\nContent-Length: {length}\r\n\r\n"
+            )
+        };
+        let call = |sent: Vec<u8>| {
+            tokio::task::spawn_blocking(move || {
+                let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+                s.write_all(&sent).unwrap();
+                let mut out = String::new();
+                s.read_to_string(&mut out).unwrap();
+                out
+            })
+        };
+        // 2 MiB announced, a few bytes sent, and the connection stays open.
+        let stalled = call(format!("{}{{", head(2 << 20)).into_bytes());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // A whole call past 1 MiB, waiting for its turn meanwhile.
+        let body = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"createmultisig","params":[]}}{}"#,
+            " ".repeat(2 << 20)
+        );
+        let whole = call(format!("{}{body}", head(body.len())).into_bytes());
+        let stalled = stalled.await.unwrap();
+        assert!(stalled.starts_with("HTTP/1.1 408"), "{stalled}");
+        let whole = whole.await.unwrap();
+        assert!(whole.starts_with("HTTP/1.1 200"), "{whole}");
+        assert!(whole.contains("threshold is required"), "{whole}");
+    }
+
+    /// A large call keeps its turn until it ends, also when its browser closes the connection: the
+    /// next one waits, so the service holds the bundles of one call at a time.
+    #[tokio::test]
+    async fn a_large_call_keeps_its_turn_when_its_browser_leaves() {
+        use crate::service::tests::service;
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("w");
+        let app = App {
+            service: service(&dir),
+            auth: Arc::new(Auth::create_cookie(&dir).unwrap()),
+            sessions: Arc::new(Sessions::new(0)),
+            web: Arc::new(WebConfig::default()),
+            large: Large::default(),
+        };
+        let turn = Arc::clone(&app.large.turn);
+        let wallet = app.service.wallet().unwrap();
+        let (id, csrf) = app.sessions.create().unwrap();
+        let cookie = app.sessions.set_cookie(Some(&id));
+        let cookie = cookie.to_str().unwrap().split(';').next().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let net = ltr_primitives::Network::Regtest;
+        let keys = |b: u8| {
+            let seed = ltr_wallet::Mnemonic::from_entropy(&[b; 32]).to_seed("");
+            ltr_wallet::watch_bundle_json(
+                net,
+                &ltr_wallet::multisig::multisig_keys(&seed, net, 0, 5),
+            )
+        };
+        let call = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "importmultisigkeys",
+                                       "params": [[keys(1), keys(2)], true] });
+        let body = format!("{call}{}", " ".repeat(2 << 20));
+        let request = format!(
+            "POST /api/rpc HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+             Origin: http://127.0.0.1:{port}\r\nCookie: {cookie}\r\nX-CSRF-Token: {csrf}\r\n\
+             Content-Type: application/json\r\nX-Ltr-Method: importmultisigkeys\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        tokio::spawn(async move { axum::serve(listener, routes(app)).await });
+        // The wallet is busy (a sync applying a block, say): a call that has begun waits for it, and
+        // holds the wallet's handle meanwhile.
+        let (locked, is_locked) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let held = Arc::clone(&wallet);
+        let sync = std::thread::spawn(move || {
+            let _busy = held.lock().unwrap();
+            locked.send(()).unwrap();
+            released.recv().unwrap();
+        });
+        is_locked.recv().unwrap();
+        let at_rest = Arc::strong_count(&wallet);
+        let running = || Arc::strong_count(&wallet) - at_rest;
+        for _ in 0..3 {
+            let sent = request.clone().into_bytes();
+            let browser = tokio::task::spawn_blocking(move || {
+                let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                s.write_all(&sent).unwrap();
+                s
+            })
+            .await
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert_eq!((turn.available_permits(), running()), (0, 1));
+            drop(browser);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!((turn.available_permits(), running()), (0, 1));
+        }
+        release.send(()).unwrap();
+        let free = tokio::time::timeout(Duration::from_secs(30), turn.acquire()).await;
+        assert!(free.is_ok(), "the turn is given back when the call ends");
+        sync.join().unwrap();
+        assert_eq!(Arc::strong_count(&wallet), at_rest - 1);
+    }
+
     /// Split recovery words ([WAL-16]) follow the reveal rule in a browser (the Android app's
     /// bridge included): made and checked only for a wallet made from the page whose words were
     /// never checked, then never; the command line makes and checks them at any time, and both
@@ -474,6 +1242,7 @@ mod tests {
             auth: Arc::new(Auth::create_cookie(&dir).unwrap()),
             sessions: Arc::new(Sessions::new(0)),
             web: Arc::new(WebConfig::default()),
+            large: Large::default(),
         };
         let app = app_in(tmp.path().join("w"));
         let rpc = |app: &App, caller: Caller, method: &str, params: Value| {

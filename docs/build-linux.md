@@ -81,6 +81,7 @@ pnpm --filter @ltr/wallet-web build            # or one app: apps/wallet-web/dis
 | Explorer | `@ltr/explorer-web` | `ltr-explorer --web-dir apps/explorer-web/dist` |
 | Faucet | `@ltr/faucet-web` | `ltr-faucet --web-dir apps/faucet-web/dist` |
 | Point of sale | `@ltr/pos` | its own server, `node apps/pos/server/dist/main.js` (`docs/POS.md`) |
+| Pay page | `@ltr/pay-page` | compiled into `ltr-walletd` (`docs/PAY.md`): build it before the Rust build, or the program refuses `--pay-bind` |
 | Website | `@ltr/website` | any static file server (`apps/website/dist`) |
 
 The apps import the TypeScript SDK (`packages/sdk`) from its build output; `pnpm build` builds it first. When

@@ -11,6 +11,8 @@ import { Block, errorText, QueryView } from "./common";
 import { netUnits, receivedUnverified, StatusBadge, txKind } from "./Overview";
 import { useConnection } from "./NetworkSettings";
 import { paymentVerified } from "../network";
+import { isShared } from "../shared";
+import { useLoaded } from "../wallet";
 import { CancelPayment, SpeedUp, speedUpKind } from "./SpeedUp";
 import { displayLabel } from "../text";
 import { t as tr } from "../i18n/t";
@@ -65,6 +67,7 @@ export function TxPage() {
   // Address-book labels as shown (displayLabel); one with nothing visible left is no label.
   const labels = new Map((book.data ?? []).map((b) => [b.address, displayLabel(b.label)]));
   const connection = useConnection();
+  const shared = isShared(useLoaded());
   return (
     <QueryView query={tx} what={tr("tx.transaction")}>
       {(t) => (
@@ -136,10 +139,11 @@ export function TxPage() {
                 <Hash value={t.txid} full copy />
               </Sheet>
             </section>
-            {speedUpKind(t) && (speedUpKind(t) === "replace" || can("cpfp")) && (
+            {/* A shared wallet's replacement needs the other cosigners' signatures: it is not made here. */}
+            {!shared && speedUpKind(t) && (speedUpKind(t) === "replace" || can("cpfp")) && (
               <SpeedUp key={t.txid} tx={t} kind={speedUpKind(t) ?? "replace"} />
             )}
-            {speedUpKind(t) === "replace" && <CancelPayment key={`cancel-${t.txid}`} tx={t} />}
+            {!shared && speedUpKind(t) === "replace" && <CancelPayment key={`cancel-${t.txid}`} tx={t} />}
             <Block id="tx-outputs" title={tr("tx.outputs")}>
               <Table
                 moreLabel={tr("common.more_columns")}

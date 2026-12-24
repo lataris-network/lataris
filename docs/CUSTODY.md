@@ -36,7 +36,7 @@ These commands work in bash and zsh. Enter the wallet password without echo firs
    ltr-wallet-cli --network regtest --walletdir ~/signer export-watch --multisig --count 1000 > a.json
    ```
    A bundle of 1,000 keys per chain is megabytes of public keys: too large for QR codes (a [WAL-10] reader
-   holds at most 1 MiB, and frames carry PSLTs only). Bundles travel on removable media in both
+   holds at most 1 MiB, so one bundle as `LTRW/` frames carries at most 265 keys per chain). Bundles travel on removable media in both
    directions, once each: B's bundle leaves B, and A's and C's bundles go **to** B once, for steps 2 and 4
    (and again for each later key batch, "Running out of addresses"). Use new media, written once
    (write-once discs, or a new drive never used elsewhere), carrying nothing but the bundle files; check each
@@ -44,7 +44,11 @@ These commands work in bash and zsh. Enter the wallet password without echo firs
    transfers, nothing goes to B but PSLTs, as frames.
 2. **Agree on the order** (A, B, C) and check the bundles: each cosigner computes `sha256sum` of all three
    bundle files it holds, and the cosigners compare the sums over a second channel (a call, in person). A
-   coordinator given another bundle would make addresses that the cosigners cannot spend from.
+   coordinator given another bundle would make addresses that the cosigners cannot spend from. Where a
+   cosigner runs `ltr-walletd`, `createmultisig` with `dry_run: true` gives the setup's fingerprint
+   (`setup_id`) before anything is written: the same on every machine only for the same keys in the same
+   order, and the same as `setup_id` in step 5. Give it to `createmultisig` as `setup_id` and a setup that
+   differs is refused.
 3. **The coordinator:**
    ```sh
    { echo '['; cat a.json; echo ','; cat b.json; echo ','; cat c.json; echo ']'; } |
@@ -160,21 +164,26 @@ account-1 multisig keys. So, per cosigner:
   machine to get the address;
 - **the setup record**: "2-of-3, order A, B, C, network …, account 1", and a copy of all three bundles (or
   their SHA-256 sums plus where the bundles are kept). Without the three public key sets in order, the
-  addresses cannot be recomputed, even by two cosigners who still have their words;
+  addresses cannot be recomputed, even by two cosigners who still have their words. The coordinator's
+  `exportmultisigsetup` gives all of it as one file, the setup file: the threshold, the bundles in their order and
+  the fingerprint they are checked against. Save it again after every key batch;
 - a passphrase, if any, kept apart from the words.
 
 A multisig wallet has no self-test address and no restore test (`testrestore` refuses it). Rehearse a
 recovery instead: from two cosigners' words and the three bundles, build the multisig wallets on fresh
-machines (`create-multisig`), and spend a small test coin to a new address with them.
+machines (`create-multisig`, or `create-multisig --setup <setup file>`, which refuses a file whose keys do not give
+its fingerprint), and spend a small test coin to a new address with them.
 
 **Running out of addresses.** Each multisig wallet holds the keys exported to it (1,000 per chain by
 default) and `getwalletinfo` warns below 100. Export more from every cosigner (`exportmultisigkeys` with
 `start`, or `export-watch --multisig --start <n>`), check the sums again, and add them in the same order to
 every multisig wallet: `importmultisigkeys` on the coordinator; on a signer, a new `create-multisig` from
 the larger bundles in a new wallet directory (or `importmultisigkeys`, unlocked, if it runs `ltr-walletd`).
-Either way a cosigner's wallet checks the new keys in its own place against its words, as at setup. The
-air-gapped cosigner exports its share offline. Every wallet's `setup_id` changes with the new batch: compare
-them again once all of them hold it.
+Either way a cosigner's wallet checks the new keys in its own place against its words, as at setup. A
+cosigner's multisig wallet exports its own next batch itself (`exportmultisigkeys` with `start`, unlocked), so
+the air-gapped cosigner exports its share offline from the wallet it signs with. Every wallet's `setup_id`
+changes with the new batch: `importmultisigkeys` with `dry_run: true` gives the new one before it is written.
+Compare it, and give it to the call that writes (`setup_id`), which refuses any other setup.
 
 ## Hash-based and hybrid keys: not available
 SLH-DSA (version 0x03) and hybrid ML-DSA + SLH-DSA (version 0x04) outputs are specified ([LOCK-6], [LOCK-7],

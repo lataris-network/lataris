@@ -73,6 +73,11 @@ test.describe("every language, one wallet", () => {
           await spa(path);
           await expect.poll(() => page.evaluate(() => location.pathname)).toBe(path);
           const h1 = (await page.getByRole("heading", { level: 1 }).first().innerText()).trim();
+          if (name === "recovery") {
+            // The restore test needs a wallet service of one's own: no word of it here, nor a way to its setting.
+            await expect(page.locator("main .recovery-card")).toBeVisible();
+            await expect(page.locator('main a[href="/settings"]')).toHaveCount(0);
+          }
           expect(h1.length, `${lang}${path} heading`).toBeGreaterThan(0);
           if (path === "/" && width === 1440) overview = h1;
           expect(KEY_SHOWN.test(await page.locator("body").innerText()), `${lang}${path}: a catalogue key is shown`).toBe(false);

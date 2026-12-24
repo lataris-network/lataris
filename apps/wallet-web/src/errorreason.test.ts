@@ -23,10 +23,13 @@ function rustReasons(): Set<string> {
     "crates/ltr-wallet-api/src/attempts.rs",
     "crates/ltr-wallet-api/src/swap/runtime.rs",
     "crates/ltr-wallet/src/wallet.rs",
+    "crates/ltr-wallet/src/wallet/aside.rs",
     "crates/ltr-wallet/src/watchframes.rs",
     "crates/ltr-wallet/src/wallet/everyday.rs",
     "crates/ltr-wallet/src/wallet/migrate.rs",
     "crates/ltr-wallet/src/wallet/treevaults.rs",
+    "crates/ltr-wallet/src/multisig.rs",
+    "crates/ltr-wallet-api/src/methods/multisig.rs",
     "crates/ltr-wallet/src/treevault.rs",
     "crates/ltr-wallet-api/src/methods/vaults.rs",
     "crates/ltr-wallet/src/error.rs",
@@ -38,6 +41,7 @@ function rustReasons(): Set<string> {
     "crates/ltr-json/src/params.rs",
     "crates/ltr-wallet-web/src/vault.rs",
     "bins/ltr-walletd/src/lib.rs",
+    "bins/ltr-walletd/src/service.rs",
     "bins/ltr-walletd/src/methods.rs",
   ];
   for (const f of files) {
@@ -45,6 +49,8 @@ function rustReasons(): Set<string> {
     for (const m of src.matchAll(/(?:with_reason|reasoned|QuoteFail::new)\(\s*"([a-z_]+)"/g)) found.add(m[1] as string);
     if (f.endsWith("wallet-api/src/methods.rs")) for (const m of src.matchAll(/Some\("([a-z_]+)"\)/g)) found.add(m[1] as string);
     for (const m of src.matchAll(/reason:\s*"([a-z_]+)"/g)) found.add(m[1] as string);
+    // The shared wallet's checks name their reason as the first argument of `bad` and `bad_cosigner`.
+    if (f.endsWith("ltr-wallet/src/multisig.rs")) for (const m of src.matchAll(/\bbad(?:_cosigner)?\(\s*"([a-z_]+)"/g)) found.add(m[1] as string);
     // The sheets' reasons are raised through a closure, `r("share_checksum")` (crates/ltr-wallet/src/split.rs).
     if (f.endsWith("ltr-wallet/src/split.rs")) for (const m of src.matchAll(/\br\(\s*"([a-z_]+)"/g)) found.add(m[1] as string);
     for (const m of src.matchAll(/\(\s*"[^"]+",\s*"(swap_[a-z_]+)",?\s*\)/g)) found.add(m[1] as string);
@@ -87,8 +93,9 @@ describe("the reasons of failures", () => {
     const raised = rustReasons();
     const unknown = [...raised].filter((r) => !isReason(r));
     expect(unknown).toEqual([]);
-    // Reasons only this side makes up: a session the service no longer knows, a missing wallet answered by an older service.
-    const tsOnly = new Set(["session_expired", "session_refused", "sign_in_link_refused"]);
+    // Reasons only this side makes up: a session the service no longer knows, a missing wallet answered by an older service, a
+    // large call that did not arrive in time.
+    const tsOnly = new Set(["session_expired", "session_refused", "sign_in_link_refused", "upload_too_slow"]);
     const unraised = REASON_LIST.filter((r) => !raised.has(r) && !tsOnly.has(r));
     expect(unraised).toEqual([]);
   });

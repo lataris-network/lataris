@@ -49,12 +49,83 @@ type Amounts<K extends string> = { [P in K]: string } & { [P in K as `${P}_units
 
 export type Balances = Amounts<"confirmed" | "unconfirmed" | "immature" | "total">;
 
+/** One cosigner's keys in a shared wallet's setup (`createmultisig`, `getwalletinfo.multisig`). */
+export interface SharedCosigner {
+  slot: number;
+  /** A short name of the cosigner's keys, shown in the setup and in its key file. */
+  key_id: string;
+  keys: { receive: number; change: number };
+  /** These are this device's own keys. */
+  own: boolean;
+}
+
+/** A shared wallet's setup as the service computed it (docs/WALLET.md, "Shared wallets"). */
+export interface SharedSetup {
+  threshold: number;
+  cosigners: number;
+  /** This device's place in the setup (null: it holds no keys). */
+  own_slot: number | null;
+  /** The setup's fingerprint: what the cosigners compare. */
+  setup_id: string;
+  /** The keys every cosigner has, per chain: the addresses the setup can hand out. */
+  keys: { receive: number; change: number };
+  cosigner_keys: SharedCosigner[];
+  first_address: string | null;
+  dry_run?: boolean;
+  /** `importmultisigkeys`: how many keys the batch added. */
+  added?: number;
+}
+
+/** `getwalletinfo.multisig`: the setup, the addresses left per chain, and whether this device signs. */
+export type SharedInfo = SharedSetup & {
+  keys_left: { receive: number; change: number };
+  signs: boolean;
+  /** The person said the setup file of these keys is saved (`recordsetupsaved`), or the wallet was restored from it. */
+  setup_saved?: boolean;
+};
+
+/** What a shared wallet is restored from: the setup file's content, and the cosigner's words or sheets. */
+export interface RestoreShared {
+  setup: { threshold: number; cosigners: KeyBundle[]; setupId: string };
+  words: { mnemonic: string } | { sheets: string[] };
+  passphrase: string;
+  password: string;
+}
+
+/** A cosigner's public keys as a file (`exportmultisigkeys`; the answer saved as it is). */
+export interface KeyBundle {
+  format: string;
+  version: number;
+  network: string;
+  keys: unknown[];
+  key_id?: string;
+  frames?: string[];
+  /** The next keys of a loaded shared wallet: whose they are (`cosigner`, from 0) and of which setup. */
+  cosigner?: number;
+  setup_id?: string;
+}
+
 export type WalletInfo =
-  | { loaded: false; network: string; node_height: number | null; sync_error: string | null }
+  | {
+      loaded: false;
+      network: string;
+      node_height: number | null;
+      sync_error: string | null;
+      /** This device's cosigner keys were made and wait for their shared wallet. */
+      multisig_keys_pending?: boolean;
+      /** The keys per chain the waiting keys were made with. */
+      multisig_keys_count?: number;
+      /** The recovery words of the waiting keys were never checked: they can still be shown again. */
+      multisig_keys_unchecked?: boolean;
+      /** The wallet service's folder, for a command to run beside it. */
+      wallet_dir?: string;
+    }
   | {
       loaded: true;
       network: string;
-      kind: "hd" | "watchonly";
+      kind: "hd" | "watchonly" | "multisig";
+      /** A shared wallet's setup (`kind` "multisig"). */
+      multisig?: SharedInfo | null;
       locked: boolean;
       unlocked_for: number | null;
       synced_height: number | null;
@@ -63,6 +134,8 @@ export type WalletInfo =
       gap_exceeded: boolean;
       /** A wallet restored from its words that has not finished its first scan: it hands out no address yet. */
       restore_scanning?: boolean;
+      /** A new shared or watch-only wallet before the end of its first scan, or a rescan: no address is handed out until it ends. */
+      rescanning?: boolean;
       /** Receive addresses below this index are from before the restore (SPEC [WAL-8]). */
       pre_restore_receive_end?: number | null;
       /** A new wallet whose recovery words were never checked: the page holds on finishing that (backup.ts). */
@@ -258,7 +331,17 @@ export type Decoded = {
   complete: boolean;
   /** `mine`: the input spends this wallet's coin (absent without a wallet). `sequence`: with the transaction's
    * `version`, whether it sets a relative lock ([TX-9]). */
-  inputs: ({ address: string | null; signed: boolean; mine?: boolean; sequence?: number } & Amounts<"amount">)[];
+  inputs: ({
+    address: string | null;
+    signed: boolean;
+    mine?: boolean;
+    sequence?: number;
+    /** Signatures that verify, and for a shared wallet's input who signed (places in setup order). */
+    signatures?: number;
+    multisig?: { threshold: number; cosigners: number; signed_by: number[] };
+  } & Amounts<"amount">)[];
+  /** Valid signatures still needed over every input (null: one input's need is unknown). */
+  signatures_missing?: number | null;
   /** `role` is what the PSLT's maker wrote and is never trusted; `mine` is this wallet's own judgement
    * from its keys (`null`: it leaves the wallet), absent without a wallet. */
   outputs: ({
@@ -365,7 +448,8 @@ async function request(path: string, init: RequestInit): Promise<unknown> {
       keepToken("");
       onSignedOut();
     }
-    throw new ApiError(r.status, message);
+    // 408: a call with every cosigner's key file did not arrive in time (`WEB_BUNDLE_BODY_TIME`, bins/ltr-walletd/src/web.rs).
+    throw new ApiError(r.status, message, null, r.status === 408 ? { reason: "upload_too_slow" } : null);
   }
   return body;
 }
@@ -422,6 +506,10 @@ export async function signOut(): Promise<void> {
 
 let nextId = 1;
 
+/** The calls that carry every cosigner's key file: each names its method in a header, and only then does the service
+ * read a body past 1 MiB (`WEB_BUNDLE_METHODS` in bins/ltr-walletd/src/web.rs). */
+const BUNDLE_METHODS: ReadonlySet<string> = new Set(["createmultisig", "importmultisigkeys"]);
+
 /** Call a wallet method. */
 export async function rpc<T>(method: string, params: unknown = []): Promise<T> {
   // The browser wallet's build answers from its vault's worker (src/backend/browser.ts).
@@ -430,6 +518,7 @@ export async function rpc<T>(method: string, params: unknown = []): Promise<T> {
   const id = nextId++;
   const body = (await request("/api/rpc", {
     method: "POST",
+    ...(BUNDLE_METHODS.has(method) ? { headers: { "x-ltr-method": method } } : {}),
     body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
   })) as { result?: T; error?: { code: number; message: string; data?: unknown } };
   if (body.error) throw new ApiError(200, body.error.message, body.error.code, body.error.data);
@@ -620,6 +709,68 @@ export const wallet = {
   importLabels: (jsonl: string, includeContacts = false) =>
     rpc<LabelImport>("importlabels", { jsonl, ...(includeContacts ? { include_contacts: true } : {}) }),
   recoveryCard: () => rpc<RecoveryCard>("getrecoverycard"),
+  /** This device's own cosigner keys, made before the shared wallet exists (only while no wallet is loaded). */
+  createMultisigKeys: (password: string, count: number, frameBytes?: number) =>
+    rpc<{ mnemonic: string; key_id: string; bundle: KeyBundle; frames?: string[] }>("createmultisigkeys", {
+      password,
+      count,
+      ...(frameBytes === undefined ? {} : { frame_bytes: frameBytes }),
+    }),
+  /** This device's keys again: before the wallet exists with the password they were made with, later (unlocked) the
+   * next batch from `start`. */
+  exportMultisigKeys: (r: { password?: string; count?: number; start?: number; frameBytes?: number }) =>
+    rpc<KeyBundle & { key_id: string }>("exportmultisigkeys", {
+      ...(r.password === undefined ? {} : { password: r.password }),
+      ...(r.count === undefined ? {} : { count: r.count }),
+      ...(r.start === undefined ? {} : { start: r.start }),
+      ...(r.frameBytes === undefined ? {} : { frame_bytes: r.frameBytes }),
+    }),
+  /** The setup and its fingerprint (`dryRun`: nothing is written), or the shared wallet itself (with `setupId`, the
+   * fingerprint the cosigners compared), from this device's own waiting keys. `cosigners` are the key files (or their
+   * frames), this device's own among them, in any order: the setup lists them by key ID. */
+  createMultisig: (r: { threshold: number; cosigners: unknown[]; password: string; dryRun: boolean; setupId?: string }) =>
+    rpc<SharedSetup & { birth_height?: number }>("createmultisig", {
+      threshold: r.threshold,
+      cosigners: r.cosigners,
+      own_keys: true,
+      by_key_id: true,
+      password: r.password,
+      ...(r.dryRun ? { dry_run: true } : {}),
+      ...(r.setupId === undefined ? {} : { setup_id: r.setupId }),
+    }),
+  /** A cosigner's shared wallet again, from its recovery words (or the sheets of split words) and the setup file, whose
+   * order of cosigners and fingerprint it keeps; `dryRun`: the setup and this cosigner's place only. */
+  restoreMultisig: (r: RestoreShared & { dryRun: boolean }) =>
+    rpc<SharedSetup & { birth_height?: number }>("createmultisig", {
+      threshold: r.setup.threshold,
+      cosigners: r.setup.cosigners,
+      setup_id: r.setup.setupId,
+      restore: true,
+      password: r.password,
+      ...("mnemonic" in r.words ? { mnemonic: r.words.mnemonic } : { shares: r.words.sheets }),
+      ...(r.passphrase ? { passphrase: r.passphrase } : {}),
+      ...(r.dryRun ? { dry_run: true } : {}),
+    }),
+  /** Set this device's waiting keys aside (sealed, under another name), so that a wallet or new keys can be made. */
+  discardMultisigKeys: () => rpc<{ kept_as: string }>("discardmultisigkeys"),
+  /** The person says the setup file is saved. */
+  recordSetupSaved: () => rpc<null>("recordsetupsaved"),
+  /** Take a shared wallet made from a wrong setup away (only one no payment ever reached): this device's keys wait again for
+   * their shared wallet, and the wallet's files stay under another name. */
+  discardMultisigWallet: (password: string, setupId: string) =>
+    rpc<{ kept_as: string }>("discardmultisigwallet", { password, setup_id: setupId }),
+  /** Later batches of every cosigner's keys, in setup order; with `dryRun` the new fingerprint only, else with `setupId`, the
+   * new fingerprint the cosigners compared. */
+  importMultisigKeys: (cosigners: unknown[], dryRun: boolean, setupId?: string) =>
+    rpc<SharedSetup & { keys_left?: { receive: number; change: number } }>("importmultisigkeys", {
+      cosigners,
+      ...(dryRun ? { dry_run: true } : {}),
+      ...(setupId === undefined ? {} : { setup_id: setupId }),
+    }),
+  /** The shared wallet's setup as a backup file (public keys only). */
+  exportMultisigSetup: () => rpc<Record<string, unknown>>("exportmultisigsetup"),
+  /** Copies of one payment signed by different cosigners, merged. */
+  combinePslt: (pslts: string[]) => rpc<{ pslt: string; complete: boolean }>("combinepslt", { pslts }),
   /** The frames of an animated QR code for a PSLT (SPEC [WAL-10]). */
   psltFrames: (pslt: string, frameBytes?: number) =>
     rpc<{ frames: string[] }>("encodepsltframes", frameBytes === undefined ? { pslt } : { pslt, frame_bytes: frameBytes }),

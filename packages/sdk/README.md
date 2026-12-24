@@ -33,6 +33,10 @@ invoiceStatusText(now).text; // "Waiting for payment", "Paid · 1 confirmation",
   (checksum and its variant, case, prefix, version, length, padding), per network.
 - **Payment links** ([WAL-8]): `parsePaymentUri`, `formatPaymentUri`, `checkText`, with the same rules
   and canonical form as the Rust parser in `crates/ltr-wallet/src/payreq.rs`.
+- **Pay links**: `signPayLink` signs the link to an order's payment page on `ltr-walletd`'s pay
+  listener (docs/PAY.md), on the shop's server only; known answers in `vectors/pay-link.json`. Ship when the
+  signed webhook says `"confirmed": true` for the order's own amount (docs/PAY.md, "When to ship"); a visit to the
+  return URL is no proof of payment.
 - **Clients.** `WalletClient` (balances, addresses, `send`, invoices, fees, history), `NodeClient`
   (chain info, blocks, transactions, mempool, fees, `validateAddress`, `sendRawTransaction`), and
   `call(method, params)` for anything else. `JsonRpcClient` is the transport (JSON-RPC 2.0, Basic auth,

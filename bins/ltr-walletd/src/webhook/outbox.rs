@@ -28,7 +28,7 @@ pub const MAX_FAILED: usize = 1_000;
 
 /// Write `bytes` to `path` whole: a temporary file (mode 0600; on Windows an owner-only ACL),
 /// synced, then renamed.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     let fail = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
     #[cfg(unix)]
@@ -103,6 +103,13 @@ pub fn load_or_create_secret(walletdir: &Path) -> Result<Zeroizing<String>, Stri
     Ok(secret)
 }
 
+/// 16 random hex characters: a part of an event's id.
+pub(super) fn random_name() -> Result<String, String> {
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).map_err(|_| "no randomness available".to_owned())?;
+    Ok(hex::encode(b))
+}
+
 /// What was last reported for one invoice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Seen {
@@ -131,6 +138,12 @@ impl Seen {
             stage: 0,
             events: 0,
         }
+    }
+
+    /// Whether the event that reported this said `confirmed`: settled, at the meter's "everyday"
+    /// step or past it.
+    pub(super) fn told_confirmed(&self) -> bool {
+        matches!(self.status.as_str(), "paid" | "overpaid") && self.stage >= 2
     }
 
     fn to_json(&self) -> Value {
@@ -168,8 +181,8 @@ impl Seen {
 /// What the webhooks remember between runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct State {
-    /// A random name for this wallet's events (16 hex characters), the first part of every
-    /// event id, so ids from two wallets never collide at one receiver.
+    /// A random name for this wallet's events ([`random_name`]), the first part of every event
+    /// id, so ids from two wallets never collide at one receiver.
     pub instance: String,
     /// The number the next event's file gets.
     pub next_seq: u64,
@@ -180,10 +193,8 @@ pub(super) struct State {
 impl State {
     /// A fresh state with a random instance name.
     pub(super) fn new() -> Result<Self, String> {
-        let mut b = [0u8; 8];
-        getrandom::fill(&mut b).map_err(|_| "no randomness available".to_owned())?;
         Ok(Self {
-            instance: hex::encode(b),
+            instance: random_name()?,
             next_seq: 1,
             invoices: BTreeMap::new(),
         })
@@ -242,7 +253,8 @@ impl State {
 pub(super) struct Event {
     /// Its place in the outbox (file name).
     pub seq: u64,
-    /// The id receivers dedupe on: `<instance>-<invoice>-<n>`.
+    /// The id receivers dedupe on: `<instance>-<invoice>-<n>-<start>` (without `<start>` in an
+    /// event file written before it was added).
     pub id: String,
     /// The invoice it is about.
     pub invoice: u64,
@@ -281,7 +293,7 @@ impl Event {
         let id = v.get("id")?.as_str()?.to_owned();
         let invoice = match v.get("invoice") {
             Some(i) => i.as_u64()?,
-            // `<instance>-<invoice>-<n>`, the instance being hex.
+            // `<instance>-<invoice>-…`, the instance being hex.
             None => id.split('-').nth(1)?.parse().ok()?,
         };
         let after = match v.get("after") {

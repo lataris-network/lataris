@@ -43,6 +43,13 @@ export function bool(o: JsonObject, key: string, what: string): boolean {
   return v;
 }
 
+/** True or false, or `null` when the field is `null` or missing. */
+export function optBool(o: JsonObject, key: string, what: string): boolean | null {
+  const v = o[key];
+  if (v === undefined || v === null) return null;
+  return bool(o, key, what);
+}
+
 /** A non-negative safe integer (heights, counts, ids, Unix seconds). */
 export function int(o: JsonObject, key: string, what: string): number {
   const v = o[key];

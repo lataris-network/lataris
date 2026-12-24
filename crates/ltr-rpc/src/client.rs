@@ -20,6 +20,7 @@ pub struct Client {
     url: String,
     credentials: Credentials,
     agent: ureq::Agent,
+    max_answer: u64,
 }
 
 impl Client {
@@ -33,7 +34,15 @@ impl Client {
             url: url.to_owned(),
             credentials,
             agent,
+            max_answer: crate::MAX_BODY as u64,
         }
+    }
+
+    /// Read answers of up to `bytes` (default: [`crate::MAX_BODY`]), from a server the caller trusts.
+    #[must_use]
+    pub fn with_max_answer(mut self, bytes: u64) -> Self {
+        self.max_answer = bytes;
+        self
     }
 
     /// Authenticate with the cookie file at `cookie` (see [`Auth::create_cookie`]).
@@ -139,7 +148,7 @@ impl Client {
         let v: Value = resp
             .body_mut()
             .with_config()
-            .limit(crate::MAX_BODY as u64)
+            .limit(self.max_answer)
             .read_json()
             .map_err(|e| ClientError::Connection(format!("bad response from {}: {e}", self.url)))?;
         match v.get("error") {
@@ -176,6 +185,41 @@ pub fn param(word: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An answer past the limit is refused, and read where the caller asked for more.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_largest_answer_is_the_caller_s_choice() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut part = [0; 1024];
+                while !request.ends_with(b"}") {
+                    let n = s.read(&mut part).unwrap();
+                    request.extend_from_slice(part.get(..n).unwrap());
+                }
+                let body = json!({ "result": "x".repeat(1000) }).to_string();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\
+                     Content-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                s.write_all((head + &body).as_bytes()).unwrap();
+            }
+        });
+        let ask = |limit: u64| {
+            Client::with_user(&url, "user", "password", Duration::from_secs(10))
+                .with_max_answer(limit)
+                .call("any", &[])
+        };
+        assert!(matches!(ask(500), Err(ClientError::Connection(_))));
+        assert_eq!(ask(2000).unwrap(), json!("x".repeat(1000)));
+        server.join().unwrap();
+    }
 
     #[test]
     fn parameter_parsing() {

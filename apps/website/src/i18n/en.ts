@@ -49,9 +49,9 @@ export const en = {
   "route.wallets.h1": "Wallets",
   "route.wallets.title": "Wallets",
   "route.wallets.label": "Wallets",
-  "route.wallets.description": "The desktop app, the web wallet, swaps on Testnet, payment requests, coin control, recovery words, offline signing and multisig.",
+  "route.wallets.description": "The desktop app, the web wallet, swaps on Testnet, payment requests, coin control, recovery words, offline signing, shared wallets, a pay page for shops and multisig.",
   "route.wallets.seo.title": "Lataris wallets: desktop, web and Android",
-  "route.wallets.seo.description": "The Lataris wallets: the desktop app, the web wallet and the Android app, with swaps on Testnet, payment requests, coin control, recovery words, offline signing and multisig.",
+  "route.wallets.seo.description": "The Lataris wallets: desktop app, web wallet and Android app. Shared wallets, a pay page for shops, payment requests, recovery words and offline signing.",
   "route.run-a-node.h1": "Run a node",
   "route.run-a-node.title": "Run a node",
   "route.run-a-node.label": "Run a node",
@@ -129,6 +129,7 @@ export const en = {
   "doc.node": "The node guide",
   "doc.rpc": "Node API",
   "doc.wallet": "Wallet guide",
+  "doc.pay": "The pay page guide",
   "doc.swaps": "Swaps guide",
   "doc.sdk": "SDK guide",
   "doc.release": "Release guide",
@@ -211,7 +212,7 @@ export const en = {
   "home.built.node": "Node",
   "home.built.node.text": "A full node that checks every rule and relays blocks over encrypted connections. See [Run a node](/run-a-node).",
   "home.built.wallet": "Wallet",
-  "home.built.wallet.text": "A wallet service on your own computer, with a web wallet and a command line. See [Wallets](/wallets).",
+  "home.built.wallet.text": "A wallet service on your own computer, with a web wallet and a command line, for your own wallet or a [shared wallet](/wallets#shared-wallets). A shop can also run its [pay page](/wallets#pay-page) on it. See [Wallets](/wallets).",
   "home.built.desktop": "Desktop app",
   "home.built.desktop.text": "Runs a node and the wallet together on Windows, macOS and Linux. [Download it](/download).",
   "home.built.explorer": "Explorer",
@@ -627,7 +628,7 @@ export const en = {
   "security.limits.break": "Coins against a break of ML-DSA itself. The hash-based fallbacks are active on regtest only, and the rescue rule is a draft.",
   "security.limits.path": "An ordinary peer connection against an attacker in its path from the start. It is encrypted but not authenticated, unless the operator pins the peer.",
   "security.limits.words": "Recovery words that are lost or stolen.",
-  "security.limits.signin": "The web wallet’s sign-in link. Until it is used, it works for whoever opens it first, within 10 minutes.",
+  "security.limits.signin": "The sign-in link of the web wallet that your own `ltr-walletd` serves. Until it is used, it works for whoever opens it first, within 10 minutes.",
   "security.limits.memory": "Copies of keys left in memory or swap. Secrets are wiped after use, but not every copy.",
   "security.limits.more": "The threat model",
 
@@ -738,11 +739,17 @@ export const en = {
   "wallets.web.title": "The web wallet: for small amounts",
   "wallets.web.p1": "The web wallet runs in your browser. [Open it at wallet.lataris.com](url:wallet) for the main network, or [testnet-wallet.lataris.com](url:testnetwallet) for Testnet’s test coins. You can also use the one that `ltr-walletd` serves on your own machine, on loopback, and signs you in to with a one-time link. Use it for small, everyday amounts. Keep larger amounts offline or in multisig.",
   "wallets.web.li1": "Create a wallet. The 24 recovery words are shown once, and three of them are checked.",
-  "wallets.web.li2": "Receive (a QR code of a payment link), payment requests with a live status, send with a review of the exact transaction, history, and an address book.",
-  "wallets.web.li3": "Speed up a stuck payment. Replace one you sent with a higher fee, or spend from one you received with a fee that pays for both (child pays for parent).",
-  "wallets.web.li4": "Choose the coins a payment spends, freeze coins, label anything, print a recovery card, and move a payment to an offline signer as an animated QR code.",
-  "wallets.web.li5": "The browser can unlock the wallet for at most five minutes, and never sees the recovery words again after they are created.",
-  "wallets.web.li6": "Every change needs the session cookie, a CSRF token and a same-origin request. Pages from other origins, DNS rebinding and framing are refused.",
+  "wallets.web.li2": "Receive (a QR code of a payment link), send with a review of the exact transaction, history, labels and an address book.",
+  "wallets.web.li3": "Speed up a stuck payment: replace one you sent with a higher fee.",
+  "wallets.web.li4": "Print a recovery card.",
+  "wallets.web.li5": "The recovery words are not shown again after they are created.",
+  "wallets.web.p2": "The web wallet that your own `ltr-walletd` serves can also do this:",
+  "wallets.web.li6": "Payment requests with a live status.",
+  "wallets.web.li7": "Choose the coins a payment spends, and freeze coins.",
+  "wallets.web.li8": "Spend from a payment you received with a fee that pays for both (child pays for parent).",
+  "wallets.web.li9": "Move a payment to an offline signer as an animated QR code.",
+  "wallets.web.li10": "The browser can unlock the wallet for at most five minutes.",
+  "wallets.web.li11": "Every change needs the session cookie, a CSRF token and a same-origin request. Pages from other origins, DNS rebinding and framing are refused.",
 
   // Swaps: Bitcoin, Ether and USDC are coin names and stay exactly as written, in Latin letters, never declined
   "wallets.swaps.title": "Swaps",
@@ -757,15 +764,33 @@ export const en = {
   "wallets.requests.li1": "The amount is read exactly, in LTR, with at most 8 decimals and no signs or exponents. A label or message is at most 256 characters, without control or text-direction characters. A link is at most {bytes} bytes.",
   "wallets.requests.li2": "A link for another network is refused, never “converted”. So is one with a parameter starting `req-`, since the wallet understands none.",
   // The status words are the ones the web wallet shows.
-  "wallets.requests.li3": "A **payment request** is one the wallet keeps, on a fresh address no other request uses. Its status (unpaid, pending, paid, overpaid, underpaid, expired) is computed from the wallet’s transactions each time, so it follows a reorganisation. Only payments in blocks make a request paid, and the wallet never calls a payment final.",
+  "wallets.requests.li3": "A **payment request** is one the wallet keeps, on a fresh address no other request uses. Its status (unpaid, pending, paid, overpaid, underpaid, expired) is computed from the wallet’s transactions each time, so it follows a reorganisation. Only payments in blocks make a request paid, and the wallet never calls a payment final. Payment requests are in the desktop app and in the web wallet that your own `ltr-walletd` serves.",
   "wallets.requests.li4": "Payment requests are not in the recovery words. After a restore, make new requests and tell payers that old links are no longer valid, because an old unpaid request’s address can be handed out again.",
+  "wallets.pay.title": "A pay page for shops",
+  "wallets.pay.p1": "A shop can take LTR on a pay page of its own, served by its own wallet service, `ltr-walletd`. The shop signs a link for each order. The customer who opens it sees the exact amount, the address, a QR code and the time left to pay, in one of thirteen languages, and the page follows the payment live: waiting, seen, confirmed.",
+  "wallets.pay.li1": "**No middleman.** Payments go directly to the shop, and nobody else holds the money.",
+  "wallets.pay.li2": "**A server that cannot spend.** The server holds a watch-only wallet with no key, so whoever takes over the server cannot spend.",
+  "wallets.pay.li3": "**The shop’s own wallet tells it.** The wallet service tells the shop of payments with signed webhooks. Ship an order when a webhook first reports it confirmed, for the order’s own amount and in time, never because the page or its return link was visited. On the main network, confirmed means {count} confirmations, about ten minutes.",
+  "wallets.pay.li4": "**Signed links.** The shop’s server signs them with `signPayLink` of the [TypeScript SDK](/developers#sdks), or with `ltr-wallet-cli invoice pay-link`. A link that was changed, or that the shop never signed, is refused.",
+  "wallets.pay.p2": "The pay page is off until you turn it on, and needs a reverse proxy with TLS in front of it. A shared wallet makes no payment requests, so it cannot take orders. WooCommerce shops have a plugin, Lataris Pay, which shows the payment on the shop’s own order pages and works with the shop’s own wallet service.",
+  "wallets.pay.more": "The pay page guide",
 
   "wallets.coins.title": "Coin control, labels and the fee cap",
   // “Choose coins” and “Send it anyway” are the web wallet's own button names.
-  "wallets.coins.control": "**Coin control.** Every coin is listed with its label, confirmations and state. A payment can name the coins it spends (in the web wallet, “Choose coins”). A frozen coin is never chosen by coin selection, a fee bump or a child payment, and stays frozen across restarts.",
-  "wallets.coins.labels": "**Labels** for addresses, transactions and single outputs, exported and imported as BIP-329 JSON Lines, frozen coins included. A whole file is checked before anything changes. Labels are not in the recovery words. Keep the export if you want them after a restore.",
+  "wallets.coins.control": "**Coin control.** Every coin is listed with its label, confirmations and state. A payment can name the coins it spends (“Choose coins”). A frozen coin is never chosen by coin selection, a fee bump or a child payment, and stays frozen across restarts. Coin control is in the desktop app and in the web wallet that your own `ltr-walletd` serves.",
+  "wallets.coins.labels": "**Labels** for addresses, transactions and single outputs, exported and imported as BIP-329 JSON Lines, frozen coins included. A whole file is checked before anything changes. Labels are not in the recovery words. Keep the export if you want them after a restore. Exporting and importing them is in the desktop app and in the web wallet that your own `ltr-walletd` serves.",
   "wallets.coins.cap": "**Fee cap.** The wallet builds no payment, fee bump or child payment above {rate} unit/vB, or with a fee above {fee} LTR, unless told to for that payment. No rate above {max} unit/vB is accepted at all. The cap guards against a mistyped rate. A payment that spends many coins can need it raised.",
   "wallets.coins.dust": "**Dust warning.** An output worth less than the fee of spending it later is refused unless you confirm it (“Send it anyway”).",
+  "wallets.shared.title": "Shared wallets",
+  "wallets.shared.p1": "A shared wallet is one wallet for several people, from 2 to 16. Each has their own keys on their own device, and you choose how many of the devices must sign each payment: M of N. With 2 of 3, for example, any 2 of the 3 devices must sign each payment, and one device alone cannot spend.",
+  "wallets.shared.p2": "To make one:",
+  "wallets.shared.li1": "**Each device makes its own keys.** It shows 24 recovery words for its person to write down, and saves a key file, which holds public keys only.",
+  "wallets.shared.li2": "**The key files are exchanged.** Every device takes the key files of all the others.",
+  "wallets.shared.li3": "**Everyone compares the same fingerprint.** Each device shows the fingerprint of the setup, 40 digits. Compare all of them, in person or on a call. Create the wallet only if they are the same on every device.",
+  "wallets.shared.keep": "Each person keeps two things: **their own 24 words and the setup file**. Both are needed to restore that person’s wallet: the words alone are not enough. The setup file holds public keys only, so nobody can spend with it, but it shows all the wallet’s addresses. When keys are added, save the new setup file.",
+  "wallets.shared.pay": "To pay, one person builds the payment, signs it and passes it on as a file or, if it is small, as QR codes. The next checks what it pays before signing. The payment can be sent once M devices have signed. Give payers addresses from one device only, because two devices can show the same next address.",
+  "wallets.shared.where": "Shared wallets are in the desktop app and in the web wallet that your own `ltr-walletd` serves, with one wallet service on each person’s device. The browser wallet ([wallet.lataris.com](url:wallet) and [testnet-wallet.lataris.com](url:testnetwallet)) and the Android app do not make or restore them.",
+  "wallets.shared.limits": "A shared wallet has no payment requests, swaps, message signing or recovery card, and a payment on its way cannot be sped up or cancelled from its pages. For watch-only wallets and the command line, see [Watch-only and multisig](/wallets#multisig).",
 
   "wallets.backup.title": "Recovery words and the recovery card",
   "wallets.backup.p1": "The 24 recovery words, and the passphrase if you set one, restore every key. The wallet file holds them encrypted with Argon2id and XChaCha20-Poly1305. Every key comes from the words and no raw secret key can be imported, which keeps every coin open to the [drafted rescue rule](/cryptography#rescue).",
@@ -773,10 +798,11 @@ export const en = {
   "wallets.backup.sheets": "The recovery words can also be kept as sheets that follow the SLIP-39 standard: when you create a wallet, choose “Split the backup into sheets”. By default any 2 of 3 sheets restore the wallet, and one sheet alone reveals nothing. Keep each sheet in a different place. A passphrase is never on a sheet.",
   "wallets.backup.p2": "The recovery card is a printable page with what a restore needs besides the words: the network, the mnemonic scheme (BIP39 English, 24 words), the derivation pattern, the wallet file and software versions, the creation date, the block the wallet scans from, and a self-test address (the receive address at index 0). The browser never receives the words after the wallet is created, so the card has 24 numbered blank lines to write them on by hand.",
   // “Test a restore” and “Receive” are the web wallet's own names.
-  "wallets.backup.p3": "“Test a restore” derives the self-test address from the words and says whether it matches. Nothing is imported or stored. Comparing the card with the Receive page is no test: once the address at index 0 has been paid, Receive shows a newer one.",
+  "wallets.backup.p3": "With your own wallet service, a restore test derives the self-test address from the words and says whether it matches: run `ltr-wallet-cli call testrestore -` on the computer that runs the service. Nothing is imported or stored. Comparing the card with the Receive page is no test: once the address at index 0 has been paid, Receive shows a newer one.",
+  "wallets.backup.shared": "For a [shared wallet](/wallets#shared-wallets), each person restores with their own 24 words and the setup file. No sheets are made for it, and it has no recovery card or restore test.",
 
   "wallets.confirmations.title": "Confirmations",
-  "wallets.confirmations.p1": "The wallet counts confirmations by the work on top of a payment: about a minute of the network’s work for small payments, ten minutes for everyday amounts and an hour for large ones. It never calls a payment final. How hard a payment is to reverse depends on the network’s mining power against what an attacker could rent or build. On a young network, wait longer for large amounts.",
+  "wallets.confirmations.p1": "The wallet counts confirmations by the work on top of a payment: about a minute of the network’s work for small payments, ten minutes for everyday amounts and an hour for large ones. It never calls a payment final. How hard a payment is to reverse depends on the network’s mining power against what an attacker could rent or build. On a young network, wait longer for large amounts. The browser wallet shows the number of confirmations, not the work.",
 
   "wallets.cli.title": "The command line",
   "wallets.cli.p1": "`ltr-wallet-cli call …` talks to a running wallet service. `ltr-wallet-cli create`, `restore`, `sign` and others work on a wallet directory directly, with no node. That is what an offline signer needs.",
@@ -794,13 +820,13 @@ export const en = {
   "wallets.qr.p1": "A signed input carries an ML-DSA-65 signature and key, about 5 KB, which is too much for one QR code. So a PSLT travels as a series of frames, shown one after another, and no cable or USB stick has to touch the offline machine.",
   "wallets.qr.li1": "The reader takes frames in any order and skips copies. It refuses a frame of another PSLT, and joins them only when the SHA-256 checksum over the whole PSLT matches. The joined PSLT is then reviewed like any other before signing.",
   // “Move a payment”, Pause, Previous and Next are the web wallet's own names.
-  "wallets.qr.li2": "In the web wallet, “Move a payment” shows a PSLT as an animated QR code (a frame every 0.4 s, with Pause, Previous and Next, paused from the start when the system asks for reduced motion) and reads one with the camera, or from pasted frames. The camera needs a secure context, which `http://127.0.0.1` is.",
+  "wallets.qr.li2": "In the web wallet that your own `ltr-walletd` serves, “Move a payment” shows a PSLT as an animated QR code (a frame every 0.4 s, with Pause, Previous and Next, paused from the start when the system asks for reduced motion) and reads one with the camera, or from pasted frames. The camera needs a secure context, which `http://127.0.0.1` is.",
   "wallets.qr.li3": "On an offline machine, `ltr-wallet-cli frames encode` and `frames decode` do the same as text.",
   "wallets.qr.more": "The wallet guide",
 
   "wallets.multisig.title": "Watch-only and multisig",
   "wallets.multisig.p1": "ML-DSA keys cannot be derived from public data, so there are no extended public keys. A watch-only wallet (a merchant’s server, say) holds a versioned bundle of public keys exported by the signing wallet, {keys} per chain by default. It warns when fewer than 100 remain, names the index to export more from, and refuses to reuse an address when it runs out.",
-  "wallets.multisig.p2": "An output can require M of N signatures, with N up to 16. A multisig wallet is a threshold and one key bundle per cosigner, in an agreed order. A coordinator holds no key. It builds the PSLT and combines the signed copies. Each cosigner recognises change by its own setup, so a coordinator cannot redirect it. A setup that lists one key twice is refused.",
+  "wallets.multisig.p2": "An output can require M of N signatures, with N up to 16. On the command line, a multisig wallet is a threshold and one key bundle per cosigner, in an agreed order. It can also be a coordinator, which holds no key: it builds the PSLT and combines the signed copies. Each cosigner recognises change by its own setup, so a coordinator cannot redirect it. A setup that lists one key twice is refused.",
 
   // ==== node
   "node.lede": "Run Lataris on your own computer: the desktop app, or the node from the command line. A node checks every block and every payment against the rules itself.",
@@ -1017,13 +1043,13 @@ export const en = {
   "developers.apis.node": "**The node’s API:** JSON-RPC 2.0, read-only REST, server-sent events and Prometheus metrics, on loopback, with a cookie or users with roles (read, mining, wallet, admin).",
   "developers.apis.proofs": "**Transaction inclusion proofs:** `gettxoutproof` proves that transactions are in a block (the header and a partial merkle tree), and `verifytxoutproof` checks one with only the header, so a pruned node can verify proofs of blocks it no longer keeps.",
   // PSLT: the format of a partially signed transaction; keep the abbreviation
-  "developers.apis.wallet": "**The wallet service’s API**, including payment requests and PSLT creation, signing and combination.",
+  "developers.apis.wallet": "**The wallet service’s API**, including payment requests, shared wallets, and PSLT creation, signing and combination.",
   "developers.apis.explorer": "**The explorer’s API:** blocks, transactions, addresses and the mempool as JSON.",
   "developers.apis.more": "The node API reference",
 
   "developers.sdks.title": "SDKs",
   "developers.sdks.p1": "Three SDKs give the same checks in the same order, tested against the same vectors: exact amounts, addresses and payment links checked as the wallet checks them, and clients for the node’s and the wallet service’s APIs. Each is used from a copy of the repository.",
-  "developers.sdks.ts": "**TypeScript:** `@ltr/sdk`, with no runtime dependencies, for Node 22 or later and browsers. In a page it signs in with a one-time token, as the web wallet does, so credentials never reach the browser. The point-of-sale app is built on it.",
+  "developers.sdks.ts": "**TypeScript:** `@ltr/sdk`, with no runtime dependencies, for Node 22 or later and browsers. In a page it signs in with a one-time token, as the web wallet that your own `ltr-walletd` serves does, so credentials never reach the browser. The point-of-sale app is built on it. On a shop’s server it signs the links of a [pay page](/wallets#pay-page).",
   "developers.sdks.rust": "**Rust:** `lataris-sdk`, with a blocking JSON-RPC client.",
   "developers.sdks.python": "**Python:** `lataris_sdk`, for Python 3.10 or newer, on the standard library alone.",
   "developers.sdks.more": "The SDK guide",
@@ -1163,10 +1189,10 @@ export const en = {
 
   // “Restore with your recovery words” is the web wallet's own link: use the wallet's words in your language
   "faq.password.q": "I forgot my wallet password.",
-  "faq.password.a": "The password only unlocks the wallet file on your computer, and nobody can reset it. Restore the wallet from its 24 recovery words: choose to restore a wallet in the app and type the words, or in the web wallet choose “Restore with your recovery words” under the password field. Without the words, or enough sheets of a split backup, the coins cannot be recovered.",
+  "faq.password.a": "The password only unlocks the wallet file on your computer, and nobody can reset it. Restore the wallet from its 24 recovery words: choose to restore a wallet in the app and type the words, or in the web wallet choose “Restore with your recovery words” under the password field. Without the words, or enough sheets of a split backup, the coins cannot be recovered. A [shared wallet](/wallets#shared-wallets) also needs its setup file.",
 
   "faq.reset.q": "What happens when the testnet is reset?",
-  "faq.reset.a": "A reset starts a new chain: the blocks, balances and history of the old one are gone, and the coins with them. Your recovery words still give you the same addresses on the new chain, where they start empty. Install the newest release, start the app with a new data folder, restore your wallet from its words, and get test coins from the faucet again. See [Testnet](/testnet).",
+  "faq.reset.a": "A reset starts a new chain: the blocks, balances and history of the old one are gone, and the coins with them. Your recovery words still give you the same addresses on the new chain, where they start empty. Install the newest release, start the app with a new data folder, restore your wallet from its words, and get test coins from the faucet again. A shared wallet also needs its setup file. See [Testnet](/testnet).",
 
   // What the services keep: a privacy statement, translate it exactly. The DB-IP credit is required by its licence
   "faq.keeps.q": "What do the services keep about me?",

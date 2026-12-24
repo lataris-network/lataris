@@ -254,10 +254,15 @@ final class PaymentPolicy {
 					case self::LATE:
 						return $do( 'hold', self::LATE, 'late' );
 					case self::EXPIRED:
-						// Money that was in blocks and is gone is the merchant's to look at; an order
-						// that only ever saw a payment in the mempool, or none, is cancelled.
-						return self::UNDERPAID === $state
-							? $do( 'hold', self::REVERSED, 'reversed' )
+						// Money that was in blocks and is gone is the merchant's to look at. A payment that
+						// was on its way at the last check is not given up at once: on its way into a block it
+						// can be missing for a moment. The order waits again, and is cancelled when the next
+						// check finds nothing either.
+						if ( self::UNDERPAID === $state ) {
+							return $do( 'hold', self::REVERSED, 'reversed' );
+						}
+						return self::SEEN === $state
+							? $do( 'note', self::AWAITING, 'dropped' )
 							: $do( 'cancel', self::EXPIRED, 'expired' );
 				}
 				return $none;

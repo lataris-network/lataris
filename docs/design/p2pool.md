@@ -1,12 +1,13 @@
 # Design: a mining pool with no operator (P2Pool style)
 
-Status: **design proposal, not implemented.** Nothing in this document is a rule of Lataris until the owner
-approves an activation height; for this design that is the start (genesis) of the main share chain. It proposes
-**no consensus change** (§12). Stage 0 of the build plan, a simulation of the share chain, is done: its results
-and the changes they led to are in §18. A second pass over Stage 0 corrected the model and some of
-its figures, measured stronger attacks, and wrote the exact rules (integer arithmetic, encodings, limits) that
-Stage 1 builds from; what it changed is listed in §18.9, and what Stage 1 must prove in §18.10. Every statement is
-marked by what it rests on:
+Status: **design proposal; Stage 1 (the core library, no network) built.** Nothing in this document is a rule
+of Lataris until the owner approves an activation height; for this design that is the start (genesis) of the main
+share chain. It proposes **no consensus change** (§12). Stage 0 of the build plan, a simulation of the share
+chain, is done: its results and the changes they led to are in §18. A second pass over Stage 0 corrected the model
+and some of its figures, measured stronger attacks, and wrote the exact rules (integer arithmetic, encodings,
+limits) that Stage 1 builds from; what it changed is listed in §18.9, and what Stage 1 must prove in §18.10.
+Stage 1, `crates/ltr-p2pool` with an independent Python reference, proves every point of §18.10; what it proved
+and the rules building it made exact are in §18.11. Every statement is marked by what it rests on:
 
 - **Decided**: fixed by the chain's rules (`docs/SPEC.md`) or by code and measurements in this repository.
 - **Proposed**: this design's choice, to be confirmed or changed on the test network.
@@ -126,11 +127,16 @@ Share (wire) =
   ‖ wtxids: Vec<Hash256>         full form only: the wtxids of the block's other transactions, in block order
 ```
 
+A pruned share ends with its `form` byte: it has no `wtxids` field, not even an empty count (the sizes below
+count it so). *(Made exact by Stage 1, §18.11.)*
+
 - **The block a share describes** has `n` ≤ 4,096 transactions, the coinbase first (a template with more is
   trimmed, §6.3). Both branches have the same length, `ceil(log2 n)` hashes (0 for a coinbase alone, at most 12):
   under [HASH-4], where an odd last element is carried up unchanged, the first leaf has a sibling at every level.
   A root is the fold `h ← TaggedHash("LTR/merkle", h ‖ sibling)` from the leaf. In the full form `wtxids` has
   exactly `n − 1` entries, and the merkle root of the coinbase wtxid followed by them equals `witness_root`.
+  Decoding checks only that the branches are equally long and at most 12; that their length is `ceil(log2 n)` is
+  checked in validation (§7.1, step 6) and only for the full form, the one that gives `n`. *(Stage 1, §18.11.)*
 - **Share id** = the header's block id, `SHA256d(header)` ([HASH-3]). When the share is a block, both ids agree.
 - **Chain id** = `TaggedHash("LTR/p2pchain", network genesis block id ‖ the parameter encoding of §17)`. Two share
   chains (main and a later "mini") never accept each other's shares.
@@ -170,6 +176,8 @@ gives `header.witness_root`.
   about 30 minutes. Uncles do not enter it.
 - **Ceiling:** `share_bits = asert_bits`, except that when `target(asert_bits) < target(header.bits)` (harder than
   the main target of the same header), `share_bits = header.bits`. So every block is also a share. The ceiling
+  applies at every height, the first share's included (its `asert_bits` is `genesis_bits`): otherwise a first share
+  whose `genesis_bits` is harder than main's target could be a block without being a share. *(Stage 1, §18.11.)* The ceiling
   does not feed back: the next share's target is computed from `A`, `P` and the times alone. It is applied after
   the floor, so where main's target is easier than the floor (possible on the testnet, whose `pow_limit` is
   `0x1f3fffff`), a share is exactly as hard as a block.
@@ -261,9 +269,10 @@ is known before hashing, since the share's target is.
 Inputs: the parent `P`, the new share's payout lock `λ_s` and weight `w_s` (§5.3), `V` = `coinbase_value`, and
 `K_eff` (below). Every input of the direct set and the lottery comes from the **parent's window** (changed after
 the simulation, §18.4), which the new share's miner cannot change; `λ_s`, `w_s` and `V` move no lottery point.
-All arithmetic is on exact non-negative integers (products stay below 2^320 and sums below 2^271, so 384 bits
-suffice); `floor` is integer division. A lock is compared by its 34-byte encoding (`version ‖ 0x20 ‖ program`),
-as bytes.
+All arithmetic is on exact non-negative integers (products stay below 2^335 and sums below 2^271, so 384 bits
+suffice: a weight is at most 2^255, a window credits at most 5 × 4,320 of them, and the largest product is `V`,
+below 2^64, times such a sum); `floor` is integer division. A lock is compared by its 34-byte encoding
+(`version ‖ 0x20 ‖ program`), as bytes.
 
 0. If `P` is the genesis, the coinbase has one output, `V` to `λ_s`, and the split ends.
 1. For every payout lock `λ` credited in `P`'s window, `w_λ` is the sum of its credits; `W_par = Σ w_λ` and
@@ -429,6 +438,25 @@ Cheap checks first; the RandomX hash only when everything else holds.
 
 A share that fails a step is invalid, except the clock limit of §5.6 and a missing parent, main parent or uncle,
 which make it wait, and an empty budget, which makes it wait with no score (§7.2).
+
+*Made exact by Stage 1 (§18.11):*
+
+- **Within step 4** the main parent's `bits` and the header's time against the main parent's median time past are
+  checked first, since the ceiling needs a valid `header.bits`; then `share_bits`, the share chain's median, and
+  rule 3 of §5.7. The clock limit is checked after step 5, so a share that is both invalid and too new is invalid.
+- **Which ids are remembered as invalid** (step 2). The share data, the witness item and the branches are bound to
+  the id only through the coinbase, which step 6 rebuilds. A copy of a valid share with other share data or
+  branches has the same id, so a failure before step 6 that depends on them, and any failure of step 6 itself,
+  refuses the message without remembering its id. Failures that depend on the header alone (the main parent's
+  `bits`, the time against its median time past) and failures after step 6 (the proof of work) are remembered.
+  Without this a peer could get a valid share refused by sending a damaged copy first; a node's block checks
+  guard blocks the same way (`ConsensusError::is_mutation`).
+- **How many are remembered.** Every such header costs its sender nothing, so the memory is bounded: the last
+  4,096 ids of headers wrong in themselves and, apart from them, the last 4,096 ids whose proof of work failed. The
+  first kind cannot push out the second: forgetting a header costs one comparison when it comes again, forgetting
+  a failed proof of work costs a hash, and pushing one out takes 4,096 others, each a hash the budgets of §7.2
+  have let through. A forgotten id is never taken as valid: its share is checked and refused again, and a share
+  built on it waits for its parent instead of being invalid.
 
 ### 7.2 Budgets (proposed)
 
@@ -633,7 +661,7 @@ Each stage ends with what it proves; a stage does not start until the one before
 | Stage | Work | What it proves |
 |---|---|---|
 | 0. Simulator | A discrete-event model of the share chain: latency, uncles, ASERT, PPLNS and lottery, selfish share mining, uncle choice against the lottery, budgets (`scripts/p2pool_sim/`) | The interval, window, `K`, uncle depth and penalty hold up; the gain of selfish share mining and of uncle grinding is small, or the parameters change here. **Done: §18** (`K` and the lottery's inputs changed) |
-| 1. Core library | `ltr-p2pool` without network: encodings, validation, ASERT share target, split and lottery, coinbase builder, template trimming; vectors and an independent Python reference (as `scripts/vectors/`) | The checklist of §18.10: exact sums on generated windows; at most `K_eff + 1` (65) outputs; a 65-output block built from a share chain is accepted as the tip by a regtest node and checked under main's parameters: **no consensus change** |
+| 1. Core library | `ltr-p2pool` without network: encodings, validation, ASERT share target, split and lottery, coinbase builder, template trimming; vectors and an independent Python reference (as `scripts/vectors/`) | The checklist of §18.10: exact sums on generated windows; at most `K_eff + 1` (65) outputs; a 65-output block built from a share chain is accepted as the tip by a regtest node and checked under main's parameters: **no consensus change**. **Done: §18.11** (`crates/ltr-p2pool`, `scripts/vectors/p2pool_ref.py`) |
 | 2. Network | Transport and address manager reuse, messages, sync, relay, budgets, full-block rule; multi-node tests with latency and hostile peers | Nodes converge; withheld main-target shares get no weight; an invalid-share flood stays within budget while honest shares still arrive |
 | 3. Desktop and testnet | `ltr-miner --p2pool`, the local endpoint, metrics; the testnet share chain | Real uncle rates and verification times match the simulator; payouts arrive and mature on a public chain |
 | 4. Phones and apps | `ltr-light-miner` p2pool mode, the desktop and Android screens, translations | First-sync time, battery and data use on real phones (the unknowns of §10) |
@@ -684,7 +712,7 @@ Each stage ends with what it proves; a stage does not start until the one before
    of main's blocks. **Answered by the second pass** (§6.2, §6.3, §18.2): with a fixed `K` of 64, a pool of many
    similar miners that found every block would need 44 % of block space to spend its payouts; `K_eff` now falls
    with the pool's share of the blocks, which bounds that at about 11.5 % at any share. The thresholds are to be
-   reviewed against real payout spending once a pool finds a large share of main's blocks.
+   checked against real payout spending once a pool finds a large share of main's blocks.
 
 ## 17. Parameters (all proposed)
 
@@ -1168,3 +1196,71 @@ independent Python reference (as `scripts/vectors/`):
     (a pot of at least 64 small locks) is mined to the regtest target, submitted with `submitblock` and accepted
     as the tip; the same block passes `ltr-consensus`'s block checks under main's parameters apart from proof of
     work and difficulty (800,000 WU, coinbase rules, maturity); its outputs are spendable after maturity.
+
+### 18.11 What Stage 1 built and proved
+
+Status: **built, tested, not deployed.** `crates/ltr-p2pool` is the core library of §11 without any network:
+`params` (§17, the chain id), `share` (§5.1, §5.2), `target` (§5.3), `split` (§5.4, §6.1–§6.4), `coinbase` (§6.2,
+§6.3) and `chain` (a store that validates shares in the order of §7.1 and keeps the fork choice of §5.5). It reuses
+the chain's own code wherever the design does: [DIFF-1]'s ASERT, compact targets and work from `ltr-consensus`, the
+encodings, transactions and merkle roots of `ltr-primitives` and `ltr-crypto`, and [BLK-7]'s median. It changes
+no crate of Lataris. Its four tags are computed with [HASH-1]'s construction inside the crate; listing them in
+[HASH-2]'s table (§12, item 1) waits for the owner's approval of the design.
+
+**The checklist of §18.10, each point by a test with exact values:**
+
+| Point | Tests (`crates/ltr-p2pool/tests/`) |
+|---|---|
+| 1. Encodings | `vectors.rs` (5 round trips; 21 refused encodings, each with one defect), `split.rs` `share_sizes_and_the_message_bound` (1,208 and 132,251 bytes; 143,361 refused before decoding) |
+| 2. Identifiers | `vectors.rs` `identifiers_…` (43-byte encodings, chain ids, `c`, witness items for main with a test `genesis_bits` and the testnet) |
+| 3. Share target | `vectors.rs` `share_targets_…` (six generated chains of 200 shares and ASERT's edges: 1 when it rounds to 0, the floor, the ceiling also where main's target is easier than the floor), `chain.rs` `the_first_share_takes_genesis_bits_…` (65,537 at the floor) |
+| 4. Uncles and fork choice | `chain.rs`: each of the five rules refused alone, credits at the naming share's position, cumulative work with uncles' full work, ties to the first received |
+| 5. Time | `chain.rs`: the median of up to 11 times on a chain whose times jump about, none for the first share; `now + 61` waits and is accepted later, `now + 60` at once |
+| 6. Main parent | `chain.rs`: rules 1–3 each alone, the key of [POW-2] (a share valid under one key is invalid under another), the arrival policy never invalid, a chain of 8,641 shares (two windows) accepted by a node two days later |
+| 7. Split | `split.rs` (a property test over generated windows: weights up to 2^200, uncles, `V` from 1 to 2^63, the finder direct, in the pot or absent; exactly `K_eff + 1` outputs for 400 equal locks; the pot floor; the genesis' child) and the reference's 35 splits |
+| 8. Lottery | `split.rs` (every offset of five small windows: each lock's mean within one unit, the points sum to `P_pot`, each at least `floor(P_pot / k)`; the seed order), `chain.rs` `nothing_the_miner_chooses_…` |
+| 9. `K_eff` | `split.rs` `k_eff_on_either_side_…` and the reference's 39 cases |
+| 10. Coinbase | `chain.rs`: blocks of 1, 2, 3, 5 and 4,096 transactions, full and pruned; `lock_time = mh(S)`; 431 and 11,183 WU |
+| 11. Trimming | `split.rs`, and the reference's 8 templates (the count byte at 253 transactions, the 4,096 cap) |
+| 12. No consensus change | `regtest.rs`: 100 shares on a regtest node, then a share that is a block with 65 outputs, connected as the tip by the node's chainstate (`Chainstate::process_block`, which `submitblock` runs); the same block passes `check_block` and `check_block_contextual` under main's parameters with main's `bits` (proof of work and difficulty aside), weighs under 800,000 WU, and its finder's output is refused one block before maturity and spent at maturity |
+
+**The independent reference.** `scripts/vectors/p2pool_ref.py` was written from this document alone, before the
+Rust code, using only the chain's own references (`spec_ref.py`, `consensus_ref.py`). It writes
+`testdata/p2pool/p2pool.json`, which the Rust tests read; `--check` recomputes it and also takes the lottery over
+every offset of twelve small windows. The two agreed on every vector at the first comparison.
+
+**Rules Stage 1 made exact**, each written where it belongs, with its test:
+
+1. The ceiling applies at every height, the first share's included (§5.3). `rules.rs` `rule_1_…`
+2. A pruned share ends with its `form` byte; the branch length is checked against `n` in validation and only for
+   the full form (§5.1). `rules.rs` `rule_2_…`
+3. Within §7.1's step 4 the header's own checks against the main parent come first, and the clock limit is
+   checked after step 5 (§7.1). `rules.rs` `rules_3_and_4_…`: a share with every defect at once, taken away one
+   by one, fails each check in its turn.
+4. Which failures make an id known invalid, so that a damaged copy cannot get a valid share refused, and how many
+   such ids are remembered (§7.1). `rules.rs` `rules_3_and_4_…`, `chain.rs` `mutated_branches_…`, `hostile.rs`.
+5. `M` is computed in signed integers before `max(1, …)` (§6.2 already says "never below 1"; the oldest share's
+   main parent can be later than the parent's). `rules.rs` `rule_5_…`, `split.rs` `k_eff_on_either_side_…`
+6. The arrival policy relays a share whose main parent is exactly 10 below the best main header (§5.7: "at least
+   … minus 10"). `chain.rs` `the_arrival_policy_…`
+
+**The largest blocks** (`rules.rs`). With 65 outputs and the longest witness item, 100 bytes, the coinbase is 2,886
+bytes and 11,238 WU. A block with that coinbase, its transactions filled to 800,000 WU exactly, passes
+`check_block` under main's parameters, and one weight unit more trims its last transaction. The smallest transaction
+weighs 257 WU, so with that coinbase main's weight ends a block at 3,068 transactions; the cap of 4,096 is reached
+only where blocks are heavier (regtest), and such a block passes there.
+
+**Hostile input and arrival order** (`hostile.rs`). Random and damaged bytes never panic, and what decodes encodes back
+to the same bytes; damaged copies of a share, offered before it, fail at each of steps 3 to 7 of §7.1 and never
+get it refused or take its place; the memory of invalid ids keeps its bound. Every value a node derives from a tree of 300 shares with
+forks and uncles is the same whatever order they arrive in, also with refused shares among them; only which of
+two shares of equal work is best depends on it (§5.5).
+
+**What Stage 2 needs that is not here:** the messages and the transport; the orphan pool (64 shares, 20 minutes)
+and the fetching of missing parents, uncles and main parents; the budgets of §7.2 around step 7; the full-block
+rule of §7.3 (Stage 1 accepts a share that is a block in either form and only marks it as a block); pruning the
+store to two windows and resyncing after a deeper reorganisation (§5.5, §10); persistence on disk; a `MainView` over
+a node's RPC and over the light client's header chain. Also the cost of step 6 of §7.1, which comes before the
+budgets: the library computes the pot's seed order for every share, not once per parent, which takes 1.8 ms on a
+desktop when the window holds 4,320 different locks (0.04 ms with 100), and the 256 windows it keeps take about
+165 MB then, too much for a phone.

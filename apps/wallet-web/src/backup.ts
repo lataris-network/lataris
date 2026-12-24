@@ -95,9 +95,11 @@ export function wordsChecked() {
 /** What the shell shows: the creation flow ("flow"), the way to finish a cut-short one ("resume"), or the page (null). */
 export type Hold = "flow" | "resume" | null;
 
-/** The loaded wallet is a new one whose words were never checked (the wallet's own record). */
+/** The loaded wallet is a new one whose words were never checked (the wallet's own record): a wallet of its own words, or
+ * a shared wallet this device holds a cosigner's keys of. */
 export function wordsUnchecked(info: WalletInfo | undefined): boolean {
-  return info?.loaded === true && info.kind === "hd" && info.words_unchecked === true;
+  if (info?.loaded !== true || info.words_unchecked !== true) return false;
+  return info.kind === "hd" || (info.kind === "multisig" && info.multisig?.own_slot !== null);
 }
 
 /**

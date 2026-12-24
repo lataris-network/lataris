@@ -20,7 +20,8 @@
       "types": "./dist/node.d.ts",
       "default": "./dist/node.js"
     },
-    "./vectors/wal8.json": "./vectors/wal8.json"
+    "./vectors/wal8.json": "./vectors/wal8.json",
+    "./vectors/pay-link.json": "./vectors/pay-link.json"
   },
   "files": ["dist", "vectors", "README.md"],
   "scripts": {

@@ -29,7 +29,9 @@ import { spendableUnits } from "../spendable";
 import { PHONE_SIGNER_OFFERED } from "../signer";
 import { displayLabel } from "../text";
 import { type PaymentRequest, parseUri, uriFromSearch } from "../uri";
+import { isShared } from "../shared";
 import { useLoaded } from "../wallet";
+import { SharedSendControls } from "./SharedPay";
 import { type CoinChoice, CoinChooser } from "./Coins";
 import { errorText, PaymentLedger, Steps, UnlockFields } from "./common";
 import { t as tr } from "../i18n/t";
@@ -722,6 +724,10 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
   const locked = info?.locked ?? true;
   // A watch-only wallet's payment is shown to its offline phone, where a phone signer is offered (signer.ts).
   const toPhone = PHONE_SIGNER_OFFERED && info?.kind === "watchonly";
+  // A shared wallet's payment is signed by this device and passed on to the next cosigner (pages/SharedPay.tsx).
+  const shared = isShared(info);
+  // There a fee above the limits, which the person may confirm, is said beside its tick.
+  const feeOnly = shared && decoded.refusal?.overridable === true;
   // Who is paid, judged from the outputs of the PSLT that will be signed (never from what was typed): an
   // address that looks like one already known, and one never paid. Known: the address book, and every
   // address this wallet has paid. The wallet's own addresses are neither.
@@ -797,7 +803,7 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
             {tr("send.this_payment_is_for_another_network")}
           </p>
         )}
-        {warnings.length > 0 && (
+        {warnings.length > 0 && !feeOnly && (
           <div className="notice notice-warn" role="alert">
             <p>{tr("send.do_not_send_this_payment")}</p>
             <ul>
@@ -863,7 +869,15 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
             <span>{tr("send.i_have_compared_every_character")}</span>
           </label>
         )}
-        {toPhone ? (
+        {shared ? (
+          <SharedSendControls
+            pslt={created.pslt}
+            decoded={decoded}
+            mayGo={judged && (lookalikes.length === 0 || compared)}
+            feeConfirmed={draft.choices?.allow_uneconomic === true || draft.choices?.allow_high_fee === true}
+            onSent={onSent}
+          />
+        ) : toPhone ? (
           // A watch-only wallet holds no key: the offline phone signs (docs/SIGNER.md, "A phone as offline signer").
           <Card title={tr("send.sign_on_your_offline_phone")}>
             <p>{tr("send.watch_only_signs_elsewhere")}</p>
@@ -900,7 +914,7 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
           <button type="button" className="button-quiet" onClick={onBack} disabled={busy}>
             {tr("send.change_something")}
           </button>
-          {can("transfer") && !toPhone && (
+          {can("transfer") && !toPhone && !shared && (
             <Link to="/transfer" state={{ pslt: created.pslt }} className="button button-quiet">
               {tr("send.sign_on_another_device")}
             </Link>

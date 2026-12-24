@@ -23,6 +23,11 @@
 //! its coin type, account 0, change 0 or 1, every index below 2^31), and a path or key given twice.
 //! It is not in SPEC: the computer turns it into the [WAL-6] keys it holds, and a watch-only wallet
 //! made from it is the same as one made from the bundle file.
+//!
+//! A cosigner's multisig bundle ([WAL-7]) travels the same way ([`multisig_frames`]), with every
+//! path in account 1 instead of 0. Each reader takes only its own account: a watch-only reader
+//! refuses a multisig bundle, and the multisig reader ([`keys_from_multisig_frames`]) a watch-only
+//! export, so neither is ever taken for the other.
 
 use ltr_crypto::mldsa::{PUBLIC_KEY_LEN, PublicKey};
 use ltr_primitives::Network;
@@ -64,6 +69,12 @@ fn invalid(m: impl Into<String>) -> WalletError {
 /// than [`MAX_WATCH_EXPORT_KEYS`], a key without a path or with a path that is not a single-key
 /// path of `network`.
 pub fn encode_watch_export(network: Network, keys: &[WatchKey]) -> Result<Vec<u8>> {
+    encode_export(network, keys, 0)
+}
+
+/// [`encode_watch_export`] of keys of `account` (0: a watch-only export; 1: a cosigner's
+/// multisig bundle, [WAL-7]).
+fn encode_export(network: Network, keys: &[WatchKey], account: u32) -> Result<Vec<u8>> {
     if keys.is_empty() {
         return Err(invalid("no keys"));
     }
@@ -81,7 +92,7 @@ pub fn encode_watch_export(network: Network, keys: &[WatchKey]) -> Result<Vec<u8
     out.extend_from_slice(&count.to_le_bytes());
     for k in keys {
         let path = k.path.ok_or_else(|| invalid("a key without its path"))?;
-        check_path(&path, network)?;
+        check_path(&path, network, account)?;
         for e in path.elements() {
             out.extend_from_slice(&e.to_le_bytes());
         }
@@ -90,22 +101,32 @@ pub fn encode_watch_export(network: Network, keys: &[WatchKey]) -> Result<Vec<u8
     Ok(out)
 }
 
-/// A single-key path of `network`: its coin type, account 0.
-fn check_path(path: &KeyPath, network: Network) -> Result<()> {
+/// A path of `network` in `account`: its coin type, and account 0 (single-key addresses) or 1
+/// (multisig keys).
+fn check_path(path: &KeyPath, network: Network, account: u32) -> Result<()> {
     if path.coin != coin_type(network) {
         return Err(WalletError::reasoned(
             "watch_export_wrong_network",
             format!("watch-only export: key {path} is for another network"),
         ));
     }
-    if path.account != 0 {
-        return Err(invalid(format!("key {path} is not a single-key address")));
+    if path.account != account {
+        return Err(invalid(if account == 0 {
+            format!("key {path} is not a single-key address")
+        } else {
+            format!("key {path} is not a multisig key")
+        }));
     }
     Ok(())
 }
 
 /// The keys of an export for `network` (see the module's documentation for what is refused).
 pub fn decode_watch_export(bytes: &[u8], network: Network) -> Result<Vec<WatchKey>> {
+    decode_export(bytes, network, 0)
+}
+
+/// [`decode_watch_export`] of keys of `account` only.
+fn decode_export(bytes: &[u8], network: Network, account: u32) -> Result<Vec<WatchKey>> {
     let (head, rest) = bytes
         .split_at_checked(HEADER_BYTES)
         .ok_or_else(|| invalid("too short"))?;
@@ -150,7 +171,7 @@ pub fn decode_watch_export(bytes: &[u8], network: Network) -> Result<Vec<WatchKe
         }
         let path = KeyPath::from_elements(e)
             .ok_or_else(|| invalid("a key path that is not a wallet path"))?;
-        check_path(&path, network)?;
+        check_path(&path, network, account)?;
         let public_key = PublicKey::from_slice(pk).map_err(|_| invalid("a public key"))?;
         if !paths.insert(path) {
             return Err(invalid(format!("key {path} is given twice")));
@@ -172,7 +193,27 @@ pub fn watch_frames(
     keys: &[WatchKey],
     frame_bytes: usize,
 ) -> Result<Vec<String>> {
-    let bytes = encode_watch_export(network, keys)?;
+    frames_of(network, keys, frame_bytes, 0)
+}
+
+/// The frames of a cosigner's multisig bundle ([WAL-7]): the same export and frames as
+/// [`watch_frames`], of account-1 keys. A watch-only reader refuses them, and
+/// [`keys_from_multisig_frames`] refuses a watch-only export.
+pub fn multisig_frames(
+    network: Network,
+    keys: &[WatchKey],
+    frame_bytes: usize,
+) -> Result<Vec<String>> {
+    frames_of(network, keys, frame_bytes, 1)
+}
+
+fn frames_of(
+    network: Network,
+    keys: &[WatchKey],
+    frame_bytes: usize,
+    account: u32,
+) -> Result<Vec<String>> {
+    let bytes = encode_export(network, keys, account)?;
     let frames = encode_frames(&bytes, frame_bytes).map_err(|e| invalid(e.to_string()))?;
     Ok(frames
         .into_iter()
@@ -196,6 +237,22 @@ pub fn keys_from_watch_frames<'a>(
     frames: impl IntoIterator<Item = &'a str>,
     network: Network,
 ) -> Result<Vec<WatchKey>> {
+    keys_from_frames(frames, network, 0)
+}
+
+/// The keys of a cosigner's multisig bundle read as frames ([`multisig_frames`]).
+pub fn keys_from_multisig_frames<'a>(
+    frames: impl IntoIterator<Item = &'a str>,
+    network: Network,
+) -> Result<Vec<WatchKey>> {
+    keys_from_frames(frames, network, 1)
+}
+
+fn keys_from_frames<'a>(
+    frames: impl IntoIterator<Item = &'a str>,
+    network: Network,
+    account: u32,
+) -> Result<Vec<WatchKey>> {
     let mut as_pslt_frames = Vec::new();
     for f in frames {
         let t = f.trim();
@@ -216,7 +273,7 @@ pub fn keys_from_watch_frames<'a>(
                 .replace("PSLT", "export"),
         )
     })?;
-    decode_watch_export(&bytes, network)
+    decode_export(&bytes, network, account)
 }
 
 #[cfg(test)]

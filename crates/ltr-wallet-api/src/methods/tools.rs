@@ -299,6 +299,7 @@ mod tests {
             node_height,
             error: error.map(str::to_owned),
             last_synced,
+            at_network_tip: None,
         }
     }
 

@@ -39,7 +39,7 @@ export function SecurityPage() {
           <li>{x.t("security.limits.break")}</li>
           <li>{x.t("security.limits.path")}</li>
           <li>{x.t("security.limits.words")}</li>
-          <li>{x.t("security.limits.signin")}</li>
+          <li>{x.rich("security.limits.signin")}</li>
           <li>{x.t("security.limits.memory")}</li>
         </ul>
         <More doc="threatModel">{x.t("security.limits.more")}</More>

@@ -350,5 +350,6 @@ export function saveFile(name: string, text: string): void {
   document.body.append(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  // Later, not at once: WebKit reads the data after the click.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }

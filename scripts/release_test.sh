@@ -1175,6 +1175,47 @@ expect 1 "SHA256SUMS.wallet signatures without a SHA256SUMS.wallet" "wallet sign
 # The release without a browser wallet (no SHA256SUMS.wallet) still verifies as before.
 expect 0 "OK" "a release without SHA256SUMS.wallet verifies as before" -- --verify "$tmp/m1" --signers "$tmp/signers-both"
 
+# ---- the pay page inside ltr-walletd (release-env.sh, release_pay_page_check; docs/PAY.md) --------------------
+# Every release builds the page before ltr-walletd, with LTR_PAY_PAGE=required, and checks the program for it.
+pp="$tmp/paypage"
+mkdir -p "$pp/apps/pay-page/dist/assets"
+printf 'x assets/index-Ab12.js x assets/index-Cd34.css x' >"$pp/walletd"
+pay_page() {   # pay_page STATUS PATTERN DESCRIPTION PROGRAM
+  local got=0
+  release_pay_page_check "$pp" "$4" >"$tmp/out" 2>&1 || got=$?
+  if [ "$got" = "$1" ] && { [ -z "$2" ] || grep -qE "$2" "$tmp/out"; }; then ok "$3"; else bad "$3: exit $got, $(cat "$tmp/out")"; fi
+}
+pay_page 1 "was not built" "a release without the built pay page fails" "$pp/walletd"
+printf '<!doctype html>' >"$pp/apps/pay-page/dist/index.html"
+pay_page 1 "no files under assets" "a pay page without its script fails" "$pp/walletd"
+printf 'js' >"$pp/apps/pay-page/dist/assets/index-Ab12.js"
+printf 'css' >"$pp/apps/pay-page/dist/assets/index-Cd34.css"
+pay_page 0 "" "an ltr-walletd with the pay page's files passes" "$pp/walletd"
+printf 'x assets/index-Old0.js x assets/index-Cd34.css x' >"$pp/stale"
+pay_page 1 "does not carry the pay page's assets/index-Ab12.js" "an ltr-walletd with another build's page fails" "$pp/stale"
+printf 'x assets/index-Ab12.js x assets/index-Cd34.css x LTR_WALLET_PAY_TEST_NO_PAGE x' >"$pp/debug"
+pay_page 1 "debug build" "an ltr-walletd that knows the tests' variable fails" "$pp/debug"
+pay_page 1 "no program" "a missing ltr-walletd fails" "$pp/none"
+# shellcheck disable=SC2016 # the lines of release.sh, as written
+awk '/export LTR_PAY_PAGE=required/ { a = NR } /@ltr\/pay-page\.\.\./ { b = NR } /run_heavy release-bins/ { c = NR }
+  /release_pay_page_check "\$src" "\$work\/target\/release\/ltr-walletd"/ { d = NR }
+  /release_pay_page_check "\$src" "\$work\/target-windows\/\$RELEASE_WINDOWS_TRIPLE\/release\/ltr-walletd\.exe"/ { e = NR }
+  END { exit !(a && a < b && b < c && c < d && d < e) }' "$ROOT/scripts/release.sh" &&
+  ok "release.sh builds the pay page, requires it in both builds and checks both programs" ||
+  bad "release.sh does not build, require and check the pay page"
+# shellcheck disable=SC2016 # the lines of repro.sh, as written
+awk '/export LTR_PAY_PAGE=required/ { a = NR } /release_pay_page_build .\$src. && release_build .\$src./ { b = NR }
+  /release_pay_page_check "\$src" "\$work\/\$side\/target\/release\/ltr-walletd"/ { c = NR }
+  END { exit !(a && a < b && b < c) }' "$ROOT/scripts/repro.sh" &&
+  ok "repro.sh builds the pay page, requires it and checks each ltr-walletd" ||
+  bad "repro.sh does not build, require and check the pay page"
+grep -q '^RUN LTR_PAY_PAGE=required cargo build --release --locked' "$ROOT/contrib/deploy/Dockerfile" &&
+  ok "the image's build requires the pay page" || bad "contrib/deploy/Dockerfile does not require the pay page"
+if [ -d "$ROOT/.github/workflows" ]; then
+  grep -q 'LTR_PAY_PAGE: required' "$ROOT/.github/workflows/release-desktop.yml" &&
+    ok "the macOS release build requires the pay page" || bad "release-desktop.yml does not require the pay page"
+fi
+
 if [ "$fails" -gt 0 ]; then
   echo "release_test.sh: $fails FAILED" >&2
   exit 1

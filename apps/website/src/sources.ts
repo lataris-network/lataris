@@ -57,6 +57,7 @@ export const DOCS = {
   node: { path: "docs/NODE.md", title: "The node guide" },
   rpc: { path: "docs/RPC.md", title: "Node API" },
   wallet: { path: "docs/WALLET.md", title: "Wallet guide" },
+  pay: { path: "docs/PAY.md", title: "The pay page guide" },
   swaps: { path: "docs/SWAPS.md", title: "Swaps guide" },
   sdk: { path: "docs/SDK.md", title: "SDK guide" },
   release: { path: "docs/RELEASE.md", title: "Release guide" },

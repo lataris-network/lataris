@@ -2564,6 +2564,183 @@ async fn fixed_seeds_are_tried_when_no_outbound_peer_arrives() {
     .await;
 }
 
+/// An address where nothing listens: the port of a listener just closed.
+fn closed(ip: &str) -> SocketAddr {
+    std::net::TcpListener::bind((ip, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+}
+
+/// The addresses in the `peers.dat` of the node in `dir` that are still worth trying two minutes from
+/// now (one tried in the last minute always is).
+fn worth_trying(dir: &std::path::Path) -> std::collections::HashSet<SocketAddr> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 120;
+    let bytes = std::fs::read(dir.join("regtest").join("peers.dat")).unwrap();
+    ltr_p2p::addrman::AddrMan::deserialize(&bytes, now)
+        .unwrap()
+        .sample(&mut ltr_p2p::util::Rng::new(), now, 1_000)
+        .iter()
+        .map(|a| a.addr)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_without_a_network_uses_up_no_address_and_the_next_start_connects() {
+    // covers: [P2P-9] [P2P-21] [P2P-23]
+    // Nothing can be reached at the first start: no network, a proxy that is off, or a proxy that
+    // answers and reaches nobody (Tor while it has no network itself).
+    for way in ["direct", "proxy off", "proxy without a network"] {
+        let dir = tempfile::tempdir().unwrap();
+        let start = |edit: &dyn Fn(&mut P2pConfig)| {
+            TestNode::start_with(
+                |nc| nc.datadir = dir.path().to_path_buf(),
+                |c| {
+                    c.listen = None;
+                    edit(c);
+                },
+            )
+        };
+        let seed = closed("127.0.0.1");
+        let others: Vec<SocketAddr> = (2..8).map(|i| closed(&format!("127.0.0.{i}"))).collect();
+        let proxy = match way {
+            "direct" => None,
+            "proxy off" => Some(closed("127.0.0.1")),
+            _ => Some(socks5_proxy(true).await.0),
+        };
+        let n = start(&|c| {
+            c.proxy = proxy;
+            c.fixed_seeds = vec![seed];
+            c.timing.fixed_seeds_after = Duration::from_millis(200);
+        });
+        for a in &others {
+            assert!(n.p2p.add_address(*a).unwrap());
+        }
+        // Two dials a second at least: each address several times.
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        assert_eq!(outbound_peers(&n), 0);
+        drop(n);
+        let left = worth_trying(dir.path());
+        assert!(
+            left.contains(&seed) && others.iter().all(|a| left.contains(a)),
+            "{way}: {left:?}"
+        );
+
+        // The next start has a network, and finds the seed from its file alone.
+        let peer = TestNode::start(|c| c.listen = Some(seed));
+        let proxy = if proxy.is_some() {
+            Some(socks5_proxy(false).await.0)
+        } else {
+            None
+        };
+        let n = start(&|c| c.proxy = proxy);
+        wait_for(way, 40, || outbound_peers(&n) == 1).await;
+        assert_eq!(peer.p2p.peers().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_saved_seed_that_was_given_up_is_tried_again() {
+    // covers: [P2P-9] [P2P-23]
+    use ltr_p2p::addrman::AddrMan;
+    let peer = TestNode::start(|_| {});
+    let seed = peer.addr();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    // The seed as a node saved it that was started without a network: tried 30 times an hour ago,
+    // never reached. The entry is the last thing in the file, before the empty list of names:
+    // last try, last success (8 bytes each), attempts (4), tried (1).
+    let mut am = AddrMan::new([7; 32]);
+    let t = ltr_p2p::TimedAddr {
+        time: now,
+        services: 1,
+        addr: seed,
+    };
+    assert!(am.add(&t, &seed.ip(), now));
+    let mut bytes = am.serialize();
+    let end = bytes.len() - 1;
+    bytes[end - 21..end - 13].copy_from_slice(&(now - 3_600).to_le_bytes());
+    bytes[end - 5..end - 1].copy_from_slice(&30u32.to_le_bytes());
+    let mut rng = ltr_p2p::util::Rng::new();
+    let given_up = AddrMan::deserialize(&bytes, now).unwrap();
+    assert_eq!(given_up.len(), 1);
+    assert_eq!(given_up.select(&mut rng, now, |_| false), None);
+
+    // The earlier format, whose counts say nothing, needs no seed list. In today's the count holds,
+    // and the seed list, looked at again while the node is alone, gives the address another chance.
+    for (magic, seeds) in [(b"LTRPEER2", vec![]), (b"LTRPEER3", vec![seed])] {
+        bytes[..8].copy_from_slice(magic);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("regtest")).unwrap();
+        std::fs::write(dir.path().join("regtest").join("peers.dat"), &bytes).unwrap();
+        let n = TestNode::start_with(
+            |nc| nc.datadir = dir.path().to_path_buf(),
+            |c| {
+                c.listen = None;
+                c.fixed_seeds.clone_from(&seeds);
+                c.timing.fixed_seeds_after = Duration::from_secs(1);
+            },
+        );
+        wait_for("the seed", 30, || outbound_peers(&n) == 1).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dead_address_among_living_ones_is_given_up() {
+    // covers: [P2P-9]
+    let dir = tempfile::tempdir().unwrap();
+    let peer = TestNode::start(|_| {});
+    let dead: Vec<SocketAddr> = (2..5).map(|i| closed(&format!("127.0.0.{i}"))).collect();
+    let n = TestNode::start_with(
+        |nc| nc.datadir = dir.path().to_path_buf(),
+        |c| {
+            c.listen = None;
+            c.timing.ping_interval = Duration::from_millis(200);
+        },
+    );
+    assert!(n.p2p.add_address(peer.addr()).unwrap());
+    wait_for("the living peer", 20, || outbound_peers(&n) == 1).await;
+    for a in &dead {
+        assert!(n.p2p.add_address(*a).unwrap());
+    }
+    // Two dials a second at least, three failures each.
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    drop(n);
+    assert_eq!(worth_trying(dir.path()), [peer.addr()].into());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_alone_looks_its_seeds_up_again() {
+    // covers: [P2P-23]
+    // The first lookup finds nothing (no network yet); a later one does, without a restart.
+    let peer = TestNode::start(|_| {});
+    let seed = peer.addr();
+    let lookups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&lookups);
+    let n = TestNode::start(|c| {
+        c.dns_seeds = vec!["dns-seed.invalid".into()];
+        c.dns_resolver = ltr_p2p::seeds::Resolver::new(move |_, _| {
+            if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
+                Vec::new()
+            } else {
+                vec![seed]
+            }
+        });
+        c.timing.fixed_seeds_after = Duration::from_millis(500);
+    });
+    wait_for("the seed", 30, || outbound_peers(&n) == 1).await;
+    // With a peer it asks no more.
+    let asked = lookups.load(std::sync::atomic::Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(lookups.load(std::sync::atomic::Ordering::SeqCst), asked);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_dns_seed_is_looked_up_through_a_proxy() {
     // covers: [P2P-23]

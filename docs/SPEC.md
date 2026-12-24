@@ -573,7 +573,14 @@ checked before allocation ([SER-4]).
   where an address lands. Outbound connections pick tried or new with equal chance, then a random occupied slot.
   A node makes **at most one automatic outbound connection per group** (connections being dialled count), so one
   network range cannot hold several of its outbound slots. Connections the operator asks for (`addnode`,
-  `--connect`) are neither counted nor limited. The tables are saved to `peers.dat`. The name of an onion or
+  `--connect`) are neither counted nor limited. An address the node never connected to is given up after **3**
+  failures, one it last connected to more than 7 days ago after **10**: neither dialled nor told to peers, and its
+  slot is free for another. A failure (no connection, or one that ends before the handshake) counts only when it says
+  something about the address: while another peer reached the same way (directly, or through the same proxy) was
+  heard from within the last two ping intervals, and since the last failure counted for this address. It never counts
+  when the proxy itself did not answer. So a start without a network, a proxy that is off or a long outage uses up no
+  address. The tables are saved to `peers.dat` with these counts; a file from before this rule is read with the counts
+  at zero. The name of an onion or
   I2P address ([P2P-22]) is kept as long as an entry with its IP, on any port, is in either table: also when an
   entry moves from one table to the other, and across a save and a load.
 - **[P2P-10]** Misbehaviour. Each peer has a score; reaching **100** disconnects it and **discourages** its IP for
@@ -904,7 +911,9 @@ checked before allocation ([SER-4]).
      the resolver that this node runs Lataris. DNS seeds are skipped, and `--addnode`/`--connect` take only
      IPs and onion or I2P names.
   3. When **60 s** after start the node still has no outbound connection that completed the handshake, it
-     adds the fixed seeds, once.
+     adds the fixed seeds. For as long as it has none, at any later time too, it looks the DNS seeds up and adds
+     the fixed seeds again, first after 60 s, then after waits that double up to **10 minutes**. A seed address
+     already known is then worth another try, whatever its failures ([P2P-9]).
   4. Seed addresses go into the address manager's new table like any other, bucketed by their own group, so
      a seed that lies fills only its share of buckets ([P2P-9]); the node then learns the rest by `getaddr`.
   `--dnsseed <host[:port]>` (repeatable) replaces the network's DNS seeds; `--noseeds` turns both lists off.
@@ -1328,14 +1337,29 @@ Identifiers are `[WAL-n]`; they are tested like consensus rules.
   chain, and warns once fewer than **100** remain on a chain.
 - **[WAL-7]** Multisig wallets (review finding R-12). Each cosigner derives its multisig keys in **account 1**
   (`m/204'/coin'/1'/chain'/index'`, apart from its single-key addresses) and exports them as a [WAL-6] bundle.
-  A setup is the threshold `m` and the `n` bundles (2 ≤ n ≤ 16) in an order every cosigner uses; the address
+  A setup is the threshold `m` and the `n` bundles (2 ≤ n ≤ 16) in one order, the same for every cosigner (the order
+  of the cosigners' key IDs, below, needs no agreement); the address
   at (chain, index) is the P2PQMS lock of the policy `m` of the cosigners' keys at that index, in setup order.
   A wallet refuses a setup in which any key appears twice (a cosigner given twice would let one person meet a
   2-of-3), keys outside account 1 or for another network. A cosigner's wallet holds its own mnemonic; its
   multisig keys at index 0 of both chains must be one of the bundles, which gives its slot. It signs an input
   only when the spent program is one of its setup's policies (whatever the PSLT's policy record claims), and
   judges change as in [WAL-4] from its own setup. A wallet without a mnemonic watches and builds. More keys
-  come from later exports of every cosigner, in setup order.
+  come from later exports of every cosigner, in setup order; a cosigner's wallet exports its own later keys
+  from its mnemonic. A bundle that names a path twice is refused. A wallet watches **every** address its setup holds, not
+  a window of them ([WAL-5]): each cosigner's device hands out addresses on its own count, and each must see a payment to
+  any of them. When a later batch adds addresses, blocks already scanned are scanned again.
+  A setup's fingerprint is the first 20 bytes, in hex, of SHA-256 over the ASCII string
+  `lataris multisig setup v2`, the threshold and the number of cosigners (one byte each) and, for each
+  cosigner in setup order and each chain (receive, then change), the number of its keys (u32 LE) and every key
+  in index order: two wallets show the same fingerprint only when they hold the same keys of the same cosigners
+  in the same order, and every later batch changes it. All 40 digits are compared; a shorter one names no setup.
+  A cosigner's keys are named by the first 20 bytes, in hex, of SHA-256 over `lataris multisig cosigner v2` and,
+  for every key in order of chain (receive, then change) and index, its chain (one byte, 0 or 1), its index (u32
+  LE) and the key. A wallet restored from its words and a setup file is checked against the file's fingerprint, all
+  40 digits, and hands out addresses as a restored wallet does ([WAL-8]). A
+  wallet reviewing a PSLT counts a multisig input's signatures only where they verify against the policy's
+  key in their place, and combining or finalizing a PSLT keeps only those.
 - **[WAL-8]** Payment requests. A payment URI is
   `lataris:<address>[?<key>=<value>[&<key>=<value>]…]`. The scheme is compared
   without regard to case; the address is a §4 address valid for the wallet's network (another network's
@@ -1350,7 +1374,8 @@ Identifiers are `[WAL-n]`; they are tested like consensus rules.
   An invoice is a payment request the wallet keeps: an amount (at least the [POL-3] dust limit), optional
   label and message, a creation time and an expiry; one whose URI would be longer than 4,096 bytes is
   refused. It pays a receive address handed out for it alone, shared with no other invoice of the wallet and
-  never shown as the general receive address, and only payments to that address count towards it.
+  never shown as the general receive address, and only payments to that address count towards it. A multisig wallet
+  makes no invoices: each cosigner's wallet counts the addresses it handed out on its own.
   Invoices are not recovered from the mnemonic, so a wallet restored from it hands out no address until its
   first scan has reached the node's tip while the node is out of its initial block download ([OPS-1]), and
   then none from before the restore: none that any transaction

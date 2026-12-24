@@ -3,7 +3,10 @@ import { Link } from "react-router";
 import { can } from "../backend";
 import { usePageTitle } from "../layout";
 import { inAndroidApp } from "../network";
+import { keysPending, pendingUnchecked } from "../shared";
 import { PHONE_SIGNER_OFFERED, signerBridge } from "../signer";
+import { useWalletInfo } from "../wallet";
+import { DiscardKeys } from "./SharedParts";
 import { t } from "../i18n/t";
 
 /** No wallet yet: two box doors side by side, the new one with the key tag (create), the one you
@@ -12,6 +15,11 @@ import { t } from "../i18n/t";
 export function WelcomePage() {
   usePageTitle(t("welcome.welcome"));
   const signer = signerBridge() !== null;
+  const info = useWalletInfo().data;
+  // A shared wallet is made on a computer's wallet service (the desktop app, a local walletd), never in the browser or
+  // as an offline phone's keys; this device's own keys may already wait for it (a restart in the middle).
+  const sharedOffered = can("multisig") && !signer && !inAndroidApp();
+  if (sharedOffered && keysPending(info)) return <KeysWait unchecked={pendingUnchecked(info)} />;
   const watch = PHONE_SIGNER_OFFERED && !signer && !inAndroidApp() && can("watchonly");
   return (
     <div className="stack welcome">
@@ -43,6 +51,22 @@ export function WelcomePage() {
           </section>
         </Panel>
       </div>
+      {sharedOffered && (
+        <Panel className="welcome-door">
+          <section aria-labelledby="welcome-shared">
+            <h2 id="welcome-shared">{t("shared.create_a_shared_wallet")}</h2>
+            <p>{t("shared.welcome_door")}</p>
+            <div className="actions">
+              <Link className="button button-secondary" to="/shared/create">
+                {t("shared.create_a_shared_wallet")}
+              </Link>
+              <Link className="button button-quiet" to="/shared/restore">
+                {t("shared.restore_a_shared_wallet")}
+              </Link>
+            </div>
+          </section>
+        </Panel>
+      )}
       {signer && (
         <Panel className="welcome-door">
           <section aria-labelledby="welcome-signer">
@@ -69,6 +93,38 @@ export function WelcomePage() {
           </section>
         </Panel>
       )}
+    </div>
+  );
+}
+
+/**
+ * This device's keys wait for their shared wallet: the start page then offers only what goes on from them (the words
+ * first, while they were never checked) and a way to start over. Another wallet is made here only after that.
+ */
+function KeysWait({ unchecked }: { unchecked: boolean }) {
+  return (
+    <div className="stack welcome">
+      <div className="page-head">
+        <h1>{t("welcome.set_up_your_wallet")}</h1>
+      </div>
+      <Panel className="welcome-door">
+        <section aria-labelledby="welcome-shared" className="stack-s">
+          <h2 id="welcome-shared">{t("shared.continue_creating")}</h2>
+          <p>{t("shared.welcome_door_pending")}</p>
+          {unchecked && <p className="notice notice-warn">{t("shared.words_wait")}</p>}
+          <div className="actions">
+            <Link className="button key-tag" to="/shared/create">
+              {t("create.continue")}
+            </Link>
+            {!unchecked && (
+              <Link className="button button-quiet" to="/shared/key-file">
+                {t("shared.save_your_key_file_again")}
+              </Link>
+            )}
+          </div>
+          <DiscardKeys />
+        </section>
+      </Panel>
     </div>
   );
 }

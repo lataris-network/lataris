@@ -42,8 +42,127 @@ pub const CSRF_HEADER: &str = "x-csrf-token";
 pub const SESSION_IDLE: Duration = Duration::from_hours(8);
 /// A session ends this long after sign-in, however busy.
 pub const SESSION_LIFETIME: Duration = Duration::from_hours(12);
-/// The largest request body a signed-in browser may send (`/api/rpc`).
+/// The header by which a call of one of [`WEB_BUNDLE_METHODS`] names its method before its body is
+/// read; any other call has no use for it.
+pub const METHOD_HEADER: &str = "x-ltr-method";
+/// The largest request body a signed-in browser may send (`/api/rpc`), but for a call that names
+/// one of [`WEB_BUNDLE_METHODS`] in its [`METHOD_HEADER`]. Every body is read only once the session
+/// and its CSRF token have been checked, and a body declared larger is refused unread.
 pub const WEB_MAX_BODY: usize = 1 << 20;
+/// The largest body of a call of one of [`WEB_BUNDLE_METHODS`]: a shared wallet's setup in one
+/// `createmultisig`, with four cosigners two bundles each of 1,000 keys per chain (about 7.9 MB a
+/// bundle as JSON). The pages prepare fewer keys for more cosigners, so that every new setup they
+/// offer takes at most half of it, and add keys only while the setup file still fits (`fileKeys`
+/// and `nextKeys` in `apps/wallet-web/src/shared.ts`).
+/// A body past [`WEB_MAX_BODY`] (or of no declared length) is read only in the service's one turn
+/// for large calls, so however many requests a page sends at once, the service holds at most one
+/// such body (and what it parses into) at a time.
+pub const WEB_MAX_BUNDLE_BODY: usize = 64 << 20;
+/// How long the body of such a call may take to arrive, counted from its turn: the largest one in
+/// this time is about 5 Mbit/s, and one that stalls frees the turn.
+pub const WEB_BUNDLE_BODY_TIME: Duration = Duration::from_mins(2);
+/// The most JSON structure marks ([`json_tokens`]) a body past [`WEB_MAX_BODY`] may hold, one per
+/// 256 bytes of [`WEB_MAX_BUNDLE_BODY`]. A bundle's key takes about 3,960 bytes in 4 marks, so an
+/// honest setup is far below it; a body of tiny values (2 bytes of text each, 32 bytes or more
+/// once parsed) is refused before it is parsed, so what a large body parses into stays a few MB.
+pub const WEB_MAX_BUNDLE_TOKENS: usize = WEB_MAX_BUNDLE_BODY / 256;
+/// The methods whose call may carry more than [`WEB_MAX_BODY`]: the two that take every
+/// cosigner's key bundle.
+pub const WEB_BUNDLE_METHODS: &[&str] = &["createmultisig", "importmultisigkeys"];
+/// The methods a browser session runs in the one turn for large calls (as every body past
+/// [`WEB_MAX_BODY`] is read): they take, make or answer key bundles of many megabytes, so a page
+/// that calls them many times at once has them run one after another.
+pub const WEB_HEAVY_METHODS: &[&str] = &[
+    "createmultisig",
+    "createmultisigkeys",
+    "exportmultisigkeys",
+    "exportmultisigsetup",
+    "importmultisigkeys",
+];
+
+/// The JSON structure marks of `body` outside its strings (`[`, `{`, `,` and `:`): a bound on
+/// the number of values and keys it parses into, counted without parsing it.
+pub fn json_tokens(body: &[u8]) -> usize {
+    let mut marks = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    for &b in body {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+        } else {
+            match b {
+                b'"' => in_string = true,
+                b'[' | b'{' | b',' | b':' => marks += 1,
+                _ => {}
+            }
+        }
+    }
+    marks
+}
+
+/// The `method` of a JSON-RPC call `body`, if it parses as one.
+pub fn call_method(body: &[u8]) -> Option<String> {
+    serde_json::from_slice::<Value>(body)
+        .ok()?
+        .get("method")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// The method of [`WEB_BUNDLE_METHODS`] the request's [`METHOD_HEADER`] names, if it names one.
+pub fn bundle_method(headers: &HeaderMap) -> Option<&'static str> {
+    let named = headers.get(METHOD_HEADER)?.to_str().ok()?;
+    WEB_BUNDLE_METHODS.iter().copied().find(|m| *m == named)
+}
+
+/// The most bytes read of the body of a browser's call that names `large` in its header
+/// ([`bundle_method`]), or none; `Err` (the message of the 413 to answer) if it declares more.
+pub fn body_limit(large: Option<&str>, declared: Option<usize>) -> Result<usize, String> {
+    let limit = match large {
+        Some(_) => WEB_MAX_BUNDLE_BODY,
+        None => WEB_MAX_BODY,
+    };
+    match declared {
+        Some(n) if n > limit => Err(format!(
+            "the request body is larger than {limit} bytes{}",
+            if large.is_none() {
+                format!(
+                    ": only {} take more, up to {WEB_MAX_BUNDLE_BODY}, named in {METHOD_HEADER}",
+                    WEB_BUNDLE_METHODS.join(" and ")
+                )
+            } else {
+                String::new()
+            }
+        )),
+        _ => Ok(limit),
+    }
+}
+
+/// Refuse (the message of the 413 to answer) a browser body past [`WEB_MAX_BODY`] that is not a
+/// call of `large`, the method its header named, or holds more than [`WEB_MAX_BUNDLE_TOKENS`]
+/// marks.
+pub fn check_large_body(body: &[u8], large: Option<&str>) -> Result<(), String> {
+    if body.len() <= WEB_MAX_BODY {
+        return Ok(());
+    }
+    if json_tokens(body) > WEB_MAX_BUNDLE_TOKENS {
+        return Err(format!(
+            "a call of more than {WEB_MAX_BODY} bytes holds at most {WEB_MAX_BUNDLE_TOKENS} JSON values"
+        ));
+    }
+    match (call_method(body), large) {
+        (Some(called), Some(named)) if called == named => Ok(()),
+        _ => Err(format!(
+            "a call of more than {WEB_MAX_BODY} bytes must be of the method its {METHOD_HEADER} names"
+        )),
+    }
+}
 /// The largest sign-in body (`POST /api/session`, `{"token": "<64 hex>"}`): read before any
 /// credential is known, so kept small.
 pub const SIGN_IN_MAX_BODY: usize = 1 << 10;
@@ -62,15 +181,21 @@ pub const CHALLENGE_WORDS: usize = 3;
 /// The one method off [`WEB_METHODS`] a browser session may still call, and only under this rule
 /// (R-11's single opening, [`crate::methods::web_reveal_mnemonic`]): `revealmnemonic` answers a
 /// browser session only while the wallet was made from the web wallet's page (`createwallet` from a
-/// browser session, [`ltr_wallet_api::methods::web_create_wallet`]) and its recovery words have
-/// never been checked ([`ltr_wallet::Wallet::unchecked_since_create`]: written in the commit that
+/// browser session, [`ltr_wallet_api::methods::web_create_wallet`], or a shared wallet made from this
+/// device's own new cosigner keys, if their words were not checked before,
+/// [`ltr_wallet_api::methods::web_create_multisig`]) and its
+/// recovery words have never been checked ([`ltr_wallet::Wallet::unchecked_since_create`]: written in the commit that
 /// creates the wallet, removed by the first check that passes, a browser's `checkrecoverywords` or
 /// the command line's `testrestore`), and only with the right wallet password, counted like every
 /// other password try. It answers the words and `has_passphrase`, never the passphrase. So a person
 /// whose creation was cut short before the words were on paper (a reload, a change of language,
-/// the app closed) can see them again and check them. A restored, watch-only or multisig wallet, a
-/// wallet made from the command line or before this record existed, and any wallet once its words
-/// are checked get the same refusal as any method off the allowlist. The Android app's in-process
+/// the app closed) can see them again and check them. The words of this device's cosigner keys that
+/// wait for their shared wallet (`createmultisigkeys`, [`ltr_wallet::cosigner`]) are under the same
+/// rule, with no wallet loaded and the password they were made with, until they are checked
+/// ([`ltr_wallet::cosigner::CosignerKeysState`]). A restored or watch-only wallet, a shared
+/// wallet made from words given to it or for a coordinator, a wallet made from the command line or
+/// before this record existed, and any wallet or waiting keys once their words are checked get the
+/// same refusal as any method off the allowlist. The Android app's in-process
 /// bridge goes through the same router, so the same rule.
 pub const WEB_REVEAL_RULE: &str = "revealmnemonic";
 
@@ -106,16 +231,56 @@ pub const WEB_SHEETS_RULE: &[&str] = &["splitrecoverywords"];
 /// with `finalizepslt`, so
 /// `sendall`, `cancelpayment` and `sendmany`, which sign in the same call, stay with the command
 /// line. `getrecoverychallenge` and `checkrecoverywords` exist only here.
+///
+/// Shared (multisig) wallets ([WAL-7], docs/WALLET.md, "Shared wallets"), against a page that
+/// runs script of its own and does not know the password (R-11):
+/// - `createmultisigkeys` makes this device's cosigner words, sealed under a password, only where
+///   no wallet is loaded, as `createwallet` makes a wallet: what it gives a page is what
+///   `createwallet` gives, the new words once.
+/// - `discardmultisigkeys` sets those words aside while no wallet is loaded: their file stays in
+///   the wallet directory under another name, sealed, so nothing a page does loses them.
+/// - `discardmultisigwallet` takes a shared wallet away only with its password and fingerprint, and
+///   only while no payment ever reached it: its words are sealed again under that password as
+///   waiting keys, and its files stay in the wallet directory, so nothing is lost.
+/// - `createmultisig` only where no wallet is loaded, and from a browser only as one of the
+///   cosigners, from the device's own keys (`own_keys`, with their password) or its words (a
+///   restore: [`ltr_wallet_api::methods::web_create_multisig`]); a coordinator, which holds no key, is the
+///   command line's (a dry run may describe any setup). The page gives the other cosigners'
+///   bundles, so it could give keys of its own: the library refuses a setup in which this
+///   device's words are not one of the cosigners, a key given twice, or keys of another account
+///   or network, and every answer carries the fingerprint the service computed from the keys it
+///   holds (`setup_id`, 40 digits, over every key of every cosigner in order). Other keys in a
+///   cosigner's place give a fingerprint that differs from every other device's: the user compares
+///   it on every device before any address is used, and a `setup_id` given with the call (a
+///   backup's) must match in all 40 digits; from a page the wallet is written only with one (`setup_id_needed`),
+///   so what is written is the setup the screen showed. A page that runs script of its own can
+///   still show a false fingerprint: the command line's `getwalletinfo` prints the real one.
+/// - `exportmultisigkeys` gives public keys only: the device's multisig keys, which let whoever
+///   holds the other cosigners' keys recognise the setup's addresses, and nothing that spends.
+///   They are derived from the words, so with a wallet loaded only under this session's own
+///   unlock ([`WEB_SIGNING_METHODS`]); with no wallet, from the waiting keys with their password.
+/// - `importmultisigkeys` adds keys at new indexes, which become the next addresses: a page that
+///   could call it freely could append keys of its own for two cosigners and own every later
+///   address. A browser session calls it only with the wallet unlocked by that same session
+///   ([`WEB_SIGNING_METHODS`]; a coordinator, which never unlocks, never), and the answer (and a
+///   `dry_run` before it) gives the new fingerprint for the cosigners to compare.
+/// - `exportmultisigsetup` (the setup as a backup: public keys), `combinepslt` and `decodepslt`
+///   use no key. A co-signer reads what a payment pays from `decodepslt`, decoded by the service
+///   against its own setup (an output is the wallet's change only when it pays one of the
+///   setup's own policies, whatever the PSLT claims), before it signs with `signpslt`.
 pub const WEB_METHODS: &[&str] = &[
     "addswapmaker",
     "cancelswap",
     "changepassword",
     "checkrecoverysheets",
     "checkrecoverywords",
+    "combinepslt",
     "createbumppslt",
     "createcancelpslt",
     "createcpfppslt",
     "createinvoice",
+    "createmultisig",
+    "createmultisigkeys",
     "createpslt",
     "createsendallpslt",
     "createvault",
@@ -124,9 +289,13 @@ pub const WEB_METHODS: &[&str] = &[
     "decodepslt",
     "decodepsltframes",
     "decodewatchframes",
+    "discardmultisigkeys",
+    "discardmultisigwallet",
     "encodepsltframes",
     "estimatefees",
     "exportlabels",
+    "exportmultisigkeys",
+    "exportmultisigsetup",
     "exporttransactions",
     "finalizepslt",
     "freezecoins",
@@ -149,6 +318,7 @@ pub const WEB_METHODS: &[&str] = &[
     "getwallethealth",
     "getwalletinfo",
     "importlabels",
+    "importmultisigkeys",
     "importvaultsheet",
     "listaddressbook",
     "listinvoices",
@@ -160,6 +330,7 @@ pub const WEB_METHODS: &[&str] = &[
     "listwalletevents",
     "lock",
     "migrate",
+    "recordsetupsaved",
     "refundswap",
     "removeswapmaker",
     "rescan",
@@ -181,12 +352,16 @@ pub const WEB_METHODS: &[&str] = &[
 /// wallet is locked (they then refuse with -13) or unlocked by that same browser session, never on
 /// an unlock made from the command line or by another browser session ([`crate::methods::web_call`], [`crate::methods::web_rescan`];
 /// `migrate`, `createvault` and `spendvault` only for a run, not a dry run; `getvaultrecoverykey`,
-/// `getvaultsheet` and `importvaultsheet` derive vault keys).
+/// `getvaultsheet` and `importvaultsheet` derive vault keys; `exportmultisigkeys` derives
+/// multisig keys from a loaded wallet's words; `importmultisigkeys` adds a shared wallet's next
+/// addresses, and refuses a browser session while the wallet is locked).
 pub const WEB_SIGNING_METHODS: &[&str] = &[
     "cancelswap",
     "createvault",
+    "exportmultisigkeys",
     "getvaultrecoverykey",
     "getvaultsheet",
+    "importmultisigkeys",
     "importvaultsheet",
     "migrate",
     "rescan",
@@ -534,6 +709,133 @@ mod tests {
             );
         }
         h
+    }
+
+    /// A body of about `size` bytes calling `method` with one long string.
+    fn padded(method: &str, size: usize) -> Vec<u8> {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"{method}","params":{{"cosigners":["{}"]}}}}"#,
+            "A".repeat(size)
+        )
+        .into_bytes()
+    }
+
+    /// A body past [`WEB_MAX_BODY`] is read only of a call whose header names one of the methods
+    /// that carry key bundles; every other call is refused by what it declares.
+    #[test]
+    fn a_large_body_is_read_only_of_a_call_whose_header_names_a_bundle_method() {
+        assert_eq!(WEB_MAX_BODY, 1 << 20);
+        assert_eq!(WEB_MAX_BUNDLE_BODY, 64 << 20);
+        let named = |m: &str| bundle_method(&headers(&[(METHOD_HEADER, m)]));
+        assert_eq!(named("createmultisig"), Some("createmultisig"));
+        assert_eq!(named("importmultisigkeys"), Some("importmultisigkeys"));
+        assert_eq!(named("signpslt"), None);
+        assert_eq!(bundle_method(&headers(&[])), None);
+        // Without the header, at most 1 MiB, declared or not; with it, at most 64 MiB.
+        assert_eq!(body_limit(None, Some(WEB_MAX_BODY)), Ok(WEB_MAX_BODY));
+        assert_eq!(body_limit(None, None), Ok(WEB_MAX_BODY));
+        assert!(body_limit(None, Some(WEB_MAX_BODY + 1)).is_err());
+        let large = named("createmultisig");
+        assert_eq!(body_limit(large, Some(2 << 20)), Ok(WEB_MAX_BUNDLE_BODY));
+        assert_eq!(body_limit(large, None), Ok(WEB_MAX_BUNDLE_BODY));
+        assert!(body_limit(large, Some(WEB_MAX_BUNDLE_BODY + 1)).is_err());
+    }
+
+    /// Past [`WEB_MAX_BODY`], only the method the header named, and only a body that parses into a
+    /// bounded number of JSON values.
+    #[test]
+    fn a_large_browser_body_is_only_the_named_bundle_call() {
+        let create = Some("createmultisig");
+        // Up to the general limit, any method, whatever the header names.
+        assert!(check_large_body(&padded("getwalletinfo", 1000), None).is_ok());
+        assert!(check_large_body(&padded("getwalletinfo", WEB_MAX_BODY - 200), create).is_ok());
+        // Past it: the method that was named, and no other.
+        assert!(check_large_body(&padded("getwalletinfo", 2 << 20), create).is_err());
+        assert!(check_large_body(&padded("signpslt", 2 << 20), create).is_err());
+        assert!(check_large_body(&padded("importmultisigkeys", 2 << 20), create).is_err());
+        assert!(check_large_body(&padded("createmultisig", 2 << 20), create).is_ok());
+        assert!(check_large_body(&padded("createmultisig", 2 << 20), None).is_err());
+        assert!(
+            check_large_body(
+                &padded("importmultisigkeys", 2 << 20),
+                Some("importmultisigkeys")
+            )
+            .is_ok()
+        );
+        // Not JSON, or without a method: refused.
+        assert!(check_large_body(&vec![b'x'; 2 << 20], create).is_err());
+        // Many tiny values (each a 32-byte node or more once parsed, from 2 bytes of body) are
+        // refused before any parse, whatever the method.
+        let tiny = format!(
+            r#"{{"method":"createmultisig","params":{{"cosigners":[{}0]}}}}"#,
+            "0,".repeat(1 << 20)
+        );
+        assert!(check_large_body(tiny.as_bytes(), create).is_err());
+        // Commas and brackets inside strings are text, not values.
+        assert_eq!(json_tokens(br#"{"a":"[,{\",]"}"#), 2);
+        assert_eq!(json_tokens(br#"[1,2,{"b":[3]}]"#), 6);
+    }
+
+    /// Every setup the pages offer fits: for each number of cosigners, that many bundles of the
+    /// keys per chain the pages prepare for it (`fileKeys` in `apps/wallet-web/src/shared.ts`,
+    /// whose test has the same table), at the real size of a bundle; and so does its setup file
+    /// once as many keys again were added.
+    #[test]
+    fn every_setup_the_pages_offer_fits_in_one_call() {
+        use ltr_wallet::multisig::multisig_keys;
+        use ltr_wallet::{Mnemonic, watch_bundle_json};
+        let offered: [(usize, usize); 15] = [
+            (2, 1000),
+            (3, 1000),
+            (4, 1000),
+            (5, 800),
+            (6, 600),
+            (7, 500),
+            (8, 500),
+            (9, 400),
+            (10, 400),
+            (11, 300),
+            (12, 300),
+            (13, 300),
+            (14, 250),
+            (15, 250),
+            (16, 250),
+        ];
+        // The size of a bundle is its keys' sizes: a key's grows with the digits of its index only.
+        let seed = Mnemonic::from_entropy(&[7; 32]).to_seed("");
+        let net = ltr_primitives::Network::Main;
+        let size = |keys: &[ltr_wallet::WatchKey]| watch_bundle_json(net, keys).to_string().len();
+        let one = multisig_keys(&seed, net, 999, 1);
+        let two = multisig_keys(&seed, net, 998, 2);
+        let per_key = (size(&two) - size(&one)).div_ceil(2);
+        let around = size(&one) - 2 * per_key + 100; // and its key id
+        assert!((3_900..4_100).contains(&per_key), "{per_key} bytes a key");
+        for (n, count) in offered {
+            for keys in [count, 2 * count] {
+                let body = 1000 + n * (around + 2 * keys * per_key);
+                assert!(
+                    body < WEB_MAX_BUNDLE_BODY,
+                    "{n} cosigners of {keys} keys: {body} bytes"
+                );
+                assert!(n * 2 * keys * 5 + 100 < WEB_MAX_BUNDLE_TOKENS);
+            }
+        }
+        // The largest, built whole.
+        let (n, count) = (16, 250);
+        let mut key = watch_bundle_json(net, &one)["keys"][0].clone();
+        key["public_key"] = serde_json::json!("ab".repeat(1952));
+        let bundle = serde_json::json!({
+            "format": "lataris-watch-keys", "version": 1, "network": "main",
+            "keys": vec![key; 2 * count], "key_id": "0".repeat(40),
+        });
+        let body = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "createmultisig",
+            "params": { "threshold": 9, "cosigners": vec![bundle; n], "own_keys": true,
+                        "password": "x".repeat(200), "setup_id": "0".repeat(40) },
+        })
+        .to_string();
+        assert!(body.len() < WEB_MAX_BUNDLE_BODY, "{}", body.len());
+        assert!(check_large_body(body.as_bytes(), Some("createmultisig")).is_ok());
     }
 
     #[test]

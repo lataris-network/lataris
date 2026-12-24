@@ -263,6 +263,9 @@ pub struct Invoice {
     pub created: u64,
     /// When it stops waiting for payment (Unix seconds).
     pub expires: u64,
+    /// The program that made it for itself (the pay listener), so that it finds its own invoices
+    /// again. Kept in the wallet database, given out nowhere; `None` for every other invoice.
+    pub maker: Option<String>,
 }
 
 impl Invoice {
@@ -278,7 +281,7 @@ impl Invoice {
 
     /// The form kept in the wallet database.
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
-        json!({
+        let mut v = json!({
             "version": 1,
             "address": self.address.to_string(),
             "amount_units": self.amount.units(),
@@ -286,9 +289,11 @@ impl Invoice {
             "message": self.message,
             "created": self.created,
             "expires": self.expires,
-        })
-        .to_string()
-        .into_bytes()
+        });
+        if let (Some(m), Some(o)) = (&self.maker, v.as_object_mut()) {
+            o.insert("maker".into(), json!(m));
+        }
+        v.to_string().into_bytes()
     }
 
     /// Read [`Invoice::to_bytes`].
@@ -314,6 +319,7 @@ impl Invoice {
             message: text("message"),
             created: num("created")?,
             expires: num("expires")?,
+            maker: text("maker"),
         })
     }
 }
@@ -637,6 +643,7 @@ mod tests {
             message: None,
             created: 1_000,
             expires: 2_000,
+            maker: None,
         }
     }
 
@@ -795,6 +802,15 @@ mod tests {
         let inv = invoice();
         let back = Invoice::from_bytes(1, &inv.to_bytes(), NET).unwrap();
         assert_eq!(back, inv);
+        assert!(
+            !String::from_utf8(inv.to_bytes()).unwrap().contains("maker"),
+            "written as before when no program made it"
+        );
+        let made = Invoice {
+            maker: Some("pay".into()),
+            ..invoice()
+        };
+        assert_eq!(Invoice::from_bytes(1, &made.to_bytes(), NET).unwrap(), made);
         assert!(Invoice::from_bytes(1, &inv.to_bytes(), Network::Main).is_err());
         assert!(Invoice::from_bytes(1, b"{}", NET).is_err());
         assert!(Invoice::from_bytes(1, b"\xff", NET).is_err());

@@ -118,13 +118,13 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | WAL-1 | 2 | message_ref.py, split_ref.py, wallet_ref.py |  |
 | WAL-2 | 4 | message_ref.py, rescue_ref.py, slh_wallet_ref.py, wallet_ref.py |  |
 | WAL-3 | 3 | n/a (not consensus) |  |
-| WAL-4 | 4 | n/a (not consensus) |  |
-| WAL-5 | 2 | n/a (not consensus) |  |
+| WAL-4 | 5 | n/a (not consensus) |  |
+| WAL-5 | 5 | n/a (not consensus) |  |
 | WAL-6 | 3 | n/a (not consensus) |  |
-| WAL-7 | 2 | rescue_ref.py |  |
-| WAL-8 | 6 | n/a (not consensus) |  |
+| WAL-7 | 7 | rescue_ref.py |  |
+| WAL-8 | 8 | n/a (not consensus) |  |
 | WAL-9 | 2 | n/a (not consensus) |  |
-| WAL-10 | 2 | n/a (not consensus) |  |
+| WAL-10 | 3 | n/a (not consensus) |  |
 | WAL-11 | 4 | message_ref.py |  |
 | WAL-12 | 5 | slh_wallet_ref.py |  |
 | WAL-13 | 4 | n/a (not consensus) |  |

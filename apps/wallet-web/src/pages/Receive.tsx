@@ -6,7 +6,9 @@ import { can } from "../backend";
 import { parseCoins } from "../amount";
 import { wallet } from "../api";
 import { usePageTitle } from "../layout";
+import { isShared } from "../shared";
 import { displayLabel } from "../text";
+import { useLoaded } from "../wallet";
 import { byteLength, checkText, formatUri, MAX_URI_LEN, uriTooLong } from "../uri";
 import { AddressBlock, Block, errorText, QueryView } from "./common";
 import { GetTestCoins } from "./GetTestCoins";
@@ -15,6 +17,8 @@ import { t } from "../i18n/t";
 export function ReceivePage() {
   usePageTitle(t("receive.receive"));
   const client = useQueryClient();
+  // Every cosigner's device counts a shared wallet's addresses itself: the page says so, and offers no payment request.
+  const shared = isShared(useLoaded());
   const current = useQuery({ queryKey: ["addresses", "current"], queryFn: () => wallet.receiveAddress() });
   const all = useQuery({ queryKey: ["addresses", "all"], queryFn: wallet.receiveAddresses });
   const [amount, setAmount] = useState("");
@@ -123,7 +127,8 @@ export function ReceivePage() {
                     </Field>
                   </div>
                 </AddressBlock>
-                {can("invoices") && (
+                {shared && <p className="notice">{t("shared.each_device_counts_addresses")}</p>}
+                {can("invoices") && !shared && (
                   <p className="hint request-hint">
                     {t("receive.to_see_when_a_particular_payment")}
                     <Link to="/requests">{t("receive.payment_request")}</Link> {t("receive.instead_it_gets_an_address_of")}

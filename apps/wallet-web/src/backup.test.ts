@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { backupHold, type CreateFlow, created, creationFailed, getFlow, sessionEnded, setFlow, startCreating, wordsChecked, wordsUnchecked } from "./backup";
+import type { WalletInfo } from "./api";
 import { App } from "./App";
 import { en } from "./i18n/en";
 
@@ -52,6 +53,15 @@ describe("what the shell holds its routes on", () => {
     expect(wordsUnchecked({ ...INFO, kind: "watchonly", words_unchecked: true })).toBe(false);
     expect(wordsUnchecked({ loaded: false, network: "main", node_height: 0, sync_error: null })).toBe(false);
     expect(wordsUnchecked(undefined)).toBe(false);
+  });
+
+  it("reads the record of a shared wallet too, where this device holds a cosigner's keys", () => {
+    const info = (over: Record<string, unknown>) => ({ loaded: true, kind: "multisig", ...over }) as unknown as WalletInfo;
+    expect(wordsUnchecked(info({ words_unchecked: true }))).toBe(true);
+    expect(wordsUnchecked(info({ words_unchecked: true, multisig: { own_slot: 0 } }))).toBe(true);
+    expect(wordsUnchecked(info({ words_unchecked: false, multisig: { own_slot: 0 } }))).toBe(false);
+    // One that only watches has no words of its own.
+    expect(wordsUnchecked(info({ words_unchecked: true, multisig: { own_slot: null } }))).toBe(false);
   });
 });
 
@@ -122,9 +132,9 @@ const INFO = {
 const BRAND_LINK = /<a(?=[^>]*class="brand")(?=[^>]*href="\/")[^>]*>/;
 
 /** The walletd page at `path`, rendered once (no effects run), for a wallet whose words are (not) checked. */
-function page(path: string, unchecked = false): string {
+function page(path: string, unchecked = false, info: Record<string, unknown> = INFO): string {
   const client = new QueryClient();
-  client.setQueryData(["info"], { ...INFO, words_unchecked: unchecked });
+  client.setQueryData(["info"], { ...info, words_unchecked: unchecked });
   return renderToStaticMarkup(
     createElement(QueryClientProvider, { client }, createElement(MemoryRouter, { initialEntries: [path] }, createElement(App))),
   );
@@ -201,5 +211,85 @@ describe("the shell while the words are not checked", () => {
     const html = page("/", false);
     expect(html).not.toContain(en["health.your_paper_copy_of_the_recovery"]);
     expect(html).toMatch(BRAND_LINK);
+  });
+});
+
+/** A loaded shared wallet of which this device holds a cosigner's keys. */
+const SHARED = {
+  ...INFO,
+  kind: "multisig",
+  multisig: {
+    threshold: 2,
+    cosigners: 3,
+    own_slot: 1,
+    setup_id: "3fa902c1d8e7b4560f1e2d3c4b5a69788796a5b4",
+    keys: { receive: 30, change: 30 },
+    cosigner_keys: [],
+    first_address: null,
+    keys_left: { receive: 30, change: 30 },
+    signs: true,
+    setup_saved: true,
+  },
+};
+/** No wallet yet, and this device's own keys wait for their shared wallet. */
+const WAITING = { loaded: false, network: "main", node_height: 0, sync_error: null, multisig_keys_pending: true, multisig_keys_count: 1000 };
+
+describe("the shell and a shared wallet", () => {
+  it("sends every route to the words while they were never checked, and offers no sheets for them", () => {
+    for (const path of ["/", "/receive", "/create"]) {
+      const html = page(path, true, SHARED);
+      expect(html, path).toContain(en["create.show_the_words_again"]);
+      noWayOut(html, path);
+    }
+    startCreating(true);
+    created(WORDS, false, PW);
+    const html = page("/", true, SHARED);
+    expect(html).toContain("word24");
+    // What these words are to a shared wallet: one device's share, which needs the setup file too.
+    expect(html).toContain("share of the shared wallet");
+    expect(html).not.toContain(en["recoverycard.write_each_word_by_hand_in"]);
+    expect(html).not.toContain(en["sheets.split_the_backup_into_sheets"]);
+    expect(page("/", true)).toContain(en["sheets.split_the_backup_into_sheets"]);
+  });
+
+  it("has no payment requests, neither in the navigation nor at their address", () => {
+    expect(page("/receive", false, SHARED)).not.toContain('href="/requests"');
+    expect(page("/receive")).toContain('href="/requests"');
+    expect(page("/requests", false, SHARED)).toContain(en["app.page_not_found"]);
+  });
+
+  it("says on Receive that every cosigner's device counts the addresses on its own", () => {
+    expect(en["shared.each_device_counts_addresses"]).toContain("two devices can show the same next address");
+  });
+
+  it("reminds of the setup file until it was saved", () => {
+    const unsaved = { ...SHARED, multisig: { ...SHARED.multisig, setup_saved: false } };
+    expect(page("/", false, unsaved)).toContain('href="/shared/setup-file"');
+    expect(page("/", false, SHARED)).not.toContain('href="/shared/setup-file"');
+    const save = page("/shared/setup-file", false, unsaved);
+    expect(save).toContain(en["shared.i_saved_the_setup_file"]);
+  });
+
+  it("offers nothing but the waiting keys while they wait: no other wallet, whatever the address", () => {
+    for (const path of ["/", "/history"]) {
+      const html = page(path, false, { ...WAITING, multisig_keys_unchecked: false });
+      expect(html, path).toContain('href="/shared/create"');
+      expect(html, path).toContain('href="/shared/key-file"');
+      expect(html, path).toContain(en["shared.discard_these_keys"]);
+      for (const other of ["/create", "/restore", "/shared/restore", "/watch-only"]) expect(html, path).not.toContain(`href="${other}"`);
+    }
+    // The pages that make another wallet are left at once (a redirect draws nothing on the server).
+    for (const path of ["/create", "/restore", "/shared/restore", "/watch-only"]) {
+      const html = page(path, false, WAITING);
+      expect(html, path).not.toContain(en["restore.recovery_words"]);
+      expect(html, path).not.toContain(en["create.create_the_wallet"]);
+      expect(html, path).not.toContain(en["shared.choose_the_setup_file"]);
+    }
+  });
+
+  it("leads to the words first while those of the waiting keys were never checked", () => {
+    const html = page("/", false, { ...WAITING, multisig_keys_unchecked: true });
+    expect(html).toContain(en["shared.words_wait"]);
+    expect(html).not.toContain('href="/shared/key-file"');
   });
 });

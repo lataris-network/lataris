@@ -10,8 +10,9 @@
 //! thread delivers the outbox one event at a time, retrying with exponential backoff, in order
 //! for each invoice (one invoice's failing event never holds back another's). The scan reads
 //! the wallet only as a finished, successful sync left it ([`Service::with_synced_wallet`]),
-//! never half way through a reorganisation. Delivery is at least once: receivers dedupe on the
-//! event id. Every body is signed with
+//! never half way through a reorganisation, and calls no invoice expired while the wallet does not
+//! follow the network through its node ([`Service::follows_the_node`]). Delivery is at least once:
+//! receivers dedupe on the event id. Every body is signed with
 //! HMAC-SHA256 over `timestamp + "." + body`, keyed with a secret the service makes and keeps
 //! (`webhook.secret`), shown by `ltr-wallet-cli invoice webhook-secret` and never logged.
 
@@ -28,11 +29,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use hmac::{Hmac, KeyInit, Mac};
 use ltr_primitives::Network;
 use ltr_rpc::error::RpcError;
-use ltr_wallet::{Invoice, InvoiceStatus};
+use ltr_wallet::{Invoice, InvoiceState, InvoiceStatus};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
+pub(crate) use outbox::write_atomic;
 use outbox::{Event, Seen, State, Store};
 pub use outbox::{MAX_FAILED, SECRET_FILE, load_or_create_secret, read_secret};
 pub use target::Target;
@@ -74,6 +76,8 @@ pub struct WebhookConfig {
     pub target: Target,
     /// The wait before the first retry (doubling, at most [`MAX_RETRY_DELAY`]).
     pub retry_base: Duration,
+    /// `--regtest-confirmations`: the "everyday" step, on regtest only.
+    pub regtest_confirmations: Option<u32>,
 }
 
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -91,6 +95,26 @@ fn now_ms() -> u64 {
 pub fn meter_thresholds(network: Network) -> [u32; 3] {
     let spacing = ltr_consensus::params(network).target_spacing.max(1);
     METER_STEPS.map(|secs| u32::try_from(secs.div_ceil(spacing).max(1)).unwrap_or(u32::MAX))
+}
+
+/// [`meter_thresholds`], on regtest with the "everyday" step `regtest` (`--regtest-confirmations`)
+/// when given. Every other network keeps its own steps, whatever is asked.
+pub fn thresholds(network: Network, regtest: Option<u32>) -> [u32; 3] {
+    let steps = meter_thresholds(network);
+    match regtest {
+        Some(n) if network == Network::Regtest => {
+            let n = n.max(steps[0]);
+            [steps[0], n, steps[2].max(n)]
+        }
+        _ => steps,
+    }
+}
+
+/// Whether `status` is what a shop ships on: the whole amount (or more) in blocks, with `needed`
+/// confirmations. `paid` alone says one confirmation.
+pub fn confirmed(status: &InvoiceStatus, needed: u32) -> bool {
+    matches!(status.state, InvoiceState::Paid | InvoiceState::Overpaid)
+        && status.confirmations >= needed
 }
 
 /// The wait before retry number `attempt` (1 for the first retry).
@@ -124,13 +148,16 @@ pub fn signature(secret: &str, timestamp: u64, body: &[u8]) -> String {
 
 /// Whether going from `before` to `after` takes back something reported: less received (a
 /// payment not in a block was dropped or replaced), less in blocks (a reorganisation took a
-/// payment out of one), or fewer confirmation steps with as much in blocks (the payment is in a
-/// newer block now). A new payment is never an undo: one not in a block yet makes an
-/// `underpaid` invoice `pending` (which has no steps), and one in a block can lower the steps
-/// of `underpaid` (its newest payment's) or make it `paid` at the new payment's step.
+/// payment out of one), fewer confirmation steps with as much in blocks (the payment is in a
+/// newer block now), or `confirmed` no longer true (also when more is in blocks than before: the
+/// payment in a newer block, together with one more). A new payment alone is never an undo: one
+/// not in a block yet makes an `underpaid` invoice `pending` (which has no steps), and one in a
+/// block can lower the steps of `underpaid` (its newest payment's) or make it `paid` at the new
+/// payment's step; what settled an invoice keeps its confirmations whatever is paid on top.
 fn undone(before: &Seen, after: &Seen) -> bool {
     after.received < before.received
         || after.confirmed < before.confirmed
+        || (before.told_confirmed() && !after.told_confirmed())
         || (after.stage < before.stage
             && after.confirmed == before.confirmed
             && after.status != "pending")
@@ -197,6 +224,10 @@ pub struct Hub {
     config: WebhookConfig,
     network: Network,
     thresholds: [u32; 3],
+    /// Random for each start of the service, the last part of the ids of the events it makes: a
+    /// service started on an older copy of the wallet directory counts its events from where the
+    /// copy stood, and must not give a new event an id that a receiver has already handled.
+    start: String,
     store: Store,
     secret: Zeroizing<String>,
     scanner: Mutex<Scanner>,
@@ -205,6 +236,21 @@ pub struct Hub {
     send_wake: Wake,
     stopping: AtomicBool,
     scan_thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// Every invoice with where it stands at `now`, and whether the wallet follows the network through
+/// its node ([`Service::follows_the_node`]).
+///
+/// Only as a finished, successful sync left the wallet: never with a reorganisation rolled back and
+/// its replacement not applied yet (that would report payments `pending` and steps lost, then back,
+/// all marked undone). Nor while an encrypted database is sealed ([WAL-13]): it shows no invoices
+/// then.
+fn look(svc: &Service, now: u64) -> Option<(Vec<(Invoice, InvoiceStatus)>, bool)> {
+    svc.with_synced_wallet(|w| {
+        w.db_contents_in_memory()
+            .then(|| (w.invoice_statuses(now), svc.follows_the_node(now)))
+    })
+    .flatten()
 }
 
 /// Of each invoice's queued events only the oldest may be sent: the first event per invoice,
@@ -248,7 +294,8 @@ pub fn start(service: &Arc<Service>, config: WebhookConfig) -> Result<Arc<Hub>, 
         );
     }
     let hub = Arc::new(Hub {
-        thresholds: meter_thresholds(service.network()),
+        start: outbox::random_name()?,
+        thresholds: thresholds(service.network(), config.regtest_confirmations),
         network: service.network(),
         config,
         store: loaded.store,
@@ -371,6 +418,7 @@ impl Hub {
         after: &Seen,
         created: u64,
     ) -> String {
+        let needed = self.thresholds[1];
         let previous = json!({
             "status": before.status,
             "late": before.late,
@@ -384,6 +432,9 @@ impl Hub {
             "network": self.network.name(),
             "sequence": after.events,
             "undone": undone(before, after),
+            "confirmations": status.confirmations,
+            "confirmations_needed": needed,
+            "confirmed": confirmed(status, needed),
             "meter": self.stage_json(after.stage),
             "previous": previous,
             "invoice": crate::methods::invoice_json(invoice, status),
@@ -397,14 +448,7 @@ impl Hub {
     /// event is never sent that the state does not record (a later event would reuse its id).
     fn scan(&self, svc: &Service) {
         let now = ltr_wallet::wallet::now();
-        // Only as a finished, successful sync left the wallet: never with a reorganisation
-        // rolled back and its replacement not applied yet (that would report payments
-        // `pending` and steps lost, then back, all marked undone).
-        // Nor while an encrypted database is sealed ([WAL-13]): it shows no invoices then.
-        let Some(current) = svc
-            .with_synced_wallet(|w| w.db_contents_in_memory().then(|| w.invoice_statuses(now)))
-            .flatten()
-        else {
+        let Some((current, follows)) = look(svc, now) else {
             return;
         };
         let mut sc = guard(&self.scanner);
@@ -429,6 +473,12 @@ impl Hub {
             let known = sc.state.invoices.get(&invoice.id).cloned();
             let before = known.clone().unwrap_or_else(Seen::created);
             let mut after = self.seen(status, before.events);
+            // A node behind the network may lack the block that pays the invoice. What was last
+            // reported stays, so the expiry is found again, and told if it is still true, once the
+            // wallet follows the network.
+            if !follows && status.state == InvoiceState::Expired {
+                continue;
+            }
             let same_status = (&before.status, before.late, before.received)
                 == (&after.status, after.late, after.received);
             let kind = match (same_status, before.stage == after.stage) {
@@ -447,7 +497,10 @@ impl Hub {
                 continue;
             }
             after.events = after.events.saturating_add(1);
-            let id = format!("{}-{}-{}", sc.state.instance, invoice.id, after.events);
+            let id = format!(
+                "{}-{}-{}-{}",
+                sc.state.instance, invoice.id, after.events, self.start
+            );
             let event = Event {
                 seq: sc.state.next_seq,
                 body: self.body(&id, kind, invoice, status, &before, &after, now),
@@ -691,6 +744,42 @@ mod tests {
         assert_eq!(meter_thresholds(Network::Regtest), [1, 1, 6]);
     }
 
+    #[test]
+    fn only_regtest_takes_another_everyday_step() {
+        assert_eq!(thresholds(Network::Regtest, None), [1, 1, 6]);
+        assert_eq!(thresholds(Network::Regtest, Some(3)), [1, 3, 6]);
+        assert_eq!(thresholds(Network::Regtest, Some(8)), [1, 8, 8]);
+        assert_eq!(thresholds(Network::Regtest, Some(0)), [1, 1, 6]);
+        assert_eq!(thresholds(Network::Main, Some(1)), [1, 10, 60]);
+        assert_eq!(thresholds(Network::Devnet, Some(1)), [2, 20, 120]);
+    }
+
+    #[test]
+    fn confirmed_is_the_whole_amount_with_every_confirmation_asked_for() {
+        let s = |state, confirmations| InvoiceStatus {
+            state,
+            received: ltr_primitives::Amount::ZERO,
+            unconfirmed: ltr_primitives::Amount::ZERO,
+            confirmations,
+            late: false,
+            txids: Vec::new(),
+        };
+        for state in [InvoiceState::Paid, InvoiceState::Overpaid] {
+            assert!(!confirmed(&s(state, 1), 10), "{state:?}: paid, not yet");
+            assert!(!confirmed(&s(state, 9), 10));
+            assert!(confirmed(&s(state, 10), 10));
+            assert!(confirmed(&s(state, 11), 10));
+        }
+        for state in [
+            InvoiceState::Unpaid,
+            InvoiceState::Pending,
+            InvoiceState::Underpaid,
+            InvoiceState::Expired,
+        ] {
+            assert!(!confirmed(&s(state, 60), 10), "{state:?}");
+        }
+    }
+
     /// The webhook is set by flag only, and its secret and state are the command line's: a
     /// browser session can call neither method.
     #[test]
@@ -726,7 +815,13 @@ mod tests {
         assert!(undone(&s("overpaid", 7, 7, 2), &s("underpaid", 4, 4, 2)));
         assert!(undone(&s("underpaid", 4, 4, 3), &s("pending", 4, 0, 0)));
         assert!(undone(&s("underpaid", 4, 4, 3), &s("underpaid", 4, 4, 1)));
+        // `confirmed` was said and no longer holds: the payment is in a newer block, and one more
+        // came with it.
+        assert!(undone(&s("paid", 5, 5, 2), &s("overpaid", 7, 7, 1)));
+        assert!(undone(&s("overpaid", 7, 7, 3), &s("overpaid", 8, 8, 1)));
         // Not taken back.
+        assert!(!undone(&s("paid", 5, 5, 1), &s("overpaid", 7, 7, 1)));
+        assert!(!undone(&s("paid", 5, 5, 3), &s("overpaid", 7, 7, 3)));
         assert!(!undone(&s("pending", 5, 0, 0), &s("paid", 5, 5, 2)));
         assert!(!undone(&s("paid", 5, 5, 2), &s("overpaid", 7, 7, 2)));
         assert!(!undone(&s("unpaid", 0, 0, 0), &s("expired", 0, 0, 0)));

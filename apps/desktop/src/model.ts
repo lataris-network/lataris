@@ -1016,5 +1016,6 @@ export function nativeText(): NativeText {
     app_stopped: t("native.app_stopped"),
     webview_stuck: t("native.webview_stuck"),
     error_log: t("native.error_log", { path: "{path}" }),
+    file_not_saved: t("native.file_not_saved"),
   };
 }

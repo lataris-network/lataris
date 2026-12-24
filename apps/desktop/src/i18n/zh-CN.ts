@@ -326,6 +326,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "native.app_stopped": "Lataris 因出错而停止。",
   "native.webview_stuck": "负责显示应用窗口的 WebView2 没有响应。请重启电脑后再试。",
   "native.error_log": "详细信息在此文件中：{path}",
+  "native.file_not_saved": "文件未保存。请选择其他文件夹，然后重试。",
   "panels.help": "帮助",
   "panels.help_menu": "帮助菜单",
   "panels.faq": "常见问题",

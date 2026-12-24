@@ -2282,6 +2282,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ltr-p2pool"
+version = "0.1.1"
+dependencies = [
+ "hex",
+ "ltr-chain",
+ "ltr-consensus",
+ "ltr-crypto",
+ "ltr-primitives",
+ "proptest",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "ltr-pool"
 version = "0.1.1"
 dependencies = [

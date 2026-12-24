@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CSRF_KEY, setSignedOutHandler, signIn, wallet } from "./api";
+import { CSRF_KEY, type KeyBundle, setSignedOutHandler, signIn, wallet } from "./api";
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -191,5 +191,53 @@ describe("the CSRF token", () => {
     const offline = await loadPage(unreachable);
     await expect(offline.signOut()).rejects.toMatchObject({ status: 0 });
     expect(unreachable.getItem(CSRF_KEY)).toBeNull();
+  });
+});
+
+describe("the calls of a shared wallet", () => {
+  /** What one call puts on the wire: its method header, its method and its parameters. */
+  async function sent(call: (w: typeof wallet) => Promise<unknown>) {
+    const fetch = vi.fn((_path: string, _init: RequestInit) => Promise.resolve(json(200, { jsonrpc: "2.0", id: 1, result: {} })));
+    vi.stubGlobal("fetch", fetch);
+    await call((await loadPage(tabStorage({ [CSRF_KEY]: "tok" }))).wallet);
+    const init = fetch.mock.calls[0]?.[1] as RequestInit;
+    const body = JSON.parse(String(init.body)) as { method: string; params: Record<string, unknown> };
+    return { header: (init.headers as Record<string, string>)["x-ltr-method"], ...body };
+  }
+  const words = "word ".repeat(24).trim();
+  const setup = { threshold: 2, cosigners: ["a", "b", "c"] as unknown as KeyBundle[], setupId: "f".repeat(40) };
+
+  it("that carry every key file name their method in the header, and only those", async () => {
+    const made = await sent((w) => w.createMultisig({ threshold: 2, cosigners: ["a"], password: "p", dryRun: true }));
+    expect([made.header, made.method]).toEqual(["createmultisig", "createmultisig"]);
+    const added = await sent((w) => w.importMultisigKeys(["a"], true));
+    expect([added.header, added.method]).toEqual(["importmultisigkeys", "importmultisigkeys"]);
+    expect(added.params).toEqual({ cosigners: ["a"], dry_run: true });
+    expect((await sent((w) => w.info())).header).toBeUndefined();
+  });
+
+  it("make the wallet in the order of the key IDs, so that every device has the same setup", async () => {
+    const { params } = await sent((w) => w.createMultisig({ threshold: 2, cosigners: ["b", "a"], password: "p", dryRun: false, setupId: setup.setupId }));
+    expect(params).toEqual({ threshold: 2, cosigners: ["b", "a"], own_keys: true, by_key_id: true, password: "p", setup_id: setup.setupId });
+  });
+
+  it("write later keys, and take a wrong wallet away, only under the fingerprint given", async () => {
+    const { params } = await sent((w) => w.importMultisigKeys(["a"], false, setup.setupId));
+    expect(params).toEqual({ cosigners: ["a"], setup_id: setup.setupId });
+    const gone = await sent((w) => w.discardMultisigWallet("p", setup.setupId));
+    expect([gone.method, gone.params]).toEqual(["discardmultisigwallet", { password: "p", setup_id: setup.setupId }]);
+  });
+
+  it("that did not arrive in time are said to be so, in the reader's language", async () => {
+    vi.stubGlobal("fetch", () => Promise.resolve(json(408, { error: "the upload did not finish within 120 seconds: send it again" })));
+    const { wallet: w } = await loadPage(tabStorage({ [CSRF_KEY]: "tok" }));
+    await expect(w.importMultisigKeys(["a"], true)).rejects.toMatchObject({ status: 408, reason: "upload_too_slow" });
+  });
+
+  it("restore it in the setup file's own order, under the setup file's fingerprint", async () => {
+    const { params } = await sent((w) => w.restoreMultisig({ setup, words: { mnemonic: words }, passphrase: "", password: "p", dryRun: false }));
+    expect(params).toEqual({ threshold: 2, cosigners: setup.cosigners, setup_id: setup.setupId, restore: true, password: "p", mnemonic: words });
+    const sheets = await sent((w) => w.restoreMultisig({ setup, words: { sheets: ["s", "t"] }, passphrase: "pp", password: "p", dryRun: true }));
+    expect(sheets.params).toEqual({ threshold: 2, cosigners: setup.cosigners, setup_id: setup.setupId, restore: true, password: "p", shares: ["s", "t"], passphrase: "pp", dry_run: true });
   });
 });

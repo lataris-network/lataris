@@ -383,3 +383,144 @@ impl Wallet {
 
 /// Bytes of one public key, for the cost note of [`MAX_RESCAN_GAP`].
 const _: () = assert!(PUBLIC_KEY_LEN == 1_952);
+
+#[cfg(all(test, feature = "native"))]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use ltr_primitives::encode::Decode;
+    use ltr_primitives::{Amount, BlockHash, Network, TxOut};
+    use redb::{ReadableTable, TableDefinition};
+
+    use crate::derive::KeyChain;
+    use crate::file::KdfParams;
+    use crate::mnemonic::Mnemonic;
+    use crate::multisig::multisig_keys;
+    use crate::store::{Batch, KeyEntry, Store};
+    use crate::wallet::{DB_FILE, Wallet, WalletOptions};
+
+    /// Later keys that could not be written (a full disk) leave the wallet as it was, in memory too:
+    /// at its height, with its payment confirmed and its addresses, and the same keys fit again.
+    #[test]
+    fn later_keys_that_cannot_be_written_change_nothing() {
+        // covers: [WAL-7]
+        let net = Network::Regtest;
+        let keys = |start| {
+            [1, 2].map(|b| {
+                multisig_keys(
+                    &Mnemonic::from_entropy(&[b; 32]).to_seed(""),
+                    net,
+                    start,
+                    25,
+                )
+            })
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let options = WalletOptions {
+            kdf: KdfParams::INSECURE_TEST,
+            lookahead: 20,
+            allow_weak_kdf: false,
+            encrypt_db: false,
+        };
+        let words = Mnemonic::from_entropy(&[1; 32]);
+        let mut w = Wallet::create_multisig(
+            &tmp.path().join("w"),
+            net,
+            2,
+            &keys(0),
+            Some(("test password", &words, "")),
+            0,
+            options,
+        )
+        .unwrap();
+        let paid = TxOut {
+            value: Amount::from_units(5_000),
+            lock: w.addresses(KeyChain::Receive, 0, 1).unwrap()[0].1.lock(),
+        };
+        let mut block = ltr_consensus::params(net).genesis.clone();
+        block.txs = vec![ltr_consensus::testkit::coinbase(0, vec![paid], b"")];
+        w.apply_block(0, BlockHash::ZERO, &block).unwrap();
+        assert!(w.finish_rescan().unwrap());
+        let state = |w: &mut Wallet| {
+            (
+                format!("{:?}", w.info()),
+                format!("{:?}", w.history()),
+                w.multisig().unwrap().id(),
+                w.multisig_ids().unwrap().setup.clone(),
+                (w.keys.len(), w.by_path.len(), w.own_keys_verified),
+                (w.blocks.clone(), w.rescanning()),
+            )
+        };
+        let before = state(&mut w);
+        w.store.fail_commits = true;
+        assert!(w.import_multisig_keys(&keys(25)).is_err());
+        assert_eq!(state(&mut w), before);
+        w.store.fail_commits = false;
+        w.import_multisig_keys(&keys(25)).unwrap();
+        assert_ne!(state(&mut w), before);
+        assert_eq!(w.info().pool, [50, 50]);
+        assert!(w.rescanning());
+    }
+
+    /// A shared wallet of 0.1.1 watched a window of its setup's addresses. Opened now, it watches
+    /// them all, and hands out none until a scan has looked for them: one that had scanned blocks
+    /// without them scans those again, and one that had scanned none waits for its first scan.
+    #[test]
+    fn a_shared_wallet_that_watched_a_window_watches_its_whole_setup_once_opened() {
+        // covers: [WAL-7]
+        const KEYS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("keys");
+        let options = WalletOptions {
+            kdf: KdfParams::INSECURE_TEST,
+            lookahead: 20,
+            allow_weak_kdf: false,
+            encrypt_db: false,
+        };
+        let net = Network::Regtest;
+        let bundles = [1, 2]
+            .map(|b| multisig_keys(&Mnemonic::from_entropy(&[b; 32]).to_seed(""), net, 0, 30));
+        for scanned in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("w");
+            let mut w = Wallet::create_multisig(&dir, net, 2, &bundles, None, 0, options).unwrap();
+            // As 0.1.1 left it: no scan is noted as open.
+            assert!(w.finish_rescan().unwrap());
+            drop(w);
+            if scanned {
+                let mut batch = Batch::default();
+                batch.blocks.push((0, BlockHash::ZERO));
+                Store::open(&dir.join(DB_FILE))
+                    .unwrap()
+                    .commit(&batch)
+                    .unwrap();
+            }
+            let db = redb::Database::open(dir.join(DB_FILE)).unwrap();
+            let txn = db.begin_write().unwrap();
+            {
+                let mut keys = txn.open_table(KEYS).unwrap();
+                let past: Vec<Vec<u8>> = keys
+                    .iter()
+                    .unwrap()
+                    .map(|r| r.unwrap())
+                    .filter(|(_, v)| {
+                        let mut r = ltr_primitives::encode::Reader::new(v.value());
+                        let entry = KeyEntry::decode_from(&mut r).unwrap();
+                        entry.path.unwrap().index >= 20
+                    })
+                    .map(|(k, _)| k.value().to_vec())
+                    .collect();
+                assert_eq!(past.len(), 20);
+                for k in past {
+                    keys.remove(k.as_slice()).unwrap();
+                }
+            }
+            txn.commit().unwrap();
+            drop(db);
+            for _ in 0..2 {
+                let mut w = Wallet::open(&dir, net, options).unwrap();
+                assert_eq!(w.info().pool, [30, 30]);
+                assert!(w.rescanning(), "until a sync ends the scan ({scanned})");
+                assert!(w.new_address(KeyChain::Receive).is_err());
+                assert_eq!(w.synced_height(), None);
+            }
+        }
+    }
+}

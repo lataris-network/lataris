@@ -1,0 +1,28 @@
+[package]
+name = "ltr-p2pool"
+description = "The share chain of a mining pool with no operator (docs/design/p2pool.md): encodings, validation, share targets, uncles and fork choice, the split, the lottery and the coinbase; no network"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]
+ltr-consensus.workspace = true
+ltr-crypto.workspace = true
+ltr-primitives.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+ltr-consensus = { workspace = true, features = ["testkit"] }
+# The regtest node of section 18.10, item 12: blocks are connected by the chainstate itself.
+ltr-chain.workspace = true
+hex.workspace = true
+proptest = "1"
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

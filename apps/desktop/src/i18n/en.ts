@@ -335,6 +335,7 @@ export const en = {
   "native.app_stopped": "Lataris stopped because of an error.",
   "native.webview_stuck": "WebView2, which draws the app’s window, does not answer. Restart the computer and try again.",
   "native.error_log": "The details are in this file: {path}",
+  "native.file_not_saved": "The file was not saved. Choose another folder and try again.",
   "panels.help": "Help",
   "panels.help_menu": "Help menu",
   "panels.faq": "Questions and answers",

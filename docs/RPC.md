@@ -17,7 +17,13 @@ addresses, the address book, are held back unless `include_contacts`), the recov
 `decodepsltframes`, SPEC [WAL-10]). With `--webhook-url` it also posts signed invoice events (HMAC-SHA256
 over `timestamp.body`, at-least-once with retries from an outbox on disk) to a receiver; `getwebhookinfo`
 and `getwebhooksecret` serve the command line only (`ltr-wallet-cli invoice webhooks|webhook-secret`), and
-no method sets the URL. Everyday payments: `sendall` and `createsendallpslt` (every spendable coin to one address,
+no method sets the URL. With `--pay-bind` it also serves a payment page for customers on a second listener of
+its own (`--pay-public-url`, `--pay-key-file`, `--pay-shop-name`, `--pay-return-url`, `--pay-frame-ancestor`,
+`--pay-max-open`, `--pay-invoices-per-minute`, `--pay-max-connections`, `--pay-max-request-bytes`,
+`--pay-trusted-proxy`, each also
+as an `LTR_WALLET_PAY_*` variable; off by default): it makes an invoice only for a link signed with the pay key,
+shows one invoice to the holder of its page token, and answers no JSON-RPC method (docs/PAY.md);
+`ltr-wallet-cli invoice pay-link` signs such a link with the pay key. Everyday payments: `sendall` and `createsendallpslt` (every spendable coin to one address,
 the fee taken from the amount), `cancelpayment` and `createcancelpslt` (a pending payment replaced by one to the
 wallet itself), `listrecipients` (the addresses already paid), and search parameters on `listtransactions`
 (`query`, `direction`, `since`, `until`, `min_amount`, `max_amount`); a transaction's `label` is in
@@ -287,6 +293,11 @@ is added with its sentence in all thirteen catalogues.
 | `swaps_elsewhere` | -32601 (swap methods in a host without swaps) | |
 | `watch_only`, `wallet_exists`, `key_pool_empty`, `wallet_wrong_network`, `bad_wallet_file`, `weak_wallet_file`, `wallet_inconsistent`, `unknown_coin` | -4 | |
 | `watch_export_invalid`, `watch_export_wrong_network` | -4: `decodewatchframes`, and `createwatchonly` or `importwatchkeys` given the `LTRW/` frames of a watch-only export ([SIGNER.md](SIGNER.md) section 11) | |
+| `multisig_cosigner_count`, `multisig_threshold`, `multisig_keys_missing`, `multisig_bundle_count`, `multisig_key_invalid`, `multisig_key_twice`, `multisig_key_differs`, `multisig_key_gap`, `multisig_key_repeated`, `multisig_not_a_cosigner`, `multisig_own_key_differs` | -8, `createmultisig` and `importmultisigkeys` (docs/WALLET.md, "Shared wallets") | `cosigner` (its place in the setup, from 0) where one cosigner's keys are at fault; `max` (`multisig_cosigner_count`); `cosigners` (`multisig_threshold`, `multisig_bundle_count`); `given` (`multisig_bundle_count`); `from` (`multisig_key_gap`) |
+| `setup_id_mismatch`, `setup_id_length`, `cosigner_keys_needed`, `setup_id_needed` | -8, `createmultisig`, `importmultisigkeys` and `discardmultisigwallet` (a `setup_id` that is not the setup's; one that has not 40 digits; a browser asking for a coordinator; a browser writing a setup without the `setup_id` the cosigners compared) | `setup_id`, `expected` (`setup_id_mismatch`); `digits`, `needed` (`setup_id_length`) |
+| `multisig_keys_exist`, `no_multisig_keys`, `not_multisig` | -4: this device's cosigner keys already wait for their wallet (`createmultisigkeys`, and any call that would make another wallet); none wait (`discardmultisigkeys`, and `createmultisig` with `own_keys` when they were set aside meanwhile); not a shared wallet (`exportmultisigsetup`, `recordsetupsaved`, `discardmultisigwallet`) | |
+| `wallet_has_history` | -4, `discardmultisigwallet`: a payment has reached the shared wallet | |
+| `invoice_shared_wallet`, `shared_keys_used_up` | -4, a shared wallet: `createinvoice` (each cosigner's device counts the addresses on its own, so one address could belong to two invoices); every address is used until every cosigner's next keys are added (`importmultisigkeys`) | |
 | `share_unknown_word` | -8: a sheet of split recovery words ([WALLET.md](WALLET.md), "Split recovery words") | `share` (the sheet's number in the order given), `position` (the word's) |
 | `share_length` | -8 | `share`, `words` |
 | `share_checksum`, `share_invalid` | -8 | `share` |
@@ -297,7 +308,7 @@ is added with its sentence in all thirteen catalogues.
 | `shares_not_wallet` | -8 | `bytes` |
 | `shares_iteration_exponent` | -8: a set made by another SLIP-39 tool with an iteration exponent above the limit the service reads | `exponent`, `max` |
 | `split_parameters` | -8 | `threshold`, `count`, `max` |
-| `no_recovery_words` | -8: `splitrecoverywords`, `checkrecoverysheets` in a multisig or watch-only wallet | |
+| `no_recovery_words` | -8: `splitrecoverywords`, `checkrecoverysheets` in a shared (multisig) or watch-only wallet | |
 | `vaults_unavailable`, `vaults_not_multisig`, `vault_*` | -8, the vault methods (docs/WALLET.md, "Vaults") | `max` (`vault_delay_out_of_range`), `tip` (`vault_height_passed`), `height` (`vault_locked`, `vault_not_claimable_yet`), `min_units` (`vault_amount_too_small`) |
 | `swap_*` | the swap methods | `getswapquotes` rows in `errors` also carry `reason` (and `min_units`, `max_units` for `swap_amount_range`) |
 

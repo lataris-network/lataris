@@ -333,6 +333,7 @@ export const sq: Readonly<Record<string, string>> = {
   "native.app_stopped": "Lataris u ndal për shkak të një gabimi.",
   "native.webview_stuck": "WebView2, që vizaton dritaren e aplikacionit, nuk përgjigjet. Rinisni kompjuterin dhe provoni përsëri.",
   "native.error_log": "Hollësitë janë në këtë skedar: {path}",
+  "native.file_not_saved": "Skedari nuk u ruajt. Zgjidhni një dosje tjetër dhe provoni përsëri.",
   "panels.help": "Ndihmë",
   "panels.help_menu": "Menyja e ndihmës",
   "panels.faq": "Pyetje dhe përgjigje",

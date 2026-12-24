@@ -849,13 +849,22 @@ class Propagation(unittest.TestCase):
 # A docker that does nothing: it logs each call, builds and inspects, and fails the `cargo fetch` container
 # (the run then stops as an interrupted one would, through the script's EXIT trap).
 FAKE_DOCKER = """#!/usr/bin/env bash
-printf '%s\\n' "$*" >>"$FAKE_DOCKER_LOG"
+printf 'docker-call %s\\n' "$*" >>"$FAKE_DOCKER_LOG"
 case "$1" in
   build|rm) exit 0 ;;
   image) [ "$2" = inspect ] && echo sha256:fake; exit 0 ;;
   run) case "$*" in *-fetch*) exit 1 ;; *) exit 0 ;; esac ;;
 esac
 exit 0
+"""
+
+# A pnpm that logs each call beside docker's; its `run build` writes a page of two files.
+FAKE_PNPM = """#!/usr/bin/env bash
+printf 'pnpm %s\\n' "$*" >>"$FAKE_DOCKER_LOG"
+case "$*" in
+  *"run build") mkdir -p apps/pay-page/dist/assets && echo page >apps/pay-page/dist/index.html &&
+    echo script >apps/pay-page/dist/assets/index-Ab12.js ;;
+esac
 """
 
 
@@ -884,14 +893,17 @@ class ReproScripts(unittest.TestCase):
         want = re.search(r"LATARIS_RUST_TOOLCHAIN=(\S+)", (ROOT / "contrib/build-image/Dockerfile").read_text())
         (repo / "rust-toolchain.toml").write_text(f'[toolchain]\nchannel = "{want.group(1)}"\n')
         git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+        (repo / "apps" / "pay-page").mkdir(parents=True)
+        (repo / "apps" / "pay-page" / "package.json").write_text('{"name": "@ltr/pay-page"}\n')
         subprocess.run(git[:3] + ["init", "-q"], check=True)
         subprocess.run(git + ["add", "-A"], check=True)
         subprocess.run(git + ["commit", "-qm", "fixture"], check=True)
         rev = subprocess.run(git[:3] + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout
         bindir = base / "bin"
         bindir.mkdir()
-        (bindir / "docker").write_text(FAKE_DOCKER)
-        (bindir / "docker").chmod(0o755)
+        for name, text in (("docker", FAKE_DOCKER), ("pnpm", FAKE_PNPM)):
+            (bindir / name).write_text(text)
+            (bindir / name).chmod(0o755)
         log = base / "docker.log"
         env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_DOCKER_LOG=str(log),
                    REPRO_DIR=str(base / "work"), REPRO_UID2=f"{os.getuid() + 1}:{os.getgid() + 1}")
@@ -920,6 +932,28 @@ class ReproScripts(unittest.TestCase):
             self.assertEqual(r.returncode, 2, (args, r.stderr))
             self.assertIn(msg, r.stderr)
             self.assertEqual(calls, "", args)
+
+    def test_the_programs_are_built_with_the_pay_page_as_a_release_is(self):
+        # ltr-walletd embeds apps/pay-page/dist and, without it, is another program than the released one.
+        # Two distributions: the page is built once here, before both, and lies in the source they share.
+        r, _, calls = self.repro()
+        self.assertEqual(r.returncode, 1, r.stderr)        # the fake builds leave no programs to compare
+        self.assertLess(calls.index("pnpm -r --filter @ltr/pay-page... --if-present run build"),
+                        calls.index("release_build /src /work/target"), calls)
+        self.assertIn("-e LTR_PAY_PAGE=required", calls)
+        self.assertIn("release_pay_page_check /src /work/target/release/ltr-walletd", calls)
+        self.assertTrue((self.work / "src/apps/pay-page/dist/assets/index-Ab12.js").is_file())
+        # The pinned image: pnpm's packages come with the crates, then each side builds the page for itself.
+        r, _, calls = self.repro("--pinned")
+        fetch = next(c for c in calls.split("docker-call ") if "-pinned-1-fetch" in c)
+        self.assertIn("pnpm fetch --frozen-lockfile", fetch)
+        self.assertIn("-e LTR_PAY_PAGE=required", fetch)
+        self.assertIn(f"-v {self.work}/side1/pay-page:/src/apps/pay-page/dist", fetch)
+        script = (ROOT / "scripts" / "repro_containers.sh").read_text()
+        build = script[script.index("# 2. The pay page, then the release build"):]
+        steps = [build.index(s) for s in ('release_pay_page_build "$REPRO_WORK/page-src" --offline', 'cp -R "$REPRO_WORK/page-src',
+                                          'release_build "$REPRO_SRC"', 'release_pay_page_check "$REPRO_SRC"')]
+        self.assertEqual(steps, sorted(steps))
 
     def test_a_stopped_pinned_run_opens_the_second_users_files_as_root(self):
         # The container's own trap does not run when `docker rm -f` kills it; before the fix nothing else

@@ -4,6 +4,7 @@
 
 use ltr_rpc::error::{INVALID_PARAMETER, RpcError};
 use ltr_rpc::json::set;
+use ltr_wallet::cosigner::cosigner_keys_state;
 use ltr_wallet_api::UnlockOrigin;
 pub use ltr_wallet_api::methods::*;
 use serde_json::{Value, json};
@@ -141,6 +142,8 @@ pub fn web_rescan(svc: &Service, session: &str, params: &Value) -> R {
 /// ([`ltr_wallet::Wallet::unchecked_since_create`]), and only the words and whether a recovery
 /// passphrase was set (`has_passphrase`), never the passphrase, so a person whose creation was
 /// cut short (a reload, a language change, the app closed) sees the words again and checks them.
+/// The same, with no wallet loaded, for the words of this device's cosigner keys that wait for
+/// their shared wallet, with the password they were made with, until those words are checked.
 /// Any other wallet is refused as if the method were not on the allowlist, before the password is
 /// tried.
 /// The password goes through the same attempt count as every other check; the record is read
@@ -155,6 +158,15 @@ pub fn web_reveal_mnemonic(svc: &Service, params: &Value) -> R {
         .with_reason("not_available_here")
         .with_data("method", json!("revealmnemonic"))
     };
+    // This device's cosigner keys that wait for their shared wallet ([`ltr_wallet::cosigner`]),
+    // under the same rule: until their words are checked.
+    if svc.wallet().is_none()
+        && cosigner_keys_state(svc.dir()).is_some_and(|s| s.unchecked)
+        && let Some((m, passphrase)) =
+            waiting_words(svc, "revealmnemonic", Params(params).str(0, "password")?)?
+    {
+        return Ok(json!({ "mnemonic": m.phrase(), "has_passphrase": !passphrase.is_empty() }));
+    }
     // No wallet, or not one under the rule: the allowlist's own refusal, as before.
     let Some(w) = svc.wallet().filter(|w| lock(w).unchecked_since_create()) else {
         return Err(refused());

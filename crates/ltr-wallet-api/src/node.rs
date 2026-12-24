@@ -34,6 +34,20 @@ pub trait NodeApi: ChainSource + Send + Sync {
     fn known_height(&self) -> Option<u32> {
         self.tip_height().ok()
     }
+    /// `Ok` when the node stands at the network's tip now, so that the wallet sees a payment made
+    /// now; else why it does not, or cannot say, for the log. The pay page of `ltr-walletd` asks
+    /// nobody for money while it does not. The default is [`ChainSource::caught_up`], which ends a
+    /// restored wallet's first scan and may allow a tip up to a day old; a node that can say more
+    /// answers more strictly.
+    fn at_network_tip(&self) -> Result<(), String> {
+        match self.caught_up() {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("the node is still catching up with the network".into()),
+            Err(e) => Err(format!(
+                "the node did not say whether it has caught up with the network: {e}"
+            )),
+        }
+    }
     /// The fee-rate estimate for confirmation within `target` blocks (units/vB).
     fn fee_rate(&self, target: u32) -> Option<u64>;
     /// The hash of the active tip.

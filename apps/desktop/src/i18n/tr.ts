@@ -333,6 +333,7 @@ export const tr: Readonly<Record<string, string>> = {
   "native.app_stopped": "Bir hata nedeniyle Lataris durdu.",
   "native.webview_stuck": "Uygulamanın penceresini çizen WebView2 yanıt vermiyor. Bilgisayarı yeniden başlatıp tekrar deneyin.",
   "native.error_log": "Ayrıntılar bu dosyada: {path}",
+  "native.file_not_saved": "Dosya kaydedilmedi. Başka bir klasör seçip tekrar deneyin.",
   "panels.help": "Yardım",
   "panels.help_menu": "Yardım menüsü",
   "panels.faq": "Sorular ve yanıtlar",

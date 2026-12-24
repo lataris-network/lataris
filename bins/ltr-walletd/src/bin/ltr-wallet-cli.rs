@@ -158,6 +158,35 @@ enum InvoiceCommand {
         #[command(flatten)]
         connect: Connect,
     },
+    /// Print a signed payment link for the pay page (`ltr-walletd --pay-bind`, docs/PAY.md),
+    /// made with the pay key as a shop's server makes it, and checked as the pay listener checks
+    /// it. Nothing is sent anywhere.
+    PayLink {
+        /// The pay listener's public URL (its `--pay-public-url`), such as `https://pay.example.com`.
+        #[arg(long, value_name = "URL")]
+        base_url: String,
+        /// The amount in LTR, as a decimal (at most 8 decimals).
+        #[arg(long)]
+        amount: String,
+        /// The shop's reference for the order: 1 to 64 letters, digits or - _ . : / #. One invoice
+        /// per reference.
+        #[arg(long)]
+        reference: String,
+        /// Seconds from now until the link stops working, which is also the invoice's time to pay
+        /// (at most 30 days).
+        #[arg(long, default_value_t = 3_600, conflicts_with = "expires")]
+        expires_in: u64,
+        /// When the link stops working, in Unix seconds, instead of --expires-in.
+        #[arg(long, value_name = "UNIX_SECONDS")]
+        expires: Option<u64>,
+        /// A note for the payer, shown on the page (at most 100 characters).
+        #[arg(long)]
+        text: Option<String>,
+        /// The pay key (default: <walletdir>/pay.key, which ltr-walletd makes on its first start
+        /// with --pay-bind).
+        #[arg(long, value_name = "PATH")]
+        key_file: Option<PathBuf>,
+    },
 }
 
 /// The options of `send`.
@@ -488,13 +517,19 @@ enum Command {
     },
     /// Create this cosigner's multisig wallet (SPEC [WAL-7]), for signing offline: the mnemonic
     /// comes from standard input, the cosigners' bundles (`export-watch --multisig`) from files,
-    /// in the order every cosigner uses.
+    /// in the order every cosigner uses. With `--setup`, restore a cosigner's shared wallet from
+    /// its setup file and its words: it scans when ltr-walletd runs it, and hands out no address
+    /// until that scan is done.
     CreateMultisig {
         /// Signatures needed.
-        #[arg(long)]
-        threshold: u8,
+        #[arg(long, required_unless_present = "setup")]
+        threshold: Option<u8>,
+        /// The shared wallet's setup file (`exportmultisigsetup`), of any size, in place of the
+        /// threshold and the bundles.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["threshold", "cosigners"])]
+        setup: Option<PathBuf>,
         /// Each cosigner's bundle file, this wallet's own included.
-        #[arg(required = true)]
+        #[arg(required_unless_present = "setup")]
         cosigners: Vec<PathBuf>,
     },
     /// Merge the signatures of several copies of one PSLT (a multisig payment signed by
@@ -642,9 +677,12 @@ const PASSWORD_METHODS: &[&str] = &[
     "checkrecoverysheets",
     "checkrecoverywords",
     "createmultisig",
+    "createmultisigkeys",
     "createwallet",
     "decryptwalletdb",
+    "discardmultisigwallet",
     "encryptwalletdb",
+    "exportmultisigkeys",
     "revealmnemonic",
     "splitrecoverywords",
     "unlock",
@@ -968,6 +1006,88 @@ fn pslt_arg(s: &str) -> Fallible<Pslt> {
         s.to_owned()
     };
     Pslt::from_base64(text.trim()).map_err(|e| e.to_string())
+}
+
+/// A shared wallet's setup file (`exportmultisigsetup`): its threshold, every cosigner's keys in
+/// setup order and its fingerprint, which the keys must give.
+struct SetupFile {
+    threshold: u8,
+    bundles: Vec<Vec<ltr_wallet::WatchKey>>,
+    id: String,
+}
+
+fn read_setup_file(text: &str, net: Network) -> Fallible<SetupFile> {
+    let v: Value = serde_json::from_str(text).map_err(|e| format!("not a setup file: {e}"))?;
+    let field = |name: &str| v.get(name).unwrap_or(&Value::Null);
+    if field("format") != "lataris-multisig-setup" || field("version") != 1 {
+        return Err("not a setup file of version 1 (lataris-multisig-setup)".into());
+    }
+    if field("network") != net.name() {
+        return Err(format!(
+            "this setup file is for the network {}, not {}",
+            field("network"),
+            net.name()
+        ));
+    }
+    let threshold = field("threshold")
+        .as_u64()
+        .and_then(|t| u8::try_from(t).ok())
+        .ok_or("the setup file names no threshold")?;
+    let bundles = field("cosigners")
+        .as_array()
+        .ok_or("the setup file lists no cosigners")?
+        .iter()
+        .map(|c| parse_watch_keys(c, net).map_err(|e| e.to_string()))
+        .collect::<Fallible<Vec<_>>>()?;
+    let id = ltr_wallet::MultisigSetup::new(threshold, &bundles, net)
+        .map_err(|e| e.to_string())?
+        .id();
+    if field("setup_id").as_str() != Some(id.as_str()) {
+        return Err(format!(
+            "the keys in the setup file give the fingerprint {id}, not the one it names ({})",
+            field("setup_id")
+        ));
+    }
+    Ok(SetupFile {
+        threshold,
+        bundles,
+        id,
+    })
+}
+
+/// `create-multisig --setup`: a cosigner's shared wallet again, from its setup file and its words
+/// (standard input), as a restore ([WAL-8]).
+fn restore_multisig(args: &Args, net: Network, file: &Path) -> Fallible<Option<String>> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let setup = read_setup_file(&text, net).map_err(|e| format!("{}: {e}", file.display()))?;
+    let pw = password_for(args, Ask::New)?;
+    let words = Zeroizing::new(stdin_text()?);
+    let m = Mnemonic::parse(words.trim()).map_err(|e| e.to_string())?;
+    let passphrase = std::env::var("LTR_WALLET_PASSPHRASE").unwrap_or_default();
+    let dir = walletdir(args)?;
+    let mut w = Wallet::create_multisig_as(
+        &dir,
+        net,
+        setup.threshold,
+        &setup.bundles,
+        Some((&pw, &m, &passphrase)),
+        0,
+        WalletOptions::default(),
+        ltr_wallet::wallet::MultisigWords::Restored,
+    )
+    .map_err(|e| e.to_string())?;
+    w.record_setup_saved().map_err(|e| e.to_string())?;
+    eprintln!(
+        "Restored cosigner {} of a {}-of-{} shared wallet into {}. Its fingerprint is {}: compare \
+         all 40 digits with the other cosigners' before you use it. It scans from block 0 when \
+         ltr-walletd runs it, and hands out no address until that scan is done.",
+        w.own_slot().map_or(0, |s| s + 1),
+        setup.threshold,
+        setup.bundles.len(),
+        dir.display(),
+        setup.id
+    );
+    Ok(None)
 }
 
 /// `create-multisig`: this cosigner's multisig wallet ([WAL-7]).
@@ -1392,6 +1512,10 @@ fn pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string())
 }
 
+/// The largest answer read from the wallet service: a shared wallet's setup file
+/// (`exportmultisigsetup`) of any size a wallet is likely to reach, about 3,960 bytes a key.
+const MAX_ANSWER: u64 = 1 << 30;
+
 /// A client of the service at `host:port`, with the cookie in the wallet directory.
 fn client(args: &Args, host: &str, port: u16) -> Fallible<Client> {
     let url = if host.contains(':') && !host.starts_with('[') {
@@ -1403,7 +1527,8 @@ fn client(args: &Args, host: &str, port: u16) -> Fallible<Client> {
         &url,
         &walletdir(args)?.join(ltr_rpc::auth::COOKIE_FILE),
         Duration::from_secs(600),
-    ))
+    )
+    .with_max_answer(MAX_ANSWER))
 }
 
 fn call(
@@ -1446,9 +1571,53 @@ fn call(
     }
 }
 
+/// `invoice pay-link`: a signed link, made here from the pay key (no service is asked).
+fn pay_link(args: &Args, cmd: &InvoiceCommand) -> Fallible<Option<String>> {
+    use ltr_walletd::pay::{self, link};
+    let InvoiceCommand::PayLink {
+        base_url,
+        amount,
+        reference,
+        expires_in,
+        expires,
+        text,
+        key_file,
+    } = cmd
+    else {
+        return Ok(None);
+    };
+    let key_file = match key_file {
+        Some(p) => p.clone(),
+        None => walletdir(args)?.join(pay::KEY_FILE),
+    };
+    let key = pay::read_key(&key_file)?;
+    let base = pay::PayConfig::new(base_url)
+        .map_err(|_| {
+            format!(
+                "--base-url {base_url:?} must be the pay listener's public URL: http or https, scheme and host only"
+            )
+        })?
+        .public_url;
+    let units = amount
+        .parse::<ltr_primitives::Amount>()
+        .map_err(|e| format!("--amount {amount:?}: {e}"))?
+        .units();
+    let now = ltr_wallet::wallet::now();
+    let l = link::Link {
+        units,
+        reference: reference.clone(),
+        expires: expires.unwrap_or_else(|| now.saturating_add(*expires_in)),
+        text: text.clone(),
+    };
+    let query = link::query(&key, &l);
+    link::verify(&key, &query, now).map_err(|e| e.to_string())?;
+    Ok(Some(format!("{base}{}?{query}", link::PATH)))
+}
+
 /// `invoice new|show|list`: through the running service.
 fn invoice(args: &Args, cmd: &InvoiceCommand) -> Fallible<Option<String>> {
     let (connect, method, params) = match cmd {
+        InvoiceCommand::PayLink { .. } => return pay_link(args, cmd),
         InvoiceCommand::New {
             amount,
             label,
@@ -2006,9 +2175,13 @@ fn run(args: &Args) -> Fallible<Option<String>> {
             Ok(Some(m.phrase().to_owned()))
         }
         Command::CreateMultisig {
+            setup: Some(file), ..
+        } => restore_multisig(args, net, file),
+        Command::CreateMultisig {
             threshold,
+            setup: None,
             cosigners,
-        } => create_multisig(args, net, *threshold, cosigners),
+        } => create_multisig(args, net, threshold.unwrap_or(0), cosigners),
         Command::Combine { pslts } => combine(pslts),
         Command::Restore {
             sheets,
@@ -2227,6 +2400,54 @@ mod tests {
         for m in ["splitrecoverywords", "checkrecoverysheets"] {
             assert!(PASSWORD_METHODS.contains(&m), "{m}");
         }
+    }
+
+    #[test]
+    fn a_shared_wallet_is_restored_from_a_whole_setup_file_only() {
+        use ltr_primitives::Network;
+        use ltr_wallet::multisig::multisig_keys;
+        use ltr_wallet::{Mnemonic, MultisigSetup, watch_bundle_json};
+        use serde_json::json;
+        // The setup file stands for the threshold and the bundles, and is given alone.
+        let cli = ["ltr-wallet-cli", "create-multisig"];
+        let parse = |more: &[&str]| Args::try_parse_from(cli.iter().chain(more));
+        assert!(parse(&["--setup", "f.json"]).is_ok());
+        assert!(parse(&["--threshold", "2", "a.json", "b.json"]).is_ok());
+        assert!(parse(&["a.json", "b.json"]).is_err());
+        assert!(parse(&["--threshold", "2"]).is_err());
+        assert!(parse(&["--setup", "f.json", "--threshold", "2"]).is_err());
+        assert!(parse(&["--setup", "f.json", "a.json"]).is_err());
+
+        let net = Network::Regtest;
+        let bundles: Vec<_> = (1..=3u8)
+            .map(|b| multisig_keys(&Mnemonic::from_entropy(&[b; 32]).to_seed(""), net, 0, 2))
+            .collect();
+        let id = MultisigSetup::new(2, &bundles, net).unwrap().id();
+        let file = json!({
+            "format": "lataris-multisig-setup", "version": 1, "network": "regtest",
+            "threshold": 2, "setup_id": id,
+            "cosigners": bundles.iter().map(|b| watch_bundle_json(net, b)).collect::<Vec<_>>(),
+        });
+        let read = super::read_setup_file(&file.to_string(), net).unwrap();
+        assert_eq!((read.threshold, read.bundles.len()), (2, 3));
+        assert_eq!(read.id, id);
+        assert!(super::read_setup_file(&file.to_string(), Network::Main).is_err());
+        for (field, value) in [
+            ("format", json!("lataris-watch-keys")),
+            ("version", json!(2)),
+            ("threshold", json!(3)),
+            ("setup_id", json!(id[..16])),
+            ("setup_id", json!(null)),
+            ("cosigners", json!([])),
+        ] {
+            let mut other = file.clone();
+            other[field] = value;
+            assert!(
+                super::read_setup_file(&other.to_string(), net).is_err(),
+                "{field}"
+            );
+        }
+        assert!(super::read_setup_file("not json", net).is_err());
     }
 
     #[test]

@@ -35,6 +35,7 @@ function made(): Record<string, Record<string, string>> {
       app_stopped: text("app_stopped"),
       webview_stuck: text("webview_stuck"),
       error_log: text("error_log"),
+      file_not_saved: text("file_not_saved"),
       decimal_mark: LOCALE_INFO[l].decimal,
     };
   }

@@ -16,12 +16,11 @@ use ltr_json::error::{
 use ltr_json::json::{put_amount, set, tx_json};
 pub use ltr_json::{Params, parse_amount};
 use ltr_primitives::{ActiveVersions, Address, Amount, Network, OutPoint, Transaction, Txid};
-#[cfg(feature = "native")]
 use ltr_wallet::Mnemonic;
 use ltr_wallet::{
     DEFAULT_WATCH_EXPORT, Destination, Invoice, InvoiceStatus, KEY_POOL_WARN, KeyChain, OutputRole,
     Pslt, PsltReview, RESCANNING, RESTORE_SCANNING, SavingsKind, TxStatus, Wallet, WalletError,
-    WalletKind, WatchKey, parse_watch_keys, watch_bundle_json,
+    WalletKind, watch_bundle_json,
 };
 use serde_json::{Value, json};
 
@@ -30,6 +29,7 @@ use crate::node::DEFAULT_CONF_TARGET;
 
 mod control;
 mod everyday;
+mod multisig;
 mod savings;
 mod sheets;
 mod signer;
@@ -38,6 +38,9 @@ mod tools;
 mod vaults;
 mod work;
 
+#[cfg(feature = "native")]
+pub use multisig::waiting_words;
+pub use multisig::{MAX_MULTISIG_BATCH, SETUP_BACKUP_FORMAT, setup_json};
 pub use sheets::{MAX_SHEETS_GIVEN, WordsAccess, check_recovery_sheets, split_recovery_words};
 pub use signer::{DEFAULT_SIGNER_EXPORT, DEFAULT_WATCH_FRAME_BYTES, MAX_SIGNER_EXPORT};
 pub use tools::HEALTH_NOTE;
@@ -101,6 +104,7 @@ pub const METHODS: &[&str] = &[
     "createcpfppslt",
     "createinvoice",
     "createmultisig",
+    "createmultisigkeys",
     "createpslt",
     "createsendallpslt",
     "createvault",
@@ -110,12 +114,15 @@ pub const METHODS: &[&str] = &[
     "decodepsltframes",
     "decodewatchframes",
     "decryptwalletdb",
+    "discardmultisigkeys",
+    "discardmultisigwallet",
     "encodepsltframes",
     "encodewatchframes",
     "encryptwalletdb",
     "estimatefees",
     "exportlabels",
     "exportmultisigkeys",
+    "exportmultisigsetup",
     "exporttransactions",
     "exportwatchkeys",
     "finalizepslt",
@@ -155,6 +162,7 @@ pub const METHODS: &[&str] = &[
     "listwalletevents",
     "lock",
     "migrate",
+    "recordsetupsaved",
     "refundswap",
     "removeswapmaker",
     "rescan",
@@ -202,6 +210,15 @@ pub fn wallet_err(e: &WalletError) -> RpcError {
             (INVALID_PARAMETER, Some("wallet_not_synced"))
         }
         WalletError::Invalid(_) => (INVALID_PARAMETER, None),
+        // Not a parameter at fault: what this wallet, or this wallet directory, is.
+        WalletError::Reasoned {
+            reason:
+                reason @ ("multisig_keys_exist"
+                | "no_multisig_keys"
+                | "invoice_shared_wallet"
+                | "shared_keys_used_up"),
+            ..
+        } => (WALLET_ERROR, Some(*reason)),
         WalletError::Reasoned { reason, .. } => (INVALID_PARAMETER, Some(*reason)),
         WalletError::Node(_) => (MISC_ERROR, Some("node_unreachable")),
         WalletError::Io(_) | WalletError::Db(_) => (MISC_ERROR, Some("storage_error")),
@@ -382,10 +399,10 @@ pub fn unlock(svc: &dyn Host, p: &Params<'_>, default: u64, max: u64, origin: Un
 }
 
 /// A browser's `checkrecoverywords` (`password`, `words`: the words at the challenge's
-/// `positions`, in order): `{"correct": bool}`. The words themselves are never returned.
+/// `positions`, in order): `{"correct": bool}`. The words themselves are never returned. With no
+/// wallet loaded, the words of this device's cosigner keys that wait for their shared wallet.
 pub fn check_recovery_words(svc: &dyn Host, params: &Value, positions: &[usize]) -> R {
     let p = Params(params);
-    let w = required(svc)?;
     let password = p.str(0, "password")?;
     let given: Vec<String> = p
         .get(1, "words")
@@ -400,15 +417,28 @@ pub fn check_recovery_words(svc: &dyn Host, params: &Value, positions: &[usize])
             positions.len()
         )));
     }
+    let matches = |m: &Mnemonic| {
+        let words: Vec<&str> = m.phrase().split(' ').collect();
+        positions
+            .iter()
+            .zip(&given)
+            .all(|(&i, g)| words.get(i).is_some_and(|w| w == g))
+    };
+    #[cfg(feature = "native")]
+    if let Some((m, _)) = waiting_words(svc, "checkrecoverywords", password)? {
+        let correct = matches(&m);
+        if correct {
+            ltr_wallet::cosigner::record_cosigner_words_checked(svc.dir())
+                .map_err(|e| wallet_err(&e))?;
+        }
+        return Ok(json!({ "correct": correct }));
+    }
+    let w = required(svc)?;
     let (m, _) = svc
         .passwords()
         .check("checkrecoverywords", || lock(&w).reveal_mnemonic(password))?;
     let mut g = lock(&w);
-    let words: Vec<&str> = m.phrase().split(' ').collect();
-    let correct = positions
-        .iter()
-        .zip(&given)
-        .all(|(&i, g)| words.get(i).is_some_and(|w| w == g));
+    let correct = matches(&m);
     if correct {
         // For the health check's backup reminder (docs/WALLET.md, "Wallet health").
         g.record_backup_verified(ltr_wallet::wallet::now())
@@ -435,6 +465,7 @@ pub fn refuse_unlocked_elsewhere(
 pub const OPEN_WHILE_DB_LOCKED: &[&str] = &[
     "changepassword",
     "createmultisig",
+    "createmultisigkeys",
     "createwallet",
     "createwatchonly",
     "decodewatchframes",
@@ -503,36 +534,17 @@ pub fn call_as(svc: &dyn Host, method: &str, params: &Value, own: Option<&Unlock
         #[cfg(feature = "native")]
         "createwatchonly" => create_watch_only(svc, &p),
         #[cfg(feature = "native")]
-        "createmultisig" => create_multisig(svc, &p),
-        "exportmultisigkeys" => {
-            let count = p
-                .opt_u64(0, "count")?
-                .unwrap_or(u64::from(DEFAULT_WATCH_EXPORT));
-            let count = u32::try_from(count)
-                .ok()
-                .filter(|c| (1..=MAX_WATCH_EXPORT).contains(c))
-                .ok_or_else(|| RpcError::params(format!("count must be 1..={MAX_WATCH_EXPORT}")))?;
-            let start = u32::try_from(p.opt_u64(1, "start")?.unwrap_or(0))
-                .map_err(|_| RpcError::params("start too large"))?;
-            let w = required(svc)?;
-            let mut g = lock(&w);
-            let keys = g
-                .export_multisig_keys(start, count)
-                .map_err(|e| wallet_err(&e))?;
-            Ok(watch_bundle_json(g.network(), &keys))
-        }
-        "importmultisigkeys" => {
-            let bundles = cosigner_bundles(svc, &p, 0)?;
-            let w = required(svc)?;
-            let mut g = lock(&w);
-            let added = g
-                .import_multisig_keys(&bundles)
-                .map_err(|e| wallet_err(&e))?;
-            let [receive, change] = g.keys_left();
-            drop(g);
-            svc.wake();
-            Ok(json!({ "added": added, "keys_left": { "receive": receive, "change": change } }))
-        }
+        "createmultisigkeys" => multisig::create_keys(svc, &p),
+        #[cfg(feature = "native")]
+        "discardmultisigkeys" => multisig::discard_keys(svc),
+        #[cfg(feature = "native")]
+        "discardmultisigwallet" => multisig::discard_wallet(svc, &p),
+        #[cfg(feature = "native")]
+        "createmultisig" => multisig::create(svc, &p, false),
+        "exportmultisigkeys" => multisig::export_keys(svc, &p, own),
+        "importmultisigkeys" => multisig::import_keys(svc, &p, own),
+        "exportmultisigsetup" => multisig::export_setup(svc),
+        "recordsetupsaved" => multisig::record_setup_saved(svc),
         "combinepslt" => {
             let list = p
                 .get(0, "pslts")
@@ -590,8 +602,13 @@ pub fn call_as(svc: &dyn Host, method: &str, params: &Value, own: Option<&Unlock
             Ok(Value::Null)
         }
         "revealmnemonic" => {
-            let w = required(svc)?;
             let password = p.str(0, "password")?;
+            // This device's cosigner keys that wait for their shared wallet have words too.
+            #[cfg(feature = "native")]
+            if let Some((m, passphrase)) = waiting_words(svc, "revealmnemonic", password)? {
+                return Ok(json!({ "mnemonic": m.phrase(), "passphrase": passphrase.as_str() }));
+            }
+            let w = required(svc)?;
             let (m, passphrase) = svc
                 .passwords()
                 .check("revealmnemonic", || lock(&w).reveal_mnemonic(password))?;
@@ -737,7 +754,17 @@ pub fn call_as(svc: &dyn Host, method: &str, params: &Value, own: Option<&Unlock
         "finalizepslt" => finalize_pslt(svc, &p),
         "decodepslt" => {
             let f = pslt_param(&p, 0)?;
-            let review = svc.wallet().map(|w| lock(&w).review_pslt(&f));
+            // A shared wallet's own inputs with their policy, from its setup, so their signatures
+            // are counted against the right keys.
+            let (f, review) = match svc.wallet() {
+                Some(w) => {
+                    let g = lock(&w);
+                    let f = g.with_own_policies(f);
+                    let review = g.review_pslt(&f);
+                    (f, Some(review))
+                }
+                None => (f, None),
+            };
             Ok(pslt_json(&f, svc.network(), review.as_ref()))
         }
         "exportwatchkeys" => {
@@ -802,17 +829,34 @@ pub fn call_as(svc: &dyn Host, method: &str, params: &Value, own: Option<&Unlock
     }
 }
 
+/// Add to `v` the wallet directory, for a command run beside the service, and what is known of this
+/// device's cosigner keys, made and waiting for their shared wallet (`createmultisig` with `own_keys`).
+#[cfg(feature = "native")]
+fn with_waiting_keys(svc: &dyn Host, mut v: Value) -> Value {
+    set(&mut v, "wallet_dir", json!(svc.dir().to_string_lossy()));
+    let waiting = ltr_wallet::cosigner::cosigner_keys_state(svc.dir());
+    set(&mut v, "multisig_keys_pending", json!(waiting.is_some()));
+    if let Some(s) = waiting {
+        set(&mut v, "multisig_keys_count", json!(s.count));
+        set(&mut v, "multisig_keys_unchecked", json!(s.unchecked));
+    }
+    v
+}
+
 /// `getwalletinfo`.
 pub fn wallet_info(svc: &dyn Host) -> Value {
     let status = svc.status();
     let Some(w) = svc.wallet() else {
-        return json!({
+        let v = json!({
             "loaded": false,
             "network": svc.network().name(),
             "node_height": status.node_height,
             "sync_error": status.error,
             "request_ids": true,
         });
+        #[cfg(feature = "native")]
+        let v = with_waiting_keys(svc, v);
+        return v;
     };
     let mut g = lock(&w);
     let info = g.info();
@@ -827,12 +871,13 @@ pub fn wallet_info(svc: &dyn Host) -> Value {
             WalletKind::WatchOnly => "watchonly",
             WalletKind::Multisig => "multisig",
         },
-        "multisig": g.multisig().map(|s| json!({
-            "threshold": s.threshold,
-            "cosigners": s.n(),
-            "own_slot": g.own_slot(),
-            "setup_id": s.id(),
-        })),
+        "multisig": multisig::wallet_setup_json(&g).map(|mut m| {
+            // The addresses left before a later batch is needed, per chain.
+            set(&mut m, "keys_left", json!({ "receive": keys_left[0], "change": keys_left[1] }));
+            set(&mut m, "signs", json!(g.own_slot().is_some()));
+            set(&mut m, "setup_saved", json!(g.setup_saved()));
+            m
+        }),
         "locked": info.locked,
         "unlocked_for": g.unlocked_for().map(|d| d.as_secs()),
         "synced_height": info.synced_height,
@@ -851,8 +896,12 @@ pub fn wallet_info(svc: &dyn Host) -> Value {
         "gap_window": info.gap_window,
         "gap_window_set": info.gap_window_set,
         "gap_window_max": ltr_wallet::MAX_RESCAN_GAP,
+        // The window to give a rescan after a restore from the words, once more addresses in a
+        // row stayed unpaid than a restore looks through by itself.
+        "restore_gap": g.restore_gap(),
         "warnings": warnings,
         "node_height": status.node_height,
+        "at_network_tip": status.at_network_tip.map(|tip| tip.is_ok()),
         "sync_error": status.error,
         // `send`, `sendmany` and `sendall` keep a `request_id` (docs/WALLET.md, "Paying once"): a
         // client asks this before its first payment with one, as a service without it pays at
@@ -907,14 +956,28 @@ pub fn web_create_wallet(svc: &dyn Host, params: &Value) -> R {
     create_wallet(svc, &Params(params), true)
 }
 
+/// `createmultisig` from the web wallet's page (a browser session, or the app's page through its
+/// bridge): only as one of the cosigners, never a coordinator (but for a dry run), and a wallet
+/// made from the device's own new cosigner keys keeps the record of words not yet checked
+/// ([`multisig::create`], docs/WALLET.md, "Shared wallets").
+#[cfg(feature = "native")]
+pub fn web_create_multisig(svc: &dyn Host, params: &Value) -> R {
+    multisig::create(svc, &Params(params), true)
+}
+
+/// Hold the host's creation lock ([`Host::create_lock`]).
+#[cfg(feature = "native")]
+fn creating(svc: &dyn Host) -> MutexGuard<'_, ()> {
+    svc.create_lock()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Hold the host's creation lock and refuse if a wallet is loaded: the check and the install of
 /// the new wallet are under one lock (finding W-2).
 #[cfg(feature = "native")]
 fn creation(svc: &dyn Host) -> Result<MutexGuard<'_, ()>, RpcError> {
-    let g = svc
-        .create_lock()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let g = creating(svc);
     if svc.wallet().is_some() {
         return Err(RpcError::new(WALLET_ERROR, "a wallet is already loaded"));
     }
@@ -985,73 +1048,6 @@ fn create_options(
         encrypt_db: p.opt_bool(i, "encrypt_db")?.unwrap_or(false),
         ..svc.options()
     })
-}
-
-/// The list of cosigner bundles at parameter `i` ([WAL-7]).
-fn cosigner_bundles(
-    svc: &dyn Host,
-    p: &Params<'_>,
-    i: usize,
-) -> Result<Vec<Vec<WatchKey>>, RpcError> {
-    p.get(i, "cosigners")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            RpcError::params(
-                "cosigners must be a list of each cosigner's exportmultisigkeys bundle",
-            )
-        })?
-        .iter()
-        .map(|b| parse_watch_keys(b, svc.network()).map_err(|e| wallet_err(&e)))
-        .collect()
-}
-
-#[cfg(feature = "native")]
-/// `createmultisig`: a multisig wallet ([WAL-7]). With `mnemonic` (and `password`) it is that
-/// cosigner's wallet and signs its share; without, it watches and builds.
-fn create_multisig(svc: &dyn Host, p: &Params<'_>) -> R {
-    if svc.wallet().is_some() {
-        return Err(RpcError::new(WALLET_ERROR, "a wallet is already loaded"));
-    }
-    let threshold = p
-        .opt_u64(0, "threshold")?
-        .ok_or_else(|| RpcError::params("threshold is required"))?;
-    let threshold = u8::try_from(threshold).map_err(|_| RpcError::params("threshold too large"))?;
-    let bundles = cosigner_bundles(svc, p, 1)?;
-    let mnemonic = p
-        .opt_str(3, "mnemonic")?
-        .map(|w| Mnemonic::parse(w).map_err(|e| wallet_err(&e)))
-        .transpose()?;
-    let password = p.opt_str(2, "password")?;
-    let passphrase = p.opt_str(4, "passphrase")?.unwrap_or("");
-    let signer = match (&mnemonic, password) {
-        (Some(m), Some(pw)) => Some((pw, m, passphrase)),
-        (Some(_), None) => return Err(RpcError::params("a cosigner's wallet needs a password")),
-        (None, _) => None,
-    };
-    let birth = u32::try_from(p.opt_u64(5, "birth_height")?.unwrap_or(0))
-        .map_err(|_| RpcError::params("birth_height too large"))?;
-    let options = create_options(svc, p, 6)?;
-    let creating = creation(svc)?;
-    let mut w = Wallet::create_multisig(
-        svc.dir(),
-        svc.network(),
-        threshold,
-        &bundles,
-        signer,
-        birth,
-        options,
-    )
-    .map_err(|e| wallet_err(&e))?;
-    w.lock();
-    let own_slot = w.own_slot();
-    svc.install(w);
-    drop(creating);
-    Ok(json!({
-        "threshold": threshold,
-        "cosigners": bundles.len(),
-        "own_slot": own_slot,
-        "birth_height": birth,
-    }))
 }
 
 #[cfg(feature = "native")]
@@ -1144,23 +1140,40 @@ fn validate_address(svc: &dyn Host, s: &str) -> Value {
 
 /// `createinvoice` ([WAL-8]): `amount`, `label`?, `message`?, `expires_in`? (seconds).
 fn create_invoice(svc: &dyn Host, p: &Params<'_>) -> R {
-    let amount = p.amount(0, "amount")?;
-    let label = p.opt_str(1, "label")?;
-    let message = p.opt_str(2, "message")?;
-    let expires_in = p.opt_u64(3, "expires_in")?;
+    let (invoice, status) = make_invoice(
+        svc,
+        p.amount(0, "amount")?,
+        p.opt_str(1, "label")?,
+        p.opt_str(2, "message")?,
+        p.opt_u64(3, "expires_in")?,
+        None,
+    )?;
+    Ok(invoice_json(&invoice, &status))
+}
+
+/// Make an invoice as `createinvoice` does; `maker` names a program that must find its own
+/// invoices again ([`Invoice::maker`]), which no RPC caller can set.
+pub fn make_invoice(
+    svc: &dyn Host,
+    amount: Amount,
+    label: Option<&str>,
+    message: Option<&str>,
+    expires_in: Option<u64>,
+    maker: Option<&str>,
+) -> Result<(Invoice, InvoiceStatus), RpcError> {
     let wallet = required(svc)?;
     svc.wait_for_restore_scan(&wallet);
     let mut guard = lock(&wallet);
     let now = ltr_wallet::wallet::now();
     let made = guard
-        .create_invoice(amount, label, message, expires_in, now)
+        .create_invoice_for(amount, label, message, expires_in, maker, now)
         .map_err(|e| wallet_err(&e))?;
     let (invoice, status) = guard
         .invoice_status(made.id, now)
         .ok_or_else(|| RpcError::internal("the new invoice is missing"))?;
     drop(guard);
     tracing::info!(id = invoice.id, "invoice created");
-    Ok(invoice_json(&invoice, &status))
+    Ok((invoice, status))
 }
 
 /// An invoice and its status, as the wallet sees it now. `confirmations` follows the
@@ -1825,6 +1838,93 @@ pub fn lock_kind(lock: &ltr_primitives::OutputLock, savings_active: bool) -> &'s
     }
 }
 
+/// Signatures input `i` needs: a multisig input's threshold only when its policy is known.
+fn signatures_needed(f: &Pslt, i: usize) -> Option<usize> {
+    let multisig = f
+        .spent
+        .get(i)
+        .is_some_and(|o| matches!(o.lock.kind(), ltr_primitives::LockKind::P2pqms(_)));
+    if multisig && f.tree_input(i).is_none() {
+        return f.policy(i).map(|p| usize::from(p.threshold()));
+    }
+    Some(f.signatures_needed(i))
+}
+
+/// A multisig input's policy and who has signed it ([WAL-7]): `threshold`, `cosigners` (the
+/// policy's keys) and `signed_by`, the places (from 0, setup order) whose signature is there and
+/// verifies. Only for an input whose policy is known (it hashes to the spent program).
+fn multisig_signatures(checked: &Pslt, i: usize) -> Option<Value> {
+    let policy = checked.policy(i)?;
+    let items = checked.tx.inputs.get(i)?.witness.items();
+    let signed_by: Vec<usize> = items
+        .iter()
+        .skip(1)
+        .enumerate()
+        .filter(|(_, s)| !s.is_empty())
+        .map(|(slot, _)| slot)
+        .collect();
+    Some(json!({
+        "threshold": policy.threshold(),
+        "cosigners": policy.keys().len(),
+        "signed_by": signed_by,
+    }))
+}
+
+/// A signing refusal by name, with the output, input or fee rate it concerns.
+fn refusal_json(k: ltr_wallet::Refusal) -> Value {
+    let mut o = json!({ "reason": k.reason(), "overridable": k.overridable() });
+    match k {
+        ltr_wallet::Refusal::FalseChange(i) => set(&mut o, "output", json!(i)),
+        ltr_wallet::Refusal::UnsizedInput(i) => set(&mut o, "input", json!(i)),
+        ltr_wallet::Refusal::FeeRate(rate) => set(&mut o, "fee_rate", json!(rate)),
+        ltr_wallet::Refusal::OutputsExceedInputs | ltr_wallet::Refusal::FeeAboveSent => {}
+    }
+    o
+}
+
+/// The signatures of a PSLT that verify (review finding M4: a witness that is only there is no
+/// signature), counted input by input against what each needs.
+struct SignatureCount {
+    checked: Pslt,
+    needed: Vec<Option<usize>>,
+}
+
+impl SignatureCount {
+    fn of(f: &Pslt) -> Self {
+        let mut checked = f.clone();
+        for i in 0..checked.tx.inputs.len() {
+            let _ = checked.strip_invalid_witness(i);
+        }
+        let needed = (0..checked.tx.inputs.len())
+            .map(|i| signatures_needed(&checked, i))
+            .collect();
+        Self { checked, needed }
+    }
+
+    /// Input `i`'s `signatures`, `signatures_needed` and, for a multisig input, `multisig`.
+    fn put(&self, v: &mut Value, i: usize) {
+        set(v, "signatures", json!(self.checked.signatures(i)));
+        set(
+            v,
+            "signatures_needed",
+            json!(self.needed.get(i).copied().flatten()),
+        );
+        if let Some(m) = multisig_signatures(&self.checked, i) {
+            set(v, "multisig", m);
+        }
+    }
+
+    /// Valid signatures still missing over every input; `None` when an input's need is not known
+    /// (a multisig input whose policy neither the PSLT nor the wallet carries).
+    fn missing(&self) -> Option<usize> {
+        self.needed
+            .iter()
+            .enumerate()
+            .map(|(i, n)| n.map(|n| n.saturating_sub(self.checked.signatures(i))))
+            .sum()
+    }
+}
+
 /// What an PSLT spends and pays, for review before signing. With a `review` from the signing
 /// wallet, each output also says whether it really pays this wallet (`mine`), and `warnings`
 /// lists why the wallet would refuse to sign. Savings locks are named only where the PSLT's own
@@ -1833,6 +1933,7 @@ pub fn pslt_json(f: &Pslt, net: Network, review: Option<&PsltReview>) -> Value {
     let network_matches = f.genesis == ltr_wallet::genesis_hash(net);
     let savings_active = network_matches && f.savings_active();
     let active = ActiveVersions::savings(savings_active);
+    let signed = SignatureCount::of(f);
     let inputs: Vec<Value> = f
         .tx
         .inputs
@@ -1848,7 +1949,8 @@ pub fn pslt_json(f: &Pslt, net: Network, review: Option<&PsltReview>) -> Value {
                 "path": f.key_hints.get(i).copied().flatten().map(|p| p.to_string())
                     .or_else(|| f.savings_paths.get(i).copied().flatten().map(|p| p.to_string())),
                 "kind": spent.map(|o| lock_kind(&o.lock, savings_active)),
-                "signed": f.is_signed(i),
+                // Among the signatures that verify.
+                "signed": signed.checked.is_signed(i),
                 // With the transaction's version, whether it sets a relative lock ([TX-8], [TX-9]).
                 "sequence": input.sequence,
             });
@@ -1858,6 +1960,7 @@ pub fn pslt_json(f: &Pslt, net: Network, review: Option<&PsltReview>) -> Value {
             if let Some(mine) = review.and_then(|r| r.own_inputs.get(i)) {
                 set(&mut v, "mine", json!(mine));
             }
+            signed.put(&mut v, i);
             v
         })
         .collect();
@@ -1910,7 +2013,11 @@ pub fn pslt_json(f: &Pslt, net: Network, review: Option<&PsltReview>) -> Value {
         "lock_time": f.tx.lock_time,
         "inputs": inputs,
         "outputs": outputs,
-        "complete": f.is_complete(),
+        // Every input has the signatures it needs among those that verify.
+        "complete": signed.checked.is_complete(),
+        // Valid signatures still missing over every input; null when an input's need is not
+        // known (a multisig input whose policy neither the PSLT nor the wallet carries).
+        "signatures_missing": signed.missing(),
     });
     if let Some(fee) = f.fee() {
         put_amount(&mut v, "fee", fee);
@@ -1927,17 +2034,11 @@ pub fn pslt_json(f: &Pslt, net: Network, review: Option<&PsltReview>) -> Value {
         set(&mut v, "warnings", json!(warnings));
         // The same refusal by name, for a screen in its own language, and whether only a separate,
         // deliberate override (`signpslt` with `allow_high_fee`) lifts it (docs/SIGNER.md, section 6).
-        let refusal = r.refusal_kind(false).map(|k| {
-            let mut o = json!({ "reason": k.reason(), "overridable": k.overridable() });
-            match k {
-                ltr_wallet::Refusal::FalseChange(i) => set(&mut o, "output", json!(i)),
-                ltr_wallet::Refusal::UnsizedInput(i) => set(&mut o, "input", json!(i)),
-                ltr_wallet::Refusal::FeeRate(rate) => set(&mut o, "fee_rate", json!(rate)),
-                ltr_wallet::Refusal::OutputsExceedInputs | ltr_wallet::Refusal::FeeAboveSent => {}
-            }
-            o
-        });
-        set(&mut v, "refusal", json!(refusal));
+        set(
+            &mut v,
+            "refusal",
+            json!(r.refusal_kind(false).map(refusal_json)),
+        );
     }
     v
 }

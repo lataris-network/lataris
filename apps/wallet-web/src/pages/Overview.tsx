@@ -20,6 +20,7 @@ import { type HistoryTx, type WalletHealth, wallet } from "../api";
 import { backupText, findingText, healthHeadline, recentReorgs, reorgText } from "../health";
 import { usePageTitle } from "../layout";
 import { minedCoinsWait, paymentVerified } from "../network";
+import { sharedOf } from "../shared";
 import { displayLabel } from "../text";
 import { useLoaded } from "../wallet";
 import { Block, QueryView } from "./common";
@@ -219,6 +220,13 @@ export function OverviewPage() {
             {tr("overview.of")} {formatNumber(info.node_height ?? 0)}
             {tr("overview.balances_are_complete_when_it_is")}
           </p>
+        )}
+        {sharedOf(info)?.setup_saved === false && (
+          <div className="notice notice-warn">
+            <p>
+              {tr("shared.setup_file_not_saved")} <Link to="/shared/setup-file">{tr("shared.save_the_setup_file")}</Link>
+            </p>
+          </div>
         )}
         {reorgs.map((e) => (
           <div key={e.id} className="notice notice-warn" role="alert">

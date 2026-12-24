@@ -2,15 +2,16 @@
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use ltr_primitives::Network;
-use ltr_wallet::{SyncReport, Wallet, WalletError, WalletOptions};
-use tokio::sync::Notify;
+use ltr_wallet::{MAX_RESCAN_GAP, SyncReport, Wallet, WalletError, WalletOptions};
+use tokio::sync::{Notify, watch};
 
 use ltr_wallet_api::Host;
+use ltr_wallet_api::host::TakeWallet;
 use ltr_wallet_api::swap::{SwapConfig, SwapRuntime};
 
 use crate::attempts::PasswordGuard;
@@ -31,6 +32,11 @@ pub struct ServiceConfig {
 }
 
 pub use ltr_wallet_api::SyncStatus;
+
+/// A wallet counts as following its node until this many polls have passed without a sync …
+const MISSED_POLLS: u32 = 3;
+/// … and for at least this long, however often the node is polled: one sync can take a while.
+const FOLLOWS_AT_LEAST: Duration = Duration::from_secs(90);
 
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -73,8 +79,8 @@ pub struct Service {
     /// [`Service::with_synced_wallet`] sees a sync half done: a reorganisation rolled back
     /// while its replacement blocks are still being fetched.
     view: Mutex<ChainView>,
-    /// Rescans and wallets installed so far: each puts the wallet's view of the chain back
-    /// until the next sync.
+    /// Rescans, later keys and wallets installed so far: each puts the wallet's view of the chain
+    /// back until the next sync.
     resets: AtomicU64,
     /// Wrong wallet passwords in a row, and the wait they impose ([`crate::attempts`]).
     passwords: PasswordGuard,
@@ -84,6 +90,10 @@ pub struct Service {
     swaps: OnceLock<Arc<SwapRuntime>>,
     /// Held from the check that no wallet is loaded to a new wallet's install (finding W-2).
     create_lock: Mutex<()>,
+    /// Counts finished syncs: the pay page's waiting requests look again after each one.
+    syncs: watch::Sender<u64>,
+    /// The restore window last logged ([`Service::note_restore_gap`]).
+    restore_gap_said: AtomicU32,
     _lock: File,
 }
 
@@ -112,6 +122,8 @@ impl Service {
             }
             Err(TryLockError::Error(e)) => return Err(format!("cannot lock the wallet dir: {e}")),
         }
+        Wallet::finish_creation(&config.dir)
+            .map_err(|e| format!("cannot finish making the wallet: {e}"))?;
         let wallet = if Wallet::exists(&config.dir) {
             let w = Wallet::open(&config.dir, config.network, config.options)
                 .map_err(|e| format!("cannot open the wallet: {e}"))?;
@@ -137,6 +149,8 @@ impl Service {
             unlock: (Mutex::new(UnlockState::default()), Condvar::new()),
             swaps: OnceLock::new(),
             create_lock: Mutex::new(()),
+            syncs: watch::channel(0).0,
+            restore_gap_said: AtomicU32::new(0),
             _lock: lock,
         })
     }
@@ -252,6 +266,61 @@ impl Service {
         self.wake();
     }
 
+    /// Run `take`, which closes the wallet ([`Host::uninstall`]), on the loaded wallet as the last sync
+    /// left it at the node's tip, never while one runs; then no wallet is loaded. The node is asked
+    /// whether it has caught up with the network, and where its tip is now: one that was off for a
+    /// while has blocks to come which the wallet has not seen.
+    pub fn uninstall(
+        &self,
+        _creating: &MutexGuard<'_, ()>,
+        take: TakeWallet<'_>,
+    ) -> Result<PathBuf, WalletError> {
+        let w = self
+            .wallet()
+            .ok_or_else(|| WalletError::Invalid("no wallet is loaded".into()))?;
+        let behind = |g: &Wallet, tip: Option<u32>| {
+            (g.synced_height().is_none() || g.synced_height() < tip).then(|| {
+                WalletError::reasoned(
+                    "wallet_not_synced",
+                    "the wallet has not finished syncing: a payment may still be found",
+                )
+            })
+        };
+        // At once while a long scan runs: it is not waited for.
+        if let Some(e) = behind(&guard(&w), self.status().node_height) {
+            return Err(e);
+        }
+        let mut view = guard(&self.view);
+        let tip = match self.node.caught_up() {
+            Ok(true) => self.node.tip_height().ok(),
+            _ => None,
+        };
+        let Some(tip) = tip else {
+            return Err(WalletError::reasoned(
+                "wallet_not_synced",
+                "the node has not caught up with the network, or does not answer: a payment may \
+                 still be found",
+            ));
+        };
+        let mut g = guard(&w);
+        if !view.settled || self.resets.load(Ordering::SeqCst) != view.resets {
+            return Err(WalletError::reasoned(
+                "wallet_not_synced",
+                "the wallet's last sync did not finish: a payment may still be found",
+            ));
+        }
+        if let Some(e) = behind(&g, Some(tip)) {
+            return Err(e);
+        }
+        let aside = take(&mut g)?;
+        self.resets.fetch_add(1, Ordering::SeqCst);
+        *self.wallet.write().unwrap_or_else(PoisonError::into_inner) = None;
+        *view = ChainView::default();
+        drop(g);
+        self.note_lock();
+        Ok(aside)
+    }
+
     /// Forget the loaded wallet's synced blocks so the chain is scanned again, and start
     /// syncing; with `gap`, first widen the address window to it ([WAL-5],
     /// [`Wallet::rescan_with_gap`]). Returns the window kept. Until that sync ends,
@@ -283,6 +352,18 @@ impl Service {
         result
     }
 
+    /// Run `change` on the loaded wallet: one after which it may scan the chain again (later keys of a
+    /// shared wallet). Until that sync ends, [`Service::with_synced_wallet`] does not run, as after a
+    /// [`Service::rescan`].
+    pub fn change_watched(&self, w: &Mutex<Wallet>, change: &mut dyn FnMut(&mut Wallet)) {
+        let mut g = guard(w);
+        // Counted under the wallet lock, before the change, as a rescan is.
+        self.resets.fetch_add(1, Ordering::SeqCst);
+        change(&mut g);
+        drop(g);
+        self.wake();
+    }
+
     /// Run `f` on the wallet as the last sync left it: never while a sync runs (this waits for
     /// it to end), and not at all (`None`) when that sync failed, a rescan came since, or there
     /// is no wallet. A sync that fails can leave a reorganisation rolled back and not yet
@@ -300,10 +381,60 @@ impl Service {
         guard(&self.status).clone()
     }
 
+    /// Whether the wallet follows the network through its node at `now` (Unix seconds): the last
+    /// sync succeeded, is not longer ago than three polls (`--poll-ms`; at least 90 s), and found
+    /// the node at the network's tip ([`NodeApi::at_network_tip`]). While it does not, the wallet
+    /// cannot see payments: what it says of an invoice may be out of date.
+    pub fn follows_the_node(&self, now: u64) -> bool {
+        self.not_following(now).is_none()
+    }
+
+    /// Why [`Service::follows_the_node`] says no at `now`, for the log: the condition that failed,
+    /// with its numbers; `None` when it says yes.
+    pub fn not_following(&self, now: u64) -> Option<String> {
+        let limit = self
+            .config
+            .poll
+            .saturating_mul(MISSED_POLLS)
+            .max(FOLLOWS_AT_LEAST)
+            .as_secs();
+        let st = guard(&self.status);
+        if let Some(e) = &st.error {
+            return Some(format!("the wallet's last sync with its node failed: {e}"));
+        }
+        let Some(at) = st.last_synced else {
+            return Some("the wallet has not finished its first sync since the start".into());
+        };
+        let ago = now.saturating_sub(at);
+        if ago > limit {
+            return Some(format!(
+                "the wallet's last sync with its node ended {ago} seconds ago (at most {limit})"
+            ));
+        }
+        match &st.at_network_tip {
+            Some(Ok(())) => None,
+            Some(Err(why)) => Some(why.clone()),
+            None => Some("the node was not asked whether it stands at the network's tip".into()),
+        }
+    }
+
+    /// End a sync with `status`, as the sync thread does.
+    #[cfg(test)]
+    pub(crate) fn set_status(&self, status: SyncStatus) {
+        *guard(&self.status) = status;
+        self.syncs.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
     /// Ask the sync thread to run now.
     pub fn wake(&self) {
         *guard(&self.wake.0) = true;
         self.wake.1.notify_all();
+    }
+
+    /// A receiver that changes after every sync, successful or not (the pay page's waiting
+    /// requests read the invoice again then, rather than on a timer).
+    pub fn syncs(&self) -> watch::Receiver<u64> {
+        self.syncs.subscribe()
     }
 
     /// The invoice webhooks, if they run.
@@ -369,17 +500,21 @@ impl Service {
         if let Ok(tip) = self.node.tip_height() {
             guard(&self.status).node_height = Some(tip);
         }
+        // Asked before the sync, not after it: the wallet then ends up with at least the blocks the
+        // node had when it said yes. A node that cannot say counts as not at the tip.
+        let at_network_tip = self.node.at_network_tip();
         let result = ltr_wallet::sync(&w, &*self.node);
         *view = ChainView {
             settled: result.is_ok(),
             resets,
         };
-        drop(view);
+        // Before `view` is let go: who reads the wallet as this sync left it reads its status too.
         let mut st = guard(&self.status);
         match &result {
             Ok(r) => {
                 st.node_height = r.height.or(st.node_height);
                 st.last_synced = Some(ltr_wallet::wallet::now());
+                st.at_network_tip = Some(at_network_tip);
                 if let Some(e) = st.error.take() {
                     tracing::info!(previous = %e, "wallet sync recovered");
                 }
@@ -424,6 +559,31 @@ impl Service {
         }
     }
 
+    /// Say once that a restore from the words would no longer find a payment to every address
+    /// handed out, with the window it needs then ([`Wallet::restore_gap`], a full hundred; said
+    /// again only when that grows, and once more when no rescan looks that far). Nothing is held
+    /// back: orders go on.
+    fn note_restore_gap(&self) {
+        let Some(w) = self.wallet() else { return };
+        let g = guard(&w);
+        let gap = g.db_contents_in_memory().then(|| g.restore_gap()).flatten();
+        // The widest there is may not be enough: then what is needed decides what is said.
+        let gap = gap.map(|gap| {
+            if gap == MAX_RESCAN_GAP {
+                g.restore_gap_needed().max(gap)
+            } else {
+                gap
+            }
+        });
+        drop(g);
+        let Some(gap) = gap else { return };
+        // Past the widest rescan the number changes nothing any more: said once.
+        let said = if gap > MAX_RESCAN_GAP { u32::MAX } else { gap };
+        if self.restore_gap_said.fetch_max(said, Ordering::SeqCst) < said {
+            tracing::warn!(gap, "{}", restore_gap_note(gap));
+        }
+    }
+
     /// The sync thread: sync, then sleep until woken or the poll interval passes.
     pub fn run_sync_loop(&self) {
         while !self.stopping.load(Ordering::SeqCst) {
@@ -438,10 +598,12 @@ impl Service {
                     "wallet synced"
                 );
             }
+            self.note_restore_gap();
             // Webhooks look at the invoices on their own thread: this only wakes it.
             if let Some(h) = self.webhooks.get() {
                 h.wake_scan();
             }
+            self.syncs.send_modify(|n| *n = n.wrapping_add(1));
             let mut woken = guard(&self.wake.0);
             if !*woken {
                 woken = self
@@ -453,6 +615,20 @@ impl Service {
             *woken = false;
         }
     }
+}
+
+/// What the log says when a restore from the words needs a window of `gap` addresses.
+fn restore_gap_note(gap: u32) -> String {
+    let what = "many addresses in a row were handed out and never paid";
+    let more = "(docs/PAY.md, \"If the server is lost\")";
+    if gap > MAX_RESCAN_GAP {
+        return format!(
+            "{what}, more than a rescan looks through ({MAX_RESCAN_GAP}): note `next_index.receive` of `getwalletinfo` with the wallet's words. A restore from the words finds a payment to each of them only with that many keys in a watch-only wallet {more}"
+        );
+    }
+    format!(
+        "{what}: note this number with the wallet's words. A restore from the words finds a payment to each of them only after `ltr-wallet-cli rescan --gap {gap}` {more}"
+    )
 }
 
 /// How long an address request waits for a restored wallet's scan to end once the wallet is at
@@ -502,6 +678,9 @@ impl Host for Service {
     ) -> Result<u32, WalletError> {
         self.rescan(w, gap, own)
     }
+    fn change_watched(&self, w: &Mutex<Wallet>, change: &mut dyn FnMut(&mut Wallet)) {
+        self.change_watched(w, change);
+    }
     fn webhook_info(&self) -> Option<serde_json::Value> {
         Some(crate::webhook::info(self))
     }
@@ -534,6 +713,13 @@ impl Host for Service {
     }
     fn create_lock(&self) -> &Mutex<()> {
         &self.create_lock
+    }
+    fn uninstall(
+        &self,
+        creating: &MutexGuard<'_, ()>,
+        take: TakeWallet<'_>,
+    ) -> Result<PathBuf, WalletError> {
+        self.uninstall(creating, take)
     }
     fn swaps(&self) -> Option<&SwapRuntime> {
         self.swaps.get().map(|s| &**s)
@@ -1068,6 +1254,19 @@ pub(crate) mod tests {
         );
     }
 
+    /// The log names no window that a rescan refuses.
+    #[test]
+    fn the_note_on_a_long_run_of_unpaid_addresses_names_only_what_a_rescan_takes() {
+        for gap in [200, MAX_RESCAN_GAP] {
+            let note = restore_gap_note(gap);
+            assert!(note.contains(&format!("rescan --gap {gap}`")), "{note}");
+        }
+        let note = restore_gap_note(MAX_RESCAN_GAP + 1);
+        assert!(!note.contains("--gap"), "{note}");
+        assert!(note.contains("next_index.receive"), "{note}");
+        assert!(note.contains("watch-only"), "{note}");
+    }
+
     /// A node answering from memory: a regtest chain of the genesis block alone, a fixed fee
     /// estimate, and every broadcast refused with the node's code.
     struct MemoryNode;
@@ -1132,9 +1331,26 @@ pub(crate) mod tests {
         node: Arc<ltr_node::Node>,
         fee: Arc<AtomicU64>,
         down: Arc<AtomicBool>,
+        /// It has not caught up with the network.
+        behind: Arc<AtomicBool>,
+    }
+
+    impl LiveNode {
+        fn start(dir: &Path) -> Self {
+            let config = ltr_node::NodeConfig::new(dir.to_owned(), Network::Regtest);
+            Self {
+                node: Arc::new(ltr_node::Node::open(config).unwrap()),
+                fee: Arc::new(AtomicU64::new(1)),
+                down: Arc::new(AtomicBool::new(false)),
+                behind: Arc::new(AtomicBool::new(false)),
+            }
+        }
     }
 
     impl ChainSource for LiveNode {
+        fn caught_up(&self) -> Result<bool, String> {
+            Ok(!self.behind.load(Ordering::SeqCst))
+        }
         fn tip_height(&self) -> Result<u32, String> {
             Ok(self.node.state().chain.height())
         }
@@ -1212,6 +1428,156 @@ pub(crate) mod tests {
         }
     }
 
+    /// A service with cosigner 1's wallet of a 2-of-2, its node, and both cosigners' next key files.
+    fn shared(tmp: &Path) -> (LiveNode, Arc<Service>, Value) {
+        let node = LiveNode::start(&tmp.join("node"));
+        let config = ServiceConfig {
+            network: Network::Regtest,
+            dir: tmp.join("w"),
+            options: options(),
+            poll: Duration::from_secs(60),
+        };
+        let svc = Arc::new(Service::open(config, node.clone()).unwrap());
+        let words = |b: u8| Mnemonic::from_entropy(&[b; 32]);
+        let keys = |b: u8, start: u32| {
+            ltr_wallet::cosigner::multisig_keys(&words(b).to_seed(""), Network::Regtest, start, 25)
+        };
+        let signer = Some((PW, &words(61), ""));
+        let w = Wallet::create_multisig(
+            &tmp.join("w"),
+            Network::Regtest,
+            2,
+            &[keys(61, 0), keys(62, 0)],
+            signer,
+            0,
+            options(),
+        );
+        svc.install(w.unwrap());
+        let later = [61, 62].map(|b| ltr_wallet::watch_bundle_json(Network::Regtest, &keys(b, 25)));
+        (node, svc, json!(later))
+    }
+
+    /// The first receive address of the loaded wallet.
+    fn first_address(svc: &Service) -> ltr_primitives::Address {
+        guard(&svc.wallet().unwrap())
+            .addresses(ltr_wallet::KeyChain::Receive, 0, 1)
+            .unwrap()[0]
+            .1
+    }
+
+    /// The waiting keys go with the wallet made from them, and the answer names its setup: also where
+    /// the wallet's database is encrypted, of which nothing is read once the wallet is locked.
+    #[test]
+    fn a_shared_wallet_made_from_waiting_keys_leaves_no_key_file() {
+        // covers: [WAL-7]
+        for encrypt_db in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("w");
+            let svc = service_without_wallet(&dir);
+            let mine = methods::call(&svc, "createmultisigkeys", &json!([PW, 25])).unwrap();
+            let seed = Mnemonic::from_entropy(&[62; 32]).to_seed("");
+            let other = ltr_wallet::cosigner::multisig_keys(&seed, Network::Regtest, 0, 25);
+            let other = ltr_wallet::watch_bundle_json(Network::Regtest, &other);
+            let params = json!({ "threshold": 2, "cosigners": [mine["bundle"], other],
+                                 "password": PW, "own_keys": true, "encrypt_db": encrypt_db });
+            let made = methods::call(&svc, "createmultisig", &params).unwrap();
+            assert_eq!(made["setup_id"].as_str().map(str::len), Some(40), "{made}");
+            assert!(!ltr_wallet::cosigner::cosigner_keys_exist(&dir));
+            assert_eq!(guard(&svc.wallet().unwrap()).db_encrypted(), encrypt_db);
+            assert!(guard(&svc.wallet().unwrap()).is_locked());
+        }
+    }
+
+    /// Later keys send the wallet back over the chain: until the next sync ends, nothing that reads it
+    /// as synced (an invoice webhook, a health check) is shown one with its payments not found again.
+    #[test]
+    fn a_wallet_given_later_keys_is_not_shown_as_synced_before_the_next_sync() {
+        // covers: [WAL-7]
+        let tmp = tempfile::tempdir().unwrap();
+        let (node, svc, later) = shared(tmp.path());
+        node.node
+            .generate(3, &first_address(&svc).lock(), 1_000_000)
+            .unwrap();
+        svc.sync_once().unwrap().unwrap();
+        let seen = |w: &Wallet| {
+            (
+                w.synced_height(),
+                w.rescanning(),
+                w.balances().total().units() > 0,
+            )
+        };
+        assert_eq!(svc.with_synced_wallet(seen), Some((Some(3), false, true)));
+        methods::call(&svc, "importmultisigkeys", &json!([later])).unwrap();
+        assert!(guard(&svc.wallet().unwrap()).rescanning());
+        assert_eq!(svc.with_synced_wallet(seen), None);
+        svc.sync_once().unwrap().unwrap();
+        assert_eq!(svc.with_synced_wallet(seen), Some((Some(3), false, true)));
+    }
+
+    /// A wallet at the tip of a node that was off for a while and has blocks to come, or with a block
+    /// the wallet has not seen yet, stays: they may hold a payment to an address it gave out.
+    #[test]
+    fn a_shared_wallet_stays_while_its_node_has_blocks_to_come() {
+        // covers: [WAL-7]
+        let tmp = tempfile::tempdir().unwrap();
+        let (node, svc, _) = shared(tmp.path());
+        let elsewhere = ltr_consensus::testkit::TestKey::new(9).lock();
+        node.node.generate(3, &elsewhere, 1_000_000).unwrap();
+        svc.sync_once().unwrap().unwrap();
+        let id = guard(&svc.wallet().unwrap())
+            .multisig_ids()
+            .unwrap()
+            .setup
+            .clone();
+        let discard = || methods::call(&svc, "discardmultisigwallet", &json!([PW, id]));
+        let stays = || {
+            let e = discard().unwrap_err();
+            assert!(e.to_string().contains("payment may still be found"), "{e}");
+            assert!(svc.wallet().is_some());
+        };
+        node.behind.store(true, Ordering::SeqCst);
+        svc.sync_once().unwrap().unwrap();
+        stays();
+        node.behind.store(false, Ordering::SeqCst);
+        node.node.generate(1, &elsewhere, 1_000_000).unwrap();
+        stays();
+        svc.sync_once().unwrap().unwrap();
+        discard().unwrap();
+        assert!(svc.wallet().is_none());
+    }
+
+    /// Taking a wallet away waits for a creation that runs without keeping the password's lock, which
+    /// that creation takes when it installs its wallet.
+    #[test]
+    fn a_wallet_taken_away_waits_for_a_creation_without_the_password() {
+        // covers: [WAL-7]
+        let tmp = tempfile::tempdir().unwrap();
+        let (_node, svc, _) = shared(tmp.path());
+        svc.sync_once().unwrap().unwrap();
+        let id = guard(&svc.wallet().unwrap())
+            .multisig_ids()
+            .unwrap()
+            .setup
+            .clone();
+        let creating = guard(&svc.create_lock);
+        let other = Arc::clone(&svc);
+        let discard = std::thread::spawn(move || {
+            methods::call(&other, "discardmultisigwallet", &json!([PW, id]))
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        let (free, is_free) = std::sync::mpsc::channel();
+        let other = Arc::clone(&svc);
+        std::thread::spawn(move || {
+            other.passwords().reset();
+            free.send(()).unwrap();
+        });
+        assert!(is_free.recv_timeout(Duration::from_secs(10)).is_ok());
+        assert!(svc.wallet().is_some());
+        drop(creating);
+        discard.join().unwrap().unwrap();
+        assert!(svc.wallet().is_none());
+    }
+
     #[test]
     fn x1_a_repeat_answers_the_first_payment_whatever_changed_since() {
         // covers: finding X-1, review: a repeat looked at fees (the dust check) and at the node
@@ -1219,17 +1585,7 @@ pub(crate) mod tests {
         // unreachable, was refused without its txid, and the caller paid again under a new id.
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("w");
-        let node = LiveNode {
-            node: Arc::new(
-                ltr_node::Node::open(ltr_node::NodeConfig::new(
-                    tmp.path().join("node"),
-                    Network::Regtest,
-                ))
-                .unwrap(),
-            ),
-            fee: Arc::new(AtomicU64::new(1)),
-            down: Arc::new(AtomicBool::new(false)),
-        };
+        let node = LiveNode::start(&tmp.path().join("node"));
         let config = ServiceConfig {
             network: Network::Regtest,
             dir: dir.clone(),

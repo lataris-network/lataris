@@ -14,7 +14,9 @@
 # uses), the same pinned GCC 12.2 in both (below: RandomX's C++ is compiled by it, so a distribution's own
 # g++ does not decide the bytes), and rustup with the toolchain pinned in rust-toolchain.toml; it then runs the same
 # release_build as release.sh and repro.sh (scripts/release-env.sh), as the calling user, with the
-# commit's `git archive` mounted read-only at /src. When a binary differs, the report lists which
+# commit's `git archive` mounted read-only at /src. The pay page that ltr-walletd embeds is built once, on this machine
+# (Node.js and pnpm are needed), and is the same for both: this check compares the compiled programs of two
+# distributions, not two builds of the page. When a binary differs, the report lists which
 # ELF sections differ, each side's .comment (compiler and linker identification), the newest glibc
 # symbol version each needs, and diffoscope's verdict if diffoscope is installed.
 #
@@ -25,7 +27,8 @@
 # packages from one snapshot.debian.org date at exact versions, rustup-init by SHA-256; see the README
 # there) once, and builds the commit twice in it, in two separate containers that differ in user ID
 # (yours, then REPRO_UID2), source and work paths inside and outside the container, and host name. Each
-# side runs `cargo fetch --locked` with network, then the release build with `docker run --network none`,
+# side runs `cargo fetch --locked` and `pnpm fetch --frozen-lockfile` with network, then builds the pay page and the
+# programs with `docker run --network none`,
 # and writes its SHA256SUMS. Here the binaries are expected to be identical: a difference is a finding.
 # It refuses a commit without the Dockerfile, or whose rust-toolchain.toml names another toolchain than
 # the Dockerfile installs. Default REPRO_DIR is target/repro-pinned.
@@ -268,34 +271,45 @@ if [ "$pinned" = 1 ]; then
     i=$((side - 1))
     src="$work/src$side" w="$work/side$side"
     s="${pin_src[$i]}" wd="${pin_work[$i]}"
-    mkdir -p "$src" "$w"
+    # The source is read-only in the container but for the built page's place, a directory of the work directory.
+    mkdir -p "$src/apps/pay-page/dist" "$w/pay-page"
     git archive "$rev" | tar -x -C "$src"
     chmod -R a+rX "$src"
-    chmod 0777 "$w"
+    chmod 0777 "$w" "$w/pay-page"
+    # Node.js asks who the user is, and the image's /etc/passwd knows neither of the two.
+    printf 'root:x:0:0:root:/root:/bin/bash\nbuilder:x:%s:builder:%s:/bin/bash\n' "${pin_user[$i]}" "$wd/home" >"$work/passwd$side"
     opts=(--rm --init --memory "$memory" --user "${pin_user[$i]}" --hostname "lataris-build-$side"
           -e HOME="$wd/home" -e CARGO_HOME="$wd/cargo" -e CARGO_BUILD_JOBS="$jobs"
-          -e REPRO_SRC="$s" -e REPRO_WORK="$wd" -v "$src:$s:ro" -v "$w:$wd")
+          -e REPRO_SRC="$s" -e REPRO_WORK="$wd" -e LTR_PAY_PAGE=required -v "$src:$s:ro"
+          -v "$w/pay-page:$s/apps/pay-page/dist" -v "$w:$wd" -v "$work/passwd$side:/etc/passwd:ro")
     name="lataris-repro-$$-pinned-$side"
     containers+=("$name-fetch" "$name-build")
 
-    # 1. The dependencies of Cargo.lock, with network.
+    # 1. The dependencies of Cargo.lock and pnpm-lock.yaml, with network. pnpm works in a copy of the source: it writes
+    # node_modules beside the packages.
     echo "==> fetch $side of ${rev:0:12} (user ${pin_user[$i]}, $s)"
     HEAVY_LABEL="repro-pinned-fetch-$side" scripts/heavy.sh docker run "${opts[@]}" --name "$name-fetch" \
       -e CARGO_NET_OFFLINE=false "$tag" \
-      bash -c "$keep_open"'; cd "$REPRO_SRC"; cargo fetch --locked' \
+      bash -c "$keep_open"'; cd "$REPRO_SRC"; cargo fetch --locked;
+               cp -R "$REPRO_SRC" "$REPRO_WORK/page-src"; cd "$REPRO_WORK/page-src";
+               pnpm fetch --frozen-lockfile --store-dir "$REPRO_WORK/pnpm-store"' \
       >"$work/logs/side$side-fetch.log" 2>&1 || {
-      echo "repro_containers.sh: cargo fetch $side failed: $work/logs/side$side-fetch.log" | tee -a "$report" >&2
+      echo "repro_containers.sh: fetching the dependencies of build $side failed: $work/logs/side$side-fetch.log" | tee -a "$report" >&2
       tail -20 "$work/logs/side$side-fetch.log" >&2
       exit 2
     }
 
-    # 2. The release build, without network.
+    # 2. The pay page, then the release build, without network.
     echo "==> build $side of ${rev:0:12} in $tag, no network"
     status=0
     HEAVY_LABEL="repro-pinned-build-$side" scripts/heavy.sh docker run "${opts[@]}" --name "$name-build" \
       --network none "$tag" \
       bash -c "$keep_open"'; . "$REPRO_SRC/scripts/release-env.sh"; rustc -vV; cc --version | sed -n 1p;
-               ld --version | sed -n 1p; ldd --version | sed -n 1p; release_build "$REPRO_SRC" "$REPRO_WORK/target";
+               ld --version | sed -n 1p; ldd --version | sed -n 1p;
+               release_pay_page_build "$REPRO_WORK/page-src" --offline --store-dir "$REPRO_WORK/pnpm-store";
+               cp -R "$REPRO_WORK/page-src/apps/pay-page/dist/." "$REPRO_SRC/apps/pay-page/dist/";
+               release_build "$REPRO_SRC" "$REPRO_WORK/target";
+               release_pay_page_check "$REPRO_SRC" "$REPRO_WORK/target/release/ltr-walletd";
                mkdir -p "$REPRO_WORK/out";
                for b in "${RELEASE_BINS[@]}"; do cp "$REPRO_WORK/target/release/$b" "$REPRO_WORK/out/"; done;
                cd "$REPRO_WORK/out"; sha256sum "${RELEASE_BINS[@]}" >"$REPRO_WORK/SHA256SUMS"' \
@@ -318,9 +332,19 @@ fi
 read -r -a images <<<"${REPRO_IMAGES:-debian:bookworm ubuntu:24.04}"
 [ ${#images[@]} -eq 2 ] || { echo "repro_containers.sh: REPRO_IMAGES must name two images" >&2; exit 2; }
 [ "${images[0]}" != "${images[1]}" ] || { echo "repro_containers.sh: the two images must differ" >&2; exit 2; }
+command -v pnpm >/dev/null || { echo "repro_containers.sh: pnpm is needed for the pay page that ltr-walletd embeds" >&2; exit 2; }
 rm -rf "$work"
-mkdir -p "$work/src"
+mkdir -p "$work/src" "$work/page-src"
 git archive "$rev" | tar -x -C "$work/src"
+git archive "$rev" | tar -x -C "$work/page-src"
+echo "==> the pay page of ${rev:0:12}, for both"
+HEAVY_LABEL=repro-paypage scripts/heavy.sh bash -c "$(declare -f release_pay_page_build)
+  release_pay_page_build '$work/page-src'" >"$work/page.log" 2>&1 || {
+  echo "repro_containers.sh: building the pay page failed: $work/page.log" >&2
+  tail -20 "$work/page.log" >&2
+  exit 2
+}
+cp -R "$work/page-src/apps/pay-page/dist" "$work/src/apps/pay-page/dist"
 chmod -R a+rX "$work/src"
 
 {
@@ -383,10 +407,11 @@ EOF
   status=0
   HEAVY_LABEL="repro-container-$side" scripts/heavy.sh docker run --rm --init --name "$name" \
     --memory "$memory" --user "$(id -u):$(id -g)" \
-    -e HOME=/work/home -e CARGO_HOME=/work/cargo -e CARGO_BUILD_JOBS="$jobs" \
+    -e HOME=/work/home -e CARGO_HOME=/work/cargo -e CARGO_BUILD_JOBS="$jobs" -e LTR_PAY_PAGE=required \
     -v "$work/src:/src:ro" -v "$w:/work" "$tag" \
     bash -c 'set -eu; . /src/scripts/release-env.sh; rustc -vV; cc --version | sed -n 1p; ld --version | sed -n 1p;
              ldd --version | sed -n 1p; release_build /src /work/target;
+             release_pay_page_check /src /work/target/release/ltr-walletd;
              for b in "${RELEASE_BINS[@]}"; do cp /work/target/release/$b /work/out/; done' \
     >"$w/build.log" 2>&1 || status=$?
   if [ "$status" != 0 ]; then

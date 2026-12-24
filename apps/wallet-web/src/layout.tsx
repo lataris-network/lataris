@@ -6,6 +6,7 @@ import { wallet } from "./api";
 import "./pages/Swap.css";
 import { useSwapInfo } from "./pages/SwapApi";
 import { useSession } from "./session";
+import { isShared } from "./shared";
 import { useVaultInfo, vaultsListed } from "./vaults";
 import { useLoaded, useWalletInfo } from "./wallet";
 import { useMode } from "./signer";
@@ -150,6 +151,20 @@ function withoutVaults(groups: Group[]): Group[] {
   return groups.map((g) => ({ ...g, pages: g.pages.filter(([to]) => to !== "/vaults") }));
 }
 
+/**
+ * A shared wallet's pages: Sign a payment beside Send, and without what a shared wallet cannot do (payment requests,
+ * savings, swaps, message signing, the recovery card, the payment mover of single-key wallets).
+ */
+function forSharedWallet(groups: Group[]): Group[] {
+  const hidden = new Set(["/requests", "/savings", "/swap", "/swaps", "/messages", "/recovery-card", "/transfer"]);
+  return groups
+    .filter((g) => !["/swap"].includes(g.to))
+    .map((g) => ({
+      ...g,
+      pages: [...g.pages, ...(g.to === "/send" ? ([["/shared/sign", t("shared.sign_a_payment")]] as [string, string][]) : [])].filter(([to]) => !hidden.has(to)),
+    }));
+}
+
 function groupOf(pathname: string, groups: Group[]) {
   return groups.find(
     (g) =>
@@ -174,7 +189,8 @@ export function Layout({ children, nav = true, held = false }: { children: React
   const signer = useMode() === "signer";
   // As with swaps: an error or "not available" (the main network) leaves the Vaults page out of the rail.
   const vaultInfo = useVaultInfo(nav && state.status === "ready" && info?.loaded === true);
-  const groups = signer ? SIGNER_GROUPS : vaultsListed(vaultInfo.data) ? all : withoutVaults(all);
+  const listed = signer ? SIGNER_GROUPS : vaultsListed(vaultInfo.data) ? all : withoutVaults(all);
+  const groups = isShared(info) ? forSharedWallet(listed) : listed;
 
   // After client-side navigation, move focus to the new content (as a page load would).
   useEffect(() => {

@@ -53,6 +53,9 @@ const SAVE_EVERY: Duration = Duration::from_mins(15);
 /// A closure run on the handler thread (control requests from RPC).
 pub(crate) type Call = Box<dyn FnOnce(&mut Handler) + Send>;
 
+/// The longest wait before a node without an outbound peer tries its seeds again, in waits before the
+/// first time ([P2P-23]).
+const SEED_WAIT_MOST: u32 = 10;
 /// The address manager size below which a starting node asks its DNS seeds ([P2P-23]).
 pub(crate) const BOOTSTRAP_BELOW: usize = 100;
 
@@ -105,6 +108,18 @@ pub(crate) enum Event {
     Call(Call),
     /// Stop.
     Shutdown,
+}
+
+/// The way an address is reached: what is reached the same way fails together when that way is
+/// interrupted ([P2P-9]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Way {
+    /// Directly, on this machine or its own network: heard from also while the internet is not.
+    Local,
+    /// Directly, across the internet.
+    Direct,
+    /// Through this proxy ([P2P-21], [P2P-22]).
+    Proxy(SocketAddr),
 }
 
 /// Addresses the operator asked to stay connected to.
@@ -162,6 +177,14 @@ pub(crate) struct Handler {
     dns_seeded: bool,
     /// The fixed seeds were considered ([P2P-23]).
     fixed_seeded: bool,
+    /// The DNS seeds are being looked up ([P2P-23]).
+    dns_running: bool,
+    /// Since when the node has no outbound peer, or tried its seeds without one, and how long it
+    /// waits before it tries them again ([P2P-23]).
+    alone_since: Option<Instant>,
+    seed_wait: Duration,
+    /// When a peer reached each way was last heard from, of the peers that have gone ([P2P-9]).
+    heard: HashMap<Way, Instant>,
     /// This node's secret for header pre-sync commitments ([P2P-19]).
     presync_secret: crate::presync::Secret,
     /// What peers may make this node hash ([P2P-30]).
@@ -274,6 +297,7 @@ impl Handler {
             bans = bans.len(),
             "p2p state loaded"
         );
+        let seed_wait = config.timing.fixed_seeds_after;
         Self {
             magic: node.network().magic(),
             node,
@@ -309,6 +333,10 @@ impl Handler {
             started: now,
             dns_seeded: false,
             fixed_seeded: false,
+            dns_running: false,
+            alone_since: Some(now),
+            seed_wait,
+            heard: HashMap::new(),
             presync_secret,
             pow_budget: crate::powbudget::PowBudget::new(
                 crate::powbudget::PowLimits::for_cores(
@@ -410,7 +438,13 @@ impl Handler {
                 self.dialing.remove(&addr);
                 match result {
                     Ok(stream) => self.on_outbound(stream, addr, kind),
-                    Err(e) => tracing::debug!(%addr, error = %e, "connect failed"),
+                    Err(e) => {
+                        tracing::debug!(%addr, error = %e, "connect failed");
+                        // A proxy that is down says nothing about the address ([P2P-9]).
+                        if kind.is_automatic_outbound() && !crate::socks5::proxy_down(&e) {
+                            self.dial_failed(&addr);
+                        }
+                    }
                 }
             }
             Event::Message {
@@ -789,6 +823,14 @@ impl Handler {
                         .discourage(p.addr.ip(), unix().saturating_add(DISCOURAGE_SECS));
                 }
             }
+            if p.kind != ConnKind::Inbound && p.handshake_done {
+                if let Some(way) = self.way(&p.addr) {
+                    let last = self.heard.entry(way).or_insert(p.last_recv);
+                    *last = (*last).max(p.last_recv);
+                }
+            } else if p.kind.is_automatic_outbound() {
+                self.dial_failed(&p.addr);
+            }
             self.total_sent = self.total_sent.saturating_add(p.bytes_sent);
             tracing::info!(
                 peer = id,
@@ -857,71 +899,100 @@ impl Handler {
         }
     }
 
-    /// [P2P-23]: the first peers. The DNS seeds once at start while the address manager knows
-    /// fewer than [`BOOTSTRAP_BELOW`] addresses (never with a proxy: the lookup would bypass it);
-    /// the fixed seeds once, when there is still no outbound connection after a while.
+    /// [P2P-23]: the first peers. The DNS seeds at start while the address manager knows fewer than
+    /// [`BOOTSTRAP_BELOW`] addresses; the fixed seeds when there is still no outbound connection after
+    /// a while; and both again, at growing intervals, for as long as there is none.
     fn bootstrap(&mut self, now: Instant) {
+        let after = self.config.timing.fixed_seeds_after;
         if !self.dns_seeded {
             self.dns_seeded = true;
-            if self.addrman.len() < BOOTSTRAP_BELOW && !self.config.dns_seeds.is_empty() {
-                if self.config.proxy.is_some() {
-                    tracing::info!(
-                        "DNS seeds skipped: with --proxy no name is looked up outside it"
-                    );
-                } else if !crate::onlynet::dns_allowed(false, &self.config.onlynet) {
-                    tracing::info!(
-                        "DNS seeds skipped: --onlynet allows neither ipv4 nor ipv6 ([P2P-26])"
-                    );
-                } else {
-                    let seeds = self.config.dns_seeds.clone();
-                    let resolver = self.config.dns_resolver.clone();
-                    let port = self.node.network().default_p2p_port();
-                    let tx = self.events_tx.clone();
-                    self.rt.spawn_blocking(move || {
-                        let found: Vec<SocketAddr> = seeds
-                            .iter()
-                            .flat_map(|s| resolver.resolve(s, port))
-                            .collect();
-                        tracing::info!(
-                            seeds = seeds.len(),
-                            addresses = found.len(),
-                            "DNS seeds looked up"
-                        );
-                        let _ = tx.send(Event::Call(Box::new(move |h: &mut Self| {
-                            h.add_seed_addresses(&found);
-                        })));
-                    });
-                }
+            if self.addrman.len() < BOOTSTRAP_BELOW {
+                self.look_up_dns_seeds(true);
             }
         }
-        if !self.fixed_seeded
-            && now.duration_since(self.started) >= self.config.timing.fixed_seeds_after
-        {
-            self.fixed_seeded = true;
-            let connected = self
-                .peers
+        let up = |kind: fn(ConnKind) -> bool| {
+            self.peers
                 .values()
-                .any(|p| p.kind.is_automatic_outbound() && p.handshake_done);
-            if !connected && !self.config.fixed_seeds.is_empty() {
-                tracing::info!(
-                    count = self.config.fixed_seeds.len(),
-                    "no outbound peer yet: adding the fixed seeds"
-                );
-                let seeds = self.config.fixed_seeds.clone();
-                self.add_seed_addresses(&seeds);
-            }
+                .any(|p| p.handshake_done && kind(p.kind))
+        };
+        let automatic = up(ConnKind::is_automatic_outbound);
+        let outbound = up(|k| k != ConnKind::Inbound);
+        let first = !self.fixed_seeded && now.duration_since(self.started) >= after;
+        self.fixed_seeded |= first;
+        let again = if outbound {
+            self.alone_since = None;
+            self.seed_wait = after;
+            false
+        } else {
+            now.duration_since(*self.alone_since.get_or_insert(now)) >= self.seed_wait
+        };
+        if again {
+            self.alone_since = Some(now);
+            self.seed_wait = (self.seed_wait * 2).min(after * SEED_WAIT_MOST);
+            self.look_up_dns_seeds(false);
+        }
+        if ((first && !automatic) || again) && !self.config.fixed_seeds.is_empty() {
+            tracing::info!(
+                count = self.config.fixed_seeds.len(),
+                "no outbound peer: trying the fixed seeds"
+            );
+            let seeds = self.config.fixed_seeds.clone();
+            self.add_seed_addresses(&seeds);
         }
     }
 
+    /// [P2P-23]: look every DNS seed up, in the background, and add what is found; never with a proxy
+    /// (the lookup would bypass it), which `say` mentions in the log.
+    fn look_up_dns_seeds(&mut self, say: bool) {
+        if self.config.dns_seeds.is_empty() || self.dns_running {
+            return;
+        }
+        if self.config.proxy.is_some() {
+            if say {
+                tracing::info!("DNS seeds skipped: with --proxy no name is looked up outside it");
+            }
+            return;
+        }
+        if !crate::onlynet::dns_allowed(false, &self.config.onlynet) {
+            if say {
+                tracing::info!(
+                    "DNS seeds skipped: --onlynet allows neither ipv4 nor ipv6 ([P2P-26])"
+                );
+            }
+            return;
+        }
+        self.dns_running = true;
+        let seeds = self.config.dns_seeds.clone();
+        let resolver = self.config.dns_resolver.clone();
+        let port = self.node.network().default_p2p_port();
+        let tx = self.events_tx.clone();
+        self.rt.spawn_blocking(move || {
+            let found: Vec<SocketAddr> = seeds
+                .iter()
+                .flat_map(|s| resolver.resolve(s, port))
+                .collect();
+            tracing::info!(
+                seeds = seeds.len(),
+                addresses = found.len(),
+                "DNS seeds looked up"
+            );
+            let _ = tx.send(Event::Call(Box::new(move |h: &mut Self| {
+                h.dns_running = false;
+                h.add_seed_addresses(&found);
+            })));
+        });
+    }
+
     /// Seed addresses into the address manager, each as its own source ([P2P-23]); only those
-    /// on networks `--onlynet` allows ([P2P-26]).
+    /// on networks `--onlynet` allows ([P2P-26]). A known one is worth another try, whatever its
+    /// failures.
     fn add_seed_addresses(&mut self, addrs: &[SocketAddr]) {
-        let allowed: Vec<SocketAddr> = addrs
+        let now = unix();
+        let added = addrs
             .iter()
             .filter(|a| crate::onlynet::allows(&self.config.onlynet, a))
-            .copied()
-            .collect();
-        let added = allowed.iter().filter(|a| self.add_address(**a)).count();
+            .filter(|a| self.addrman.add_seed(&own_entry(**a, now), now))
+            .count();
         tracing::info!(added, "seed addresses added");
         self.maintain_now = true;
     }
@@ -995,6 +1066,50 @@ impl Handler {
             None => self.config.proxy.map_or(io::Route::Direct, |p| {
                 io::Route::Proxy(p, crate::socks5::Target::Ip(addr))
             }),
+        }
+    }
+
+    /// The way `addr` is reached; `None`: none.
+    fn way(&self, addr: &SocketAddr) -> Option<Way> {
+        let ip = addr.ip();
+        match crate::overlay::internal_net(&ip) {
+            Some(net) => self.overlay_proxy(net).map(Way::Proxy),
+            None => Some(match self.config.proxy {
+                Some(p) => Way::Proxy(p),
+                None if ip.to_canonical().is_loopback()
+                    || crate::addrman::is_local_or_reserved(&ip) =>
+                {
+                    Way::Local
+                }
+                None => Way::Direct,
+            }),
+        }
+    }
+
+    /// [P2P-9]: an automatic connection to `addr` failed, or ended before its handshake. It counts
+    /// against the address only while another peer reached the same way is heard from: otherwise the
+    /// failure may be this node's own network, or its proxy's, and says nothing.
+    fn dial_failed(&mut self, addr: &SocketAddr) {
+        let Some(way) = self.way(addr) else { return };
+        let same = |w: Way| w == way || (way == Way::Local && w == Way::Direct);
+        let heard = self
+            .peers
+            .values()
+            .filter(|p| p.kind != ConnKind::Inbound && p.handshake_done)
+            .filter(|p| self.way(&p.addr).is_some_and(same))
+            .map(|p| p.last_recv)
+            .chain(
+                self.heard
+                    .iter()
+                    .filter(|(w, _)| same(**w))
+                    .map(|(_, t)| *t),
+            )
+            .max();
+        let now = Instant::now();
+        // A peer that is there answers a ping in every interval ([P2P-3]).
+        let recent = self.config.timing.ping_interval * 2;
+        if let Some(heard) = heard.filter(|t| now.duration_since(*t) <= recent) {
+            self.addrman.failed(addr, now, heard);
         }
     }
 
@@ -1945,13 +2060,17 @@ impl Handler {
 
     pub(crate) fn add_address(&mut self, addr: SocketAddr) -> bool {
         let now = unix();
-        let t = TimedAddr {
-            time: now,
-            services: SERVICE_NETWORK,
-            addr,
-        };
         // Added by the operator: counts as coming from the address itself.
-        self.addrman.add(&t, &addr.ip(), now)
+        self.addrman.add(&own_entry(addr, now), &addr.ip(), now)
+    }
+}
+
+/// `addr` as this node itself knows it, from its operator or its seeds.
+const fn own_entry(addr: SocketAddr, now: u64) -> TimedAddr {
+    TimedAddr {
+        time: now,
+        services: SERVICE_NETWORK,
+        addr,
     }
 }
 

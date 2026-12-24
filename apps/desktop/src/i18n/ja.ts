@@ -326,6 +326,7 @@ export const ja: Readonly<Record<string, string>> = {
   "native.app_stopped": "エラーのため Lataris が停止しました。",
   "native.webview_stuck": "アプリのウィンドウを表示する WebView2 が応答しません。コンピューターを再起動して、もう一度お試しください。",
   "native.error_log": "詳細はこのファイルにあります：{path}",
+  "native.file_not_saved": "ファイルは保存されませんでした。別のフォルダを選んで、もう一度お試しください。",
   "panels.help": "ヘルプ",
   "panels.help_menu": "ヘルプメニュー",
   "panels.faq": "よくある質問",

@@ -1,0 +1,218 @@
+/* The pay page's styles; the rest comes from @ltr/ui-kit (its styles.css). One calm column, phone first:
+   the amount, the state, then how to pay, each on a plate; on a wide screen, while there is something to pay,
+   the amount and the state stand beside the code, so all three are seen at once. Once there is nothing left to
+   pay, the state takes the code's place beside the amount. Kit tokens only; no inline style anywhere
+   (the page runs under style-src 'self'). */
+
+/* The header, the page and the footer share one width, so their edges line up. */
+.topbar-inner,
+.page,
+.footer-inner {
+  max-width: calc(60rem + 2 * var(--margin));
+}
+/* The language menu stands at the far end of the header. On a phone the page's title says "Payment", so the
+   header leaves the word out and stays one row. */
+.topbar-inner .lang-menu {
+  margin-inline-start: auto;
+}
+@media (max-width: 30rem) {
+  .topbar .brand-sub {
+    display: none;
+  }
+}
+
+.pay {
+  display: grid;
+  gap: var(--s-6);
+  max-width: 40rem;
+  margin-inline: auto;
+}
+.pay-order {
+  display: grid;
+  gap: var(--s-6);
+  align-content: start;
+  min-width: 0;
+}
+@media (min-width: 60rem) {
+  .pay-open,
+  .pay-closed .pay-order {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+  .pay-open,
+  .pay-closed {
+    max-width: none;
+  }
+}
+.pay-plate {
+  display: grid;
+  gap: var(--s-4);
+  padding-block: var(--s-6);
+  min-width: 0;
+}
+.pay-plate > * {
+  margin: 0;
+}
+.pay-plate h1 {
+  font-size: var(--t-h2);
+  line-height: var(--lh-h2);
+}
+.pay-plate h2 {
+  font-size: var(--t-h3);
+  line-height: var(--lh-h3);
+}
+.pay-plate h3 {
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  color: var(--c-text-2);
+}
+
+.pay-facts {
+  display: grid;
+  gap: var(--s-3);
+  margin: 0;
+}
+.pay-facts > div {
+  display: grid;
+  gap: var(--s-1);
+}
+.pay-facts dt {
+  font-size: var(--t-label);
+  line-height: var(--lh-label);
+  font-weight: 600;
+  color: var(--c-text-2);
+}
+.pay-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pay-amount {
+  font-size: var(--t-figure);
+  line-height: 1.15;
+  font-weight: 650;
+}
+.pay-text {
+  max-width: var(--measure);
+  overflow-wrap: anywhere;
+}
+.pay-net {
+  max-width: var(--measure);
+}
+
+.pay-state {
+  display: grid;
+  gap: var(--s-2);
+}
+.pay-state > * {
+  margin: 0;
+  max-width: var(--measure);
+}
+/* The kit's status is one word that never wraps; here it is a sentence, which must. */
+.pay-state-main .status {
+  align-items: baseline;
+  white-space: normal;
+}
+.pay-state-main {
+  font-size: var(--t-lead);
+  line-height: var(--lh-lead);
+  font-weight: 600;
+}
+.pay-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s-2);
+  color: var(--c-text-2);
+}
+.pay-clock {
+  font-size: var(--t-lead);
+  font-weight: 600;
+  color: var(--c-text);
+}
+
+/* The QR code: black on white whatever the colour scheme (scanners need it), with its quiet zone drawn
+   into the image, on a sheet as wide as the plate. */
+.pay-qr {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-3);
+}
+.qr-sheet {
+  width: min(100%, 27rem);
+  background: #fff;
+  border: 1px solid var(--c-seam);
+  border-radius: var(--r-1);
+}
+.qr {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.qr-none {
+  margin: 0;
+  max-width: var(--measure);
+}
+.pay-hint {
+  max-width: var(--measure);
+  color: var(--c-text-2);
+}
+@media (max-width: 40rem) {
+  .pay-go {
+    width: 100%;
+  }
+  .qr-sheet {
+    margin-inline: auto;
+  }
+}
+
+.pay-address {
+  display: grid;
+  gap: var(--s-3);
+}
+.pay-address > * {
+  margin: 0;
+}
+.pay-address-text {
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+/* Left-to-right text keeps its own order and still starts where the page's lines start. */
+[dir="rtl"] :is(.pay-address-text, .pay-reference, .pay-text) {
+  text-align: right;
+}
+.pay-address-text .hash-full code {
+  font-size: var(--t-body);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.pay-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3);
+}
+.pay-copy {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+.pay-copy-note {
+  font-size: var(--t-small);
+  font-weight: 600;
+  color: var(--c-ok);
+}
+.pay-retry {
+  margin: 0;
+}
+.pay-gone {
+  max-width: 40rem;
+  margin-inline: auto;
+}
+
+/* The language menu is held to a width a phone can spare. */
+.topbar-inner .lang-menu select {
+  max-inline-size: 9.5rem;
+  text-overflow: ellipsis;
+}

@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use clap::builder::TypedValueParser as _;
 use clap::parser::ValueSource;
 use clap::{ArgMatches, CommandFactory, FromArgMatches};
 use ltr_primitives::Network;
@@ -158,6 +159,94 @@ struct Args {
     /// Swaps: step open swaps this often (seconds).
     #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u64).range(1..=3_600))]
     swap_step_secs: u64,
+    /// Serve the pay page (docs/PAY.md) on this address and port, a listener of its own for
+    /// customers, behind the shop's TLS reverse proxy. Off unless given; needs --pay-public-url.
+    #[arg(
+        long,
+        env = "LTR_WALLET_PAY_BIND",
+        value_name = "ADDR:PORT",
+        requires = "pay_public_url"
+    )]
+    pay_bind: Option<SocketAddr>,
+    /// Allow --pay-bind on an address that is not loopback (a container network). The listener
+    /// does not terminate TLS: put a reverse proxy with TLS in front of it.
+    #[arg(long, requires = "pay_bind")]
+    pay_allow_nonloopback: bool,
+    /// A reverse proxy on another machine or container (an address, or a network as
+    /// `address/prefix`) whose `X-Forwarded-For` the pay listener trusts, as it trusts a loopback
+    /// proxy's: clients are then counted one by one rather than all as the proxy. Repeatable.
+    #[arg(
+        long,
+        env = "LTR_WALLET_PAY_TRUSTED_PROXY",
+        value_name = "ADDR[/PREFIX]",
+        value_delimiter = ',',
+        requires = "pay_bind"
+    )]
+    pay_trusted_proxy: Vec<String>,
+    /// Where customers reach the pay listener through the reverse proxy: the site's root, such as
+    /// `https://pay.example.com` (accepted in `Host`).
+    #[arg(
+        long,
+        env = "LTR_WALLET_PAY_PUBLIC_URL",
+        value_name = "URL",
+        requires = "pay_bind"
+    )]
+    pay_public_url: Option<String>,
+    /// The pay key that signs payment links (default: <walletdir>/pay.key, made on first start,
+    /// mode 0600).
+    #[arg(
+        long,
+        env = "LTR_WALLET_PAY_KEY_FILE",
+        value_name = "PATH",
+        requires = "pay_bind"
+    )]
+    pay_key_file: Option<PathBuf>,
+    /// The shop's name, shown on the pay page.
+    #[arg(
+        long,
+        env = "LTR_WALLET_PAY_SHOP_NAME",
+        value_name = "TEXT",
+        requires = "pay_bind"
+    )]
+    pay_shop_name: Option<String>,
+    /// The pay page's link back to the shop (https; `{reference}` is replaced by the order's
+    /// reference).
+    #[arg(
+        long,
+        env = "LTR_WALLET_PAY_RETURN_URL",
+        value_name = "URL",
+        requires = "pay_bind"
+    )]
+    pay_return_url: Option<String>,
+    /// One https origin allowed to show the pay page in a frame (none by default).
+    #[arg(
+        long,
+        env = "LTR_WALLET_PAY_FRAME_ANCESTOR",
+        value_name = "ORIGIN",
+        requires = "pay_bind"
+    )]
+    pay_frame_ancestor: Option<String>,
+    /// Open invoices the pay listener may have made at once.
+    #[arg(long, env = "LTR_WALLET_PAY_MAX_OPEN", default_value_t = ltr_walletd::pay::DEFAULT_MAX_OPEN,
+          value_parser = clap::value_parser!(u64).range(1..=10_000).map(|n| usize::try_from(n).unwrap_or(usize::MAX)))]
+    pay_max_open: usize,
+    /// New invoices the pay listener may make per minute.
+    #[arg(long, env = "LTR_WALLET_PAY_INVOICES_PER_MINUTE", default_value_t = ltr_walletd::pay::DEFAULT_PER_MINUTE,
+          value_parser = clap::value_parser!(u64).range(1..=1_000).map(|n| usize::try_from(n).unwrap_or(usize::MAX)))]
+    pay_invoices_per_minute: usize,
+    /// Connections the pay listener holds at once; more wait to be accepted.
+    #[arg(long, env = "LTR_WALLET_PAY_MAX_CONNECTIONS", default_value_t = ltr_walletd::pay::DEFAULT_MAX_CONNECTIONS,
+          value_parser = clap::value_parser!(u64).range(1..=10_000).map(|n| usize::try_from(n).unwrap_or(usize::MAX)))]
+    pay_max_connections: usize,
+    /// The longest request target (path and query) the pay listener reads, in bytes; no request
+    /// there may carry a body.
+    #[arg(long, env = "LTR_WALLET_PAY_MAX_REQUEST_BYTES", default_value_t = ltr_walletd::pay::DEFAULT_MAX_REQUEST,
+          value_parser = clap::value_parser!(u64).range(512..=65_536).map(|n| usize::try_from(n).unwrap_or(usize::MAX)))]
+    pay_max_request_bytes: usize,
+    /// Regtest only, for trying a shop's integration: the confirmations the pay page and the
+    /// webhook's `confirmed` wait for (one block there otherwise). Refused on every other network.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=100))]
+    regtest_confirmations: Option<u32>,
     /// Log filter.
     #[arg(long, env = "LTR_LOG", default_value = "info")]
     log: String,
@@ -271,6 +360,13 @@ async fn run(args: Args) -> Result<(), BoxError> {
         )
         .into());
     }
+    if args.regtest_confirmations.is_some() && args.network != Network::Regtest {
+        return Err(format!(
+            "--regtest-confirmations is for regtest only: {} keeps its own number of confirmations",
+            args.network.user_name()
+        )
+        .into());
+    }
     // Checked before anything starts, so a bad URL stops the service at once.
     let webhook_url = match (&args.webhook_url, &args.webhook_url_file) {
         (_, Some(path)) => Some(read_secret_file(path, "webhook URL")?),
@@ -354,6 +450,7 @@ async fn start(
             WebhookConfig {
                 target,
                 retry_base: Duration::from_millis(args.webhook_retry_ms),
+                regtest_confirmations: args.regtest_confirmations,
             },
         )?;
         tracing::info!(origin = %hub.origin(), "invoice webhooks on");
@@ -397,6 +494,7 @@ async fn start(
         port: listener.local_addr()?.port(),
     };
 
+    let pay = start_pay(&args, &service).await?;
     let syncer = spawn_threads(&service)?;
     let begin_shutdown = Arc::new(tokio::sync::Notify::new());
     let graceful = {
@@ -416,6 +514,7 @@ async fn start(
         () = signal() => tracing::info!("signal received"),
     }
     begin_shutdown.notify_one();
+    stop_pay(pay).await;
     if tokio::time::timeout(SHUTDOWN_GRACE, server).await.is_err() {
         tracing::info!("closing remaining connections");
     }
@@ -425,6 +524,77 @@ async fn start(
     tokio::task::spawn_blocking(move || join_threads(&svc, syncer)).await??;
     tracing::info!("shutdown complete");
     Ok(())
+}
+
+/// The running pay listener: what stops it, and its task.
+type PayServer = (
+    Arc<tokio::sync::Notify>,
+    tokio::task::JoinHandle<std::io::Result<()>>,
+);
+
+/// Start the pay listener (docs/PAY.md) when `--pay-bind` is given: its key, its records and its
+/// own socket. Off otherwise.
+async fn start_pay(args: &Args, service: &Arc<Service>) -> Result<Option<PayServer>, BoxError> {
+    use ltr_walletd::pay::{self, Pay, PayConfig};
+    let (Some(addr), Some(url)) = (args.pay_bind, &args.pay_public_url) else {
+        return Ok(None);
+    };
+    pay::files::check()?;
+    if service.webhooks().is_none() {
+        tracing::warn!(
+            "--pay-bind without --webhook-url: nothing tells the shop that an order is paid (docs/PAY.md, \"When to ship\")"
+        );
+    }
+    if !addr.ip().is_loopback() && !args.pay_allow_nonloopback {
+        return Err(format!(
+            "refusing to bind the pay listener to {addr} (not loopback): put it behind a TLS reverse proxy on this computer, or see --pay-allow-nonloopback"
+        )
+        .into());
+    }
+    let mut config = PayConfig::new(url)?;
+    if let Some(n) = &args.pay_shop_name {
+        config = config.with_shop_name(n)?;
+    }
+    if let Some(u) = &args.pay_return_url {
+        config = config.with_return_url(u)?;
+    }
+    if let Some(o) = &args.pay_frame_ancestor {
+        config = config.with_frame_ancestor(o)?;
+    }
+    for p in &args.pay_trusted_proxy {
+        config = config.with_trusted_proxy(p)?;
+    }
+    config.max_open = args.pay_max_open;
+    config.per_minute = args.pay_invoices_per_minute;
+    config.max_connections = args.pay_max_connections;
+    config.max_request = args.pay_max_request_bytes;
+    config.regtest_confirmations = args.regtest_confirmations;
+    let key_file = args
+        .pay_key_file
+        .clone()
+        .unwrap_or_else(|| service.dir().join(pay::KEY_FILE));
+    let key = pay::load_or_create_key(&key_file, service.dir())?;
+    let public = config.public_url.clone();
+    let state = Arc::new(Pay::new(Arc::clone(service), key, config)?);
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| format!("cannot listen on {addr} for the pay page: {e}"))?;
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let graceful = {
+        let s = Arc::clone(&stop);
+        async move { s.notified().await }
+    };
+    let task = tokio::spawn(pay::serve(listener, state, graceful));
+    tracing::info!(%addr, public = %public, "pay listener on: payment links open at {public}/pay");
+    Ok(Some((stop, task)))
+}
+
+/// Stop the pay listener, if it runs, giving its connections [`SHUTDOWN_GRACE`].
+async fn stop_pay(pay: Option<PayServer>) {
+    if let Some((stop, server)) = pay {
+        stop.notify_one();
+        let _ = tokio::time::timeout(SHUTDOWN_GRACE, server).await;
+    }
 }
 
 /// Start the service's threads: the sync thread (returned, to be joined at shutdown), the node

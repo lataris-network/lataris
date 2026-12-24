@@ -7,14 +7,73 @@ use ltr_primitives::encode::{Decode, Encode};
 use ltr_primitives::{Block, BlockHash, Network, Transaction, Txid, decode};
 use ltr_rpc::client::{Client, ClientError};
 use ltr_rpc::error::{INVALID_ADDRESS_OR_KEY, INVALID_PARAMETER};
+use ltr_rpc::health::STALE_TIP_SPACINGS;
 use ltr_wallet::ChainSource;
 use serde_json::{Value, json};
 
 pub use ltr_wallet_api::node::{DEFAULT_CONF_TARGET, HeaderInfo, NodeApi};
 
+/// Blocks a node may lack below its best header and still stand at the network's tip: the newest
+/// ones are announced by their header first.
+const BLOCKS_ON_THEIR_WAY: u64 = 2;
+
 /// A latarisd JSON-RPC endpoint.
 pub struct NodeClient {
     client: Client,
+}
+
+/// `Ok` when a node that answers `info` to `getblockchaininfo` at `now` (Unix seconds) stands at the
+/// network's tip: it is out of its initial block download, has the blocks of the headers it knows,
+/// and, on main, its tip is not older than `gethealth` allows (`stale_tip`, 30 minutes). The first
+/// alone does not tell: it allows a tip a day old, and stays as it is once a node has left it. The
+/// other networks can be without a block for longer, so the tip's age says nothing there. An answer
+/// without one of these counts as no.
+///
+/// Else the condition that failed, with the node's numbers. When only the age of its newest block
+/// speaks against it, a clock that is fast looks the same as a node without new blocks: the reason
+/// then names the clock too.
+fn at_network_tip(info: &Value, now: u64) -> Result<(), String> {
+    let missing = |k: &str| format!("the node's answer to getblockchaininfo has no usable {k}");
+    let number = |k: &str| {
+        let v = info.get(k).and_then(Value::as_u64);
+        v.ok_or_else(|| missing(k))
+    };
+    let (blocks, headers, time) = (number("blocks")?, number("headers")?, number("time")?);
+    let network: Network = parse(info.get("chain").unwrap_or(&Value::Null), "chain name")?;
+    let downloading = info.get("initialblockdownload").and_then(Value::as_bool);
+    let downloading = downloading.ok_or_else(|| missing("initialblockdownload"))?;
+    let lacks_blocks = headers > blocks.saturating_add(BLOCKS_ON_THEIR_WAY);
+    let oldest = STALE_TIP_SPACINGS.saturating_mul(ltr_consensus::params(network).target_spacing);
+    let age = now.saturating_sub(time);
+    let why = if downloading {
+        "the node is still in its initial block download"
+    } else if lacks_blocks {
+        "the node lacks blocks that it has the headers of"
+    } else if network == Network::Main && age > oldest {
+        "the node has had no new block for too long"
+    } else {
+        return Ok(());
+    };
+    let clock = if !lacks_blocks && age > oldest {
+        "; if that block is not so old, check this computer's clock"
+    } else {
+        ""
+    };
+    Err(format!(
+        "{why} (blocks {blocks}, headers {headers}, newest block {} old){clock}",
+        span(age)
+    ))
+}
+
+/// `seconds` for a person to read, in the largest unit that gives at least two.
+fn span(seconds: u64) -> String {
+    for (unit, name) in [(86_400, "days"), (3_600, "hours"), (60, "minutes")] {
+        let n = seconds / unit;
+        if n >= 2 {
+            return format!("{n} {name}");
+        }
+    }
+    format!("{seconds} seconds")
 }
 
 fn decode_hex<T: Decode>(v: &Value, what: &str) -> Result<T, String> {
@@ -60,6 +119,14 @@ impl NodeApi for NodeClient {
     fn network(&self) -> Result<Network, String> {
         let info = self.call("getblockchaininfo", &[])?;
         parse(info.get("chain").unwrap_or(&Value::Null), "chain name")
+    }
+
+    /// See [`at_network_tip`].
+    fn at_network_tip(&self) -> Result<(), String> {
+        let info = self.call("getblockchaininfo", &[]).map_err(|e| {
+            format!("the node did not say whether it stands at the network's tip: {e}")
+        })?;
+        at_network_tip(&info, ltr_wallet::wallet::now())
     }
 
     /// Submit `tx`. Node errors (policy, conflicts) come back with the node's code.
@@ -185,5 +252,126 @@ impl ChainSource for NodeClient {
     fn caught_up(&self) -> Result<bool, String> {
         let info = self.call("getblockchaininfo", &[])?;
         Ok(info.get("initialblockdownload").and_then(Value::as_bool) == Some(false))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The answer of a node on `chain` with `blocks` blocks and `headers` headers, whose tip has
+    /// the time `time`.
+    fn info(chain: &str, blocks: u64, headers: u64, time: u64) -> Value {
+        json!({
+            "chain": chain,
+            "blocks": blocks,
+            "headers": headers,
+            "time": time,
+            "initialblockdownload": false,
+        })
+    }
+
+    #[test]
+    fn a_node_is_at_the_networks_tip_with_its_blocks_and_on_main_a_recent_one() {
+        const NOW: u64 = 1_800_000_000;
+        let half_an_hour = NOW - 30 * 60;
+        for (what, info) in [
+            ("a new block", info("main", 900, 900, NOW - 40)),
+            ("a tip ahead of the clock", info("main", 900, 900, NOW + 60)),
+            ("two blocks on their way", info("main", 900, 902, NOW - 40)),
+            ("30 minutes old", info("main", 900, 900, half_an_hour)),
+            // The test networks can be quiet for hours.
+            ("a quiet devnet", info("devnet", 900, 900, NOW - 80_000)),
+            ("a quiet regtest", info("regtest", 1, 1, NOW - 80_000)),
+        ] {
+            assert_eq!(at_network_tip(&info, NOW), Ok(()), "{what}");
+        }
+    }
+
+    /// The log names what failed, with the node's numbers, and the clock only where the age of the
+    /// newest block is all that speaks against the node.
+    #[test]
+    fn a_node_that_is_not_at_the_networks_tip_says_why() {
+        const NOW: u64 = 1_800_000_000;
+        const CLOCK: &str = "; if that block is not so old, check this computer's clock";
+        let downloading = |chain: &str, blocks: u64, headers: u64, age: u64| {
+            let mut v = info(chain, blocks, headers, NOW - age);
+            if let Some(o) = v.as_object_mut() {
+                o.insert("initialblockdownload".into(), json!(true));
+            }
+            v
+        };
+        for (info, expected) in [
+            (
+                info("main", 900, 900, NOW - 30 * 60 - 1),
+                format!(
+                    "the node has had no new block for too long (blocks 900, headers 900, newest block 30 minutes old){CLOCK}"
+                ),
+            ),
+            (
+                info("main", 900, 902, NOW - 3 * 3_600),
+                format!(
+                    "the node has had no new block for too long (blocks 900, headers 902, newest block 3 hours old){CLOCK}"
+                ),
+            ),
+            (
+                info("main", 900, 903, NOW - 40),
+                "the node lacks blocks that it has the headers of (blocks 900, headers 903, newest block 40 seconds old)".into(),
+            ),
+            (
+                info("devnet", 900, 990, NOW - 7_200),
+                "the node lacks blocks that it has the headers of (blocks 900, headers 990, newest block 2 hours old)".into(),
+            ),
+            (
+                downloading("main", 900, 5_000, 3 * 86_400),
+                "the node is still in its initial block download (blocks 900, headers 5000, newest block 3 days old)".into(),
+            ),
+            (
+                downloading("main", 900, 900, 90_000),
+                format!(
+                    "the node is still in its initial block download (blocks 900, headers 900, newest block 25 hours old){CLOCK}"
+                ),
+            ),
+            (
+                info("other", 900, 900, NOW - 40),
+                "node sent a bad chain name: \"other\"".into(),
+            ),
+        ] {
+            assert_eq!(at_network_tip(&info, NOW), Err(expected));
+        }
+    }
+
+    #[test]
+    fn a_node_that_cannot_be_asked_says_so() {
+        // Nothing listens there: the port was free a moment ago.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .unwrap()
+            .port();
+        let url = format!("http://127.0.0.1:{port}");
+        let client = Client::with_user(&url, "u", "p", std::time::Duration::from_secs(5));
+        let why = NodeClient::new(client).at_network_tip().unwrap_err();
+        assert!(
+            why.starts_with(
+                "the node did not say whether it stands at the network's tip: getblockchaininfo: "
+            ),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_node_that_leaves_a_field_out_is_not_at_the_networks_tip() {
+        const NOW: u64 = 1_800_000_000;
+        let full = info("main", 900, 900, NOW - 40);
+        assert_eq!(at_network_tip(&full, NOW), Ok(()));
+        for field in ["chain", "blocks", "headers", "time", "initialblockdownload"] {
+            let mut less = full.clone();
+            if let Some(o) = less.as_object_mut() {
+                o.remove(field);
+            }
+            let why = at_network_tip(&less, NOW).unwrap_err();
+            assert!(why.contains(field), "without {field}: {why}");
+        }
+        assert!(at_network_tip(&Value::Null, NOW).is_err());
     }
 }

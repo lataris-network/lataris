@@ -129,8 +129,19 @@ jobs:
           npm install -g pnpm@12.21.0
           pnpm --version
           pnpm install --frozen-lockfile
+      # ltr-walletd embeds the pay page (apps/pay-page/dist, bins/ltr-walletd/build.rs): built first, and the
+      # programs' build fails without it.
+      - name: build the pay page
+        run: |
+          pnpm -r --filter "./packages/*" --if-present run build
+          pnpm -r --filter "@ltr/pay-page..." --if-present run build
       - name: build latarisd, ltr-walletd, ltr-wallet-cli and ltr-miner
-        run: cargo build --release --locked --target ${{ matrix.target }} -p latarisd -p ltr-walletd -p ltr-miner
+        env:
+          LTR_PAY_PAGE: required
+        run: |
+          cargo build --release --locked --target ${{ matrix.target }} -p latarisd -p ltr-walletd -p ltr-miner
+          . scripts/release-env.sh
+          release_pay_page_check . "target/${{ matrix.target }}/release/ltr-walletd"
       # As check.yml's macOS smoke job does it: the workspace's packages first, then the web wallet.
       - name: build the web wallet
         run: |

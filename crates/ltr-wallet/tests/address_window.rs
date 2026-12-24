@@ -18,7 +18,8 @@ use ltr_wallet::file::KdfParams;
 use ltr_wallet::wallet::GAP_LIMIT;
 use ltr_wallet::{
     ChainSource, InvoiceState, KeyChain, MAX_ADDRESS_SEARCH, MAX_RESCAN_GAP, Mnemonic, RESCANNING,
-    Wallet, WalletError, WalletOptions, WatchKey, parse_watch_keys, sync, watch_bundle_json,
+    Wallet, WalletError, WalletKind, WalletOptions, WatchKey, parse_watch_keys, sync,
+    watch_bundle_json,
 };
 
 const NET: Network = Network::Regtest;
@@ -316,15 +317,26 @@ fn a_rescan_hands_out_no_address_until_it_reaches_the_tip() {
     g.new_address(KeyChain::Receive).unwrap();
 }
 
-/// `w` hands out no address and makes no invoice: it has not finished its first scan.
+/// `w` hands out no address and makes no invoice: it has not finished its first scan. (A shared
+/// wallet never makes an invoice, and says so.)
 fn hands_out_nothing(w: &mut Wallet) {
     assert!(w.rescanning());
-    for refused in [
+    let invoice = w
+        .create_invoice(Amount::from_units(COIN), None, None, None, 1)
+        .map(|_| ());
+    let mut refusals = vec![
         w.new_address(KeyChain::Receive).map(|_| ()),
         w.receive_address().map(|_| ()),
-        w.create_invoice(Amount::from_units(COIN), None, None, None, 1)
-            .map(|_| ()),
-    ] {
+    ];
+    if w.kind() == WalletKind::Multisig {
+        assert!(
+            matches!(&invoice, Err(WalletError::Reasoned { reason, .. }) if *reason == "invoice_shared_wallet"),
+            "{invoice:?}"
+        );
+    } else {
+        refusals.push(invoice);
+    }
+    for refused in refusals {
         assert!(
             matches!(&refused, Err(WalletError::Invalid(m)) if m == RESCANNING),
             "{refused:?}"
@@ -350,7 +362,8 @@ fn an_invoice_is_new_and_unpaid(w: &Mutex<Wallet>, paid: &Address) {
 /// A watch-only wallet made from the keys of a wallet that was used before (a shop's server set up
 /// again), and a coordinator made again from the same cosigners' bundles, scan the chain before they
 /// hand out an address: an invoice on an address paid long ago would be credited with that old
-/// payment. Kept across a restart; one sync at the tip ends it.
+/// payment, and a payer would be given an address that is used already. Kept across a restart; one
+/// sync at the tip ends it.
 #[test]
 fn a_wallet_made_from_used_public_keys_scans_before_it_hands_out_an_address() {
     // covers: [WAL-5], [WAL-6], [WAL-7], [WAL-8]
@@ -392,7 +405,14 @@ fn a_wallet_made_from_used_public_keys_scans_before_it_hands_out_an_address() {
     hands_out_nothing(&mut again);
     let again = Mutex::new(again);
     sync_ok(&again, &n);
-    an_invoice_is_new_and_unpaid(&again, &shared_paid);
+    let next = receive_address(&again, 1);
+    let mut again = again.into_inner().unwrap();
+    assert!(!again.rescanning(), "done at the tip");
+    assert_eq!(again.balances().confirmed.units(), 3 * COIN);
+    // Past the paid address, whether asked for as the current one or as a new one.
+    assert_ne!(next, shared_paid);
+    assert_eq!(again.receive_address().unwrap(), next);
+    assert_ne!(again.new_address(KeyChain::Receive).unwrap(), shared_paid);
 }
 
 /// Refused, changing nothing: a gap above the maximum or below the [WAL-5] minimum, a locked HD
@@ -624,4 +644,199 @@ fn offline_addresses_are_the_coordinators() {
         Some(far_index)
     );
     assert_eq!(g.info().pool, pool, "derived for the search, not kept");
+}
+
+/// What a restore from the words finds after a rescan with a window of `gap`.
+fn found_after_a_restore(dir: &Path, n: &Node, m: &Mnemonic, gap: u32) -> u64 {
+    let home = dir.join(format!("restored-{gap}"));
+    let restored =
+        Mutex::new(Wallet::create_restored(&home, NET, PW, m, "", 0, opts(GAP_LIMIT)).unwrap());
+    sync_ok(&restored, n);
+    restored.lock().unwrap().rescan_with_gap(gap).unwrap();
+    sync_ok(&restored, n);
+    let g = restored.lock().unwrap();
+    g.balances().confirmed.units()
+}
+
+/// What a restore from the words finds in one scan that looks `window` addresses far from the start.
+fn found_at_once(dir: &Path, n: &Node, m: &Mnemonic, window: u32) -> u64 {
+    let home = dir.join(format!("at-once-{window}"));
+    let restored =
+        Mutex::new(Wallet::create_restored(&home, NET, PW, m, "", 0, opts(window)).unwrap());
+    sync_ok(&restored, n);
+    let g = restored.lock().unwrap();
+    g.balances().confirmed.units()
+}
+
+/// A shop hands out an address for every order, and most are never paid. `restore_gap_needed` is
+/// exactly the window a restore needs then: one less misses the payment that comes after the
+/// longest run of unpaid addresses, that many finds it, also when it is paid only later, on the
+/// last address handed out.
+#[test]
+fn the_window_a_restore_needs_is_the_longest_run_of_unpaid_addresses() {
+    // covers: [WAL-5]
+    let dir = tempfile::tempdir().unwrap();
+    let n = Node::open(NodeConfig::new(dir.path().join("node"), NET)).unwrap();
+    let giver = hd(dir.path(), "giver", &mnemonic(25), 25);
+    let giver_addr = receive_address(&giver, 0);
+    n.generate(104, &giver_addr.lock(), 1_000_000).unwrap();
+    sync_ok(&giver, &n);
+    let m = mnemonic(24);
+    let shop = hd(dir.path(), "shop", &m, 25);
+    sync_ok(&shop, &n);
+    let mut orders: Vec<Address> = Vec::new();
+    let mut order = |count: usize| {
+        let mut g = shop.lock().unwrap();
+        for _ in 0..count {
+            let i = g
+                .create_invoice(Amount::from_units(COIN), None, None, None, 1_000)
+                .unwrap();
+            orders.push(i.address);
+        }
+        orders.clone()
+    };
+    let needed = || shop.lock().unwrap().restore_gap_needed();
+    assert_eq!(needed(), 0, "no address handed out yet");
+    let addresses = order(33);
+    assert_eq!(needed(), 33);
+    let pay_order = |a: &Address| {
+        pay(&giver, &n, a, 1);
+        n.generate(1, &giver_addr.lock(), 1_000_000).unwrap();
+        sync_ok(&giver, &n);
+        sync_ok(&shop, &n);
+    };
+    // The first order is paid, and the last: 31 unpaid ones stand between them.
+    pay_order(&addresses[0]);
+    assert_eq!(needed(), 32, "the last one handed out may still be paid");
+    pay_order(&addresses[32]);
+    assert_eq!(needed(), 32, "and a payment to it stays that far away");
+    // 40 more, the last of them paid: that run is the longest now.
+    let addresses = order(40);
+    assert_eq!(needed(), 40);
+    pay_order(&addresses[72]);
+    assert_eq!(needed(), 40);
+    assert_eq!(
+        shop.lock().unwrap().restore_gap(),
+        None,
+        "a restore looks through 100"
+    );
+    for (gap, coins) in [(39, 2), (40, 3)] {
+        assert_eq!(
+            found_after_a_restore(dir.path(), &n, &m, gap),
+            coins * COIN,
+            "with a window of {gap}"
+        );
+    }
+    // Past 100: the number to use, in full hundreds.
+    order(101);
+    assert_eq!(needed(), 101);
+    assert_eq!(shop.lock().unwrap().restore_gap(), Some(200));
+}
+
+/// Orders are paid in any order. A restore reads the chain from its start: a payment to a late
+/// address in an early block is missed when the window does not reach it from the start, however
+/// close the addresses paid in later blocks are to it.
+#[test]
+fn the_window_a_restore_needs_follows_the_order_of_the_payments() {
+    // covers: [WAL-5]
+    let dir = tempfile::tempdir().unwrap();
+    let n = Node::open(NodeConfig::new(dir.path().join("node"), NET)).unwrap();
+    let giver = hd(dir.path(), "giver", &mnemonic(27), 25);
+    let giver_addr = receive_address(&giver, 0);
+    n.generate(104, &giver_addr.lock(), 1_000_000).unwrap();
+    sync_ok(&giver, &n);
+    let m = mnemonic(26);
+    let shop = hd(dir.path(), "shop", &m, 25);
+    sync_ok(&shop, &n);
+    let orders: Vec<Address> = (0..110)
+        .map(|_| {
+            shop.lock()
+                .unwrap()
+                .create_invoice(Amount::from_units(COIN), None, None, None, 1_000)
+                .unwrap()
+                .address
+        })
+        .collect();
+    // The last order is paid first, two older ones after it, a block each.
+    for order in [&orders[109], &orders[70], &orders[30]] {
+        pay(&giver, &n, order, 1);
+        n.generate(1, &giver_addr.lock(), 1_000_000).unwrap();
+        sync_ok(&giver, &n);
+        sync_ok(&shop, &n);
+    }
+    assert_eq!(shop.lock().unwrap().restore_gap_needed(), 110);
+    assert_eq!(
+        shop.lock().unwrap().restore_gap(),
+        Some(200),
+        "a restore looks through 100"
+    );
+    // One scan that looks this far from the start: 20 reaches none of the three, 109 misses the
+    // first one paid.
+    for (window, coins) in [(GAP_LIMIT, 0), (109, 2), (110, 3)] {
+        assert_eq!(
+            found_at_once(dir.path(), &n, &m, window),
+            coins * COIN,
+            "with a window of {window}"
+        );
+    }
+    // The restore as it is done, and the rescan with the window the service names.
+    assert_eq!(found_after_a_restore(dir.path(), &n, &m, 200), 3 * COIN);
+}
+
+/// One transaction pays two orders (a customer who settles both at once). A restore looks at all
+/// its outputs with the window it had before it, so the second one is as far from the start as it
+/// stands in the order of the addresses, however close the first one is to it.
+#[test]
+fn the_window_a_restore_needs_counts_the_outputs_of_one_transaction_together() {
+    // covers: [WAL-5]
+    let dir = tempfile::tempdir().unwrap();
+    let n = Node::open(NodeConfig::new(dir.path().join("node"), NET)).unwrap();
+    let giver = hd(dir.path(), "giver", &mnemonic(29), 25);
+    let giver_addr = receive_address(&giver, 0);
+    n.generate(104, &giver_addr.lock(), 1_000_000).unwrap();
+    sync_ok(&giver, &n);
+    let m = mnemonic(28);
+    let shop = hd(dir.path(), "shop", &m, 25);
+    sync_ok(&shop, &n);
+    let orders: Vec<Address> = (0..201)
+        .map(|_| {
+            shop.lock()
+                .unwrap()
+                .create_invoice(Amount::from_units(COIN), None, None, None, 1_000)
+                .unwrap()
+                .address
+        })
+        .collect();
+    let both = {
+        let mut g = giver.lock().unwrap();
+        let to = [orders[50], orders[140]].map(|a| (a, Amount::from_units(COIN)));
+        let mut f = g.create_pslt(&to, 1).unwrap();
+        g.sign_pslt(&mut f).unwrap();
+        let tx = f.finalize().unwrap();
+        g.record_sent(&tx).unwrap();
+        tx
+    };
+    n.submit_tx(both).unwrap();
+    n.generate(1, &giver_addr.lock(), 1_000_000).unwrap();
+    sync_ok(&giver, &n);
+    // The last order is paid in a later block.
+    pay(&giver, &n, &orders[200], 1);
+    n.generate(1, &giver_addr.lock(), 1_000_000).unwrap();
+    sync_ok(&shop, &n);
+
+    let (needed, named) = {
+        let g = shop.lock().unwrap();
+        (g.restore_gap_needed(), g.restore_gap())
+    };
+    assert_eq!(needed, 141);
+    assert_eq!(named, Some(200), "a restore looks through 100");
+    // One address less, and the scan knows only the first of the two when it has seen them: its
+    // window then ends before the last order.
+    for (window, coins) in [(140, 2), (141, 3)] {
+        assert_eq!(
+            found_at_once(dir.path(), &n, &m, window),
+            coins * COIN,
+            "with a window of {window}"
+        );
+    }
 }

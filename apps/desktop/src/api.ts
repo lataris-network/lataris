@@ -234,6 +234,7 @@ export interface NativeText {
   app_stopped: string;
   webview_stuck: string;
   error_log: string;
+  file_not_saved: string;
 }
 
 export interface Defaults {

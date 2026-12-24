@@ -127,7 +127,7 @@ impl Wallet {
 
     /// The wallet directory of a native wallet.
     #[cfg(feature = "native")]
-    fn dir_path(&self) -> Result<PathBuf> {
+    pub(super) fn dir_path(&self) -> Result<PathBuf> {
         self.home
             .dir()
             .map(Path::to_path_buf)
@@ -171,6 +171,8 @@ impl Wallet {
             return Err(e);
         }
         self.save_held_swaps(held);
+        #[cfg(feature = "native")]
+        self.remove_taken_keys();
         Ok(())
     }
 
@@ -271,6 +273,31 @@ impl Wallet {
                 Err(WalletError::Db(why))
             }
         }
+    }
+
+    /// Put a new wallet's complete database, made as [`DB_NEW_FILE`], in its place where none is, and
+    /// use it from there. It is closed for the rename, as in [`Wallet::replace_db_file`].
+    #[cfg(feature = "native")]
+    pub(super) fn place_new_db(&mut self) -> Result<()> {
+        let dir = self.dir_path()?;
+        let path = dir.join(DB_FILE);
+        let keys = self.store.keys();
+        self.store = Store::closed("the new wallet's database is being put in its place".into());
+        fs::rename(dir.join(DB_NEW_FILE), &path)?;
+        sync_dir(&dir)?;
+        self.reopen_db(keys)
+    }
+
+    /// Open `wallet.redb` again after it was closed for a rename that did not happen, with the `keys`
+    /// it had.
+    #[cfg(feature = "native")]
+    pub(super) fn reopen_db(&mut self, keys: Option<Sealer>) -> Result<()> {
+        let mut store = open_db_retrying(&self.dir_path()?.join(DB_FILE))?;
+        if let Some(k) = keys {
+            store.set_sealer(k);
+        }
+        self.store = store;
+        Ok(())
     }
 
     /// Encrypt `wallet.redb` under the wallet password ([WAL-13]), keeping everything in it.

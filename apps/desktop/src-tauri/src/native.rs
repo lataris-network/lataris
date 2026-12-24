@@ -60,6 +60,8 @@ pub struct NativeText {
     pub webview_stuck: String,
     /// The error box: where the details are. Holds `{path}`.
     pub error_log: String,
+    /// The message when a file of the wallet window could not be written where the person chose.
+    pub file_not_saved: String,
     /// The decimal mark of the language, for the amount in a notification.
     #[serde(default = "default_mark")]
     pub decimal_mark: String,
@@ -95,6 +97,7 @@ impl Default for NativeText {
             webview_stuck:
                 "WebView2, which draws the app’s window, does not answer. Restart the computer and try again.".to_owned(),
             error_log: "The details are in this file: {path}".to_owned(),
+            file_not_saved: "The file was not saved. Choose another folder and try again.".to_owned(),
             decimal_mark: default_mark(),
         }
     }
@@ -195,6 +198,7 @@ impl NativeText {
             ("app_stopped", &self.app_stopped, None),
             ("webview_stuck", &self.webview_stuck, None),
             ("error_log", &self.error_log, Some("{path}")),
+            ("file_not_saved", &self.file_not_saved, None),
         ];
         if self.decimal_mark != "." && self.decimal_mark != "," {
             return Err("the decimal mark must be . or ,".to_owned());

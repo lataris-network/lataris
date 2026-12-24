@@ -20,7 +20,9 @@ export default async function setup() {
   if (!existsSync(path.join(dist, "index.html"))) throw new Error("build the web wallet first: pnpm --filter @ltr/wallet-web build");
 
   const dir = mkdtempSync(path.join(tmpdir(), "ltr-wallet-e2e-"));
-  const [rpcPort, p2pPort, a, b, c, d, e] = await Promise.all([freePort(), freePort(), freePort(), freePort(), freePort(), freePort(), freePort()]);
+  const ports = await Promise.all(Array.from({ length: 11 }, () => freePort()));
+  const [rpcPort = 0, p2pPort = 0, a = 0, b = 0, c = 0, d = 0, e = 0] = ports;
+  const cosigners = ports.slice(7, 10);
   const nodeUrl = `http://127.0.0.1:${rpcPort}/`;
   const service = (name: string, port: number): WalletService => ({
     url: `http://127.0.0.1:${port}/`,
@@ -37,20 +39,31 @@ export default async function setup() {
     carol: service("carol", c),
     dave: service("dave", d),
     erin: service("erin", e),
+    shared: cosigners.map((port, i) => service(`cosigner-${i + 1}`, port)),
+    spare: service("spare", ports[10] ?? 0),
   };
   const save = () => writeFileSync(STATE_FILE, JSON.stringify(s, null, 2));
 
   start(s, "latarisd", ["--network", "regtest", "--datadir", dir, "--rpcport", String(rpcPort), "--p2pport", String(p2pPort), "--nolisten"], path.join(dir, "node.log"));
   save();
   await waitFor("latarisd", 30_000, async () => ((await rpc<number>(s.node, "getblockcount")) >= 0 ? true : undefined));
-  for (const [name, w, web] of [["alice", s.alice, true], ["bob", s.bob, false], ["carol", s.carol, true], ["dave", s.dave, true], ["erin", s.erin, true]] as const) {
+  const services: (readonly [string, WalletService, boolean])[] = [
+    ["alice", s.alice, true],
+    ["bob", s.bob, false],
+    ["carol", s.carol, true],
+    ["dave", s.dave, true],
+    ["erin", s.erin, true],
+    ...s.shared.map((w, i) => [`cosigner-${i + 1}`, w, true] as const),
+    ["spare", s.spare, true],
+  ];
+  for (const [name, w, web] of services) {
     const port = new URL(w.url).port;
     const args = ["--network", "regtest", "--datadir", dir, "--walletdir", w.dir, "--rpcport", port, "--node-url", nodeUrl, "--poll-ms", "200"];
     if (web) args.push("--web-dir", dist);
     start(s, "ltr-walletd", args, path.join(dir, `${name}.log`));
   }
   save();
-  for (const w of [s.alice, s.bob, s.carol, s.dave, s.erin]) {
+  for (const w of [s.alice, s.bob, s.carol, s.dave, s.erin, ...s.shared, s.spare]) {
     await waitFor(`ltr-walletd at ${w.url}`, 30_000, async () => (await rpc(w, "getwalletinfo")) ?? undefined);
   }
   await rpc(s.bob, "createwallet", { password: "bob wallet password" });

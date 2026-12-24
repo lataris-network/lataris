@@ -138,7 +138,7 @@ The threat model, in full: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
 ## 🌍 Languages
 
-The website, the wallets, the explorer, the desktop app and the point of sale speak thirteen languages, and
+The website, the wallets, the explorer, the desktop app, the point of sale and the pay page speak thirteen languages, and
 they always ship together:
 
 English · Español · Português (Brasil) · Français · Deutsch · 简体中文 · 日本語 · Italiano · Türkçe · 한국어 · Русский · العربية · Shqip
@@ -176,7 +176,7 @@ Running a node, mining, the wallet service and the RPC are in [docs/NODE.md](doc
 **Running it**
 - [NODE.md](docs/NODE.md), [DOCKER.md](docs/DOCKER.md) (a node from a signed image), [TESTNET.md](docs/TESTNET.md), [DEVNET.md](docs/DEVNET.md), [RPC.md](docs/RPC.md)
 - [WALLET.md](docs/WALLET.md), [DESKTOP.md](docs/DESKTOP.md), [ANDROID.md](docs/ANDROID.md), [SWAPS.md](docs/SWAPS.md), [CUSTODY.md](docs/CUSTODY.md), [SIGNER.md](docs/SIGNER.md)
-- [MINING.md](docs/MINING.md), [POOL.md](docs/POOL.md), [EXPLORER.md](docs/EXPLORER.md), [POS.md](docs/POS.md), [WOOCOMMERCE.md](docs/WOOCOMMERCE.md), [EXCHANGES.md](docs/EXCHANGES.md)
+- [MINING.md](docs/MINING.md), [POOL.md](docs/POOL.md), [EXPLORER.md](docs/EXPLORER.md), [POS.md](docs/POS.md), [PAY.md](docs/PAY.md), [WOOCOMMERCE.md](docs/WOOCOMMERCE.md), [EXCHANGES.md](docs/EXCHANGES.md)
 - [contrib/deploy](contrib/deploy/README.md): the deployment kit for public services
 
 **Developing**

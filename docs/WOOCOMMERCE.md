@@ -198,6 +198,7 @@ longer by hand before shipping.
 | Overpayment | paid, and a note with the difference to refund by hand if needed |
 | Underpayment (in blocks) | on hold, note; the customer is asked for the rest; paid when the rest arrives and meets the rule |
 | No payment by the time to pay | cancelled (stock restored) |
+| A payment was on its way and is missing at a check after the time to pay | stays on hold, note; cancelled only when the next check, a minute later, finds nothing either: on its way into a block a payment can be missing for a moment |
 | Payment after the time to pay | on hold for the merchant, note; never paid automatically, even if it was a cancelled order |
 | Part paid in time, the rest after the time to pay | on hold for the merchant, note; never paid automatically |
 | Paid in time, but in a block only more than an hour after the time to pay | on hold for the merchant, note |

@@ -18,6 +18,9 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   HEAVY_NO_MEMGUARD: "1"
+  # For the pay page that ltr-walletd embeds: the versions of check.yml.
+  NODE_VERSION: 26.13.0
+  PNPM_VERSION: 12.21.0
 
 jobs:
   two-paths:
@@ -31,6 +34,11 @@ jobs:
           fetch-depth: 0
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install && rustc -vV
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: pnpm, the version package.json names
+        run: npm install -g "pnpm@$PNPM_VERSION" && pnpm --version
       - name: repro.sh
         run: scripts/repro.sh HEAD
 
@@ -43,6 +51,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: pnpm, the version package.json names
+        run: npm install -g "pnpm@$PNPM_VERSION" && pnpm --version
       - name: repro_containers.sh
         run: scripts/repro_containers.sh HEAD
       - name: keep the report

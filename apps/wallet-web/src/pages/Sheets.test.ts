@@ -208,7 +208,7 @@ describe("the reasons a sheet is refused", () => {
     expect(say("shares_not_wallet")).toContain("64");
     expect(say("shares_iteration_exponent")).toContain("--allow-slow-sheets");
     expect(say("split_parameters")).toContain("16");
-    expect(say("no_recovery_words")).toContain("no recovery words");
+    expect(say("no_recovery_words")).toContain("No sheets can be made or checked");
   });
 
   it("is each said in a sentence a person can act on, in all thirteen languages, with no placeholder left", async () => {

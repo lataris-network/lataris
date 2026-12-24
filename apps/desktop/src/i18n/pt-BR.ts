@@ -340,6 +340,7 @@ export const ptBR: Readonly<Record<string, string>> = {
   "native.app_stopped": "O Lataris parou por causa de um erro.",
   "native.webview_stuck": "O WebView2, que desenha a janela do aplicativo, não responde. Reinicie o computador e tente de novo.",
   "native.error_log": "Os detalhes estão neste arquivo: {path}",
+  "native.file_not_saved": "O arquivo não foi salvo. Escolha outra pasta e tente novamente.",
   "panels.help": "Ajuda",
   "panels.help_menu": "Menu de ajuda",
   "panels.faq": "Perguntas e respostas",

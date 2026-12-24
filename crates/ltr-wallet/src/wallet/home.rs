@@ -14,7 +14,7 @@ use crate::error::Result;
 
 /// The secrets file's name in a wallet directory.
 #[cfg(feature = "native")]
-pub(super) const SECRETS_FILE: &str = "wallet.ltw";
+pub(crate) const SECRETS_FILE: &str = "wallet.ltw";
 
 /// The file locked while a wallet is made in a directory, and while its stale temporary files are
 /// removed ([`CreationLock`]).

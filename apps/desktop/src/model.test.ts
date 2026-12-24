@@ -837,6 +837,7 @@ describe("the texts the app shows for the system", () => {
       "dialog_save_diagnostics",
       "dialog_text_files",
       "error_log",
+      "file_not_saved",
       "link_keep",
       "link_open",
       "link_replace_send",

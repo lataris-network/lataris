@@ -340,6 +340,7 @@ export const fr: Readonly<Record<string, string>> = {
   "native.app_stopped": "Lataris s’est arrêté à cause d’une erreur.",
   "native.webview_stuck": "WebView2, qui affiche la fenêtre de l’application, ne répond pas. Redémarrez l’ordinateur et réessayez.",
   "native.error_log": "Les détails sont dans ce fichier : {path}",
+  "native.file_not_saved": "Le fichier n’a pas été enregistré. Choisissez un autre dossier et réessayez.",
   "panels.help": "Aide",
   "panels.help_menu": "Menu d’aide",
   "panels.faq": "Questions et réponses",

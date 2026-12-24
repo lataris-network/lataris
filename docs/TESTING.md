@@ -251,14 +251,17 @@ assumed and how to install the tools: `docs/FORMAL.md`.
 ## Reproducible builds
 `scripts/repro.sh [COMMIT]` builds one commit twice, in two directories with different paths, from
 `git archive`, and compares the SHA-256 of every release binary. It shows that nothing of the build directory
-reaches the binaries on one machine. How releases are built and signed: `docs/RELEASE.md`.
+reaches the binaries on one machine. As in a release, the pay page that `ltr-walletd` embeds is built first
+(`docs/PAY.md`, "The page's files"), in each directory, so Node.js and pnpm are needed; a program without the page
+fails the check. How releases are built and signed: `docs/RELEASE.md`.
 
 ### Two distributions
 `scripts/repro_containers.sh [COMMIT]` builds the same commit in two containers with different base images
 (default `debian:bookworm` and `ubuntu:24.04`), each with its distribution's glibc, binutils and linker, the Rust
 toolchain of `rust-toolchain.toml`, and the same C and C++ compiler: Debian 12's GCC 12.2.0-14+deb12u1, unpacked
 from its packages (by SHA-256, from `snapshot.debian.org`) into both. It compiles RandomX's C++ and `ring`'s C and
-links the programs, so only the distribution differs. The two sets of binaries are **not byte for byte the
+links the programs, so only the distribution differs. The pay page is built once, on this machine (Node.js and pnpm are
+needed), and embedded by both. The two sets of binaries are **not byte for byte the
 same**: each distribution's glibc brings its own start-up objects (Ubuntu's carry `endbr64` and a longer `.init`),
 which move everything after them, so the offset tables in `.rodata`, the addresses in `.text` and `.symtab` and
 the build ID differ. What the job requires of every binary that differs is that it is the same build laid out
@@ -278,8 +281,9 @@ build dependencies and installer tools, `SOURCE_DATE_EPOCH`, the locale and the 
 (`contrib/build-image/README.md`).
 
 `scripts/repro_containers.sh --pinned [COMMIT]` builds the image of the commit's own Dockerfile, then builds the
-commit in two containers of it that differ in user ID, source and work paths and host name, each with the network
-off after `cargo fetch --locked`, and requires every binary to be identical. The report is
+commit, the pay page first, in two containers of it that differ in user ID, source and work paths and host name, each
+with the network off after `cargo fetch --locked` and `pnpm fetch --frozen-lockfile`, and requires every binary to be
+identical. The report is
 `target/repro-pinned/report.txt`.
 
 ### The whole release in the pinned image

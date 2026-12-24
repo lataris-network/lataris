@@ -51,8 +51,22 @@ COPY benches benches
 COPY packages/sdk-rust packages/sdk-rust
 COPY testdata/wallet/rescue.json testdata/wallet/rescue.json
 COPY contrib/makers contrib/makers
+
+# The pay page (apps/pay-page), which ltr-walletd embeds (bins/ltr-walletd/build.rs): built before the binaries,
+# whose build fails without it (LTR_PAY_PAGE=required).
+FROM ${NODE_IMAGE} AS paypage
+WORKDIR /lataris
+RUN npm install --global pnpm@12.21.0
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps apps
+COPY packages/sdk packages/sdk
+RUN pnpm install --frozen-lockfile --filter "@ltr/pay-page..." \
+ && pnpm -r --filter "@ltr/pay-page..." --if-present run build \
+ && test -f apps/pay-page/dist/index.html
+
 FROM rustsrc AS rust
-RUN cargo build --release --locked \
+COPY --from=paypage /lataris/apps/pay-page/dist apps/pay-page/dist
+RUN LTR_PAY_PAGE=required cargo build --release --locked \
       -p latarisd -p ltr-walletd -p ltr-explorer -p ltr-faucet -p ltr-miner -p ltr-pool -p ltr-maker \
  && mkdir /out \
  && cp target/release/latarisd target/release/lataris-cli target/release/ltr-walletd \

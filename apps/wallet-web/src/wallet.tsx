@@ -23,6 +23,14 @@ export function useLoaded(): Loaded | undefined {
   return data?.loaded ? data : undefined;
 }
 
+/** What the wallet's other views depend on: its chain tip, payments and balances, and whether a scan is on, since the wallet
+ * hands out no address until it ends (which may be a while after the tip is reached). */
+export function stateKey(info: Loaded): string {
+  const b = info.balances;
+  const scanning = info.rescanning === true || info.restore_scanning === true;
+  return [info.synced_height, info.txcount, b.total_units, b.unconfirmed_units, b.confirmed_units, scanning].join(":");
+}
+
 /** Refresh the wallet's other views when its state changes, and announce received coins. */
 export function useWalletChanges() {
   const client = useQueryClient();
@@ -32,7 +40,7 @@ export function useWalletChanges() {
   useEffect(() => {
     if (!info) return;
     const b = info.balances;
-    const key = [info.synced_height, info.txcount, b.total_units, b.unconfirmed_units, b.confirmed_units].join(":");
+    const key = stateKey(info);
     const prev = last.current;
     last.current = { key, total: b.total_units };
     if (!prev || prev.key === key) return;

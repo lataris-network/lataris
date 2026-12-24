@@ -9,12 +9,14 @@ import { MIN_GAP, parseGap, scanProgress, suggestedGap } from "../rescan";
 import { SecretScreen } from "../screen";
 import { useSession } from "../session";
 import { displayLabel } from "../text";
+import { isShared } from "../shared";
 import { useWalletInfo } from "../wallet";
 import { BIOMETRIC_QUERY, BiometricSettings } from "./Biometric";
 import { NetworkConnection, NetworkSettings } from "./NetworkSettings";
 import { SignerConnection, SignerModeSettings } from "./Signer";
 import { useMode } from "../signer";
 import { checkNewPassword, errorText, NewPassword, Section } from "./common";
+import { SharedSettings } from "./SharedSettings";
 import { problemOf, SheetsEntry } from "./SheetsEntry";
 import { WalletLanguageMenu } from "../i18n/language";
 import { t } from "../i18n/t";
@@ -231,7 +233,8 @@ function CheckSheets() {
   );
 }
 
-/** "Check your sheets", for a wallet that has recovery words (a watch-only or shared wallet has none to split). */
+/** "Check your sheets", for a wallet whose recovery words can be split: not a watch-only wallet, which has none, nor a
+ * shared wallet, whose cosigner's words are kept as the 24 words. */
 function SheetsSection() {
   const info = useWalletInfo().data;
   if (info?.loaded !== true || info.kind !== "hd") return null;
@@ -386,7 +389,8 @@ function LabelFiles() {
       a.href = url;
       a.download = `lataris-labels-${new Date().toISOString().slice(0, 10)}.jsonl`;
       a.click();
-      URL.revokeObjectURL(url);
+      // Later, not at once: WebKit reads the data after the click.
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
       announce(t("settings.labels_exported"));
     } catch (e) {
       setError(errorText(e));
@@ -511,6 +515,8 @@ function PaymentLinks() {
 export function SettingsPage() {
   usePageTitle(t("settings.settings"));
   const { signOut } = useSession();
+  // A shared wallet has no recovery card, no single-key tools and nothing to look further for: its own sections stand first.
+  const shared = isShared(useWalletInfo().data);
   // The offline signer (pages/Signer.tsx) keeps only what concerns its keys: no connection, no payments here.
   if (useMode() === "signer") {
     return (
@@ -558,11 +564,14 @@ export function SettingsPage() {
           password first, the rarer tools after them. */}
       <div className="settings-grid">
         <div className="settings-col">
+          {shared && <SharedSettings />}
           <Section title={t("settings.recovery_words")}>
             <CheckWords />
-            <p>
-              <Link to="/recovery-card">{t("settings.print_a_recovery_card")}</Link>{t("settings.to_write_the_words_on_it")}
-            </p>
+            {!shared && (
+              <p>
+                <Link to="/recovery-card">{t("settings.print_a_recovery_card")}</Link>{t("settings.to_write_the_words_on_it")}
+              </p>
+            )}
           </Section>
           <SheetsSection />
           <Section title={t("settings.change_password")}>
@@ -596,19 +605,23 @@ export function SettingsPage() {
           <Section title={t("settings.labels")}>
             <LabelFiles />
           </Section>
-          <Section title={t("settings.look_further_for_payments")}>
-            <LookFurther />
-          </Section>
-          <Section title={t("settings.offline_signing")}>
-            <p>
-              <Link to="/transfer">{t("settings.move_a_payment")}</Link>{t("settings.to_or_from_an_offline_signer")}
-            </p>
-          </Section>
-          <Section title={t("settings.messages")}>
-            <p>
-              <Link to="/messages">{t("settings.sign_or_verify_a_message")}</Link>{t("settings.with_the_key_of_one_of")}
-            </p>
-          </Section>
+          {!shared && (
+            <>
+              <Section title={t("settings.look_further_for_payments")}>
+                <LookFurther />
+              </Section>
+              <Section title={t("settings.offline_signing")}>
+                <p>
+                  <Link to="/transfer">{t("settings.move_a_payment")}</Link>{t("settings.to_or_from_an_offline_signer")}
+                </p>
+              </Section>
+              <Section title={t("settings.messages")}>
+                <p>
+                  <Link to="/messages">{t("settings.sign_or_verify_a_message")}</Link>{t("settings.with_the_key_of_one_of")}
+                </p>
+              </Section>
+            </>
+          )}
         </div>
       </div>
     </>

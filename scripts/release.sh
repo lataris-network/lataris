@@ -579,8 +579,17 @@ build_all() {
   echo "==> commit $rev, version $version, $triple, SOURCE_DATE_EPOCH $epoch"
   echo "    addresses ($([ -f "$src/contrib/deploy/site.env" ] && echo "from contrib/deploy/site.env" || echo "defaults: no contrib/deploy/site.env")): $(tr '\n' ' ' <<<"$site_env")"
 
+  # The pay page first: ltr-walletd embeds apps/pay-page/dist (bins/ltr-walletd/build.rs), and its build fails
+  # without it.
+  export LTR_PAY_PAGE=required
+  echo "==> the pay page, which ltr-walletd embeds"
+  run_heavy release-paypage bash -c "set -euo pipefail; cd '$src'
+    pnpm install ${pnpm_opts[*]}
+    pnpm -r --filter '@ltr/pay-page...' --if-present run build"
+
   echo "==> binaries: ${RELEASE_BINS[*]}"
   run_heavy release-bins bash -c "$(declare -f release_remap_check release_build); release_build '$src' '$work/target'"
+  release_pay_page_check "$src" "$work/target/release/ltr-walletd"
 
   local browser=0
   if release_browser_wallet_wanted "$src"; then browser=1; fi
@@ -659,6 +668,7 @@ EOF
     echo "==> $wname.zip: ${RELEASE_WINDOWS_BINS[*]} (built from $wdir)"
     run_heavy release-windows env CARGO_HOME="$wdir/cache/cargo" bash -c "$(declare -p RELEASE_WINDOWS_TRIPLE RELEASE_WINDOWS_BINS RELEASE_WINDOWS_MINER_BIN)
       $(declare -f release_remap_check release_build_windows); release_build_windows '$wdir/src' '$wdir/target-windows'"
+    release_pay_page_check "$src" "$work/target-windows/$RELEASE_WINDOWS_TRIPLE/release/ltr-walletd.exe"
     release_windows_zip "$src" "$work/target-windows" "$stage" "$dist" "$version" "$epoch"
     mname="lataris-miner-$version-$RELEASE_WINDOWS_TRIPLE"
     echo "==> $mname.zip: $RELEASE_WINDOWS_MINER_BIN.exe, README.txt"

@@ -36,6 +36,44 @@ fn reply_text(code: u8) -> &'static str {
     }
 }
 
+/// The proxy itself could not be reached, or what answers at its address is no SOCKS5 proxy: nothing
+/// can be connected through it, whatever the target. It travels inside the [`io::Error`] of [`connect`]
+/// ([`proxy_down`] finds it), so a caller does not blame the peer.
+#[derive(Debug)]
+pub struct ProxyDown {
+    proxy: SocketAddr,
+    why: String,
+}
+
+impl std::fmt::Display for ProxyDown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "no SOCKS5 proxy answers at {} ({}); is Tor running there?",
+            self.proxy, self.why
+        )
+    }
+}
+
+impl std::error::Error for ProxyDown {}
+
+/// Whether `e` says that the proxy itself is down ([`ProxyDown`]).
+pub fn proxy_down(e: &io::Error) -> bool {
+    e.get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<ProxyDown>)
+}
+
+/// `e`, met before the proxy had answered as a SOCKS5 proxy, as [`ProxyDown`].
+fn down(proxy: SocketAddr, e: &io::Error) -> io::Error {
+    let why = match e.kind() {
+        io::ErrorKind::ConnectionRefused => "nothing listens there".to_owned(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => "no answer in time".to_owned(),
+        io::ErrorKind::UnexpectedEof => "it closed the connection".to_owned(),
+        _ => e.to_string(),
+    };
+    io::Error::new(e.kind(), ProxyDown { proxy, why })
+}
+
 /// Connect to `target` through the SOCKS5 proxy at `proxy`. `credentials`, if any, are sent as a
 /// username and password (each 1 to 255 bytes).
 pub async fn connect(
@@ -43,13 +81,14 @@ pub async fn connect(
     target: &Target,
     credentials: Option<(&[u8], &[u8])>,
 ) -> io::Result<TcpStream> {
-    let mut s = TcpStream::connect(proxy).await?;
+    let is_down = |e: io::Error| down(proxy, &e);
+    let mut s = TcpStream::connect(proxy).await.map_err(is_down)?;
     s.set_nodelay(true)?;
     // Greeting: one method, user/password (2) or none (0).
     let method = if credentials.is_some() { 2 } else { 0 };
-    s.write_all(&[5, 1, method]).await?;
+    s.write_all(&[5, 1, method]).await.map_err(is_down)?;
     let mut choice = [0u8; 2];
-    s.read_exact(&mut choice).await?;
+    s.read_exact(&mut choice).await.map_err(is_down)?;
     if choice[0] != 5 || choice[1] != method {
         return Err(err("the proxy refused the authentication method"));
     }

@@ -8,7 +8,7 @@ import { parseAddress } from "./address.js";
 import { type AmountInput, DUST_LIMIT, formatLtr, toPositiveUnits } from "./amount.js";
 import { AmountError, LtrError, RequestIdUnsupportedError, ResponseError } from "./errors.js";
 import { type Invoice, readInvoice } from "./invoice.js";
-import { arr, bool, hash, int, type JsonObject, obj, optInt, optStr, str, units } from "./json.js";
+import { arr, bool, hash, int, type JsonObject, obj, optBool, optInt, optStr, str, units } from "./json.js";
 import { isNetwork, type Network } from "./network.js";
 import { type CallOptions, type RpcClientOptions, type RpcParams, type RpcTransport, transportOf } from "./rpc.js";
 import { checkText, formatPaymentUri } from "./uri.js";
@@ -61,6 +61,11 @@ export type WalletInfo =
       txCount: number;
       gapExceeded: boolean;
       nodeHeight: number | null;
+      /**
+       * The node stood at the network's tip when the last successful sync began. `false`: the wallet may not see
+       * the newest payments. `null`: not known (no sync yet, or a service that does not say).
+       */
+      atNetworkTip: boolean | null;
       syncError: string | null;
       balances: Balances;
       raw: JsonObject;
@@ -249,6 +254,7 @@ export class WalletClient {
       txCount: int(o, "txcount", what),
       gapExceeded: bool(o, "gap_exceeded", what),
       nodeHeight,
+      atNetworkTip: optBool(o, "at_network_tip", what),
       syncError,
       balances: readBalances(o.balances),
       raw: o,

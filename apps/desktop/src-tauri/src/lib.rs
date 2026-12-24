@@ -8,8 +8,9 @@
 //! - `main`: the app's own screen (first run, status, logs, errors), from the bundled frontend.
 //!   It alone may call the app's commands (`capabilities/main.json`).
 //! - `wallet`: the wallet page from `http://127.0.0.1:<wallet port>/`. It may navigate only within
-//!   that origin, opens no other windows, downloads nothing, keeps no data on disk (incognito),
-//!   and has no IPC access at all.
+//!   that origin, opens no other windows, keeps no data on disk (incognito), and has no IPC access
+//!   at all. Its only downloads are files the page made itself, each saved where the person chooses
+//!   in the system's "Save as" dialog (`saves`).
 //!
 //! Three modes (`config::Mode`): the app's own node and wallet service; the wallet service alone
 //! against a node the operator names; or an offline signer that runs nothing and connects nowhere
@@ -33,6 +34,7 @@ pub mod ports;
 pub mod prefs;
 pub mod process;
 pub mod rpc;
+pub mod saves;
 pub mod startup;
 pub mod supervisor;
 #[cfg(test)]
@@ -41,13 +43,13 @@ pub mod tray;
 pub mod update;
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tauri::webview::NewWindowResponse;
+use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{
     AppHandle, Manager, RunEvent, State, Url, Webview, WebviewUrl, WebviewWindowBuilder,
     WindowEvent,
@@ -64,6 +66,7 @@ use crate::config::{Mode, Network, RemoteNode, SearchPath, Settings, UiState};
 use crate::native::NativeText;
 use crate::prefs::Preferences;
 use crate::process::LogLine;
+use crate::saves::{Saved, Saves};
 use crate::supervisor::{Env, Status, Supervisor, Ui};
 use crate::update::Schedule;
 
@@ -1036,6 +1039,131 @@ fn is_wallet_url(url: &Url, port: u16) -> bool {
 
 struct TauriUi {
     app: AppHandle,
+    /// The wallet window's file saves (one at a time, across the window's reopenings).
+    saves: Arc<Saves>,
+}
+
+/// Push `line` to the app's log, once the app's state exists.
+fn log_line(app: &AppHandle, line: &str) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.sup.logs().push(process::Source::App, line);
+    }
+}
+
+/// The wallet window's downloads ([`saves`]): a file the page made itself is staged, then saved where
+/// the person chooses; anything else is refused (`false` cancels a requested download).
+fn wallet_download(
+    saves: &Arc<Saves>,
+    webview: &Webview,
+    event: DownloadEvent<'_>,
+    port: u16,
+) -> bool {
+    let app = webview.app_handle();
+    match event {
+        DownloadEvent::Requested { url, destination } => {
+            match saves.request(webview.label(), &url, port, destination, Instant::now()) {
+                Ok(staged) => {
+                    *destination = staged;
+                    true
+                }
+                Err(why) => {
+                    log_line(
+                        app,
+                        &format!("a file of the wallet page was not saved: {why}"),
+                    );
+                    tell_page(app, saves, &url, saves::Outcome::Failed);
+                    false
+                }
+            }
+        }
+        DownloadEvent::Finished { url, success, .. } => {
+            let chooser = SaveDialog { app: app.clone() };
+            let reporter = app.clone();
+            let (told, data) = (Arc::clone(saves), url.clone());
+            let report: saves::Report = Box::new(move |saved, turn| {
+                tell_page(&reporter, &told, &data, saved.outcome());
+                match saved {
+                    Saved::At(_) => log_line(&reporter, "a file of the wallet page was saved"),
+                    Saved::Cancelled => {}
+                    Saved::Failed(why) => {
+                        log_line(
+                            &reporter,
+                            &format!("a file of the wallet page was not saved: {why}"),
+                        );
+                        say_not_saved(&reporter, turn);
+                    }
+                }
+            });
+            if !saves.finished(&url, success, &chooser, report) {
+                tell_page(app, saves, &url, saves::Outcome::Failed);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Tell the wallet page what became of the file it made as `url`, unless that file is still on its way (a
+/// second request for the same data was refused meanwhile). A page that is gone is not told.
+fn tell_page(app: &AppHandle, saves: &Saves, url: &Url, outcome: saves::Outcome) {
+    if saves.downloading(url) {
+        return;
+    }
+    if let Some(w) = app.get_webview_window(WALLET)
+        && let Err(e) = w.eval(saves::page_event(url, outcome))
+    {
+        log_line(
+            app,
+            &format!("cannot tell the wallet page about its file: {e}"),
+        );
+    }
+}
+
+/// Tell the person that the file was not saved: they may be counting on it as a backup. `turn` ends when
+/// they close the message, so no other dialog opens meanwhile.
+fn say_not_saved(app: &AppHandle, turn: saves::Turn) {
+    let text = app
+        .try_state::<AppState>()
+        .map_or_else(NativeText::default, |s| lock(&s.native).clone());
+    let mut dialog = app
+        .dialog()
+        .message(text.file_not_saved)
+        .title(text.notify_title)
+        .kind(MessageDialogKind::Error);
+    if let Some(w) = app.get_webview_window(WALLET) {
+        dialog = dialog.parent(&w);
+    }
+    dialog.show(move |_| drop(turn));
+}
+
+/// The system's "Save as" dialog for a file of the wallet page, over the wallet window, starting in
+/// Downloads (or Documents).
+struct SaveDialog {
+    app: AppHandle,
+}
+
+impl saves::Chooser for SaveDialog {
+    fn choose(&self, name: &str, ext: &'static str, done: Box<dyn FnOnce(Option<PathBuf>) + Send>) {
+        let start = self
+            .app
+            .path()
+            .download_dir()
+            .or_else(|_| self.app.path().document_dir())
+            .ok();
+        let mut dialog = self
+            .app
+            .dialog()
+            .file()
+            .set_file_name(name)
+            .add_filter(ext.to_ascii_uppercase(), &[ext]);
+        if let Some(dir) = start {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(w) = self.app.get_webview_window(WALLET) {
+            dialog = dialog.set_parent(&w);
+        }
+        dialog.save_file(move |chosen| done(chosen.and_then(|p| p.into_path().ok())));
+    }
 }
 
 impl Ui for TauriUi {
@@ -1052,6 +1180,7 @@ impl Ui for TauriUi {
             || NativeText::default().wallet_window,
             |s| lock(&s.native).wallet_window.clone(),
         );
+        let saves = Arc::clone(&self.saves);
         let built = WebviewWindowBuilder::new(&self.app, WALLET, WebviewUrl::External(parsed))
             .title(title)
             .inner_size(1_120.0, 820.0)
@@ -1060,7 +1189,8 @@ impl Ui for TauriUi {
             .incognito(true)
             .on_navigation(move |u| is_wallet_url(u, port))
             .on_new_window(|_, _| NewWindowResponse::Deny)
-            .on_download(|_, _| false)
+            // Only a file the page made itself, saved where the person chooses (`saves`).
+            .on_download(move |webview, event| wallet_download(&saves, &webview, event, port))
             .build();
         if let Err(e) = built {
             let state = self.app.state::<AppState>();
@@ -1240,6 +1370,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let prefs_path = config_dir.join(prefs::PREFS_FILE);
     let update_store = config_dir.join(update::SIGNERS_FILE);
     let ui_state = config::load_ui_state(&ui_state_path);
+    // The wallet page's files wait here (private, emptied at each start and at exit) until the person
+    // chooses where they go.
+    let saves = Arc::new(Saves::new(
+        app.path()
+            .app_cache_dir()
+            .unwrap_or_else(|_| config_dir.clone())
+            .join("wallet-saves"),
+    ));
+    app.manage(Arc::clone(&saves));
     let prefs = preferences_at_launch(&handle, &prefs_path);
     let (settings, problem) = match config::load(&settings_path) {
         Ok(s) => (s, None),
@@ -1284,6 +1423,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         env,
         Box::new(TauriUi {
             app: handle.clone(),
+            saves,
         }),
         settings,
         problem,
@@ -1395,6 +1535,12 @@ pub fn run() {
             quit
         ])
         .on_window_event(|window, event| {
+            if window.label() == WALLET
+                && matches!(event, WindowEvent::Destroyed)
+                && let Some(saves) = window.try_state::<Arc<Saves>>()
+            {
+                saves.window_closed();
+            }
             if window.label() == MAIN
                 && let WindowEvent::CloseRequested { api, .. } = event
             {
@@ -1432,6 +1578,10 @@ pub fn run() {
             }
         }
         RunEvent::Exit => {
+            // No file of the wallet page (a key file, a payment) is left waiting in the app's folder.
+            if let Some(saves) = app.try_state::<Arc<Saves>>() {
+                saves.close();
+            }
             // Last resort: never leave the children running.
             if let Some(state) = app.try_state::<AppState>()
                 && !state.done.swap(true, Ordering::SeqCst)

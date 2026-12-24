@@ -238,6 +238,34 @@ test(
 );
 
 test(
+	'expiry with a payment in sight: the order is not cancelled until a second check misses it too',
+	static function (): void {
+		$pending = array( 'status' => 'pending', 'received' => 150000000, 'unconfirmed' => 150000000, 'txids' => array( W_TX1 ) );
+		// On its way at the last check, missing for a moment after the time to pay, then in a block.
+		$o = new Order( 'regtest' );
+		$o->check( $pending );
+		same( 'note', $o->check( array( 'status' => 'expired' ) ), 'missing once: a note, not cancelled' );
+		same( P::AWAITING, $o->state, 'waiting again' );
+		same( 'complete', $o->check( paid( 1 ), array( work( 1, 0 ) ) ), 'in a block: paid' );
+		same( array( 'note:seen', 'note:dropped', 'complete:paid' ), $o->log, 'path' );
+
+		// Really gone: cancelled at the next check, once.
+		$o = new Order( 'regtest' );
+		$o->check( $pending );
+		$o->check( array( 'status' => 'expired' ) );
+		same( 'cancel', $o->check( array( 'status' => 'expired' ) ), 'missing twice: cancelled' );
+		same( 'none', $o->check( array( 'status' => 'expired' ) ), 'once' );
+		same( array( 'note:seen', 'note:dropped', 'cancel:expired' ), $o->log, 'path' );
+
+		// Still on its way after the time to pay: never cancelled.
+		$o = new Order( 'regtest' );
+		$o->check( $pending );
+		same( 'none', $o->check( $pending, array(), 1767229200 + 1800 ), 'on its way' );
+		same( P::SEEN, $o->state, 'seen' );
+	}
+);
+
+test(
 	'a late payment found before the expiry was noticed also goes to the merchant',
 	static function (): void {
 		$o = new Order( 'regtest' );

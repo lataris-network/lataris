@@ -644,6 +644,25 @@ fn walletd_end_to_end() {
     }
 }
 
+/// The status answered to a POST that declares a body of `length` bytes and sends none of it.
+fn declared(port: u16, path: &str, headers: &[(&str, &str)], length: usize) -> u16 {
+    use std::fmt::Write as _;
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let mut req = format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: {length}\r\n"
+    );
+    for (k, v) in headers {
+        let _ = write!(req, "{k}: {v}\r\n");
+    }
+    req.push_str("\r\n");
+    s.write_all(req.as_bytes()).unwrap();
+    let mut status = [0; 12];
+    s.read_exact(&mut status).unwrap();
+    std::str::from_utf8(&status).unwrap()[9..].parse().unwrap()
+}
+
 /// One HTTP/1.1 exchange over a fresh connection: `(status, headers lower-cased, body)`.
 fn http(
     port: u16,
@@ -1254,10 +1273,32 @@ fn web_wallet_sessions_and_csrf() {
         refused.is_object(),
         "one answer, not one per call: {refused}"
     );
-    // The browser routes take at most 1 MiB; the command line's keeps its limit. (One byte
-    // over: the service has read every byte when it refuses, so the answer arrives whole.)
-    let over = "x".repeat((1 << 20) + 1);
-    assert_eq!(http(port, "POST", "/api/rpc", &good, &over).0, 413);
+    // The browser routes take at most 1 MiB, but for the two calls that carry shared-wallet key
+    // bundles, named in a header (at most 64 MiB); the command line's keeps its limit. A larger
+    // call is refused by its header alone: the answer comes though no byte of the body was sent.
+    assert_eq!(declared(port, "/api/rpc", &good, (1 << 20) + 1), 413);
+    let named = |method| {
+        let mut h = good.to_vec();
+        h.push(("X-Ltr-Method", method));
+        h
+    };
+    assert_eq!(
+        declared(port, "/api/rpc", &named("validateaddress"), 2 << 20),
+        413
+    );
+    assert_eq!(
+        declared(port, "/api/rpc", &named("createmultisig"), (64 << 20) + 1),
+        413
+    );
+    // Named, a larger body is read, and must then be a call of that method.
+    let over = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"validateaddress","params":["{}"]}}"#,
+        "x".repeat(1 << 20)
+    );
+    let large = named("createmultisig");
+    assert_eq!(http(port, "POST", "/api/rpc", &large, &over).0, 413);
+    let over = over.replace("validateaddress", "createmultisig");
+    assert_eq!(http(port, "POST", "/api/rpc", &large, &over).0, 200);
     // The sign-in, read before any credential is known, takes at most 1 KiB.
     let over = "x".repeat((1 << 10) + 1);
     assert_eq!(http(port, "POST", "/api/session", &good, &over).0, 413);
@@ -2667,6 +2708,16 @@ mod webhooks {
             (&json!(1), &json!(false), &json!("regtest"))
         );
         assert_eq!(pending.attempt(), 1);
+        // Said plainly beside the status: how many confirmations, how many to wait for, and
+        // whether they are reached.
+        let told = |h: &Hook| {
+            (
+                h.body["confirmations"].clone(),
+                h.body["confirmations_needed"].clone(),
+                h.body["confirmed"].clone(),
+            )
+        };
+        assert_eq!(told(pending), (json!(0), json!(1), json!(false)));
 
         // In a block: paid, which on regtest is the meter's "everyday" step at once (1, 1, 6).
         node.mine(1, &a_addr);
@@ -2679,6 +2730,7 @@ mod webhooks {
         assert_eq!(paid.body["meter"]["large"], json!(6));
         assert_eq!(paid.body["previous"]["status"], json!("pending"));
         assert_eq!(paid.body["sequence"], json!(2));
+        assert_eq!(told(paid), (json!(1), json!(1), json!(true)));
         assert_ne!(paid.body["id"], pending.body["id"]);
 
         // Confirmations 2 to 5 cross no step: no event.
@@ -2749,6 +2801,7 @@ mod webhooks {
             undone.body
         );
         assert_eq!(undone.body["invoice"]["txids"], json!([]));
+        assert_eq!(told(undone), (json!(0), json!(1), json!(false)));
         assert_eq!(
             b.ok("getinvoice", &json!([inv["id"]]))["status"],
             json!("unpaid")
@@ -3182,6 +3235,69 @@ mod webhooks {
         assert_eq!(expired.body["previous"]["status"], json!("unpaid"));
     }
 
+    /// `--regtest-confirmations`: regtest's "everyday" step, one block otherwise, set higher to try
+    /// what happens between the first confirmation and the last one asked for. `status` is `paid`
+    /// from the first block on, as before; `confirmed` only with all of them. No other network
+    /// takes the option.
+    #[test]
+    fn paid_is_told_apart_from_confirmed_and_only_regtest_sets_the_number() {
+        // covers: [WAL-8]
+        let tmp = tempfile::tempdir().unwrap();
+        for network in ["main", "testnet"] {
+            let out = Command::new(env!("CARGO_BIN_EXE_ltr-walletd"))
+                .args(["--network", network, "--regtest-confirmations", "2"])
+                .arg("--datadir")
+                .arg(tmp.path().join(network))
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{network}: {err}");
+            assert!(
+                err.contains("--regtest-confirmations is for regtest only"),
+                "{network}: {err}"
+            );
+        }
+        let node = TestNode::start(&tmp.path().join("node"));
+        let (a, a_addr) = payer(&node, &tmp.path().join("payer"));
+        let rx = Receiver::start(200);
+        let mut args = with_webhook(&rx);
+        args.extend(["--regtest-confirmations".into(), "3".into()]);
+        let b = Walletd::start_with(&node, &tmp.path().join("payee"), &args);
+        b.ok("createwallet", &json!({ "password": PW }));
+        b.wait_synced(101);
+        let inv = b.ok("createinvoice", &json!({ "amount": "1.5" }));
+        // More than asked: overpaid follows the same rule.
+        a.ok("send", &json!([inv["address"], "1.6"]));
+        rx.wait_for("the pending event", |h| !h.is_empty());
+        // Each event before the next block: a slow machine sees two blocks at once.
+        node.mine(1, &a_addr);
+        rx.wait_for("the first confirmation", |h| h.len() == 2);
+        node.mine(2, &a_addr);
+        let hooks = rx.wait_for("all of them", |h| {
+            h.iter().any(|x| x.body["confirmed"] == json!(true))
+        });
+        let told: Vec<(Value, Value, Value, Value)> = hooks
+            .iter()
+            .map(|h| {
+                (
+                    h.status().clone(),
+                    h.body["confirmations"].clone(),
+                    h.body["confirmations_needed"].clone(),
+                    h.body["confirmed"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (json!("pending"), json!(0), json!(3), json!(false)),
+                (json!("overpaid"), json!(1), json!(3), json!(false)),
+                (json!("overpaid"), json!(3), json!(3), json!(true)),
+            ]
+        );
+        assert_eq!(hooks[2].body["meter"]["stage"], json!("everyday"));
+    }
+
     #[test]
     fn webhook_urls_are_checked_before_the_service_starts() {
         // covers: [WAL-8]
@@ -3213,6 +3329,46 @@ mod webhooks {
             .unwrap();
         assert!(!out.status.success());
     }
+}
+
+/// A shop hands out an address for every order, paid or not. A restore from the words looks through
+/// 100 unused ones in a row: once an address past that is out, `getwalletinfo` gives the window a
+/// restore has to use, and the log says it once. Orders go on as before.
+#[test]
+fn the_window_a_restore_needs_is_told_when_many_orders_stay_unpaid() {
+    // covers: [WAL-5]
+    let tmp = tempfile::tempdir().unwrap();
+    let node = TestNode::start(&tmp.path().join("node"));
+    let w = Walletd::start(&node, &tmp.path().join("shop"));
+    w.ok("createwallet", &json!({ "password": PW }));
+    w.ok("unlock", &json!([PW, 600]));
+    let mut last = Value::Null;
+    let mut orders = |n: u32| {
+        for _ in 0..n {
+            last = w.ok("createinvoice", &json!({ "amount": "1" }))["address"].clone();
+        }
+        last.as_str().unwrap().to_owned()
+    };
+    let hundredth = orders(100);
+    let info = w.ok("getwalletinfo", &json!([]));
+    assert_eq!(info["next_index"]["receive"], json!(100));
+    assert_eq!(info["restore_gap"], Value::Null, "within the window");
+    assert!(info.as_object().unwrap().contains_key("restore_gap"));
+    orders(1);
+    let info = w.ok("getwalletinfo", &json!([]));
+    assert_eq!(info["restore_gap"], json!(200), "{info}");
+    w.wait_for("the log line", |_| {
+        w.log_text().contains("rescan --gap 200")
+    });
+    // Orders go on, and the log does not say it again.
+    orders(30);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(w.log_text().matches("rescan --gap").count(), 1);
+    // The hundredth address is paid: a restore finds it, and 100 more after it.
+    node.mine(1, &hundredth);
+    w.wait_synced(1);
+    let info = w.ok("getwalletinfo", &json!([]));
+    assert_eq!(info["restore_gap"], Value::Null, "{info}");
 }
 
 /// `ltr-wallet-cli` with the given environment; its output, whether it succeeded or not.

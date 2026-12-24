@@ -5,6 +5,7 @@
 import { formatCoins, formatNumber, formatUnitL, NBSP, withNetworkNames } from "@ltr/ui-kit";
 import { ApiError, Code } from "./api";
 import { currentLocale, type MessageKey, t } from "./i18n/t";
+import { groupFingerprint } from "./shared";
 
 /** What a reason's sentence takes from the failure (`data` and the service's message), by placeholder. */
 type Fill = (data: Readonly<Record<string, unknown>>, message: string) => Record<string, unknown>;
@@ -17,6 +18,8 @@ const network = (v: unknown): string => withNetworkNames(typeof v === "string" ?
 /** The service's English words, for the sentences that end with the technical detail. */
 const detail: Fill = (_d, message) => ({ detail: withNetworkNames(message) });
 const none: Fill = () => ({});
+/** A fingerprint (or any text of the service's) as it is, in groups of four where it is one. */
+const text = (v: unknown): string => (typeof v === "string" ? groupFingerprint(v.trim()) : "");
 
 /** Every reason a person can meet, with what its sentence fills in. A sentence is `err.<reason>` in each catalogue. */
 export const REASONS = {
@@ -124,6 +127,29 @@ export const REASONS = {
   vault_sheet_not_ours: none,
   vault_sheet_unavailable: none,
   vault_amount_too_small: (d) => ({ min: units(d.min_units) }),
+  // Shared wallets (docs/WALLET.md, "Shared wallets"). `cosigner` counts from 0 in the service and from 1 for the reader.
+  multisig_cosigner_count: (d) => ({ max: formatNumber(num(d.max)) }),
+  multisig_threshold: (d) => ({ cosigners: formatNumber(num(d.cosigners)) }),
+  multisig_bundle_count: (d) => ({ given: formatNumber(num(d.given)), cosigners: formatNumber(num(d.cosigners)) }),
+  multisig_key_invalid: (d) => ({ n: formatNumber(num(d.cosigner) + 1) }),
+  multisig_key_differs: (d) => ({ n: formatNumber(num(d.cosigner) + 1) }),
+  multisig_key_twice: (d) => ({ n: formatNumber(num(d.cosigner) + 1) }),
+  multisig_key_repeated: (d) => ({ n: formatNumber(num(d.cosigner) + 1) }),
+  multisig_own_key_differs: (d) => ({ n: formatNumber(num(d.cosigner) + 1) }),
+  multisig_key_gap: (d) => ({ n: formatNumber(num(d.cosigner) + 1), from: formatNumber(num(d.from)) }),
+  multisig_keys_missing: none,
+  multisig_not_a_cosigner: none,
+  cosigner_keys_needed: none,
+  setup_id_mismatch: (d) => ({ setup_id: text(d.setup_id), expected: text(d.expected) }),
+  setup_id_length: (d) => ({ digits: formatNumber(num(d.digits)), needed: formatNumber(num(d.needed)) }),
+  setup_id_needed: none,
+  multisig_keys_exist: none,
+  no_multisig_keys: none,
+  invoice_shared_wallet: none,
+  shared_keys_used_up: none,
+  not_multisig: none,
+  wallet_has_history: none,
+  upload_too_slow: none,
   // Split recovery words: sheets (docs/WALLET.md, "Split recovery words"). `share` is the sheet's number in the order given.
   share_unknown_word: (d) => ({ share: num(d.share), position: num(d.position) }),
   share_length: (d) => ({ share: num(d.share), words: num(d.words) }),

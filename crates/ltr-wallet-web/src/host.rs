@@ -227,5 +227,10 @@ impl Host for WebHost {
         Err(WalletError::Invalid(NOT_HERE.into()))
     }
 
+    fn change_watched(&self, w: &Mutex<Wallet>, change: &mut dyn FnMut(&mut Wallet)) {
+        change(&mut locked(w));
+        self.wake();
+    }
+
     ltr_wallet_api::no_wallet_directory!();
 }

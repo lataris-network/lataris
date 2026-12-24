@@ -63,6 +63,15 @@ export {
   type RpcParams,
   type RpcTransport,
 } from "./rpc.js";
+export {
+  MAX_PAY_LINK_SECONDS,
+  MAX_PAY_REFERENCE,
+  MAX_PAY_TEXT_CHARS,
+  PAY_LINK_DOMAIN,
+  payLinkMessage,
+  type PayLinkRequest,
+  signPayLink,
+} from "./paylink.js";
 export { type SessionOptions, tokenFromLink, WalletSession } from "./session.js";
 export {
   checkText,

@@ -31,10 +31,16 @@ user), `wallet.redb` from the moment it is made, and any of them without it gets
 |---|---|---|
 | `wallet.ltw` | mnemonic and BIP39 passphrase, encrypted: Argon2id (64 MiB, t=3) + XChaCha20-Poly1305, mode 0600 [WAL-3]. On main a file with weaker parameters than 19 MiB and 2 passes is refused when unlocked (see "Weak key-derivation parameters") | yes, encrypted |
 | `wallet.redb` | public keys (key pool), wallet transactions, synced block hashes, labels, wallet events (reorganisations, the newest 1,000) and when the recovery words were last checked | no (but private: it reveals your addresses). Optionally encrypted under the wallet password ([WAL-13], see "Encrypted wallet database") |
-| `wallet.redb.new` | only while the database is being encrypted, decrypted or given a new password; renamed over `wallet.redb` when complete, removed if a migration stopped before that | as `wallet.redb` |
+| `wallet.redb.new` | only while the database is being encrypted, decrypted or given a new password; renamed over `wallet.redb` when complete, removed if a migration stopped before that. Also a new shared wallet's database until its last step: it is complete before `wallet.ltw` is written, and a creation that stopped with both there is finished when the service starts, and one without `wallet.ltw` is removed when the next wallet is made | as `wallet.redb` |
+| `multisig-keys.ltw` | only between `createmultisigkeys` and the shared wallet made from it: this device's cosigner words, encrypted as `wallet.ltw` is (`kind` `multisig-keys`), mode 0600; removed once the shared wallet holds them, or when that wallet next opens (see "Shared wallets") | yes |
+| `multisig-keys.json` | beside `multisig-keys.ltw`: how many keys per chain its bundle has, and whether its words were checked since they were shown | no |
+| `multisig-keys-<time>.ltw`, `multisig-keys-<time>.json` | cosigner keys set aside with `discardmultisigkeys`, sealed as they were, mode 0600, and what was known of them; the wallet never opens or removes them. Both renamed back to `multisig-keys.ltw` and `multisig-keys.json`, with no wallet in the directory, the keys wait again as they did. Without the `.json` their words count as unchecked | yes (`.ltw`) |
+| `wallet-removed-<time>.redb`, `wallet-removed-<time>.ltw` | a shared wallet taken away with `discardmultisigwallet`, as it was; the wallet never opens or removes them. Both renamed back to `wallet.redb` and `wallet.ltw`, with no other wallet in the directory, it is the wallet again | the `.ltw` yes; the `.redb` as `wallet.redb` was |
 | `.cookie` | API credentials, created on start, removed on stop, mode 0600 | yes |
 | `.lock` | held while `ltr-walletd` runs; a second instance refuses to start | no |
 | `webhook.secret` | the invoice webhooks' signing key (64 hex characters), made on first use, mode 0600 (see "Webhooks") | yes |
+| `pay.key` | the pay page's link-signing key (64 hex characters), made on first start of `--pay-bind` (or the file `--pay-key-file` names), mode 0600 (see [PAY.md](PAY.md)) | yes |
+| `pay/links.json` | the pay page's records: each shop reference's invoice number, address and page token, kept until 30 days after its links expire | no, but the tokens open the invoices' pages |
 | `webhooks/` | `state.json` (what was last reported per invoice: status and amounts), `outbox/` (events not delivered yet, one file each), `failed/` (events given up on, the newest 1,000) | no, and not encrypted with the database ([WAL-13]): each event in `outbox/` and `failed/` holds the invoice as `getinvoice` shows it, its address, payment link, label, message, amounts and txids included |
 
 Back up the **24 words** (and the passphrase if you set one). `wallet.redb` can always be rebuilt
@@ -97,6 +103,10 @@ by a restore, which rescans from block 0.
   (`LTR_WALLET_WEBHOOK_URL_FILE`), the first line of a file only you can read; or from `LTR_NODE_RPCPASSWORD`
   and `LTR_WALLET_WEBHOOK_URL`. `--node-rpcpassword` and `--webhook-url` still work, with a warning in the log:
   any user of the machine can read a command line.
+- `--pay-bind <addr:port>` (`LTR_WALLET_PAY_BIND`, off by default) opens a second listener for customers, the
+  pay page ([PAY.md](PAY.md)): its own router, no JSON-RPC method, session or cookie; it makes an invoice only
+  for a link signed with the pay key and shows one invoice to the holder of its page token. Run it in front of
+  a watch-only wallet, behind a reverse proxy with TLS.
 - Every request to the API is checked for its credentials before its body is read: a request without them
   costs the service its headers only. A sign-in (`POST /api/session`) body is at most 1 KiB.
 
@@ -215,6 +225,13 @@ found, and the balance looks too low: that happens when the old wallet handed ou
 than the window and nobody paid them (many unpaid payment requests or deposit addresses), or another
 program on the same words handed out addresses.
 
+`getwalletinfo` says when that is so for the addresses this wallet handed out: `restore_gap` is `null` while a plain
+restore finds a payment to each of them, and otherwise the window to rescan with after a restore, in full hundreds and at
+most 5,000, the widest a rescan takes (the service also logs it once; what to do when more is needed is in
+[PAY.md, "If the server is lost"](PAY.md)). Note it with the words. A restore reads the chain from its start and looks
+past the highest address it has found paid by then, so the number follows the order in which payments came into blocks:
+an address far along that was paid before the ones in front of it still needs the window that reaches it.
+
 To look further, rescan with a wider window: `rescan` with `gap` (`ltr-wallet-cli rescan --gap 1000`;
 the web wallet: Settings, "Look further for payments"). The wallet derives the keys of `gap` unused
 addresses past the highest used or handed-out index on each chain, keeps that window, and scans the chain
@@ -277,10 +294,13 @@ Results give every amount twice: `"amount": "1.50000000"` and `"amount_units": 1
 
 | Method | Params | Result |
 |---|---|---|
-| `getwalletinfo` | | `loaded`, `network`, `kind` (hd/watchonly), `locked`, `unlocked_for`, `synced_height`, `birth_height`, `keypool`, `next_index`, `txcount`, `gap_exceeded`, `restore_scanning` (a wallet restored from its words that has not finished its first scan: it hands out no address yet; see "After a restore"), `rescanning` (a rescan has not reached the node's tip yet: no address is handed out; see "The address window"), `pre_restore_receive_end` (in a restored wallet, receive indexes below it are from before the restore; `null` otherwise), `words_unchecked` (a wallet made from the web wallet's page whose recovery words have never been checked; the page holds every route on finishing that, and only then may a browser session see the words again, R-11), `encrypted_db`, `db_locked` (encrypted and locked: the other numbers are zero, not the wallet's; see "Encrypted wallet database"), `keys_left` (unused keys per chain), `warnings` (a watch-only wallet with fewer than 100 unused keys on a chain: where to export more from), `node_height` (the node's tip at the last sync), `sync_error`, `balances`, `request_ids: true` (`send`, `sendmany`, `sendall` and `sendstamp` keep a `request_id`; see "Paying once"; also without a wallet) |
-| `createwallet` | `password`, `mnemonic`? (or `shares`: split recovery words, a list of sheets; positionally a list in place of the words), `passphrase`?, `birth_height`?, `encrypt_db`? (default false) | new: `mnemonic` (shown once), `birth_height` = the node's tip as known without waiting (on the light client the last scanned height, 0 while there is none); restore: `restored: true`, scans from 0, and hands out no address until that scan reaches the node's tip with the node out of its initial block download, then none from before the restore (see "After a restore") |
+| `getwalletinfo` | | `loaded`, `network`, `kind` (hd/watchonly/multisig), `multisig` (a shared wallet's setup as `createmultisig` describes it, with `keys_left` per chain before a later batch is needed, `signs`: this wallet holds a cosigner's words, and `setup_saved`: a person said that they saved the setup file of the setup as it is now), `locked`, `unlocked_for`, `synced_height`, `birth_height`, `keypool`, `next_index`, `txcount`, `gap_exceeded`, `restore_scanning` (a wallet restored from its words that has not finished its first scan: it hands out no address yet; see "After a restore"), `rescanning` (a rescan has not reached the node's tip yet: no address is handed out; see "The address window"), `restore_gap` (the window a restore from the words would need now, at most 5,000, or `null` while its own 100 are enough, and always in a shared wallet, which watches every address of its setup; see "The address window"), `pre_restore_receive_end` (in a restored wallet, receive indexes below it are from before the restore; `null` otherwise), `words_unchecked` (a wallet made from the web wallet's page, a cosigner's shared wallet included, whose recovery words have never been checked; the page holds every route on finishing that, and only then may a browser session see the words again, R-11), `encrypted_db`, `db_locked` (encrypted and locked: the other numbers are zero, not the wallet's; see "Encrypted wallet database"), `keys_left` (unused keys per chain), `warnings` (a watch-only wallet with fewer than 100 unused keys on a chain: where to export more from), `node_height` (the node's tip at the last sync), `at_network_tip` (whether the node stood at the network's tip when the last successful sync began: [PAY.md](PAY.md), "A node that is catching up"; `null` when that is not known: before the first sync, and in the wallet that runs in the browser), `sync_error`, `balances`, `request_ids: true` (`send`, `sendmany`, `sendall` and `sendstamp` keep a `request_id`; see "Paying once"; also without a wallet); without a wallet, `multisig_keys_pending` (this device's cosigner keys wait for their shared wallet), `multisig_keys_count` (the keys per chain of their bundle) and `multisig_keys_unchecked` (their words were never checked), and `wallet_dir`, the wallet directory (for a command run beside the service) |
+| `createwallet` | `password`, `mnemonic`? (or `shares`: split recovery words, a list of sheets; positionally a list in place of the words), `passphrase`?, `birth_height`?, `encrypt_db`? (default false) | new: `mnemonic` (shown once), `birth_height` = the node's tip as known without waiting (on the light client the last scanned height, 0 while there is none); restore: `restored: true`, scans from 0, and hands out no address until that scan reaches the node's tip with the node out of its initial block download, then none from before the restore (see "After a restore"). Refused while cosigner keys wait in the directory (`multisig_keys_exist`; `createwatchonly` too): one directory holds one wallet, and theirs is not made yet |
 | `createwatchonly` | `keys` (a bundle from `exportwatchkeys` or `export-watch`, or the `LTRW/` frames of an offline signer's watch-only export, [SIGNER.md](SIGNER.md) section 11), `birth_height`? | number of keys |
-| `createmultisig` | `threshold`, `cosigners` (each cosigner's `exportmultisigkeys` bundle, in the order every cosigner uses), `password`?, `mnemonic`?, `passphrase`?, `birth_height`?, `encrypt_db`? (default false; a cosigner's wallet only) | `threshold`, `cosigners`, `own_slot`: with `mnemonic` (and `password`), this cosigner's wallet, which signs its share; without, a coordinator that watches and builds (SPEC [WAL-7]) |
+| `createmultisigkeys` | `password`, `count`? (default and at most 1,000), `frame_bytes`? | only where no wallet is loaded: this device's own cosigner keys, before its shared wallet exists. New recovery words, sealed under `password` in `multisig-keys.ltw` in the wallet directory (the wallet file's format, [WAL-3]); `mnemonic` (shown once), `key_id`, `bundle` (its multisig keys `0..count` on each chain, the file to hand to the other cosigners) and, with `frame_bytes`, `frames` (`LTRW/…`). The answer is made before the words are sealed: a call refused (frames that cannot carry the bundle) leaves no file. Refused while keys made earlier wait for their wallet (`multisig_keys_exist`). See "Shared wallets" |
+| `discardmultisigkeys` | | only where no wallet is loaded and cosigner keys wait (`no_multisig_keys`): sets them aside, so that new keys or another wallet can be made. `kept_as`: the name their file keeps in the wallet directory, still sealed under its password |
+| `discardmultisigwallet` | `password`, `setup_id` | take away a shared wallet made from a wrong setup, named by all 40 digits of its fingerprint: only a cosigner's (`not_multisig`), only while no payment ever reached it (`wallet_has_history`), and only once its scan is done and it is at the tip of a node that has caught up with the network (`wallet_not_synced`). Its cosigner keys then wait again as before it was made (the same words, password and key file; words never checked are still unchecked), and no wallet is loaded. Nothing is deleted: `kept_as` is the name its database keeps in the wallet directory, with its `.ltw` beside it |
+| `createmultisig` | `threshold`, `cosigners` (each cosigner's bundle: a bundle file, or its `LTRW/` frames; in the order every cosigner uses, or in any order with `by_key_id`), `password`?, `mnemonic`? (or `shares`: split recovery words, a list of sheets), `passphrase`?, `birth_height`?, `encrypt_db`? (default false; a cosigner's wallet only), `own_keys`? (this device's keys from `createmultisigkeys`, with their `password`), `dry_run`?, `setup_id`?, `by_key_id`?, `restore`? | only where no wallet is loaded. With `own_keys` or `mnemonic` (and `password`), this cosigner's wallet, which signs its share; with neither, a coordinator that watches and builds (SPEC [WAL-7]). The answer describes the setup: `threshold`, `cosigners` (how many), `own_slot`, `setup_id` (the fingerprint, computed by the service), `keys` (`receive`, `change`: indexes every cosigner has a key for), `cosigner_keys` (each `slot`, `key_id`, `keys`, `own`), `first_address`, `birth_height`. `dry_run`: every check and the same answer (with `dry_run: true`), nothing written. `setup_id`: refused unless the setup's fingerprint is that one, all 40 digits (`setup_id_mismatch`, with `setup_id` and `expected`; `setup_id_length` for any other number of digits, with `digits` and `needed`); from a browser session the wallet is written only with it (`setup_id_needed`). `by_key_id`: the cosigners take the order of their `key_id`s, so the same bundles make the same setup on every device; without it, the order given (a setup file's). `restore`: a wallet that was used before: it hands out no address until its scan reaches the node's tip, then none from before the restore, as a restored single-key wallet does (words from a browser session are always a restore). A wallet made from `own_keys` removes their file |
 | `importwatchkeys` | `keys` (a bundle, or the `LTRW/` frames of a watch-only export) | `added`, `keys_left`: adds a later export to a watch-only wallet; keys it has are skipped |
 | `encodewatchframes` | `count`? (keys per chain, 1 to 265, default 100), `start`? (default 0), `frame_bytes`? (1 to 2,500, default 1,000) | `frames` (`LTRW/…`), `network`, `keys`, `receive` and `change` (`count`, `from`, `to`, `contiguous`), `first_address`: this HD wallet's public keys `start` to `start + count − 1` of each chain as an animated QR code for a watch-only wallet ([SIGNER.md](SIGNER.md) section 11); every key read from the wallet database must have been checked against the seed (at an unlock in this process, or here with the wallet unlocked), so a wallet opened and not unlocked since refuses (-13), and a key the seed does not derive refuses with `wallet_inconsistent`. Not available to a browser session (the Android app's offline signer calls it itself, within its keys) |
 | `decodewatchframes` | `frames` (one or more `LTRW/…` texts, in any order) | what the export holds, as `encodewatchframes` says it (without `frames`), to compare with the signer's screen before `createwatchonly`; refused with reason `watch_export_invalid` or `watch_export_wrong_network` (-4). Works while the wallet database is locked |
@@ -322,9 +342,11 @@ Results give every amount twice: `"amount": "1.50000000"` and `"amount_units": 1
 | `signpslt` | `pslt`, `allow_high_fee`? (default false) | `pslt`, `signed` (count), `complete`; refused if an output labelled change does not pay this wallet's own change (a receive address or a vault of the wallet's own is not change), or (unless `allow_high_fee`) the fee rate is above 1,000 units/vB or the fee is larger than the amount sent |
 | `combinepslt` | `pslts` (copies of one PSLT signed by different cosigners) | `pslt` with every signature, `complete` |
 | `finalizepslt` | `pslt`, `broadcast` (true) | `txid`, `hex`, `broadcast` |
-| `decodepslt` | `pslt` | inputs (amount, address, path, signed, `kind`), outputs (amount, address, payment/change role as the PSLT claims it, `kind`, and `lock` in hex when there is no address), `fee`, `network_matches`; with a wallet loaded also each output's `mine` (`change`, `receive` or null: judged by the wallet's own keys, derived again from the recovery words when unlocked) and each input's `mine`, `leaves_wallet` (the wallet's inputs less its own outputs), `sent` (what of that goes to others: less the fee, which the wallet is taken to pay), `verified` (its own outputs were checked against the recovery words), `fee_rate` (each input sized from the lock it spends, never from a witness already there) and `warnings` (why `signpslt` would refuse; another party's input and output passing through the transaction change neither figure), `refusal` (the reference signer's refusal, [SIGNER.md](SIGNER.md) section 6: `reason` one of `false_change`, `outputs_exceed_inputs`, `unsized_multisig_input`, `fee_rate_above_limit`, `fee_above_amount_sent`, `overridable` (only the two fee reasons; `allow_high_fee` on `signpslt`), and `output`, `input` or `fee_rate` where they apply; null when it would sign), and for each output it judges its own single-key change or receive output the key's `path` and its `key_index` on its chain (so a signer can show the index, [SIGNER.md](SIGNER.md) section 11). Always: the transaction's `version` and `lock_time`, each input's `sequence`, and a data-carrier output's bytes as `data` in hex, so a signer can show delays and data. `signpslt` removes a signature that does not verify from an input this wallet signs, and signs it |
-| `exportmultisigkeys` | `count`? (default 1,000), `start`? (default 0) | this HD wallet's multisig keys (account 1) as a bundle, for the cosigners' multisig wallets; needs the wallet unlocked |
-| `importmultisigkeys` | `cosigners` (later bundles, one per cosigner, in setup order) | `added`, `keys_left` |
+| `decodepslt` | `pslt` | `complete` (every input has the signatures it needs among those that verify), inputs (amount, address, path, `signed` (likewise, for the input), `kind`, `signatures` (those that verify), `signatures_needed` (null for a multisig input whose policy neither the PSLT nor the wallet's setup gives), and for a multisig input `multisig`: `threshold`, `cosigners` and `signed_by`, the places in setup order whose signature verifies), `signatures_missing` (valid signatures still needed over every input, null when one input's need is unknown), outputs (amount, address, payment/change role as the PSLT claims it, `kind`, and `lock` in hex when there is no address), `fee`, `network_matches`; with a wallet loaded also each output's `mine` (`change`, `receive` or null: judged by the wallet's own keys, derived again from the recovery words when unlocked) and each input's `mine`, `leaves_wallet` (the wallet's inputs less its own outputs), `sent` (what of that goes to others: less the fee, which the wallet is taken to pay), `verified` (its own outputs were checked against the recovery words), `fee_rate` (each input sized from the lock it spends, never from a witness already there) and `warnings` (why `signpslt` would refuse; another party's input and output passing through the transaction change neither figure), `refusal` (the reference signer's refusal, [SIGNER.md](SIGNER.md) section 6: `reason` one of `false_change`, `outputs_exceed_inputs`, `unsized_multisig_input`, `fee_rate_above_limit`, `fee_above_amount_sent`, `overridable` (only the two fee reasons; `allow_high_fee` on `signpslt`), and `output`, `input` or `fee_rate` where they apply; null when it would sign), and for each output it judges its own single-key change or receive output the key's `path` and its `key_index` on its chain (so a signer can show the index, [SIGNER.md](SIGNER.md) section 11). Always: the transaction's `version` and `lock_time`, each input's `sequence`, and a data-carrier output's bytes as `data` in hex, so a signer can show delays and data. `signpslt` removes a signature that does not verify from an input this wallet signs, and signs it |
+| `exportmultisigkeys` | `count`? (default 1,000, or as many as waiting keys were made with; at most 1,000 from a browser session, 100,000 otherwise), `start`? (default 0), `password`?, `frame_bytes`? | this device's multisig keys (account 1) `start..start + count` on each chain as a bundle, for the cosigners' multisig wallets, with its `key_id` and, with `frame_bytes`, its `frames`: from an HD wallet or a cosigner's shared wallet (its next batch, with `cosigner`, its place in the setup, and the `setup_id` the batch follows), unlocked; with no wallet loaded, from the keys `createmultisigkeys` made, with their `password`. A coordinator has no keys to export |
+| `importmultisigkeys` | `cosigners` (later bundles or their frames, one per cosigner, in setup order), `dry_run`?, `setup_id`? | the new setup as `createmultisig` describes it (its new `setup_id`, for the cosigners to compare), `added`, `keys_left`; a cosigner's wallet needs to be unlocked (`wallet_locked`: it checks its own keys in the batch against its words). `dry_run`: the same answer, nothing written. `setup_id`: the new fingerprint as it was compared, all 40 digits; a batch that makes another one is refused before anything is written (`setup_id_mismatch`, `setup_id_length`), and a browser session must give it (`setup_id_needed`). When blocks were scanned already, the wallet scans again from its birth height (`rescanning`), since another device may have handed out one of the new addresses before |
+| `exportmultisigsetup` | | the shared wallet's setup as a backup file: `{format: "lataris-multisig-setup", version: 1, network, threshold, setup_id, cosigners: [bundle, …]}` in setup order, public keys only; `createmultisig` takes its `threshold`, `cosigners` and `setup_id` as they are |
+| `recordsetupsaved` | | a person said that they saved the setup file: `getwalletinfo` then says `multisig.setup_saved` until the setup changes (`importmultisigkeys`), and the pages stop asking for it. A shared wallet's only (`not_multisig`) |
 | `exportwatchkeys` | `count`? (default 1,000, at most 100,000), `start`? | a watch-key bundle (SPEC [WAL-6]): `{format, version, network, keys: [{path, public_key}]}`. Without `start`, every key from index 0 to `count` beyond the highest used on each chain; with it, indices `start..start + count`. Keys not derived yet, and keys read from the wallet database not yet checked against the seed (at an unlock in this process), need the wallet unlocked; a key the seed does not derive refuses the export (`wallet_inconsistent`) |
 | `rescan` | `gap`? (20 to 5,000) | `rescanning_from` (the birth height), `gap_window`, `keypool`: forgets the synced blocks and scans again from the birth height, handing out no address until the scan is at the tip. With `gap`, first keeps that many unused addresses past the highest used or handed-out index on each chain and derives their keys (see "The address window"); refused (-8) above 5,000 or below 20 and on a watch-only wallet, and (-13) on a locked HD wallet. A browser session may call it only with `gap` (-8 without) and only with the wallet unlocked (-13) |
 | `getreceiveaddress` | `label`? | the address to show for receiving: the newest one handed out until something pays it, then a new one ([WAL-5]) |
@@ -630,7 +652,9 @@ the browser wallet read sets up to exponent 4 (Lataris writes 1), and `ltr-walle
 **Making the sheets.** From the command line, `ltr-wallet-cli split-words --threshold 2 --count 3` (the
 running service, the wallet password asked as for every command) prints each sheet on its own line of standard
 output, with what it is on standard error; each call makes a new set, and sheets of different sets do not
-combine. A multisig or watch-only wallet has no recovery words to split. A browser session may make sheets
+combine. `splitrecoverywords` works on a single-key wallet's words. A cosigner's shared wallet has 24 words of its own,
+but they restore it only together with the setup file, so no sheets are made of them there; words that were split
+elsewhere do restore it (`createmultisig` with `shares`). A watch-only wallet has no words. A browser session may make sheets
 only under the rule that lets it see the words again (see "The web wallet"): for a wallet made from the page
 whose words have never been checked. The browser wallet makes them only while a wallet is being created,
 before it is sealed.
@@ -1204,6 +1228,13 @@ a shop should key its records by address or by its own reference, not by number 
 from its keys is not a restore in this sense and keeps the old behaviour. Still, make new requests after a
 restore and tell payers that old links are no longer valid.
 
+### Pay page
+`ltr-walletd --pay-bind 127.0.0.1:47336 --pay-public-url https://pay.example.com` serves a checkout page a shop
+links its customers to: a link signed with the pay key makes the order's invoice (one per reference, however
+often it is opened) and shows its amount, address, payment link and state live. The webhooks below tell the
+shop it is paid. Options, the link format, the page's API, the limits and the setup behind a reverse proxy are
+in [PAY.md](PAY.md).
+
 ### Webhooks
 `ltr-walletd --webhook-url <url>` posts an event to a server of yours (the receiver) whenever an invoice
 changes, so a shop does not have to poll `listinvoices`:
@@ -1225,7 +1256,10 @@ the service is stopped nothing is sent; the changes found when it starts again a
 only as a finished, successful sync leaves the wallet: never half way through a reorganisation (a block
 rolled back, its replacement still being fetched), so a reorganisation that puts the payment back in a
 block sends nothing. While the node cannot be reached, no event is made, expiries included; the changes
-follow the next successful sync. `webhooks/` belongs to
+follow the next successful sync. While the node answers but is behind the network ([PAY.md](PAY.md), "A node
+that is catching up"), an event says what its blocks show, but none says `expired`, because a block that the
+node lacks may have paid the invoice: an invoice that is still unpaid once the node has caught up is reported
+as `expired` then. `webhooks/` belongs to
 the wallet in the directory: if you put another wallet there (a restore after deleting `wallet.redb`), delete
 `webhooks/` too, or its invoice numbers are compared with the old wallet's.
 
@@ -1256,12 +1290,15 @@ path or query, so a token there is not written out.
 
 ```json
 {
-  "id": "3f9c0d1e2a4b5c6d-7-2",
+  "id": "3f9c0d1e2a4b5c6d-7-2-b81e64d20c9f7a35",
   "type": "invoice.status",
   "created": 1767225600,
   "network": "main",
   "sequence": 2,
   "undone": false,
+  "confirmations": 1,
+  "confirmations_needed": 10,
+  "confirmed": false,
   "meter": { "stage": "small", "small": 1, "everyday": 10, "large": 60 },
   "previous": { "status": "pending", "late": false, "received_units": 150000000,
                 "meter": { "stage": "seen", "small": 1, "everyday": 10, "large": 60 } },
@@ -1269,15 +1306,27 @@ path or query, so a token there is not written out.
 }
 ```
 
+**Ship when `confirmed` is first true**, and the invoice's `amount_units` is the order's own amount (a link or an invoice
+made for the order earlier may ask for less). `confirmed` is true when the invoice is `paid` or `overpaid` and its payments have
+`confirmations_needed` confirmations: the meter's "everyday" step, 10 on main and 20 on the test network (1 on regtest,
+or what `--regtest-confirmations` says). `status: "paid"` alone means one confirmation, which a reorganisation can still
+take back. `confirmations` is how many there were when the change was found; an event comes at each step of the meter, not
+at each block.
+
 `invoice` is the invoice as `getinvoice` gave it when the change was found; `previous` is what the last
 event said (for an invoice's first event, its state when it was made: `unpaid`); `undone` is true when the
 change takes back something reported: less received (a payment not in a block was dropped or replaced),
-less in blocks (a reorganisation took a payment out of one), or fewer confirmation steps with as much in
-blocks (the payment is in a newer block now). A new payment never counts as undone: topping up an
+less in blocks (a reorganisation took a payment out of one), fewer confirmation steps with as much in
+blocks (the payment is in a newer block now), or `confirmed` true before and no longer (also when more is in blocks than
+before: the payment in a newer block, and one more with it). A new payment alone never counts as undone: topping up an
 `underpaid` invoice makes it `pending` (no steps) until the top-up is in a block, then `paid` (or still
 `underpaid`) at the top-up's step. `sequence` counts this invoice's events from 1; `meter.stage` is `seen` (below the
-first step), `small`, `everyday` or `large`. The id is `<wallet>-<invoice>-<sequence>`, where `<wallet>`
-is random per wallet directory.
+first step), `small`, `everyday` or `large`. The id is an opaque text of at most 128 letters, digits and `-`:
+compare it, do not take it apart. It holds a random part per wallet directory and one per start of the service, so a
+new event never has the id of an older one, also when the service was started on an older copy of its wallet directory.
+Such a service counts its invoices and their events from where the copy stood: `invoice.id` and `sequence` can come
+again for another order (name an order by its `label` and address), and a change that was told after the copy was made
+is told once more, under a new id.
 
 **Delivery.** Each change is written to `webhooks/outbox/` (with what it reports) before the record of
 what was reported is updated, so a crash between the two cannot make the next change reuse its id. These
@@ -1305,7 +1354,9 @@ signing with the secret it started with: if the file is deleted or changed while
 refuses (rather than show a key no event is signed with) until the service is restarted.
 
 **Checking an event** (Python 3; the same steps in any language): check the signature over the raw body
-before parsing it, refuse an old timestamp, and drop an id already handled.
+before parsing it, refuse an old timestamp, and drop an id already handled. What to do with the event is the shop's rule:
+`on_event` in [PAY.md, "When to ship"](PAY.md), which compares the invoice's `amount_units` with the order's own amount,
+the network and the time, and decides each order once.
 
 ```python
 import hashlib, hmac, json, time
@@ -1323,10 +1374,8 @@ def handle(headers, raw_body: bytes, seen_ids: set) -> int:
     event = json.loads(raw_body)
     if event["id"] in seen_ids:
         return 200                      # already handled: say so, or it is retried
+    on_event(event)                     # the shop's rule: PAY.md, "When to ship"
     seen_ids.add(event["id"])
-    invoice = event["invoice"]
-    # Ship on "paid"/"overpaid" with enough confirmations for the amount (event["meter"]),
-    # and undo the order if a later event for the invoice says "undone": true.
     return 200
 ```
 
@@ -1398,7 +1447,9 @@ that passes ends the opening like a check of the words. The rule is in the walle
 where the page's method list is enforced (`bins/ltr-walletd/src/web.rs`, `WEB_REVEAL_RULE`), so the Android app's page
 gets it through its bridge too. The record is written in the same database commit that creates the wallet and
 removed by the first check that passes, from the page (`checkrecoverywords`) or the command line (`testrestore`).
-A restored, watch-only or multisig wallet, a wallet made from the command line, a wallet made by an older version,
+A cosigner's shared wallet made from the page has the record too: it starts with the keys waiting for their wallet
+(`multisig_keys_unchecked`), and `revealmnemonic`, `getrecoverychallenge` and `checkrecoverywords` answer for them
+before the wallet exists. A restored, watch-only or coordinator's wallet, a wallet made from the command line, a wallet made by an older version,
 and any wallet whose words were checked once never have it, so for them a browser session gets the same refusal as
 before. In an encrypted database the record is sealed with the rest: while that is locked it cannot be read, and
 the words are refused.
@@ -1414,9 +1465,9 @@ How the browser side is protected:
 | Clickjacking | `X-Frame-Options: DENY` and `frame-ancestors 'none'` |
 | Script injection | CSP `default-src 'self'` with no inline scripts; React escapes all text |
 | A stolen session | sessions live in memory: a restart ends them, and so do 8 idle hours or 12 hours after sign-in, whichever comes first (at most 32 at once). `Sign out` ends every browser session, not only its own; a new password (`changepassword`) ends every one but the session that set it (from the command line, every one) |
-| A page trying many passwords | `/api/rpc` takes one call per request (a JSON-RPC batch is refused whole, -32600) and at most 1 MiB, as `/api/session` does; wrong passwords share the wallet's count with the command line (see "Password attempts") |
-| The command line's unlock used from a browser | a browser session signs and spends (`signpslt`, `signmessage`, a `migrate` run, a `rescan` with `gap`) only with an unlock it made itself, with the password typed there. While the wallet is unlocked from the command line or by another browser session, `getwalletinfo` tells it the wallet is locked, so the page asks for the password; its unlock then replaces the other one (at most 5 minutes). A later unlock from the command line takes the browser's away again, and signing out locks a browser's unlock |
-| Methods a page should not have | `/api/rpc` allows only the methods the pages use: not `stop`, `exportwatchkeys`, `encodewatchframes`, `importwatchkeys` (it takes a key for an index the wallet already has a key for, so a page could change which address the wallet hands out next), `createmultisig`, `exportmultisigkeys`, `importmultisigkeys`, `combinepslt`, `sendmany`, `sendall`, `cancelpayment`, `revealmnemonic` and `splitrecoverywords` (but for their one opening: the words or sheets of a wallet made from the page, with the password, until they are first checked), `testrestore` or `websignin` (the last two that sign and send in one call, `sendall` and `cancelpayment`, because the page must show the exact PSLT before anything is signed; it builds them with `createsendallpslt` and `createcancelpslt`, which only build). It does allow `checkrecoverysheets` (with the password, counted; it answers only whether the sheets given restore the wallet, as `checkrecoverywords` answers for three words), `createwatchonly` and `decodewatchframes` (a watch-only wallet made from an offline phone's export, "Watch a wallet kept on an offline phone": public keys only, and only while no wallet is loaded), `listrecipients` (read only),  `signmessage` (needs the wallet unlocked; the page unlocks for that signature only), `verifymessage`, `getwallethealth` (webhook counts only), `exporttransactions`, `listwalletevents`, `getsavingsinfo`, `getsavingslock` and `migrate` (a run needs the wallet unlocked; the page unlocks for that run only), `getvaultinfo`, `createvault`, `spendvault`, `getvaultsheet`, `importvaultsheet` and `getvaultrecoverykey` (those that sign or read keys need the wallet unlocked; the page unlocks for that step only), and `rescan` (Settings, "Look further for payments": it moves no coin; only with `gap` and with the wallet unlocked, so a session without the password cannot make the wallet forget its synced blocks; a plain rescan is the command line's; the page unlocks the wallet for the scan and locks it again when the scan is done. An unlocked session can still rescan again and again, or keep a window of up to 5,000, as it could also spend) |
+| A page trying many passwords | `/api/rpc` takes one call per request (a JSON-RPC batch is refused whole, -32600) and at most 1 MiB, read only once the session and its token are checked (the sign-in, read before any credential, at most 1 KiB). Only `createmultisig` and `importmultisigkeys`, which carry every cosigner's key bundle, take more: up to 64 MiB, of at most 262,144 JSON values, and only when the request says so before its body, in the header `x-ltr-method` with the method's name. Without the header a larger body is refused by its length, unread, and a body whose method is not the one named is refused. Such a body is read, and the shared-wallet methods run, one at a time for the whole service, so a page sending many at once makes the service hold one, and an upload that has not arrived two minutes after its turn began is given up (408); wrong passwords share the wallet's count with the command line (see "Password attempts") |
+| The command line's unlock used from a browser | a browser session signs and spends (`signpslt`, `signmessage`, a `migrate` run, a `rescan` with `gap`), derives a loaded wallet's multisig keys (`exportmultisigkeys`) and adds a shared wallet's next addresses (`importmultisigkeys`) only with an unlock it made itself, with the password typed there. While the wallet is unlocked from the command line or by another browser session, `getwalletinfo` tells it the wallet is locked, so the page asks for the password; its unlock then replaces the other one (at most 5 minutes). A later unlock from the command line takes the browser's away again, and signing out locks a browser's unlock |
+| Methods a page should not have | `/api/rpc` allows only the methods the pages use: not `stop`, `exportwatchkeys`, `encodewatchframes`, `importwatchkeys` (it takes a key for an index the wallet already has a key for, so a page could change which address the wallet hands out next), `sendmany`, `sendall`, `cancelpayment`, `revealmnemonic` and `splitrecoverywords` (but for their one opening: the words or sheets of a wallet made from the page, with the password, until they are first checked), `testrestore` or `websignin` (the last two that sign and send in one call, `sendall` and `cancelpayment`, because the page must show the exact PSLT before anything is signed; it builds them with `createsendallpslt` and `createcancelpslt`, which only build). It does allow `checkrecoverysheets` (with the password, counted; it answers only whether the sheets given restore the wallet, as `checkrecoverywords` answers for three words), `createwatchonly` and `decodewatchframes` (a watch-only wallet made from an offline phone's export, "Watch a wallet kept on an offline phone": public keys only, and only while no wallet is loaded), the shared-wallet methods under the rules of "Shared wallets" (`createmultisigkeys`, `discardmultisigkeys` and `createmultisig` only while no wallet is loaded, and `createmultisig` only as one of the cosigners, never a coordinator; `discardmultisigwallet` only with the password, and only for a shared wallet no payment ever reached; `exportmultisigkeys` and `importmultisigkeys` only with the session's own unlock; `exportmultisigsetup`, `recordsetupsaved`, `combinepslt` and `decodepslt`, which use no key), `listrecipients` (read only),  `signmessage` (needs the wallet unlocked; the page unlocks for that signature only), `verifymessage`, `getwallethealth` (webhook counts only), `exporttransactions`, `listwalletevents`, `getsavingsinfo`, `getsavingslock` and `migrate` (a run needs the wallet unlocked; the page unlocks for that run only), `getvaultinfo`, `createvault`, `spendvault`, `getvaultsheet`, `importvaultsheet` and `getvaultrecoverykey` (those that sign or read keys need the wallet unlocked; the page unlocks for that step only), and `rescan` (Settings, "Look further for payments": it moves no coin; only with `gap` and with the wallet unlocked, so a session without the password cannot make the wallet forget its synced blocks; a plain rescan is the command line's; the page unlocks the wallet for the scan and locks it again when the scan is done. An unlocked session can still rescan again and again, or keep a window of up to 5,000, as it could also spend) |
 | A session left open, or taken over | unlocks from a browser last at most 5 minutes, and sending asks for the password when locked; the recovery words are never sent to a browser after creation, nor asked for in one but three at a time (the restore test is the command line's) |
 
 The service still binds to loopback only. If it is bound elsewhere on purpose (a container network),
@@ -1684,7 +1735,174 @@ A signer recognises change only when it pays one of its own setup's policies, so
 the change for a policy of other keys is refused, as in single-key signing. A setup that gives one key
 twice (the same seed for two cosigners) is refused, and nodes do not relay spends of such a policy
 ([POL-13]). Before handing out the last keys, `getwalletinfo` warns; export more from every cosigner
-(`exportmultisigkeys` with `start`) and `importmultisigkeys` them in the same order.
+(`exportmultisigkeys` with `start`) and `importmultisigkeys` them in the same order. `create-multisig --setup FILE`
+makes the same wallet again from a setup file (`exportmultisigsetup`), which holds the threshold, the bundles in
+their order and the fingerprint they are checked against.
+
+### Shared wallets
+The web wallet and the desktop app make and use a shared wallet through the wallet service, one device per
+cosigner, each with its own `ltr-walletd`. A cosigner's shared wallet holds its own recovery words: it is the
+wallet that signs, and no separate single-key wallet is needed on that device.
+
+1. **Keys.** On each device, with no wallet loaded, `createmultisigkeys` (`password`, `count`) makes new recovery
+   words and keeps them sealed under the password in `multisig-keys.ltw` in the wallet directory, until the
+   shared wallet takes them. The answer shows the words (they are this cosigner's share: write them down)
+   and gives the device's bundle (`bundle`, `key_id`) to hand to the other cosigners, as a file or, for a small
+   batch, as `LTRW/` frames (`frame_bytes`). After a restart, `getwalletinfo` says `multisig_keys_pending`, and
+   `exportmultisigkeys` with the password gives the same bundle again. Until the words were checked
+   (`checkrecoverywords`), a browser session may see them again with the password (`multisig_keys_unchecked`,
+   `revealmnemonic`, R-11), and the page asks for that check before anything else.
+   While keys wait, no other wallet is made in the directory (`multisig_keys_exist`). `discardmultisigkeys` sets
+   them aside to start over: their file stays, under another name. If a shared wallet already uses their bundle,
+   this device can sign for it only after a restore from their words and the setup file. A key file names each
+   key once; one that names a key twice is refused (`multisig_key_twice`).
+2. **Setup and fingerprint.** Each device takes the other bundles (files or frames) and calls `createmultisig`
+   with `threshold`, `cosigners`, `by_key_id: true`, `own_keys: true`, the password and `dry_run: true`: the
+   answer is the setup as the service computed it, with its fingerprint (`setup_id`), each cosigner's `key_id`,
+   this device's place (`own_slot`) and the first address. With `by_key_id` the cosigners stand in the order of
+   their key IDs, so nobody agrees on an order; without it, in the order given. The cosigners compare the
+   fingerprint over a second channel (a call, in person); it is the same on every device only when every device
+   holds the same keys of the same cosigners in the same order. Then the same call without `dry_run`, with the
+   compared `setup_id`, makes the wallet (refused with `setup_id_mismatch` if the setup differs, and with
+   `setup_id_length` unless all 40 digits are given; a browser session must give it, `setup_id_needed`).
+   A wallet made from a wrong setup (someone's old key file, another threshold) is taken away with
+   `discardmultisigwallet`, as long as no payment ever reached it: the device's keys wait again, for the right
+   setup, with the same words and the same key file.
+3. **Backup.** `exportmultisigsetup` gives the setup as a file (public keys only). The other cosigners' keys
+   cannot be derived from any one cosigner's words, so each person keeps two things: their 24 words and the setup
+   file. `recordsetupsaved` notes that a person saved it; a later batch of keys makes a new setup, whose file is
+   saved again. The 40 digits of the fingerprint are written down with the words: when no other cosigner's wallet
+   is left to compare with, they alone show that a setup file is the right one.
+4. **Restore.** `createmultisig` with the file's `threshold`, `cosigners` and `setup_id`, and the cosigner's
+   `mnemonic` (or `shares`, the sheets of split words; `passphrase` if there was one) and a new `password`,
+   restores that cosigner's wallet: first with `dry_run`, whose `setup_id` is compared with another cosigner's
+   screen (or the digits written down; other digits can also mean a setup file from before the last keys were
+   added), then without. The cosigners keep the file's order. Words that belong to no cosigner of the file are
+   refused (`multisig_not_a_cosigner`), and so are a file of another network and one whose keys do not make its
+   fingerprint. The wallet then scans from height 0 and hands out no address until the scan is done. From the
+   command line, for a setup file of any size: `ltr-wallet-cli --network <network> --walletdir <folder>
+   create-multisig --setup FILE`, with the words from standard input, while the service that uses the folder is
+   stopped. The folder is `getwalletinfo`'s `wallet_dir`; the desktop app's is `<data folder>/<network>/wallet`.
+5. **Pay.** One cosigner builds the payment (`createpslt`) and signs its share (`signpslt`, unlocked); the PSLT
+   travels by file or as frames (`encodepsltframes`). The next cosigner opens it with `decodepslt`, which its own
+   service decodes against its own setup: what leaves the wallet (`sent`, the outputs whose `mine` is null), the
+   change it recognises as the shared wallet's own (`mine: "change"`, only for one of the setup's own
+   addresses, whatever the PSLT claims), the fee, and per input `multisig.signed_by` and `signatures_missing`.
+   A PSLT whose output labelled change pays elsewhere carries `refusal` `false_change`, and `signpslt` refuses
+   it. Once `signatures_missing` is 0, `finalizepslt` sends it. Copies signed separately are merged with
+   `combinepslt`. A signature counts only where it verifies against its cosigner's key: a blob in a cosigner's
+   place is not counted by `decodepslt`, is dropped by `combinepslt` (so it never keeps out that cosigner's
+   signature from another copy), and is never one of the signatures `finalizepslt` keeps.
+6. **Receive.** As with any wallet: every cosigner's wallet has the same address at each index, and watches every
+   address of its setup, however far ahead of its own count another device hands one out. A new one hands out none
+   before its first scan is done (`rescanning`), since another device may have been paid already. Each device counts
+   the addresses it handed out on its own, so two devices can show the same next address. The coins arrive either
+   way, but two payers given one address cannot be told apart, so addresses are given out from one device.
+   `createinvoice`, whose address must belong to one invoice alone, is refused in a shared wallet
+   (`invoice_shared_wallet`). The change of a payment goes to the first change address after the highest one seen in
+   a transaction, on every device alike: two payments built at the same time on two devices can share a change
+   address, which joins them on the chain and misleads no payer.
+7. **More addresses.** The setup has a finite window of addresses (`getwalletinfo`, `multisig.keys` and
+   `multisig.keys_left`; a warning below 100). Each cosigner exports its next batch (`exportmultisigkeys` with
+   `start` at the current `keys`, unlocked; the bundle names its cosigner's place and the setup it follows), and
+   every wallet adds all of them in setup order with `importmultisigkeys`: first with `dry_run`, whose new
+   `setup_id` the cosigners compare, then without, with that `setup_id`. A device that is behind (the others
+   have added a batch it has not) adds that batch first: a later bundle names the setup it was made for, and has
+   no place in another. With every address used, `getnewaddress` and a payment that needs a change address are
+   refused with `shared_keys_used_up`.
+
+A browser session (R-11) is held to these rules: `createmultisigkeys`, `discardmultisigkeys` and `createmultisig` only
+while no wallet is loaded, and `createmultisig` only as one of the cosigners (`own_keys` or `mnemonic`; a coordinator
+is the command line's, `cosigner_keys_needed`); `exportmultisigkeys` from a loaded wallet and `importmultisigkeys`
+only with an unlock made by that same session (`wallet_locked`, `unlocked_elsewhere`), and `importmultisigkeys` only
+with the `setup_id` that was compared, since a new batch decides the next addresses and a page that could add one
+freely could put keys of its own in two cosigners' places; `exportmultisigsetup`, `recordsetupsaved`, `combinepslt`
+and `decodepslt` use no key. A page gives the service the other cosigners' bundles, so it could give keys of its own:
+the service refuses a setup without this device's own keys (`multisig_not_a_cosigner`), a key given twice, and keys of
+another account or network, and every fingerprint it answers is its own computation over every key it holds, 40
+digits. Other keys in a cosigner's place, at any index, give another fingerprint and another `key_id`, which is why
+the whole fingerprint is compared on every device before any address is used, and again after every extension. A
+`key_id` covers every key of a key file (SPEC [WAL-7]), and in a setup every key it holds of that cosigner.
+
+The fingerprint a page shows is only as honest as the page. A page that runs script of its own can show any
+text, a false fingerprint included, and the user types the wallet's password into that same page. The check that
+does not depend on the page is the command line on the same device: `ltr-wallet-cli --network <network> call getwalletinfo`
+(with `call --rpcport <port>` for a service on another port, and its `--datadir` or `--walletdir`) prints
+`multisig.setup_id` as the service computed it (and `ltr-wallet-cli addresses` prints it from the wallet directory,
+see "Addresses offline"), to compare with the other cosigners' before any address is used and after every
+extension.
+
+Sizes: a key in a bundle file takes about 3,960 bytes of JSON, so a bundle of 1,000 keys per chain is about
+7.9 MB. A browser session's `createmultisig` and `importmultisigkeys` carry every bundle in one body of at most
+64 MiB (every other browser call at most 1 MiB), and the desktop app saves files of up to 64 MiB. That is the largest
+setup file the pages save and restore. The bundles of a new shared wallet together take at most half of it, so there is
+always room to add as many keys again; the pages make smaller bundles for more cosigners. Keys per chain, by the number
+of cosigners:
+
+| Cosigners | 2–4 | 5 | 6 | 7–8 | 9–10 | 11–13 | 14–16 |
+|---|---|---|---|---|---|---|---|
+| Keys per chain | 1,000 | 800 | 600 | 500 | 400 | 300 | 250 |
+
+The command line makes 1,000 whatever the number of cosigners, unless told otherwise. As frames a key takes 1,972 bytes: one export carries at
+most 265 keys per chain, and 100 keys per chain are about 395 frames of 1,000 bytes. Larger bundles travel as files.
+
+"Add more keys" makes a batch as large as the setup file still has room for, and none once it is full: a shared wallet
+with 2 cosigners holds up to 4,150 keys per chain from the pages, one with 3 up to 2,750, one with 16 up to 500. For more
+addresses the pages say to make a new shared wallet and send the coins to it. The command line adds keys past that
+(`importmultisigkeys`, at most 64 MiB of new bundles per call), and saves and restores the larger setup file
+(`ltr-wallet-cli call exportmultisigsetup > setup.json`, up to 1 GiB, and the command in step 4).
+
+A wallet watches every address of its setup, so its size decides what the service holds. Measured on a laptop: an opened
+wallet with 3 cosigners and 1,000 keys per chain takes about 30 MB of memory, one with 16 cosigners and 2,000 per chain
+(4,000 addresses) about 250 MB; the larger one opens in under a second, unlocks in about 4 seconds, and takes up to 620 MB
+of memory while it is made or extended and 256 to 512 MB on the disk. A setup file of nearly 64 MiB takes the service up to
+620 MB while it is restored.
+
+**The screens.** The web wallet and the desktop app (not the browser wallet, not the Android app) do the steps above
+from their pages (`apps/wallet-web/src/pages/Shared*.tsx`). With no wallet loaded, the start screen offers "Create a shared
+wallet" and "Restore a shared wallet".
+
+*Create*: how many cosigners and how many must sign (default 2 of 3), with a sentence on what the choice means: any 2 of
+the 3 devices must sign and one device alone cannot spend; with 1, that any one device spends alone; with all, that one
+lost device locks the coins for good unless that person restores it. Then this device's keys (`createmultisigkeys`): the
+24 words shown and three of them checked, then "Save your key file". Then the other cosigners' key files, in any order (a
+file, pasted text or `LTRW/` frames). Then the comparison (a dry `createmultisig` with `by_key_id`): the fingerprint large,
+its 40 digits in ten groups of four, the first address and each cosigner's `key_id`, with a tick "The fingerprint is the
+same on every device" before the step that carries the `setup_id`. Last, "Save the setup file" (`exportmultisigsetup`), with
+the sentence that each cosigner keeps two things, their 24 words and this file, and a tick that it was saved
+(`recordsetupsaved`) before "Continue"; left without it, the wallet's overview goes on asking for the file. The page says
+that it cannot prove the fingerprint itself; in the browser, once the wallet exists, it names the command that prints it
+from the service, for this service's network and port. The desktop app keeps its own data folder and does not show the
+command.
+
+*A setup cut short*: a device whose keys wait (`multisig_keys_pending`) is offered nothing but them: "Continue creating
+the shared wallet", "Save your key file again", and, with a warning and a tick, "Discard these keys and start over". While
+the words were never checked, both ways lead first to the password, the words again and the check of three of them. The
+same holds once the wallet exists, as for a single-key wallet made from the page.
+
+*Restore*: the setup file, read strictly (its format and version, this network, 2 to 16 cosigners, a threshold among
+them, a 40-digit fingerprint, at most 64 MiB; for a larger one the page gives the whole command, with this service's
+network and folder); this cosigner's 24 words or sheets, the passphrase if there was one, and a new password; the
+comparison with the fingerprint in another cosigner's wallet, or the one written down; then the scan.
+
+*Pay*: Send's review ends in "Sign and pass on": after the signature the payment is shown as "1 of 2 signatures", as a
+file and, when it is small, as QR frames. "Sign a payment" opens a payment (file, QR or pasted text) and shows what
+`decodepslt` says before anything is signed: the amount sent, the fee, each output as paying out or as change to this
+wallet, who has signed, how many signatures are missing and any refusal (`false_change`: "Sign" is not offered; a fee above
+the limits: only after a tick of its own; signed by this device already: said so). It signs only after the password, with
+an unlock for that signature, and offers "Send" when none is missing; "Combine" merges two copies signed separately, and
+says so when the two are too large together for one call. "Requests" is not there, and a payment on its way is not
+replaced by a faster one or cancelled from the page.
+
+*Settings* shows the fingerprint, M of N, the cosigners (this device marked), the addresses left, the setup file again
+and "Add more keys" (`exportmultisigkeys` from `keys.receive`; the others' new files, put in their places by the
+`cosigner` they name and refused when made for another setup; `importmultisigkeys` with `dry_run`, the new fingerprint
+compared, then the keys added and the new setup file saved). The tick that a setup file is saved is there only after a
+save: in the desktop app once the file is where the person chose, in a browser once the browser was given it. While no
+payment has reached the wallet, "Remove this shared wallet" takes away one made from a wrong setup
+(`discardmultisigwallet`). After a theft (a device, or its 24 words) the page says to make a new shared wallet with
+new keys and send the coins to it. Each file is also offered as text to copy, and a key file can be pasted; in the
+desktop app, **Save** opens the system's "Save as" dialog (docs/DESKTOP.md, "Files the wallet window saves").
 
 ### Addresses offline
 `ltr-wallet-cli addresses` and `ltr-wallet-cli check-address` read the wallet directory and nothing else:

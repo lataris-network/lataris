@@ -14,6 +14,7 @@ package is `private` and not published.
 | `src/amount.ts` | exact amounts: `parseLtr`, `formatLtr`, `formatLtrFixed`, `toUnits`, `DUST_LIMIT`, `MAX_MONEY` |
 | `src/address.ts` | Bech32m addresses ([ADDR-1]): `parseAddress`, `isValidAddress`, `encodeAddress`; `AddressOptions` (`activeVersions`) |
 | `src/uri.ts` | payment links ([WAL-8]): `parsePaymentUri`, `formatPaymentUri`, `checkText` |
+| `src/paylink.ts` | signed links to the pay page ([PAY.md](PAY.md)): `signPayLink`, `payLinkMessage`; server side only |
 | `src/rpc.ts` | JSON-RPC 2.0 transport: Basic auth, timeouts, one retry after a 401 with fresh credentials, batches |
 | `src/wallet.ts` | `WalletClient`: `getWalletInfo`, `getBalances`, `getNewAddress`, `getReceiveAddress`, `validateAddress`, `send`, `estimateFees`, `listTransactions`, `createInvoice`, `getInvoice`, `listInvoices` |
 | `src/node-rpc.ts` | `NodeClient`: `getBlockchainInfo`, `getBlockCount`, `getBestBlockHash`, `getBlockHash`, `getBlockHeader`, `getBlock`, `getRawTransaction`, `sendRawTransaction`, `getTxOut`, `getMempoolInfo`, `estimateSmartFee`, `validateAddress`, `getConnectionCount` |
@@ -79,6 +80,49 @@ transcribed with the Rust tests' address (program 7 × 32 on regtest), and the a
 `scripts/vectors/bech32m_ref.py`. Cases built by repetition there (257-character labels, links over
 4,096 bytes, 256 CJK characters) are in `src/uri.test.ts`. The Rust tests do not read the JSON file:
 the two sides agree because the same cases are in both, so a change to one must be made to the other.
+
+## Signed pay links
+
+`signPayLink({ baseUrl, key, amount, reference, expires, text? })` returns the link that opens the order's
+invoice on `ltr-walletd`'s pay page (docs/PAY.md): HMAC-SHA256 with WebCrypto, keyed with the pay key's 64
+characters, over `"lataris-pay-link-v1"`, a zero byte, and each of the amount in units, the reference, the
+expiry in Unix seconds and the text, each preceded by its UTF-8 length in four bytes, big-endian. It refuses
+in a browser (`BrowserCredentialsError`: the key stays on the shop's server) and refuses every field the pay
+listener would refuse (`PayLinkError` with `reason`, or `AmountError`). `vectors/pay-link.json` holds known
+answers computed with Python's `hmac` module; `src/paylink.test.ts` and the wallet service's
+`pay::link::tests` both run them.
+
+**When to ship.** Signing a link and seeing the customer come back to the shop say nothing about the payment. Ship when
+the wallet service's signed webhook first says `"confirmed": true`, for the order's own amount and in time (docs/PAY.md,
+"When to ship"):
+
+```ts
+// after the signature, the timestamp and the event id are checked (docs/WALLET.md, "Webhooks")
+const { invoice } = event;
+const order = orders.get(invoice.label); // kept under every reference signed for it
+if (order && event.network === "main") {
+  const received = BigInt(invoice.received_units);
+  const more = received > (order.received.get(invoice.label) ?? 0n);
+  order.received.set(invoice.label, received); // what came for each reference, saved with the order
+  if (order.decided) {
+    // It may have been shipped. A payment was taken back, or one more came, which belongs to the customer.
+    if (event.undone || more) await hold(order);
+  } else if (event.confirmed) {
+    order.decided = true; // once: later events say "confirmed" again
+    const late = invoice.late || event.created > invoice.expires + 3600; // paid after the time to pay
+    const all = [...order.received.values()].reduce((sum, units) => sum + units, 0n); // through every link
+    if (late || all > received || BigInt(invoice.amount_units) !== order.amountUnits) await hold(order);
+    else await ship(order);
+  }
+}
+```
+
+A held order waits for a person, also when it was shipped before: the customer may be owed a payment, or the shop one.
+
+When the amount of an order changes, sign the new link with a new reference (`1042-2`) and give links a short expiry: an
+older link can be opened and paid for its own amount until it expires.
+
+`event.invoice.status === "paid"` alone means one confirmation, and a visit to the return URL is no proof of payment.
 
 ## Clients and credentials
 

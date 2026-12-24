@@ -361,6 +361,7 @@ export const ar: Readonly<Record<string, string>> = {
   "native.app_stopped": "توقف Lataris بسبب خطأ.",
   "native.webview_stuck": "لا يستجيب WebView2 الذي يعرض نافذة التطبيق. أعد تشغيل الكمبيوتر وحاول مرة أخرى.",
   "native.error_log": "التفاصيل في هذا الملف: {path}",
+  "native.file_not_saved": "لم يُحفظ الملف. اختر مجلدًا آخر وحاول مرة أخرى.",
   "panels.help": "المساعدة",
   "panels.help_menu": "قائمة المساعدة",
   "panels.faq": "الأسئلة والأجوبة",

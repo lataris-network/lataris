@@ -25,7 +25,8 @@ Lataris (Tauri)
  │                       set_native_text, set_mining, open_link, save_diagnostics,
  │                       check_updates_now, dismiss_link_notice
  ├─ window "wallet"  http://127.0.0.1:<wallet port>/  (the web wallet, served by ltr-walletd)
- │                    no IPC, no other origin, no new windows, no downloads, nothing kept on disk
+ │                    no IPC, no other origin, no new windows, nothing kept on disk; saves only
+ │                    files it made itself, where you choose (see "Files the wallet window saves")
  └─ supervisor thread (what it runs depends on the mode, see "Modes")
       ├─ latarisd     --network <n> --datadir <d> --rpcport <p> --p2pport <p+1> [--prune <MiB>] [--addnode <peer>…]
       └─ ltr-walletd  --network <n> --datadir <d> [--walletdir <d>/<n>/watch-only] --rpcport <p+2>
@@ -440,6 +441,38 @@ the app's screen. The app asks walletd for a new one-time token and loads `/#tok
 window. **Show the wallet** only brings the window forward, so it does not end a session that is still
 signed in, or the 5-minute browser unlock. (From a terminal, `ltr-wallet-cli --network <network>
 --datadir <data directory> weburl --rpcport <wallet port>` also works.)
+
+### Files the wallet window saves
+The wallet page saves a few files of its own: a cosigner's key file, a shared wallet's setup file, a
+payment waiting for signatures (`.pslt`), the history as CSV, the labels (`.jsonl`) and a vault's
+recovery sheet. In the app, **Save** opens the system's own "Save as" dialog over the wallet window, in
+Downloads (or Documents) with the page's file name; nothing is written where you did not choose, and
+closing the dialog saves nothing. Each screen also offers the file as text to copy.
+
+The window takes only these files, one at a time:
+- only a download the page made from its own data: a `blob:` address of the wallet's own origin
+  (`blob:http://127.0.0.1:<wallet port>/<id>`), from the wallet window. Any other download (`http:`, `https:`,
+  `file:`, `data:`, a file the page links to, anything from the app's own window) is refused;
+- only a plain file name: ASCII letters, digits, `-`, `_`, spaces and parentheses, one dot, and one of the
+  extensions the wallet saves (`.json`, `.jsonl`, `.csv`, `.pslt`), at most 128 characters, never a leading
+  dot, a path, a control or text-direction character, a second extension or a Windows device name such as
+  `CON`. The name you choose in the dialog always ends in the file's own extension: one is added when it is
+  missing, and a name changed that way never replaces an existing file;
+- at most 64 MiB (a setup file of three 1,000-key bundles is about 24 MB; the wallet page makes none larger than this);
+- while one file is being saved or its dialog is open, the page's next save is refused, so a page cannot
+  stack dialogs.
+
+The webview decides where a download goes before the data arrives, on the window's own thread, where no
+dialog can wait for an answer. So the data is first written to a private folder of the app's own (the
+system's cache folder for the app, `wallet-saves`, readable only by you), and the dialog opens once it is
+complete; the file is then moved where you chose, or removed if you close the dialog or it is too large.
+On Linux and macOS only you can read the saved file (mode 0600).
+That folder is emptied before each save, when the wallet window closes during a download, when the app exits
+and when it starts, the webview's own partial files included. When a file could not be written where you chose,
+the app says so and writes no partial file, and a file that was there before stays whole. The page is told only what
+became of its own file, saved, not saved or closed (the event `lataris-save`), and never where it is: a setup file can be
+ticked as saved only after it was. Opening a file (**Open a file**, "Import labels", a key file or a
+payment) uses the system's own file picker, which the page cannot open by itself or point at a file.
 
 ### Orphans
 The app makes sure no child outlives it:
@@ -907,9 +940,10 @@ word order wants them.
 ## Security model
 | Threat | Defence |
 |---|---|
-| The wallet page (or script injected into it) calling the app | The wallet window is a remote origin (`http://127.0.0.1:<port>`) with **no capability**: Tauri refuses any IPC call from it. The app's commands have an ACL manifest (`build.rs`), and `capabilities/main.json` grants them only to the `main` window with local content. Each command also checks that the calling webview is `main`. There is no shell, file-system, dialog or opener plugin |
+| The wallet page (or script injected into it) calling the app | The wallet window is a remote origin (`http://127.0.0.1:<port>`) with **no capability**: Tauri refuses any IPC call from it. The app's commands have an ACL manifest (`build.rs`), and `capabilities/main.json` grants them only to the `main` window with local content. Each command also checks that the calling webview is `main`. No window is given a shell, file-system, dialog or opener permission: only the app's own Rust code shows a dialog |
 | The API cookie reaching the page | The app reads walletd's cookie (mode 0600) itself and uses it only for `websignin`, `getwalletinfo`, `getwallethealth`, `stop`, and, when you set up a watch-only wallet on the app's screen, `createwatchonly` and `importwatchkeys` (refused unless the settings say watch-only). It never copies the cookie into the page. The page signs in exactly as `ltr-wallet-cli weburl` does: the app asks for a one-time token (random, good for one sign-in within 10 minutes) and opens `http://127.0.0.1:<port>/#token=<token>`. The page sends the token once to `POST /api/session`, receives an `HttpOnly; SameSite=Strict` session cookie, and removes the token from the address. Walletd's own checks (CSRF token, `Origin`, `Host`, method allowlist, 5-minute browser unlock) apply unchanged. Before using a token, the app checks that it is 64 hex digits |
-| The wallet window being led elsewhere | Navigation is allowed only to `http://127.0.0.1:<wallet port>` (no other host, port or scheme, no credentials in the URL). `window.open` and new windows are refused. Downloads are refused |
+| The wallet window being led elsewhere | Navigation is allowed only to `http://127.0.0.1:<wallet port>` (no other host, port or scheme, no credentials in the URL). `window.open` and new windows are refused. Every download is refused except a file the page made itself (next row) |
+| The wallet page writing files | It downloads only its own data (a `blob:` address of the wallet's origin, from the wallet window), under a plain name with one of the wallet's extensions (`.json`, `.jsonl`, `.csv`, `.pslt`), at most 64 MiB, one at a time. It never chooses where a file goes: the system's "Save as" dialog does, and a name without the extension gets it without replacing anything. Until then the data waits in a private folder of the app's own, which is emptied when the dialog is closed, when the save fails and when the app exits. The page cannot make the app fetch anything, and the app's own window still downloads nothing (see "Files the wallet window saves") |
 | Data left behind by the wallet page | The wallet window is incognito: its session cookie and storage are never written to disk. Sessions also end when walletd restarts |
 | Script injection into the app's screen | The CSP is `default-src 'self'`, `script-src 'self'`, `style-src 'self'`, `connect-src ipc: http://ipc.localhost`, `object-src 'none'`, `base-uri 'none'`, `form-action 'none'`, `frame-ancestors 'none'`. React escapes all text, including log lines. The screen's window may navigate only within the app (`tauri://localhost`, or the Vite server in `tauri dev`) and opens no windows. Tauri's `freezePrototype` is on |
 | Talking to someone else's node or wallet | The ports are checked before starting, and both RPC clients authenticate with the cookies in the app's own data directory. A program that takes a port later (before a child binds it, or after a child exits) is caught before the app trusts that port: as each child becomes ready and before each load of the wallet page, the program on the port must refuse three made-up passwords and accept the cookie, sent at once in a random order (see "Another program on the app's ports"). Until then no call with the cookie, RPC `stop` included, goes to that port; another program there stops everything, and the problem names the port |
@@ -944,6 +978,20 @@ timeout and a 4 MiB response limit.
   - Windows only (`cfg(windows)`, not run on Linux; the CI's Windows job runs them as an administrator, with a second local account made by `net user` for the test and deleted after it): a data directory and wallet directory made with an inherited ACL are given the owner-only ACL, with a line for the log each, then left alone; one that cannot be checked stops the start with the reason; a folder another account made, with its own `lataris.toml`, gets no marker and is refused, as is a `lataris.toml`, network folder, `wallet/`, `watch-only/` or `signed/` that another account owns; a `lataris.toml` others may change is made private; the app's own folder is accepted and belongs to you;
   - the `--prune` probe's settings, and the peers' heights from `getpeerinfo`;
   - the navigation rules of both windows;
+  - the wallet window's saves (`saves.rs`): only a `blob:` address of the wallet's origin is taken (another port,
+    `localhost`, `https:`, a user in the address, `blob:null`, a query, a fragment, a plain `http:` file, `file:` and
+    `data:` are refused), and only from the wallet window; the file-name rule against hostile names
+    (`../../.bashrc`, `setup.json.exe`, `x.desktop`, a 5,000-character name, control characters, `CON.json`,
+    right-to-left override and other invisible characters, non-ASCII look-alikes); the chosen name always ends in
+    the file's extension and never replaces a file when one was added; the file goes only where the dialog says,
+    closing the dialog leaves nothing behind, a person's confirmed choice replaces the old file, one save at a time
+    (no second dialog while one is open), a refused second click on the same data does not end the first, the
+    64 MiB cap (one byte more is removed without a dialog), a download that never ends stops blocking after ten
+    minutes, the staging folder is private (0700), emptied at start, at exit and when the wallet window closes during
+    a download (the webview's partial files too), and neither used nor emptied when it is a link to another folder; an
+    answer that comes after the exit began writes nothing; a save that fails leaves no partial file and the old file
+    whole, and the next save waits until its message is closed. The dialog itself is replaced by a stand-in in these
+    tests;
   - modes, configuration: a remote node needs a plain host, a port and one kind of credentials (cookie file, or user and password without control characters); its URL (IPv6 in brackets); the password saved 0600, absent from what the screen gets and from `Debug`; an empty password kept only for the same host, port and user; a `settings.json` from before the modes read as the local mode; the watch-only wallet's own directory; a watch-only offline signer refused; each mode looks only for the programs it runs (`ltr-wallet-cli` for the offline signer, from the bundle); `ui-state.json` written 0600, a damaged one read as empty; `watch-only/` and `signed/` that others can write to refused;
   - modes, arguments: a remote node's exact `ltr-walletd` command line (`--node-url`, `--node-rpcuser` or `--node-cookie`) with the password only in `LTR_NODE_RPCPASSWORD`; `--walletdir` for a watch-only wallet; the offline signer's `ltr-wallet-cli` arguments for each step, with no command or option that reaches a service, an address or a port; a password reaching a child in its environment only; the ports each mode needs (offline signer: none);
   - modes, the supervisor end to end: a remote node runs `ltr-walletd` alone (with the node's two ports held by someone else), the password in its environment and never in its arguments or the log, and quit stops only it; a watch-only wallet runs from its directory, the wallet window stays shut (even when asked) until `createwatchonly` has made the wallet, stays shut while `getwalletinfo` reports a kind other than `watchonly` (a spending wallet in `watch-only/`), then opens; `createwatchonly` and `importwatchkeys` errors come back as the service's message; after quit, nothing answers; the backup state comes from `getwallethealth`, and an `ltr-walletd` without it gives no reminder and a note saying why; a remote-node app never runs `latarisd`, not even `latarisd --help`; the app's own node is asked `--help` once; the offline signer starts with every port of the network held, runs neither `latarisd` (not even `--help`) nor `ltr-walletd` (each fake records every run before reading its arguments), starts and logs no command line, notices a wallet created in a terminal, refuses wallet calls and opens no window;

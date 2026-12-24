@@ -470,13 +470,21 @@ export function SignerExportPage() {
   );
 }
 
+/** What a refusal means for the signature: none, or only once the fee is confirmed. */
+function refusalHead(r: Refusal, shared: boolean): string {
+  if (shared) return r.overridable ? t("shared.refused_unless_overridden") : t("shared.not_signed_because_refused");
+  return r.overridable ? t("signer.refused_unless_overridden") : t("signer.refused");
+}
+
 /** A refusal in words (SIGNER.md, section 6). */
-export function refusalText(r: Refusal): string {
+export function refusalText(r: Refusal, shared = false): string {
   switch (r.reason) {
     case "false_change":
-      return t("signer.refusal_false_change", { n: (r.output ?? 0) + 1 });
+      return shared
+        ? t("shared.refusal_false_change", { n: (r.output ?? 0) + 1 })
+        : t("signer.refusal_false_change", { n: (r.output ?? 0) + 1 });
     case "outputs_exceed_inputs":
-      return t("signer.refusal_outputs_exceed_inputs");
+      return shared ? t("shared.refusal_outputs_exceed_inputs") : t("signer.refusal_outputs_exceed_inputs");
     case "unsized_multisig_input":
       return t("signer.refusal_unsized_multisig_input", { n: (r.input ?? 0) + 1 });
     case "fee_rate_above_limit":
@@ -513,7 +521,7 @@ function OutputRow({ o, label }: { o: ReviewOutput; label: string }) {
 }
 
 /** The review of a payment before the phone signs it: everything SIGNER.md section 6 lists, on the phone's own screen. */
-export function SignerReview({ decoded, network }: { decoded: Decoded; network: string | null }) {
+export function SignerReview({ decoded, network, shared = false }: { decoded: Decoded; network: string | null; shared?: boolean }) {
   const r = signerReview(decoded);
   const list = (label: string, outs: ReviewOutput[]): ReactNode =>
     outs.map((o) => <OutputRow key={o.index} o={o} label={label} />);
@@ -532,9 +540,9 @@ export function SignerReview({ decoded, network }: { decoded: Decoded; network: 
       {r.refusal && (
         <div className="notice notice-warn" role="alert">
           <p>
-            <strong>{r.refusal.overridable ? t("signer.refused_unless_overridden") : t("signer.refused")}</strong>
+            <strong>{refusalHead(r.refusal, shared)}</strong>
           </p>
-          <p>{refusalText(r.refusal)}</p>
+          <p>{refusalText(r.refusal, shared)}</p>
         </div>
       )}
       <section aria-labelledby="signer-leaving">
@@ -548,7 +556,8 @@ export function SignerReview({ decoded, network }: { decoded: Decoded; network: 
             {list(t("transfer.change_to_this_wallet"), r.change)}
             {list(t("transfer.to_this_wallet"), r.toSelf)}
           </ul>
-          {r.farOwn.map((o) => (
+          {/* A shared wallet is restored from its setup file, which holds every address it has. */}
+          {(shared ? [] : r.farOwn).map((o) => (
             <p key={o.index} className="notice notice-warn" role="alert">
               {t("signer.far_index", {
                 n: o.index + 1,

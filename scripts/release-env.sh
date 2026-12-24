@@ -104,6 +104,33 @@ release_build() {
   )
 }
 
+# release_pay_page_build SRC [PNPM_OPTION…]: install the packages of pnpm-lock.yaml in the tree SRC and build the pay page
+# that ltr-walletd embeds (docs/PAY.md, "The page's files"). Before release_build, which with LTR_PAY_PAGE=required fails
+# without it. The options are `pnpm install`'s own (--offline, --store-dir).
+release_pay_page_build() {
+  local src="$1"
+  shift
+  (cd "$src" && pnpm install --frozen-lockfile "$@" && pnpm -r --filter '@ltr/pay-page...' --if-present run build)
+}
+
+# release_pay_page_check SRC PROGRAM: exit 0 when PROGRAM, an ltr-walletd, carries the pay page built in
+# SRC/apps/pay-page/dist (each file under assets/ by its hashed name; docs/PAY.md, "The page's files") and not the
+# variable that lets the tests' debug builds open the pay listener without it. 1, with the reason, otherwise.
+release_pay_page_check() {
+  local dist="$1/apps/pay-page/dist" program="$2" names f
+  [ -f "$dist/index.html" ] || { echo "release_pay_page_check: $dist holds no index.html: the pay page was not built" >&2; return 1; }
+  [ -f "$program" ] || { echo "release_pay_page_check: no program $program" >&2; return 1; }
+  names="$(cd "$dist" && find . -path './assets/*' -type f | sed 's|^\./||' | LC_ALL=C sort)"
+  [ -n "$names" ] || { echo "release_pay_page_check: $dist has no files under assets/" >&2; return 1; }
+  while IFS= read -r f; do
+    LC_ALL=C grep -qaF -- "$f" "$program" || { echo "release_pay_page_check: $program does not carry the pay page's $f" >&2; return 1; }
+  done <<<"$names"
+  if LC_ALL=C grep -qaF -- LTR_WALLET_PAY_TEST_NO_PAGE "$program"; then
+    echo "release_pay_page_check: $program is a debug build: it knows LTR_WALLET_PAY_TEST_NO_PAGE" >&2
+    return 1
+  fi
+}
+
 # release_browser_wallet_wanted SRC: exit 0 when the tree SRC's web wallet has a browser build to give (its
 # source or vite config reads VITE_WALLET_BACKEND), 1 while it has none.
 release_browser_wallet_wanted() {

@@ -70,6 +70,7 @@ jobs:
           python3 -I scripts/vectors/rescue_ref.py --check
           python3 -I scripts/vectors/message_ref.py --check
           python3 -I scripts/vectors/slh_wallet_ref.py --check
+          python3 -I scripts/vectors/p2pool_ref.py --check
           python3 -I scripts/vectors/split_ref.py --check
           python3 -I scripts/trace.py
       - name: differential walk (random chains, every verdict checked by the Python reference, 3 seeds)
@@ -168,8 +169,16 @@ jobs:
         run: cargo build --locked -p latarisd -p ltr-walletd -p ltr-explorer
       - name: web apps - Playwright's Chromium and its system libraries
         run: pnpm --filter @ltr/wallet-web exec playwright install --with-deps chromium
-      - name: web apps - end-to-end (Playwright - wallet, explorer, point of sale, website)
+      - name: web apps - end-to-end (Playwright - wallet, explorer, point of sale, pay page, website)
         run: pnpm -r --filter "./apps/*" --if-present run e2e
+      - name: keep the pay page's screenshots (every state, light and dark, desktop and phone)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pay-page-screenshots
+          path: apps/pay-page/test-results/pay/
+          retention-days: 7
+          if-no-files-found: ignore
       - name: keep the Playwright reports of a failed run
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -547,7 +556,10 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm -r --filter "./packages/*" --if-present run build
           pnpm --filter @ltr/wallet-web run build
-          cargo build --release --locked -p latarisd -p ltr-walletd -p ltr-miner
+          pnpm -r --filter "@ltr/pay-page..." --if-present run build
+          LTR_PAY_PAGE=required cargo build --release --locked -p latarisd -p ltr-walletd -p ltr-miner
+          . scripts/release-env.sh
+          release_pay_page_check . target/release/ltr-walletd
       - name: the .app (stage.mjs, tauri build --bundles app; unsigned)
         run: |
           node apps/desktop/scripts/stage.mjs
@@ -576,7 +588,7 @@ jobs:
         include:
           - id: chain
             shard: consensus, chain, node, mining
-            packages: -p ltr-primitives -p ltr-crypto -p ltr-consensus -p ltr-randomx -p ltr-json -p ltr-storage -p ltr-chain -p ltr-mempool -p ltr-node -p ltr-windows -p ltr-miner -p ltr-pool
+            packages: -p ltr-primitives -p ltr-crypto -p ltr-consensus -p ltr-randomx -p ltr-json -p ltr-storage -p ltr-chain -p ltr-mempool -p ltr-node -p ltr-windows -p ltr-miner -p ltr-pool -p ltr-p2pool
             randomx_timings: true
           - id: network
             shard: P2P, RPC, light client, latarisd
@@ -697,17 +709,19 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
       - name: pnpm, the version package.json names
         run: npm install -g "pnpm@$PNPM_VERSION" && pnpm --version
-      - name: the web wallet (the zip's web/wallet and the installer's)
+      - name: the web wallet (the zip's web/wallet and the installer's) and the pay page (in ltr-walletd.exe)
         run: |
           pnpm install --frozen-lockfile
           pnpm -r --filter "./packages/*" --if-present run build
           pnpm --filter @ltr/wallet-web run build
+          pnpm -r --filter "@ltr/pay-page..." --if-present run build
       - name: the program zip and the miner's zip (release_build_windows, release_windows_zip, release_windows_miner_zip; the DLL gate)
         run: |
           set -euo pipefail
           . scripts/release-env.sh
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-          release_build_windows "$PWD" target
+          LTR_PAY_PAGE=required release_build_windows "$PWD" target
+          release_pay_page_check "$PWD" "target/$RELEASE_WINDOWS_TRIPLE/release/ltr-walletd.exe"
           release_windows_zip "$PWD" target "$RUNNER_TEMP/stage" "$RUNNER_TEMP/out" "$version" "$(git log -1 --format=%ct)"
           release_windows_miner_zip "$PWD" target "$RUNNER_TEMP/stage" "$RUNNER_TEMP/out" "$version" "$(git log -1 --format=%ct)"
           (cd "$RUNNER_TEMP/out" && sha256sum -- *.zip >SHA256SUMS)

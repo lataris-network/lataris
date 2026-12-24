@@ -8,6 +8,8 @@
 pub mod addrsync;
 pub mod clock;
 pub mod coinselect;
+#[cfg(feature = "native")]
+pub mod cosigner;
 pub mod dbseal;
 pub mod derive;
 pub mod error;

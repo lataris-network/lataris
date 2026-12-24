@@ -17,7 +17,15 @@ export function WalletsPage() {
           <li>{x.t("wallets.web.li3")}</li>
           <li>{x.t("wallets.web.li4")}</li>
           <li>{x.t("wallets.web.li5")}</li>
+        </ul>
+        <p>{x.rich("wallets.web.p2")}</p>
+        <ul>
           <li>{x.t("wallets.web.li6")}</li>
+          <li>{x.t("wallets.web.li7")}</li>
+          <li>{x.t("wallets.web.li8")}</li>
+          <li>{x.t("wallets.web.li9")}</li>
+          <li>{x.t("wallets.web.li10")}</li>
+          <li>{x.t("wallets.web.li11")}</li>
         </ul>
       </Section>
 
@@ -42,6 +50,18 @@ export function WalletsPage() {
         </ul>
       </Section>
 
+      <Section id="pay-page" title={x.t("wallets.pay.title")}>
+        <p>{x.rich("wallets.pay.p1")}</p>
+        <ul>
+          <li>{x.rich("wallets.pay.li1")}</li>
+          <li>{x.rich("wallets.pay.li2")}</li>
+          <li>{x.rich("wallets.pay.li3", { count: x.n(10) })}</li>
+          <li>{x.rich("wallets.pay.li4")}</li>
+        </ul>
+        <p>{x.t("wallets.pay.p2")}</p>
+        <More doc="pay">{x.t("wallets.pay.more")}</More>
+      </Section>
+
       <Section id="coins" title={x.t("wallets.coins.title")}>
         <ul>
           <li>{x.rich("wallets.coins.control")}</li>
@@ -53,11 +73,27 @@ export function WalletsPage() {
         </ul>
       </Section>
 
+      <Section id="shared-wallets" title={x.t("wallets.shared.title")}>
+        <p>{x.t("wallets.shared.p1")}</p>
+        <p>{x.t("wallets.shared.p2")}</p>
+        <ul>
+          <li>{x.rich("wallets.shared.li1")}</li>
+          <li>{x.rich("wallets.shared.li2")}</li>
+          <li>{x.rich("wallets.shared.li3")}</li>
+        </ul>
+        <p>{x.rich("wallets.shared.keep")}</p>
+        <p>{x.t("wallets.shared.pay")}</p>
+        <p>{x.rich("wallets.shared.where")}</p>
+        <p>{x.rich("wallets.shared.limits")}</p>
+        <More doc="wallet">{x.t("wallets.qr.more")}</More>
+      </Section>
+
       <Section id="backup" title={x.t("wallets.backup.title")}>
         <p>{x.rich("wallets.backup.p1")}</p>
         <p>{x.t("wallets.backup.sheets")}</p>
         <p>{x.t("wallets.backup.p2")}</p>
-        <p>{x.t("wallets.backup.p3")}</p>
+        <p>{x.rich("wallets.backup.p3")}</p>
+        <p>{x.rich("wallets.backup.shared")}</p>
       </Section>
 
       <Section id="confirmations" title={x.t("wallets.confirmations.title")}>

@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { type RecoveryCard, wallet } from "../api";
+import { can } from "../backend";
 import { usePageTitle } from "../layout";
 import { QueryView, Section } from "./common";
 import { t } from "../i18n/t";
@@ -62,7 +63,8 @@ function PrintedCard({ card }: { card: RecoveryCard }) {
  * How to test a restore. A full test needs all 24 words, and after the wallet is created the
  * words never pass through a browser (review finding R-11): the service refuses `testrestore` to
  * a browser session. The test runs on the machine that runs the service; the browser offers the
- * three-word check of Settings instead.
+ * three-word check of Settings instead. The browser wallet has neither a service of the owner's nor that
+ * check, so its page does not show this.
  */
 function TestRestore() {
   return (
@@ -105,11 +107,13 @@ export function RecoveryCardPage() {
               </div>
             </div>
             <PrintedCard card={c} />
-            <div className="no-print">
-              <Section title={t("recoverycard.test_a_restore")}>
-                <TestRestore />
-              </Section>
-            </div>
+            {can("restore_test") && (
+              <div className="no-print">
+                <Section title={t("recoverycard.test_a_restore")}>
+                  <TestRestore />
+                </Section>
+              </div>
+            )}
           </div>
         )}
       </QueryView>

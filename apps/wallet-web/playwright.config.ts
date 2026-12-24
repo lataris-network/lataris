@@ -42,6 +42,8 @@ export default defineConfig({
     // The everyday features (send everything, several recipients, cancel, search, theme, …), on a wallet
     // service of their own, after the flows.
     { name: "everyday", testMatch: /everyday\.spec\.ts/, dependencies: ["desktop"], use: { ...desktop } },
+    // A shared wallet (2 of 3): three wallet services make it from their own pages and pay from it (e2e/shared.spec.ts).
+    { name: "shared", testMatch: /shared\.spec\.ts/, dependencies: ["desktop"], use: { ...desktop } },
     // The wallet in every language (e2e/languages.spec.ts), on the first wallet service; at phone size too.
     { name: "languages", testMatch: /languages\.spec\.ts/, dependencies: ["desktop"], use: { ...desktop } },
     ...(phone ? [{ name: "languages-phone", testMatch: /languages\.spec\.ts/, dependencies: ["desktop"], use: { ...phone } }] : []),

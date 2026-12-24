@@ -84,12 +84,14 @@ docker run --rm "$img" cat /usr/share/lataris-build-image/packages.txt | sha256s
 
 opts=(--rm --init --user "$(id -u):$(id -g)" -e HOME=/work/home -e CARGO_HOME=/work/cargo
       -v "$out/src:/src:ro" -v "$out/work:/work")
-# 1. The dependencies of Cargo.lock (network).
+# 1. The dependencies of Cargo.lock, and the pay page that ltr-walletd embeds (network; /src writable here only).
 docker run "${opts[@]}" -e CARGO_NET_OFFLINE=false "$img" \
   bash -c 'mkdir -p "$HOME" && cd /src && cargo fetch --locked'
+docker run --rm --init --user "$(id -u):$(id -g)" -e HOME=/work/home -v "$out/src:/src" -v "$out/work:/work" "$img" \
+  bash -c 'cd /src && pnpm install --frozen-lockfile && pnpm -r --filter "@ltr/pay-page..." --if-present run build'
 # 2. The release build (no network).
 docker run "${opts[@]}" --network none "$img" bash -c '
-  set -eu; . /src/scripts/release-env.sh; release_build /src /work/target
+  set -eu; . /src/scripts/release-env.sh; LTR_PAY_PAGE=required release_build /src /work/target
   cd /work/target/release && sha256sum "${RELEASE_BINS[@]}" > /work/SHA256SUMS'
 cat "$out/work/SHA256SUMS"
 ```
