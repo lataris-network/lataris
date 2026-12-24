@@ -188,6 +188,22 @@ final class WalletClient {
 	}
 
 	/**
+	 * Require that the wallet sees the chain now: its last sync went well, it is at its node's tip,
+	 * and no scan is under way. Until then an invoice it calls unpaid may have been paid.
+	 *
+	 * @throws WalletException When it does not, or there is no usable answer.
+	 */
+	public function require_at_tip(): void {
+		$r      = $this->wallet_info();
+		$synced = $r['synced_height'] ?? null;
+		$node   = $r['node_height'] ?? null;
+		if ( true !== $r['loaded'] || null !== ( $r['sync_error'] ?? null ) || ! is_int( $synced ) || ! is_int( $node ) || $synced < $node
+			|| true === ( $r['rescanning'] ?? false ) || true === ( $r['restore_scanning'] ?? false ) ) {
+			throw new WalletException( WalletException::BEHIND, 'getwalletinfo: the wallet does not follow its node at the moment' );
+		}
+	}
+
+	/**
 	 * `createinvoice` for exactly `$units`, checked: the invoice asks for that amount on a valid
 	 * address of this network and nothing has paid it yet.
 	 *

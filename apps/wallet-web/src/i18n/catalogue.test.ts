@@ -367,3 +367,12 @@ describe("the English catalogue", () => {
     expect(t("send.amount_ltr", { amount: "2 551.499 942 64" })).toBe("2 551.499 942 64 LTR");
   });
 });
+
+describe("Korean", () => {
+  it("keeps the spaces between its words", async () => {
+    await loadLanguage("ko");
+    // The longest single word of this wallet has nine syllables: a longer run is words run together.
+    const joined = Object.entries(catalogues.ko as Record<string, string>).filter(([, text]) => /[가-힣]{10,}/.test(text));
+    expect(joined).toEqual([]);
+  });
+});

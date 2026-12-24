@@ -19,7 +19,7 @@ import { Link, useLocation } from "react-router";
 import { type HistoryTx, type WalletHealth, wallet } from "../api";
 import { backupText, findingText, healthHeadline, recentReorgs, reorgText } from "../health";
 import { usePageTitle } from "../layout";
-import { paymentVerified } from "../network";
+import { minedCoinsWait, paymentVerified } from "../network";
 import { displayLabel } from "../text";
 import { useLoaded } from "../wallet";
 import { Block, QueryView } from "./common";
@@ -271,7 +271,7 @@ export function OverviewPage() {
               ]}
               total={{ label: tr("overview.total"), value: <Amount units={b.total_units} mode="ledger" /> }}
             />
-            <p className="hint">{tr("overview.available_coins_can_be_sent_now")}</p>
+            <p className="hint">{tr("overview.available_coins_can_be_sent_now", { blocks: minedCoinsWait(info.network) })}</p>
           </section>
         </div>
         <Block

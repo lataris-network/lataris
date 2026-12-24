@@ -14,13 +14,14 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+use ltr_consensus::sigcache::SigCache;
 use ltr_consensus::validation::{
     check_transaction, check_tx_inputs, is_final, sequence_lock, sequence_lock_satisfied,
     verify_tx_witnesses_with,
 };
-use ltr_consensus::{Coin, ConsensusError};
+use ltr_consensus::{Coin, ConsensusError, WitnessRules};
 use ltr_primitives::encode::{Decode, Encode, Reader, write_compact_size};
-use ltr_primitives::{Amount, Block, OutPoint, Transaction, TxOut, Txid, Wtxid};
+use ltr_primitives::{Amount, Block, BlockHash, OutPoint, Transaction, TxOut, Txid, Wtxid};
 
 pub use estimator::{FeeEstimator, MAX_TARGET};
 pub use policy::*;
@@ -229,6 +230,46 @@ struct Inputs {
     parents: BTreeSet<Txid>,
 }
 
+/// A transaction that passed every check of [`Mempool::check`]: what its signatures must be valid
+/// for, and what adding it does.
+#[derive(Clone, Debug)]
+pub struct Checked {
+    /// The outputs it spends, in input order.
+    pub spent: Vec<TxOut>,
+    /// The next block's witness rules.
+    pub rules: WitnessRules,
+    fee: Amount,
+    parents: BTreeSet<Txid>,
+    evicted: Vec<Txid>,
+}
+
+/// Proof that a transaction's signatures were verified, and what for: only [`Checked::verify`]
+/// makes one.
+#[derive(Debug)]
+pub struct Verified {
+    wtxid: Wtxid,
+    spent: Vec<TxOut>,
+    rules: WitnessRules,
+}
+
+impl Checked {
+    /// Verify the signatures of `tx`, the transaction checked, and remember a success in `cache`
+    /// for its block ([POL-10]).
+    pub fn verify(
+        &self,
+        tx: &Transaction,
+        genesis: BlockHash,
+        cache: &SigCache,
+    ) -> Result<Verified, ConsensusError> {
+        cache.verify_and_store(tx, &self.spent, genesis, self.rules)?;
+        Ok(Verified {
+            wtxid: tx.wtxid(),
+            spent: self.spent.clone(),
+            rules: self.rules,
+        })
+    }
+}
+
 /// Fee rate comparison `a_fee / a_size > b_fee / b_size` without division.
 fn rate_gt(a_fee: u64, a_size: u64, b_fee: u64, b_size: u64) -> bool {
     u128::from(a_fee) * u128::from(b_size) > u128::from(b_fee) * u128::from(a_size)
@@ -310,21 +351,53 @@ impl Mempool {
         chain: &impl ChainView,
         now: u64,
     ) -> Result<Accepted, MempoolError> {
+        self.accept_verified(tx, chain, now, None)
+    }
+
+    /// [`Mempool::accept`], with the signatures already verified if `verified` says so for the same
+    /// transaction, witness included, the outputs it spends now and the witness rules that hold
+    /// now. Otherwise they are verified here. Every other check is made here in any case.
+    pub fn accept_verified(
+        &mut self,
+        tx: Transaction,
+        chain: &impl ChainView,
+        now: u64,
+        verified: Option<&Verified>,
+    ) -> Result<Accepted, MempoolError> {
+        let checked = self.check(&tx, chain)?;
+        // Signatures last: the most expensive check.
+        let done = verified.is_some_and(|v| {
+            v.rules == checked.rules && v.spent == checked.spent && v.wtxid == tx.wtxid()
+        });
+        if !done {
+            let genesis = chain.params().genesis_hash;
+            match chain.sig_cache() {
+                Some(cache) => {
+                    cache.verify_and_store(&tx, &checked.spent, genesis, checked.rules)?;
+                }
+                None => verify_tx_witnesses_with(&tx, &checked.spent, genesis, checked.rules)?,
+            }
+        }
+        self.add(tx, checked, chain.tip_height(), now)
+    }
+
+    /// Everything [`Mempool::accept`] checks but the signatures, against the tip and the pool as
+    /// they are now; changes nothing.
+    pub fn check(&self, tx: &Transaction, chain: &impl ChainView) -> Result<Checked, MempoolError> {
         let txid = tx.txid();
-        let wtxid = tx.wtxid();
         if self.entries.contains_key(&txid) {
             return Err(MempoolError::AlreadyInMempool);
         }
         if tx.is_coinbase() {
             return Err(policy("POL-2", "a coinbase can only appear in a block"));
         }
-        check_transaction(&tx, chain.params().max_block_weight)?;
+        check_transaction(tx, chain.params().max_block_weight)?;
         let next_height = chain.tip_height() + 1;
         let rules = chain.params().witness_rules(next_height);
-        check_standard_tx_with(&tx, rules)?;
+        check_standard_tx_with(tx, rules)?;
 
         let tip_mtp = chain.tip_mtp();
-        if !is_final(&tx, next_height, tip_mtp) {
+        if !is_final(tx, next_height, tip_mtp) {
             return Err(ConsensusError::NonFinal(txid).into());
         }
 
@@ -332,16 +405,15 @@ impl Mempool {
             coins,
             conflicts,
             parents,
-        } = self.gather_inputs(&tx, chain, next_height)?;
-        check_standard_inputs_with(&tx, &coins, rules)?;
+        } = self.gather_inputs(tx, chain, next_height)?;
+        check_standard_inputs_with(tx, &coins, rules)?;
 
-        let fee = check_tx_inputs(&tx, &coins, next_height, chain.params().coinbase_maturity)?;
-        let lock = sequence_lock(&tx, &coins, |h| chain.mtp_at(h));
+        let fee = check_tx_inputs(tx, &coins, next_height, chain.params().coinbase_maturity)?;
+        let lock = sequence_lock(tx, &coins, |h| chain.mtp_at(h));
         if !sequence_lock_satisfied(lock, next_height, tip_mtp) {
             return Err(ConsensusError::SequenceLocked(txid).into());
         }
 
-        let weight = tx.weight();
         let vsize = tx.vsize();
         if u128::from(fee.units()) < u128::from(vsize) * u128::from(self.config.min_relay_fee_rate)
         {
@@ -355,7 +427,7 @@ impl Mempool {
         let evicted = if conflicts.is_empty() {
             Vec::new()
         } else {
-            self.check_replacement(&tx, &conflicts, &parents, fee, vsize)?
+            self.check_replacement(tx, &conflicts, &parents, fee, vsize)?
         };
         let evicted_set: HashSet<Txid> = evicted.iter().copied().collect();
         if parents.iter().any(|p| evicted_set.contains(p)) {
@@ -366,16 +438,32 @@ impl Mempool {
         }
 
         self.check_package_limits(&parents, vsize)?;
-        // Signatures last: the most expensive check.
-        let spent: Vec<TxOut> = coins.iter().map(|c| c.output.clone()).collect();
-        // Under the next block's witness rules, as for standardness above.
-        let genesis = chain.params().genesis_hash;
-        match chain.sig_cache() {
-            Some(cache) => cache.verify_and_store(&tx, &spent, genesis, rules)?,
-            None => verify_tx_witnesses_with(&tx, &spent, genesis, rules)?,
-        }
+        Ok(Checked {
+            spent: coins.into_iter().map(|c| c.output).collect(),
+            rules,
+            fee,
+            parents,
+            evicted,
+        })
+    }
 
-        self.remove_leaves_first(&evicted);
+    /// Add a transaction [`Mempool::check`] passed against the pool as it is, its signatures valid.
+    fn add(
+        &mut self,
+        tx: Transaction,
+        checked: Checked,
+        tip_height: u32,
+        now: u64,
+    ) -> Result<Accepted, MempoolError> {
+        let Checked {
+            fee,
+            parents,
+            evicted,
+            ..
+        } = checked;
+        let (txid, wtxid) = (tx.txid(), tx.wtxid());
+        let (weight, vsize) = (tx.weight(), tx.vsize());
+        let replaced = self.remove_leaves_first(&evicted);
         let seq = self.next_seq;
         self.next_seq += 1;
         self.insert_entry(MempoolEntry {
@@ -386,16 +474,34 @@ impl Mempool {
             weight,
             vsize,
             time: now,
-            height: chain.tip_height(),
+            height: tip_height,
             seq,
             parents,
             children: BTreeSet::new(),
             anc: Rate::default(),
             desc: Rate::default(),
         });
-        self.trim_to_size();
+        let trimmed = self.evict_to_size();
         if !self.entries.contains_key(&txid) {
+            // It does not stay, so nothing leaves for it: what it replaced, and what was evicted
+            // to make room, goes back as it was.
+            let mut back: Vec<MempoolEntry> = replaced;
+            for e in trimmed {
+                if e.txid == txid {
+                    self.estimator.record_failed(e.fee_rate());
+                } else {
+                    back.push(e);
+                }
+            }
+            // Parents before children.
+            back.sort_unstable_by_key(|e| e.seq);
+            for e in back {
+                self.insert_entry(e);
+            }
             return Err(policy("POL-7", "mempool full: fee rate too low to stay"));
+        }
+        for e in &trimmed {
+            self.estimator.record_failed(e.fee_rate());
         }
         Ok(Accepted {
             txid,
@@ -530,17 +636,25 @@ impl Mempool {
                 ));
             }
         }
-        let evicted_fees: u64 = evicted
+        let (evicted_fees, evicted_vsize) = evicted
             .iter()
             .filter_map(|t| self.entries.get(t))
-            .map(|e| e.fee.units())
-            .sum();
+            .fold((0_u64, 0_u64), |(fees, vsize), e| {
+                (fees + e.fee.units(), vsize + e.vsize)
+            });
         let required = u128::from(evicted_fees)
             + u128::from(vsize) * u128::from(self.config.min_relay_fee_rate);
         if u128::from(fee.units()) < required {
             return Err(policy(
                 "POL-6",
                 format!("fee {} must be at least {required}", fee.units()),
+            ));
+        }
+        // [POL-6] compares the package too. (Follows from the fee unless `tx` is larger.)
+        if !rate_gt(fee.units(), vsize, evicted_fees, evicted_vsize) {
+            return Err(policy(
+                "POL-6",
+                "fee rate not higher than that of all the transactions it replaces together",
             ));
         }
         // (d) no new unconfirmed inputs.
@@ -756,13 +870,26 @@ impl Mempool {
 
     /// [POL-7]: evict the lowest descendant-package fee rate (with its descendants) until within
     /// the size limit; among equal rates, the newest. The descendant-score index makes each
-    /// eviction O(log n) plus the [POL-5]-bounded rescoring of its relatives.
-    fn trim_to_size(&mut self) {
+    /// eviction O(log n) plus the [POL-5]-bounded rescoring of its relatives. Returns what was
+    /// evicted, for the caller to record as failed to confirm ([POL-12]) or to put back.
+    fn evict_to_size(&mut self) -> Vec<MempoolEntry> {
+        let mut evicted = Vec::new();
         while self.total_vsize > self.config.max_vsize {
             let Some(&(_, _, txid)) = self.by_desc.first() else {
                 break;
             };
-            self.remove_failed(txid);
+            let mut all: Vec<Txid> = vec![txid];
+            all.extend(self.descendants_of(txid));
+            evicted.extend(self.remove_leaves_first(&all));
+        }
+        evicted
+    }
+
+    /// [`Mempool::evict_to_size`] for good.
+    #[cfg(any(test, feature = "fuzzing"))]
+    fn trim_to_size(&mut self) {
+        for e in self.evict_to_size() {
+            self.estimator.record_failed(e.fee_rate());
         }
     }
 

@@ -58,6 +58,7 @@ final class Order {
 	 */
 	public function check( array $invoice, array $works = array(), ?int $now = null ): string {
 		$w = new FakeWallet();
+		$w->at_tip = true;
 		$invoice['address'] = $this->address;
 		$invoice['network'] = $this->network;
 		$raw                = inv( $invoice );
@@ -198,6 +199,41 @@ test(
 		same( 'note', $o->check( array( 'status' => 'expired' ) ), 'the late payment left the chain: a note' );
 		same( P::LATE, $o->state, 'still for the merchant' );
 		same( array( 'cancel:expired', 'hold:late', 'note:changed' ), $o->log, 'path' );
+	}
+);
+
+// "Expired" is the wallet's clock: a wallet that does not follow the chain says it of a paid invoice too.
+test(
+	'the time to pay is over while the wallet does not follow the chain: the order waits, it is not cancelled',
+	static function (): void {
+		$cases = array(
+			'at its node\'s tip, nobody paid' => array( 'cancel', array(), array() ),
+			'its last sync failed'            => array( 'none', array( 'sync_error' => 'connection refused' ), array() ),
+			'it is behind its node'           => array( 'none', array( 'synced_height' => 100 ), array() ),
+			'it never reached its node'       => array( 'none', array( 'synced_height' => null, 'node_height' => null ), array() ),
+			'it is scanning the chain'        => array( 'none', array( 'rescanning' => true ), array() ),
+			'it is scanning after a restore'  => array( 'none', array( 'restore_scanning' => true ), array() ),
+			'no wallet is open'               => array( 'none', array( 'loaded' => false ), array() ),
+			'the payment came to light'       => array( 'none', array(), array( 'status' => 'paid', 'received' => 150000000, 'confirmations' => 1, 'txids' => array( W_TX1 ) ) ),
+		);
+		foreach ( $cases as $why => list( $want, $info, $later ) ) {
+			$w    = new FakeWallet();
+			$read = 0;
+			$w->fallback = static function ( array $req ) use ( $info, $later, &$read ): array {
+				$tip    = array( 'loaded' => true, 'network' => 'main', 'synced_height' => 160, 'node_height' => 160, 'sync_error' => null, 'rescanning' => false, 'restore_scanning' => false );
+				$result = 'getinvoice' === $req['method']
+					? inv( ( ++$read > 1 ? $later : array() ) + array( 'status' => 'expired', 'address' => M_ADDR, 'network' => 'main' ) )
+					: array_merge( $tip, $info );
+				return array( 'status' => 200, 'body' => json_encode( array( 'jsonrpc' => '2.0', 'id' => $req['id'], 'result' => $result ) ) );
+			};
+			$c = new \LatarisPay\Core\WalletClient( 'http://127.0.0.1:47334/', static fn() => '__cookie__:ab', $w, 'main' );
+			try {
+				$action = Evaluator::check( $c, 7, M_ADDR, 150000000, P::AWAITING, P::AWAITING, 'main', 'everyday', 1767229200 + 60 )['decision']['action'];
+			} catch ( WalletException $e ) {
+				$action = 'none'; // The wallet service cannot be read: the order waits.
+			}
+			same( $want, $action, $why );
+		}
 	}
 );
 

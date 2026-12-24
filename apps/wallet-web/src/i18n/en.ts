@@ -241,7 +241,7 @@ export const en = {
   "overview.unlock": "Unlock",
   "overview.to_look_for_them": " to look for them.",
   "overview.balances": "Balances",
-  "overview.available_coins_can_be_sent_now": "Available coins can be sent now. Pending coins wait for a block. Mined coins can be spent after 100 blocks.",
+  "overview.available_coins_can_be_sent_now": "Available coins can be sent now. Pending coins wait for a block. Mined coins can be spent after {blocks} blocks.",
   "overview.send": "Send",
   "overview.receive": "Receive",
   "overview.recent_transactions": "Recent transactions",

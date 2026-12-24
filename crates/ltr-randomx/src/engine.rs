@@ -2,10 +2,12 @@
 //! with a small cache manager and pools of virtual machines.
 //!
 //! - **Caches.** At most `max_caches` (2 by default: 512 MiB; 1 for small machines). The chain pins the keys its
-//!   active tip needs next ([`PowHasher::pin`]); a pinned key's cache is never evicted for another key. Any other key
-//!   ("foreign": a fork with other keys, an attacker's headers) gets a cache only when a slot can be freed without
-//!   evicting a pinned key, and at most once every [`FOREIGN_REBUILD`]; otherwise the answer is [`PowError::Busy`],
-//!   which the caller treats as "try later", never as a verdict.
+//!   active tip needs next ([`PowHasher::pin`]). Any other key ("foreign": a fork with other keys, headers made
+//!   up by anyone) gets a cache at most once every [`FOREIGN_REBUILD`], in the place of a key that is not pinned. Where
+//!   the pinned keys have no place to spare (every cache holds one, or none does any more), it gets one at most
+//!   once every [`FOREIGN_OVER_PINNED`]: without that, a node with one cache could never follow a heavier chain that
+//!   left its own just before a change of key. Otherwise the answer is [`PowError::Busy`], which the caller treats
+//!   as "try later", never as a verdict.
 //! - **Builds.** One cache is built at a time (about a second, 256 MiB each), outside the lock that hashing uses, so
 //!   hashing under the keys already held goes on meanwhile.
 //! - **Virtual machines.** Pooled, one per thread that is hashing at the moment (2 MiB each), re-pointed at the cache
@@ -29,6 +31,11 @@ use crate::{Cache, LightVm, Options};
 pub const NAME: &str = "RandomX-LTR";
 /// The fewest seconds between two caches built for keys the chain did not pin.
 pub const FOREIGN_REBUILD: Duration = Duration::from_secs(10);
+/// The fewest seconds after a cache was built for a key the chain did not pin before another such key gets one at
+/// the pinned keys' expense: in the place of one when every cache holds one, or while none does. The pinned key's
+/// cache is built again when it is needed, so headers under keys of their sender's choice cost a node with one cache
+/// at most two builds a minute.
+pub const FOREIGN_OVER_PINNED: Duration = Duration::from_secs(60);
 /// Caches kept by default: the current and the next (or previous) epoch's.
 pub const DEFAULT_MAX_CACHES: usize = 2;
 
@@ -156,11 +163,8 @@ impl RandomxEngine {
     /// The slot to free for `key`, `Ok(None)` when one is free, or why `key` must wait.
     fn plan(&self, st: &State, key: &BlockHash) -> Result<Option<usize>, PowError> {
         let pinned = st.pinned.contains(key);
-        if !pinned
-            && st
-                .last_foreign_build
-                .is_some_and(|t| t.elapsed() < FOREIGN_REBUILD)
-        {
+        let waited = |least: Duration| st.last_foreign_build.is_none_or(|t| t.elapsed() >= least);
+        if !pinned && !waited(FOREIGN_REBUILD) {
             return Err(PowError::Busy(
                 "a cache for another key was built moments ago",
             ));
@@ -168,25 +172,24 @@ impl RandomxEngine {
         if st.slots.len() < self.max_caches {
             return Ok(None);
         }
-        // The least recently used slot whose key is not pinned; a pinned key may also take a pinned slot's place
-        // when every slot is pinned (one cache, two pinned keys).
+        let held = st
+            .slots
+            .iter()
+            .filter(|s| st.pinned.contains(&s.key))
+            .count();
+        let none_to_spare = !st.pinned.is_empty() && (held == 0 || held == st.slots.len());
+        if !pinned && none_to_spare && !waited(FOREIGN_OVER_PINNED) {
+            return Err(PowError::Busy("every cache holds a key the chain needs"));
+        }
+        // The least recently used slot whose key is not pinned, or, when every slot is pinned, the least recently
+        // used of all (one cache, two pinned keys; or another key's turn).
         let victim = st
             .slots
             .iter()
             .enumerate()
-            .filter(|(_, s)| !st.pinned.contains(&s.key))
-            .min_by_key(|(_, s)| s.last_used)
+            .min_by_key(|(_, s)| (st.pinned.contains(&s.key), s.last_used))
             .map(|(i, _)| i);
-        match victim {
-            Some(i) => Ok(Some(i)),
-            None if pinned => Ok(st
-                .slots
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, s)| s.last_used)
-                .map(|(i, _)| i)),
-            None => Err(PowError::Busy("every cache holds a key the chain needs")),
-        }
+        Ok(victim)
     }
 
     fn cache_for(&self, key: &BlockHash) -> Result<Arc<Cache>, PowError> {
@@ -216,13 +219,16 @@ impl RandomxEngine {
         );
         let mut st = self.lock();
         // Plan again: pins may have changed during the build.
-        let free = match self.plan(&st, key) {
+        let plan = self.plan(&st, key);
+        if !pinned {
+            st.last_foreign_build = Some(Instant::now());
+        }
+        let free = match plan {
             Ok(f) => f,
-            Err(e) if pinned => {
-                tracing::debug!(error = %e, "cache built for a key no longer pinned; used once");
+            Err(e) => {
+                tracing::debug!(error = %e, "cache built for a key with no place any more; used once");
                 return Ok(cache);
             }
-            Err(e) => return Err(e),
         };
         if let Some(i) = free {
             let old = st.slots.swap_remove(i);
@@ -231,9 +237,6 @@ impl RandomxEngine {
                 .retain(|vm| !Arc::ptr_eq(vm.cache(), &old.cache));
             st.reference_vms
                 .retain(|vm| !Arc::ptr_eq(vm.cache(), &old.cache));
-        }
-        if !pinned {
-            st.last_foreign_build = Some(Instant::now());
         }
         st.slots.push(Slot {
             key: *key,
@@ -387,4 +390,49 @@ fn hex_lower(bytes: &[u8]) -> String {
             let _ = write!(s, "{b:02x}");
             s
         })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_key_the_chain_did_not_pin_takes_a_pinned_keys_place_at_most_once_a_minute() {
+        // covers: [POW-2]
+        let key = |i: u8| BlockHash(Hash256::from_bytes([i; 32]));
+        let header = [0; HEADER_SIZE];
+        let engine = RandomxEngine::new(1);
+        engine.pin(&[key(1)]);
+        engine.hash(&key(1), &header).expect("pinned");
+        let last_foreign_build = |secs: u64| {
+            let at = Instant::now().checked_sub(Duration::from_secs(secs));
+            engine.lock().last_foreign_build = Some(at.expect("up for over a minute"));
+        };
+        last_foreign_build(50);
+        assert_eq!(
+            engine.hash(&key(2), &header),
+            Err(PowError::Busy("every cache holds a key the chain needs"))
+        );
+        assert_eq!(engine.cached_keys(), vec![key(1)]);
+        last_foreign_build(60);
+        engine.hash(&key(2), &header).expect("its turn");
+        assert_eq!(engine.cached_keys(), vec![key(2)]);
+        // Nor does the next one come sooner because the chain's key has no cache at the moment.
+        last_foreign_build(50);
+        assert!(matches!(
+            engine.hash(&key(3), &header),
+            Err(PowError::Busy(_))
+        ));
+        assert_eq!(engine.cached_keys(), vec![key(2)]);
+        // The chain's key takes its place back at once, and the next key waits again.
+        engine.hash(&key(1), &header).expect("pinned");
+        assert_eq!(engine.cached_keys(), vec![key(1)]);
+        assert!(matches!(
+            engine.hash(&key(3), &header),
+            Err(PowError::Busy(_))
+        ));
+        assert_eq!(engine.cached_keys(), vec![key(1)]);
+    }
 }

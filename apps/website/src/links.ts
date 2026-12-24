@@ -20,6 +20,9 @@ export const TESTNET_WALLET_URL = "https://testnet-wallet.lataris.com";
 /** The main network's explorer. */
 export const MAIN_EXPLORER_URL = "https://explorer.lataris.com/";
 
+/** The main network explorer's Network page. */
+export const NETWORK_PAGE_URL = `${MAIN_EXPLORER_URL}network`;
+
 /** The DNS seeds both networks look up (docs/LAUNCH.md): each network dials them on its own port. */
 export const SEEDS = ["seed1.lataris.com", "seed2.lataris.com", "seed3.lataris.com"] as const;
 

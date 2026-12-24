@@ -20,6 +20,7 @@ import {
 import { isUneconomic, spendCost } from "../dust";
 import { usePageTitle } from "../layout";
 import { type AddressWarning, warningsFor } from "../lookalike";
+import { minedCoinsWait } from "../network";
 import { addressKey, duplicateError, duplicateOf, MAX_RECIPIENTS, outputsOf, type Recipient, totalUnits } from "../recipients";
 import { reviewPayment, samePayment } from "../review";
 import { cameraAvailable, QrScanner } from "../scan";
@@ -702,7 +703,7 @@ function FormStep({ initial, onReview }: { initial: Draft; onReview: (r: Review)
           ]}
         />
       </Sheet>
-      <p className="hint">{tr("overview.available_coins_can_be_sent_now")}</p>
+      <p className="hint">{tr("overview.available_coins_can_be_sent_now", { blocks: minedCoinsWait(network) })}</p>
     </div>
     </div>
   );

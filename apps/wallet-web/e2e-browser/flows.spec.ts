@@ -212,15 +212,20 @@ test("auto-lock: signing locks after idle time, the vault closes after hidden ti
   await expect(page.getByText("Confirm with your password")).toBeVisible();
   await expect(page.getByLabel("Wallet password")).toBeVisible();
 
-  // Unlock again from the rail; then hide the page: locked after 60 s hidden (1 s here), closed after 15 min
-  // hidden (15 s here): the unlock screen.
+  // The rail's link leads to the unlock screen.
   await page.getByRole("link", { name: /Locked/ }).click();
+  await heading(page, "Unlock your wallet");
+
+  // Then hidden, on a slower fast clock, so that a slow machine sees the wallet open before it locks: 5 minutes idle
+  // are 30 s, 60 s hidden are 6 s, 15 minutes hidden are 90 s. It locks well before the idle time, then closes: the
+  // unlock screen.
+  await page.goto("/?fast=10");
   await heading(page, "Unlock your wallet");
   await unlock(page);
   await expect(unlockedChip(page)).toBeVisible();
   await setHidden(page, true);
-  await expect(page.getByRole("link", { name: /Locked/ })).toBeVisible({ timeout: 12_000 });
-  await expect(page.getByRole("heading", { level: 1, name: "Unlock your wallet" })).toBeVisible({ timeout: 45_000 });
+  await expect(page.getByRole("link", { name: /Locked/ })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("heading", { level: 1, name: "Unlock your wallet" })).toBeVisible({ timeout: 120_000 });
   await setHidden(page, false);
   await expect(page.getByRole("link", { name: "Restore with your recovery words" })).toBeVisible();
 });

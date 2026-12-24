@@ -42,6 +42,9 @@ ltr-walletd --network main --webhook-url https://shop.example.com/wp-json/latari
 ltr-wallet-cli --network main call createwatchonly - < shop-watch.json
 ```
 
+The new wallet scans the chain first and makes no invoice until that is done (`getwalletinfo` shows
+`rescanning: false`): an address of these keys that was paid earlier must not be given to a new order.
+
 Payments to the shop's addresses arrive in the real wallet, which spends them; the watch-only copy on the
 server only watches. When it runs low on unused keys, `getwalletinfo` warns, and `importwatchkeys` adds a
 later export. Even watch-only, the credential can read every invoice and its label, stop the service, and
@@ -91,7 +94,7 @@ WooCommerce > Settings > Payments > LTR (Lataris):
 | Title, Description | "Pay with LTR" | what the customer sees at checkout |
 | Fixed rate | none | only when the shop currency is not LTR: how much of the shop currency 1 LTR is worth, a decimal number above zero with at most 8 decimals (`0.25`). The rate is stated in the shop currency at the time it is saved (the settings page names it), applied when the order is placed and stored on the order; never fetched from anywhere. **It is used only for orders in that currency**: with a currency switcher (multi-currency plugins), an order an administrator makes in another currency, or after the shop's base currency changes, payment in LTR is not offered and such orders are refused. After changing the base currency, enter the rate again |
 | When an order counts as paid | Everyday orders | the level of the confirmation meter (below) |
-| Time to pay | 60 minutes | 10 minutes to a day; the invoice's `expires_in`. A filter, `lataris_pay_invoice_expiry`, can set any value the wallet accepts. **Stock**: WooCommerce reduces stock when the order goes on hold at checkout, so an unpaid order keeps its items reserved until the time to pay ends; the first check after that (within about a minute) cancels it and WooCommerce puts the stock back. Anyone can place such orders, as with bank transfer: for scarce items, set a short time to pay. WooCommerce's own "Hold stock (minutes)" setting applies to pending orders only, not to these on-hold orders. If the wallet service cannot be read when the time ends, the order waits until it can: the plugin never cancels an order without reading its payment request |
+| Time to pay | 60 minutes | 10 minutes to a day; the invoice's `expires_in`. A filter, `lataris_pay_invoice_expiry`, can set any value the wallet accepts. **Stock**: WooCommerce reduces stock when the order goes on hold at checkout, so an unpaid order keeps its items reserved until the time to pay ends; the first check after that (within about a minute) cancels it and WooCommerce puts the stock back. Anyone can place such orders, as with bank transfer: for scarce items, set a short time to pay. WooCommerce's own "Hold stock (minutes)" setting applies to pending orders only, not to these on-hold orders. If the wallet service cannot be read when the time ends, or has no node, is behind its node or is scanning the chain, the order waits until it can: the plugin never cancels an order without reading its payment request from a wallet at its node's tip |
 
 **The shop currency LTR.** The plugin adds "Lataris (LTR)" to WooCommerce's currencies (WooCommerce >
 Settings > General). WooCommerce shows prices with its own number of decimals (2 by default); set up to

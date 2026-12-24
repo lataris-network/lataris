@@ -40,6 +40,8 @@ pub mod seeds;
 mod service;
 pub mod socks5;
 pub mod transport;
+#[cfg(feature = "node")]
+pub mod txrequests;
 pub mod util;
 pub mod wire;
 

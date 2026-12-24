@@ -88,6 +88,8 @@ test("restore from sheets: the first valid sheet says how many are needed, a she
   await page.getByRole("link", { name: "Restore from recovery words" }).click();
   await heading(page, "Restore your wallet");
   await page.getByLabel("Sheets", { exact: true }).check();
+  // The passphrase and what is said of it are under "Advanced", as on the create screen.
+  await page.getByText("Advanced", { exact: true }).click();
   await expect(page.getByText("A passphrase is never on a sheet.", { exact: false })).toBeVisible();
   await page.getByLabel("New wallet password", { exact: true }).fill(THIRD_PASSWORD);
   await page.getByLabel("Type it again", { exact: true }).first().fill(THIRD_PASSWORD);

@@ -64,7 +64,11 @@ fn restore_from_genesis_finds_every_wallet_output() {
         sync(&reference, &Rpc(&a)).unwrap();
         assert_eq!(reference.lock().unwrap().synced_height(), Some(tip));
 
-        let light = light(&dir.join("light"), &[a.p2p_addr(), b.p2p_addr()]);
+        // By filters only: a machine too slow to have both peers within 15 s would read whole blocks, which
+        // finds these outputs in two passes (the next test).
+        let light = light_with(&dir.join("light"), &[a.p2p_addr(), b.p2p_addr()], |cfg| {
+            cfg.block_scan = false;
+        });
         let w = restored(dir);
         let src = source(&light, &w);
         sync_light(&w, &src, tip);
@@ -88,6 +92,45 @@ fn restore_from_genesis_finds_every_wallet_output() {
         );
         assert_eq!(PaymentState::of(tip, tip, 3), PaymentState::Confirming(1));
         assert!(src.caught_up().unwrap());
+        light.shutdown();
+    });
+}
+
+/// A restore that reads whole blocks (one node, so no filter can be cross-checked) finds in one pass what a
+/// wallet on a full node finds in one pass: a payment past the address window, in a block before the
+/// payment that widens it, is not among them. One rescan with the wider window finds the rest.
+#[test]
+fn a_restore_from_whole_blocks_and_one_rescan_find_every_wallet_output() {
+    deadline(300, |dir| {
+        let a = node(dir, "a", true);
+        let reference = reference(dir);
+        mine_to(&a, 1, &receive(&reference, 22));
+        mine_to(&a, 5, &TestKey::new(77).lock());
+        mine_to(&a, 1, &receive(&reference, 5));
+        mine_to(&a, 101, &receive(&reference, 0));
+        mine_to(&a, 1, &receive(&reference, 30));
+        let tip = height(&a);
+        wait_index(&a);
+
+        let light = light(&dir.join("light"), &[a.p2p_addr()]);
+        let w = restored(dir);
+        let src = source(&light, &w);
+        for (pass, found) in [("first", 1 + 101), ("rescan", 1 + 1 + 101 + 1)] {
+            if pass == "rescan" {
+                reference.lock().unwrap().rescan().unwrap();
+                w.lock().unwrap().rescan().unwrap();
+            }
+            sync(&reference, &Rpc(&a)).unwrap();
+            sync_light(&w, &src, tip);
+            assert_eq!(
+                w.lock().unwrap().balances(),
+                reference.lock().unwrap().balances(),
+                "{pass}"
+            );
+            assert_eq!(txids(&w), txids(&reference), "{pass}");
+            assert_eq!(txids(&w).len(), found, "{pass}");
+        }
+        assert_eq!(light.status().scan, ScanMode::Blocks);
         light.shutdown();
     });
 }

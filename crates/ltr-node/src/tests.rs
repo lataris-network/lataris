@@ -13,9 +13,35 @@ fn open(dir: &Path) -> Node {
     Node::open(NodeConfig::new(dir, Network::Regtest)).expect("open")
 }
 
+/// Something that happens to the node between two holds of its lock.
+type Race = Box<dyn FnOnce(&Node)>;
+
+thread_local! {
+    /// Runs once in the next [`Node::submit_tx`] of this thread, after the signatures were verified
+    /// and before the transaction is accepted.
+    pub(super) static BEFORE_ACCEPT: std::cell::RefCell<Option<Race>> =
+        const { std::cell::RefCell::new(None) };
+    /// The OS error the next [`read_changed_block`] of this thread fails with, once.
+    pub(super) static READ_FAILS_WITH: std::cell::Cell<Option<i32>> =
+        const { std::cell::Cell::new(None) };
+}
+
 fn pay(node: &Node, key: &TestKey, prev: (OutPoint, TxOut), fee: u64) -> Transaction {
     let value = prev.1.value.units();
     let mut tx = spend(&[prev.0], vec![key.out(value - fee)]);
+    sign_p2pqh(&mut tx, 0, key, &[prev.1], node.params().genesis_hash);
+    tx
+}
+
+fn pay_to(
+    node: &Node,
+    key: &TestKey,
+    to: &TestKey,
+    prev: (OutPoint, TxOut),
+    fee: u64,
+) -> Transaction {
+    let value = prev.1.value.units();
+    let mut tx = spend(&[prev.0], vec![to.out(value - fee)]);
     sign_p2pqh(&mut tx, 0, key, &[prev.1], node.params().genesis_hash);
     tx
 }
@@ -737,6 +763,177 @@ fn damage_found_by_any_read_stops_the_node_without_writing_the_chainstate() {
 }
 
 #[test]
+fn after_a_fatal_error_shutdown_leaves_the_chainstate_as_last_written() {
+    // covers: [CHAIN-7]
+    let stored_best = |dir: &Path| {
+        let db = ltr_storage::ChainDb::open(&dir.join("regtest/chain.redb")).expect("open");
+        db.meta(ltr_storage::META_BEST_BLOCK)
+            .expect("meta")
+            .expect("marker")
+    };
+    let key = TestKey::new(1);
+    for fatal in [true, false] {
+        let dir = tempfile::tempdir().expect("tmp");
+        let mut config = NodeConfig::new(dir.path(), Network::Regtest);
+        // Written on the way out only.
+        config.chain.flush_every_blocks = 1_000;
+        let node = Node::open(config.clone()).expect("open");
+        node.generate(5, &key.lock(), 1_000_000).expect("generate");
+        if fatal {
+            node.stop_on_fatal("a write failed".into());
+        }
+        let tip = node.state().chain.tip().hash;
+        let height = node.state().chain.height();
+        node.shutdown().expect("shutdown");
+        assert_eq!(node.dir(), dir.path().join("regtest"));
+        drop(node);
+        let want = if fatal {
+            ltr_consensus::params(Network::Regtest).genesis_hash
+        } else {
+            tip
+        };
+        assert_eq!(stored_best(dir.path()), want.as_bytes(), "fatal: {fatal}");
+        // Either way the next start is at the same tip.
+        let node = Node::open(config).expect("reopen");
+        assert_eq!(node.state().chain.tip().hash, tip);
+        assert_eq!(node.state().chain.height(), height);
+    }
+}
+
+#[test]
+fn a_mempool_update_that_cannot_read_its_block_is_made_later() {
+    // covers: [CHAIN-7]
+    let dir = tempfile::tempdir().expect("tmp");
+    let key = TestKey::new(1);
+    let node = open(dir.path());
+    node.generate(101, &key.lock(), 1_000_000)
+        .expect("generate");
+    let tx = pay(&node, &key, coinbase_out(&node, 1), 10_000);
+    node.submit_tx(tx.clone()).expect("accept");
+    let mut events = node.subscribe();
+    READ_FAILS_WITH.with(|f| f.set(Some(out_of_file_handles_codes()[0])));
+    let hash = node.generate(1, &key.lock(), 1_000_000).expect("mine")[0];
+    assert!(node.fatal_error().is_none());
+    assert!(events.try_recv().is_err(), "not announced yet");
+    // The next call, here an idle round of background validation, catches up.
+    node.background_validation_step(1).expect("step");
+    assert!(node.state().mempool.is_empty(), "the block has it");
+    assert_eq!(
+        events.try_recv().expect("event"),
+        NodeEvent::BlockConnected { hash, height: 102 }
+    );
+}
+
+/// Submit `tx`, with `race` happening once its signatures are verified.
+fn submit_racing(
+    node: &Node,
+    tx: &Transaction,
+    race: impl FnOnce(&Node) + 'static,
+) -> Result<Accepted, MempoolError> {
+    BEFORE_ACCEPT.with(|b| *b.borrow_mut() = Some(Box::new(race)));
+    let r = node.submit_tx(tx.clone());
+    assert!(BEFORE_ACCEPT.with(|b| b.borrow().is_none()), "it happened");
+    r
+}
+
+#[test]
+fn a_transaction_whose_signature_is_wrong_does_not_wait_for_the_node() {
+    // covers: [POL-10]
+    let dir = tempfile::tempdir().expect("tmp");
+    let key = TestKey::new(1);
+    let node = open(dir.path());
+    node.generate(110, &key.lock(), 1_000_000)
+        .expect("generate");
+    let mut tx = pay(&node, &key, coinbase_out(&node, 1), 10_000);
+    tx.inputs[0].witness.0[1][7] ^= 1;
+    BEFORE_ACCEPT.with(|b| *b.borrow_mut() = Some(Box::new(|_: &Node| ())));
+    assert!(
+        matches!(node.submit_tx(tx), Err(MempoolError::Consensus(e)) if e.is_witness_failure())
+    );
+    let kept = BEFORE_ACCEPT.with(std::cell::RefCell::take);
+    assert!(
+        kept.is_some(),
+        "it is refused before the node's lock is taken to add it"
+    );
+}
+
+#[test]
+fn a_transaction_is_judged_by_the_chain_and_mempool_at_the_moment_it_is_added() {
+    // covers: [POL-4] [POL-6] [POL-10]
+    let dir = tempfile::tempdir().expect("tmp");
+    let (key, other) = (TestKey::new(1), TestKey::new(2));
+    let node = open(dir.path());
+    node.generate(110, &key.lock(), 1_000_000)
+        .expect("generate");
+
+    // Nothing happens in between: accepted, the success remembered for the block.
+    let tx = pay(&node, &key, coinbase_out(&node, 1), 10_000);
+    submit_racing(&node, &tx, |_| ()).expect("accept");
+    assert_eq!(node.state().chain.sig_cache().len(), 1);
+
+    // A block with the same transaction arrives in between.
+    let tx = pay(&node, &key, coinbase_out(&node, 2), 10_000);
+    let same = tx.clone();
+    let r = submit_racing(&node, &tx, move |n| {
+        n.submit_tx(same).expect("accept");
+        n.generate(1, &TestKey::new(3).lock(), 1_000_000)
+            .expect("mine");
+    });
+    assert_eq!(r, Err(MempoolError::AlreadyConfirmed));
+
+    // A block spends its coin in another way.
+    let tx = pay(&node, &key, coinbase_out(&node, 3), 10_000);
+    let spent = coinbase_out(&node, 3);
+    let double = pay_to(&node, &key, &other, spent.clone(), 20_000);
+    let r = submit_racing(&node, &tx, move |n| {
+        n.submit_tx(double).expect("accept");
+        n.generate(1, &TestKey::new(3).lock(), 1_000_000)
+            .expect("mine");
+    });
+    assert_eq!(r, Err(MempoolError::MissingInputs(vec![spent.0])));
+
+    // Another spend of its coin enters the mempool, paying more.
+    let tx = pay(&node, &key, coinbase_out(&node, 4), 10_000);
+    let double = pay_to(&node, &key, &other, coinbase_out(&node, 4), 20_000);
+    let winner = double.txid();
+    let r = submit_racing(&node, &tx, move |n| {
+        n.submit_tx(double).expect("accept");
+    });
+    assert!(
+        matches!(&r, Err(MempoolError::Policy { rule: "POL-6", .. })),
+        "{r:?}"
+    );
+    assert!(node.state().mempool.get(&winner).is_some());
+    assert!(node.state().mempool.get(&tx.txid()).is_none());
+
+    // Its unconfirmed parent leaves the mempool: the tip goes, and the coinbase the parent spends
+    // is one block too young again.
+    let (tip, height) = {
+        let st = node.state();
+        (st.chain.tip().hash, st.chain.height())
+    };
+    let parent = pay(&node, &key, coinbase_out(&node, height + 1 - 100), 10_000);
+    node.submit_tx(parent.clone()).expect("just mature");
+    let output = OutPoint::new(parent.txid(), 0);
+    let child = pay(&node, &key, (output, parent.outputs[0].clone()), 10_000);
+    let r = submit_racing(&node, &child, move |n| {
+        n.invalidate_block(tip).expect("invalidate");
+    });
+    assert_eq!(r, Err(MempoolError::MissingInputs(vec![output])));
+
+    // An invalid signature is refused, and remembered nowhere.
+    let mut bad = pay(&node, &key, coinbase_out(&node, 5), 10_000);
+    bad.outputs[0].value = ltr_primitives::Amount::from_units(1_000_000);
+    let entries = node.state().chain.sig_cache().len();
+    assert!(matches!(
+        node.submit_tx(bad.clone()),
+        Err(MempoolError::Consensus(e)) if e.is_witness_failure()
+    ));
+    assert_eq!(node.state().chain.sig_cache().len(), entries);
+    assert!(node.state().mempool.get(&bad.txid()).is_none());
+}
+
+#[test]
 fn a_fatal_error_reported_from_outside_stops_the_node() {
     // covers: [CHAIN-7]
     let dir = tempfile::tempdir().expect("tmp");
@@ -1023,4 +1220,40 @@ fn disk_usage_walks_the_data_directory_at_most_once_per_ttl() {
     // The real walk then sees the file.
     let real = node.disk_usage_at(t1 + DISK_USAGE_TTL * 2, || ops::disk_usage(node.dir()));
     assert!(real.data_bytes >= first.data_bytes + 100_000, "{real:?}");
+}
+
+#[test]
+fn a_block_that_can_never_be_read_for_the_mempool_update_does_not_hold_back_the_later_ones() {
+    // covers: [CHAIN-5]
+    for (code, what) in [(5, "EIO"), (13, "EACCES"), (2, "ENOENT")] {
+        let dir = tempfile::tempdir().expect("tmp");
+        let key = TestKey::new(1);
+        let node = open(dir.path());
+        node.generate(3, &key.lock(), 1_000_000).expect("generate");
+        let mut events = node.subscribe();
+        for n in 0..5 {
+            // The first of the five blocks can never be read; the others can.
+            let waits = {
+                let mut st = node.state();
+                let left = st.chain.take_events();
+                let waits = !left.is_empty();
+                st.chain.return_events(left);
+                waits
+            };
+            if n == 0 || waits {
+                READ_FAILS_WITH.with(|f| f.set(Some(code)));
+            }
+            node.generate(1, &key.lock(), 1_000_000).expect("mine");
+        }
+        READ_FAILS_WITH.with(|f| f.set(None));
+        let mut seen = 0;
+        while events.try_recv().is_ok() {
+            seen += 1;
+        }
+        assert!(
+            node.fatal_error().is_some() || seen >= 4,
+            "{what}: the node runs on at height {}, and told of {seen} of its 5 new blocks",
+            node.state().chain.height()
+        );
+    }
 }

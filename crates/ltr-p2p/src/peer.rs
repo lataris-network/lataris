@@ -138,6 +138,9 @@ pub(crate) struct Peer {
     pub pending_getdata: VecDeque<Inv>,
     /// Blocks whose filters a `getcfilters` asked for, served like `getdata` ([P2P-20]).
     pub pending_cfilters: VecDeque<BlockHash>,
+    /// Blocks of the filter index its requests for filter headers read ([P2P-20]): charged as they are
+    /// answered; while any are owed, its next messages wait.
+    pub filter_reads: TokenBucket,
     /// Bytes received while `pending_getdata` was not empty: they count as unprocessed until it
     /// empties, so a peer that requests faster than it reads is stopped at the read budget
     /// ([P2P-11]).
@@ -185,6 +188,7 @@ impl Peer {
         now: Instant,
         unix: u64,
         max_send_queue: usize,
+        filter_reads: (u64, u64),
     ) -> Self {
         Self {
             id,
@@ -229,6 +233,11 @@ impl Peer {
             inv_bucket: TokenBucket::new(100_000, 5_000, now),
             pending_getdata: VecDeque::new(),
             pending_cfilters: VecDeque::new(),
+            filter_reads: TokenBucket::new(
+                filter_reads.0.saturating_mul(1_000),
+                filter_reads.1,
+                now,
+            ),
             held_recv: 0,
             transport: None,
             pin: None,
@@ -247,11 +256,12 @@ impl Peer {
     }
 
     /// Whether the peer's next message may be processed now ([P2P-11]): no requests of its own
-    /// waiting, its send queue below `serve_limit` (from the handshake on), and a token for its
-    /// message rate (taken when the rest allows).
+    /// waiting, its send queue below `serve_limit` (from the handshake on), its reads of the filter
+    /// index paid for ([P2P-20]), and a token for its message rate (taken when the rest allows).
     pub(crate) fn ready(&mut self, serve_limit: usize, now: Instant) -> bool {
         let busy = self.handshake_done
-            && (self.has_requests_waiting() || self.io.send_queued() >= serve_limit);
+            && (self.has_requests_waiting() || self.io.send_queued() >= serve_limit)
+            || !self.filter_reads.has(0, now);
         !busy && self.msg_bucket.take(now)
     }
 

@@ -435,7 +435,7 @@ export const ja: Catalogue = {
   "overview.unlock": "ロック解除",
   "overview.to_look_for_them": "して探してください。",
   "overview.balances": "残高",
-  "overview.available_coins_can_be_sent_now": "利用可能なコインは今すぐ送金できます。保留中のコインはブロックを待っています。マイニングしたコインは100ブロック後に使用できます。",
+  "overview.available_coins_can_be_sent_now": "利用可能なコインは今すぐ送金できます。保留中のコインはブロックを待っています。マイニングしたコインは{blocks}ブロック後に使用できます。",
   "overview.send": "送金",
   "overview.receive": "受け取り",
   "overview.recent_transactions": "最近のトランザクション",

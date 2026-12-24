@@ -27,10 +27,11 @@ pub(super) const GAP_META: &str = "gap";
 /// The meta key kept while a rescan has not reached the node's tip.
 pub(super) const RESCAN_META: &str = "rescanning";
 
-/// Why a wallet that is rescanning hands out no address.
-pub const RESCANNING: &str = "this wallet is scanning the chain again from its birth height (a \
-     rescan): it hands out addresses again once the scan reaches the node's tip and the node has \
-     caught up with the network, so that it never hands out an address the scan may yet find paid";
+/// Why a wallet that is rescanning, or was just made from public keys, hands out no address.
+pub const RESCANNING: &str = "this wallet is scanning the chain from its birth height (a new \
+     watch-only or multisig wallet, or a rescan): it hands out addresses once the scan reaches the \
+     node's tip and the node has caught up with the network, so that it never hands out an address \
+     the scan may yet find paid";
 
 /// The widest window a rescan may ask for ([WAL-5]): unused addresses past the last used one
 /// on each chain. Every address in the window is a key the wallet derives and keeps, on both
@@ -81,13 +82,23 @@ impl Wallet {
     }
 
     /// True from a rescan ([`Wallet::rescan`], [`Wallet::rescan_with_gap`], the one an unlock
-    /// starts after `gap_exceeded`) until a sync brings it to the node's tip, with the node caught
+    /// starts after `gap_exceeded`), and from the creation of a watch-only or multisig wallet, until a sync brings it to the node's tip, with the node caught
     /// up with the network ([`Wallet::finish_rescan`]). Meanwhile the wallet hands out no address
     /// ([`RESCANNING`]): the scan may yet find a payment to the next one, which the old wallet or
     /// another program on the same words handed out, and an invoice on it would be credited with
     /// that old payment. Kept in the wallet database, so a restart does not end it.
     pub fn rescanning(&self) -> bool {
         self.rescanning
+    }
+
+    /// A wallet just made from public keys (watch-only, multisig) scans before it hands out an
+    /// address, as a rescan does: its keys may have been used before it was made (a lost server
+    /// set up again, a watch-only copy of a wallet with a history), and an invoice on an address
+    /// paid long ago would be credited with that old payment.
+    #[cfg(feature = "native")]
+    pub(super) fn scan_first(&mut self, batch: &mut Batch) {
+        Self::stage_rescanning(batch);
+        self.rescanning = true;
     }
 
     /// Record in `batch` that a rescan starts; [`Wallet::rescanning`] once it is committed.

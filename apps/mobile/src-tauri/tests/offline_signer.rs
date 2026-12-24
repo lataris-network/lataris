@@ -277,10 +277,6 @@ fn a_payment_built_on_the_computer_is_signed_on_the_offline_phone_and_accepted_b
     let made = computer.ok("createwatchonly", json!({ "keys": as_read(watch_frames) }));
     assert_eq!(made["keys"], 40, "{made}");
     assert_eq!(computer.ok("getwalletinfo", json!([]))["kind"], "watchonly");
-    let receive = computer.ok("getreceiveaddress", json!([]));
-    assert_eq!(receive, export["first_address"]);
-
-    // Coins arrive at the watch-only wallet (a coinbase, then its maturity).
     let elsewhere = {
         let mut w = ltr_wallet::Wallet::create(
             &tmp.path().join("elsewhere"),
@@ -296,6 +292,18 @@ fn a_payment_built_on_the_computer_is_signed_on_the_offline_phone_and_accepted_b
             .1
             .to_string()
     };
+    // It scans the chain before it hands out its first address.
+    let refused = computer.call("getreceiveaddress", json!([]));
+    assert_eq!(
+        refused["error"]["data"]["reason"], "wallet_not_synced",
+        "{refused}"
+    );
+    node.mine(1, &elsewhere);
+    computer.sync();
+    let receive = computer.ok("getreceiveaddress", json!([]));
+    assert_eq!(receive, export["first_address"]);
+
+    // Coins arrive at the watch-only wallet (a coinbase, then its maturity).
     node.mine(1, receive.as_str().unwrap());
     node.mine(101, &elsewhere);
     computer.sync();

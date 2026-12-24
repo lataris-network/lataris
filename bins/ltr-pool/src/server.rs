@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -58,9 +58,14 @@ pub struct PoolConfig {
     /// An authorized connection with no accepted share for this long is closed. Other lines
     /// (empty ones, repeated `authorize`, refused or stale shares) do not keep it open.
     pub idle_timeout: Duration,
+    /// A connection from which nothing at all has arrived for this long gives its place to a new one
+    /// from the same address, when the address has `max_per_ip` open: what a line that broke without
+    /// a word leaves behind does not keep its miner out.
+    pub silent_after: Duration,
     /// A write that takes longer than this closes the connection.
     pub write_timeout: Duration,
-    /// Consecutive refused requests or shares after which a connection is closed.
+    /// Consecutive refused requests or shares after which a connection is closed; also when so many
+    /// more shares missed their target than were accepted.
     pub max_errors: u32,
     /// Shares a second one connection may send once it has had a share accepted (each costs a RandomX hash).
     pub max_submits_per_sec: usize,
@@ -84,6 +89,7 @@ impl PoolConfig {
             handshake_timeout: Duration::from_secs(30),
             first_share_timeout: Duration::from_secs(90),
             idle_timeout: Duration::from_secs(600),
+            silent_after: Duration::from_secs(300),
             write_timeout: Duration::from_secs(10),
             max_errors: 50,
             max_submits_per_sec: SUBMITS_PER_SEC,
@@ -215,6 +221,8 @@ struct Open {
     since: Instant,
     /// Set once the connection has had a share accepted.
     mined: Arc<AtomicBool>,
+    /// The pool's clock ([`Pool::secs`]) when something last arrived.
+    heard: Arc<AtomicU64>,
     /// Told when the connection is closed to make room ([`Pool::admit`]).
     evict: Arc<Notify>,
 }
@@ -252,6 +260,7 @@ struct Slot {
     pool: Arc<Pool>,
     id: u64,
     mined: Arc<AtomicBool>,
+    heard: Arc<AtomicU64>,
     evict: Arc<Notify>,
 }
 
@@ -281,6 +290,8 @@ struct Session {
     vardiff: VarDiff,
     book: Book,
     errors: u32,
+    /// Shares that missed their target, less the accepted ones.
+    misses: u32,
     close: bool,
     /// When the connection authorized.
     authorized_at: tokio::time::Instant,
@@ -507,12 +518,26 @@ impl Pool {
     }
 
     /// A slot for a connection from `ip`, unless its address or subnet has its share of the
-    /// connections already. When the pool is full, the connection that has not had a share
+    /// connections already. When its address has, but one of them has been silent for
+    /// [`PoolConfig::silent_after`], that one is closed and its place taken: it is most likely what a
+    /// broken line left behind, and the new connection its miner's next. When the pool is full, the connection that has not had a share
     /// accepted, from the subnet with the most connections (the oldest of them), is closed to
     /// make room; when every connection has mined, the new one is refused.
     fn admit(self: &Arc<Self>, ip: IpAddr) -> Option<Slot> {
         let (key, subnet) = (limit_key(ip), subnet_key(ip));
         let mut c = self.conns.lock().unwrap_or_else(PoisonError::into_inner);
+        if c.per_ip.get(&key).copied().unwrap_or(0) >= self.cfg.max_per_ip {
+            let since = self.secs().checked_sub(self.cfg.silent_after.as_secs())?;
+            let silent = c
+                .open
+                .iter()
+                .filter(|(_, o)| o.ip == key)
+                .map(|(id, o)| (o.heard.load(Ordering::Relaxed), *id))
+                .min()
+                .filter(|(heard, _)| *heard <= since)
+                .map(|(_, id)| id)?;
+            self.evict(&mut c, silent)?;
+        }
         let here = c.per_ip.get(&key).copied().unwrap_or(0);
         let near = c.per_subnet.get(&subnet).copied().unwrap_or(0);
         if here >= self.cfg.max_per_ip || near >= self.cfg.max_per_subnet {
@@ -530,12 +555,7 @@ impl Pool {
                     )
                 })
                 .map(|(id, _)| *id)?;
-            let gone = c.remove(victim)?;
-            gone.evict.notify_one();
-            self.metrics.connections.fetch_sub(1, Ordering::Relaxed);
-            self.metrics
-                .connections_evicted
-                .fetch_add(1, Ordering::Relaxed);
+            self.evict(&mut c, victim)?;
             if c.open.len() >= self.cfg.max_connections {
                 return None;
             }
@@ -543,6 +563,7 @@ impl Pool {
         let id = c.next;
         c.next = c.next.wrapping_add(1);
         let (mined, evict) = (Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()));
+        let heard = Arc::new(AtomicU64::new(self.secs()));
         c.open.insert(
             id,
             Open {
@@ -550,6 +571,7 @@ impl Pool {
                 subnet,
                 since: Instant::now(),
                 mined: Arc::clone(&mined),
+                heard: Arc::clone(&heard),
                 evict: Arc::clone(&evict),
             },
         );
@@ -564,8 +586,20 @@ impl Pool {
             pool: Arc::clone(self),
             id,
             mined,
+            heard,
             evict,
         })
+    }
+
+    /// Close connection `id` to make room.
+    fn evict(&self, c: &mut Conns, id: u64) -> Option<()> {
+        let gone = c.remove(id)?;
+        gone.evict.notify_one();
+        self.metrics.connections.fetch_sub(1, Ordering::Relaxed);
+        self.metrics
+            .connections_evicted
+            .fetch_add(1, Ordering::Relaxed);
+        Some(())
     }
 
     /// Accept miners on `listener` until `shutdown` completes. Open connections are not
@@ -615,6 +649,7 @@ impl Pool {
             vardiff: VarDiff::new(self.cfg.vardiff, self.secs()),
             book: Book::default(),
             errors: 0,
+            misses: 0,
             close: false,
             authorized_at: now,
             mined: false,
@@ -639,6 +674,7 @@ impl Pool {
             let out = tokio::select! {
                 r = read_line(&mut rd, &mut line, MAX_CLIENT_LINE) => match r {
                     Ok(true) => {
+                        slot.heard.store(self.secs(), Ordering::Relaxed);
                         let out = self.handle_line(&mut s, &line, &mut templates).await;
                         line.clear();
                         if s.mined {
@@ -664,7 +700,7 @@ impl Pool {
                     s.vardiff.on_tick(secs).map_or_else(Vec::new, |t| retarget(&mut s, t))
                 },
                 () = slot.evict.notified() => {
-                    tracing::debug!(%peer, "connection closed to make room: no share accepted");
+                    tracing::debug!(%peer, "connection closed to make room for a new one");
                     break;
                 },
                 () = tokio::time::sleep_until(deadline) => {
@@ -834,10 +870,19 @@ impl Pool {
                     }
                     return out;
                 }
+                // Counted across accepted shares.
+                if r == Reject::LowDifficulty {
+                    s.misses = s.misses.saturating_add(1);
+                    if s.misses >= self.cfg.max_errors {
+                        tracing::debug!(peer = %s.peer, "too many shares missed their target");
+                        s.close = true;
+                    }
+                }
                 return vec![self.refuse(s, id, r.code(), &r.to_string())];
             }
         };
         s.errors = 0;
+        s.misses = s.misses.saturating_sub(1);
         s.mined = true;
         s.last_share = tokio::time::Instant::now();
         self.metrics.accept(acc.work);

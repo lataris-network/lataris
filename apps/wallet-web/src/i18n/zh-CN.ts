@@ -435,7 +435,7 @@ export const zhCN: Catalogue = {
   "overview.unlock": "解锁",
   "overview.to_look_for_them": "以查找这些付款。",
   "overview.balances": "余额",
-  "overview.available_coins_can_be_sent_now": "可用的币现在可以发送。待处理的币需等待一个区块。挖出的币在 100 个区块后可以使用。",
+  "overview.available_coins_can_be_sent_now": "可用的币现在可以发送。待处理的币需等待一个区块。挖出的币在 {blocks} 个区块后可以使用。",
   "overview.send": "发送",
   "overview.receive": "接收",
   "overview.recent_transactions": "最近的交易",

@@ -547,7 +547,7 @@ export const ptBR: Catalogue = {
   "overview.unlock": "Desbloquear",
   "overview.to_look_for_them": " para procurá-los.",
   "overview.balances": "Saldos",
-  "overview.available_coins_can_be_sent_now": "Moedas disponíveis podem ser enviadas agora. Moedas pendentes aguardam um bloco. Moedas mineradas podem ser gastas após 100 blocos.",
+  "overview.available_coins_can_be_sent_now": "Moedas disponíveis podem ser enviadas agora. Moedas pendentes aguardam um bloco. Moedas mineradas podem ser gastas após {blocks} blocos.",
   "overview.send": "Enviar",
   "overview.receive": "Receber",
   "overview.recent_transactions": "Transações recentes",

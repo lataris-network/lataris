@@ -50,6 +50,7 @@ function shop( string $level = 'everyday' ): FakeWallet {
 		)
 	);
 	WPS::$wallet = new FakeWallet();
+	WPS::$wallet->at_tip = true;
 	return WPS::$wallet;
 }
 
@@ -647,6 +648,40 @@ test(
 		$w2->result( cur( array( 'id' => 1 ) ) );
 		Orders::check( 300, 'test' );
 		same( '0', $ok->get_meta( Orders::META_FAILURES ), 'a successful check resets the failures' );
+	}
+);
+
+test(
+	'an order whose time to pay ends while the wallet has no node waits, however often it is checked, and is settled by what the chain says',
+	static function (): void {
+		foreach ( array( 'processing', 'cancelled' ) as $end ) {
+			$w         = shop();
+			$order     = place( $w, cur() );
+			$w->at_tip = false;
+			$error     = 'connection refused';
+			$invoice   = cur( array( 'status' => 'expired' ) );
+			$w->fallback = static function ( array $req ) use ( &$error, &$invoice ): array {
+				$result = array(
+					'getinvoice'     => $invoice,
+					'getwalletinfo'  => array( 'loaded' => true, 'network' => 'regtest', 'synced_height' => 160, 'node_height' => 160, 'sync_error' => $error, 'rescanning' => false, 'restore_scanning' => false ),
+					'gettransaction' => work( 40, 2400 ),
+				)[ $req['method'] ];
+				return array( 'status' => 200, 'body' => json_encode( array( 'jsonrpc' => '2.0', 'id' => $req['id'], 'result' => $result ) ) );
+			};
+			for ( $i = 0; $i < 10; $i++ ) {
+				Orders::check( 12, 'test' );
+			}
+			same( 'on-hold', $order->status, 'ten checks without a node: the order waits' );
+			same( '1', $order->get_meta( Orders::META_OPEN ), 'and stays watched' );
+			check( false === strpos( implode( ' ', $order->notes ), 'no longer has this payment request' ), 'nobody is told that the wallet lost it' );
+			// The node is back.
+			$error = null;
+			if ( 'processing' === $end ) {
+				$invoice = cur( array( 'status' => 'paid', 'received' => 150000000, 'confirmations' => 40, 'txids' => array( W_TX1 ) ) );
+			}
+			Orders::check( 12, 'test' );
+			same( $end, $order->status, 'the node is back: ' . $end );
+		}
 	}
 );
 

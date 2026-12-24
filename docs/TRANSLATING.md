@@ -247,6 +247,15 @@ Checked 2026-12-11. Each language's safety-critical strings (security, download 
 
 Terms that need native review: Albanian "çip", "kërkesë pagese" and portofol/portofoli; Japanese and Korean UI names of Windows and macOS dialogs and the web wallet's button names ("Move a payment", "Choose coins", "Test a restore") against the wallet's own catalogue; Arabic "نبذة عن هذا الـ Mac"; Turkish phrasing that avoids a suffix on the name (Lataris projesi / uygulaması / ağı); the sentence order of the Russian plural forms of the launch notes.
 
+### Split recovery words and the Network page (2026-12-23)
+
+Three texts of the website: `wallets.backup.sheets` (new), `faq.password.a` (its last sentence) and `mining.odds.p2`
+(one sentence added), with the wallet's own words for "sheet" and the explorer's for its Network page. The Codex CLI on
+`gpt-6-luna`, a fresh call per language, back-translated all three in the twelve languages: no change of meaning. Two
+flags (it, sq) asked for the quoted link name in English and were declined; looking at them showed that four languages
+(ar, es, it, sq) did not quote the link as the wallet writes it, which is corrected. `i18n.test.ts` now compares the
+quoted names with the wallet's catalogues in all thirteen languages.
+
 ### Android on the Download page (2026-12-12)
 
 13 new keys in the website catalogue (`download.android.*`, `download.check.android*`, `download.file.android*`, `download.first.android.*`: the Android door, the link to the x86_64 file, the browser wallet as the other way, the check with `SHA256SUMS.android`, the sideload steps). Drafted in twelve languages by the Codex CLI on `gpt-6-luna` (`codex exec -m gpt-6-luna --skip-git-repo-check --ephemeral -s read-only`, one call per language, with 17 existing lines of the same page as the terms and register, and the rules: literal, names unchanged, markup and placeholders kept, the words Android itself shows in that language for the settings). Every draft was checked mechanically for keys, placeholders, `**` and backticks, link targets and the unchanged names (Android, Chromebooks, SHA256SUMS(.android), arm64, x86_64, .apk): no problem. Then a separate fresh-context `gpt-6-luna` call per language gave a back-translation of each of the 13 items and any change of meaning: 5 of 12 languages had one item flagged. Applied: zh-CN `download.first.android.2` (the setting is "允许来自此来源的应用"), fr `download.first.android.intro` (the draft had dropped "once"), ar `download.check.android.note` (the draft read as if the maintainers sign the files; the English says they sign the list). Not applied: ru `download.file.androidX86_64` (the checker's proposal drops "Android" from "Android emulators", which the English says), pt-BR `download.first.android.4` (the English too names the screen "Install unknown apps" there, which is where the switch of step 2 sits). The setting names in the steps are Android's own words in each language as the models gave them: they need a native speaker with a phone in that language before the languages are announced.
@@ -516,3 +525,9 @@ doubt about the safety meaning):
 - Russian (ru): case of лист after numbers in `sheets.any_t_of_n_restore` and `err.shares_too_few`.
 - Albanian (sq): `sheets.either_the_words_or_sheets_restore` and `sheets.sheet_n_of_total_any_t_restore`.
 - Brazilian Portuguese (pt-BR) and Spanish (es): "folha" and "hoja" for a sheet of paper with words, in all 46 keys.
+
+### Korean word spaces in the browser wallet (2026-12-23)
+85 Korean texts, nearly all of the browser wallet's own screens (`vault*`, `keepdata`, `openfile`, `othertab`, `tripwire`,
+`dashboard`), had lost the spaces between their words. `gpt-6-luna` proposed the spacing for the 190 texts of those screens
+and every other text with a long unbroken run; a text was taken only when it equals the old one with all spaces removed.
+`catalogue.test.ts` refuses a run of ten or more syllables.

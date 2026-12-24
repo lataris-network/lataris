@@ -2,14 +2,13 @@
 //! block locators, serving headers, and which blocks are still missing.
 
 use ltr_consensus::ConsensusError;
-use ltr_consensus::pow::{block_work, target_from_compact};
+use ltr_consensus::pow::{U256, block_work, target_from_compact};
 use ltr_consensus::validation::{HeaderContext, check_bits, check_header_contextual};
-use ltr_primitives::encode::Encode;
 use ltr_primitives::{BlockHash, BlockHeader};
 
 use super::{Chainstate, Result};
 use crate::error::ChainError;
-use crate::index::{BlockEntry, FAILED, FAILED_CHILD};
+use crate::index::{BlockEntry, FAILED, FAILED_CHILD, HAVE_DATA, PRUNED};
 
 /// Most hashes in a block locator.
 pub const MAX_LOCATOR: usize = 101;
@@ -64,16 +63,7 @@ impl Chainstate {
 
     /// Write the entries in `pending` in one transaction, and empty it.
     fn persist_batch(&self, pending: &mut Vec<BlockEntry>) -> Result<()> {
-        if pending.is_empty() {
-            return Ok(());
-        }
-        let encoded: Vec<_> = pending.iter().map(Encode::encode).collect();
-        let records: Vec<(&[u8], &[u8])> = pending
-            .iter()
-            .zip(&encoded)
-            .map(|(e, bytes)| (e.hash.as_bytes().as_slice(), bytes.as_slice()))
-            .collect();
-        self.write_index(&records)?;
+        self.persist_all(pending)?;
         pending.clear();
         Ok(())
     }
@@ -133,15 +123,16 @@ impl Chainstate {
             }
             self.check_header_pow(h, &parent)
                 .map_err(ChainError::Invalid)?;
-            if parent.is_failed() {
-                self.persist_batch(pending)?;
-                self.store_failed(h, &parent, FAILED_CHILD)?;
-                return Err(ChainError::InvalidAncestor(hash));
-            }
+            // Its own failure before its parent's: it stays invalid if the parent is reconsidered.
             if let Err(e) = cheap {
                 self.persist_batch(pending)?;
                 self.store_failed(h, &parent, FAILED)?;
                 return Err(ChainError::Invalid(e));
+            }
+            if parent.is_failed() {
+                self.persist_batch(pending)?;
+                self.store_failed(h, &parent, FAILED_CHILD)?;
+                return Err(ChainError::InvalidAncestor(hash));
             }
             let target = target_from_compact(h.bits)
                 .map_err(|e| ChainError::Invalid(ConsensusError::BadBits(e)))?;
@@ -167,6 +158,35 @@ impl Chainstate {
             Some(h) => Err(ChainError::KnownInvalid(h)),
             None => Ok(out),
         }
+    }
+
+    /// `e`, a child of `parent`, with what the index derives from the two set right: its chain work
+    /// ([CHAIN-1]), [`FAILED_CHILD`] exactly when `parent` is failed, and [`FAILED`] if it is a
+    /// header alone that breaks a rule of its own for good ([POW-1], [BLK-6], [BLK-7]). A stored
+    /// block passed those rules when it was stored.
+    pub(super) fn rederived(&self, e: &BlockEntry, parent: &BlockEntry) -> BlockEntry {
+        let mut e = e.clone();
+        let work = target_from_compact(e.header.bits).map_or(U256::ZERO, block_work);
+        e.chainwork = parent.chainwork.saturating_add(work);
+        if parent.is_failed() {
+            e.status |= FAILED_CHILD;
+        } else {
+            e.status &= !FAILED_CHILD;
+        }
+        if e.status & (FAILED | HAVE_DATA | PRUNED) == 0 {
+            let ctx = HeaderContext {
+                height: e.height,
+                expected_bits: self.bits_after(parent),
+                parent_mtp: self.median_time_past(&parent.hash),
+            };
+            // No time is too far ahead here: that is never for good ([BLK-8]).
+            let own = check_bits(&e.header, self.params)
+                .and_then(|_| check_header_contextual(&e.header, &ctx, u64::MAX));
+            if own.is_err_and(|e| e.is_permanent()) {
+                e.status |= FAILED;
+            }
+        }
+        e
     }
 
     /// Make `e` the best header if it has more work.

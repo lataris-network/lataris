@@ -24,7 +24,7 @@ use ltr_chain::{
     HeadersOutcome, REINDEX_NEEDED, SnapshotError, SnapshotStatus,
 };
 use ltr_consensus::Params;
-use ltr_mempool::{Accepted, Mempool, MempoolConfig, MempoolError};
+use ltr_mempool::{Accepted, Mempool, MempoolConfig, MempoolError, Verified};
 use ltr_primitives::{
     Block, BlockHash, BlockHeader, Network, OutputLock, Transaction, Txid, Wtxid,
 };
@@ -811,9 +811,10 @@ impl Node {
 
     /// Validate and store a block; update the mempool for whatever changed.
     pub fn submit_block(&self, block: &Block) -> Result<BlockOutcome, ChainError> {
-        self.preverify_pow(std::slice::from_ref(&block.header));
+        let now = now();
+        self.preverify_pow(std::slice::from_ref(&block.header), now);
         let mut st = self.state();
-        let result = st.chain.process_block(block, now());
+        let result = st.chain.process_block(block, now);
         let events = Self::after_chain_change(&mut st);
         self.note_tip(&st);
         drop(st);
@@ -821,34 +822,96 @@ impl Node {
         self.check_fatal_or_pruned(result)
     }
 
-    /// Validate and store block headers ahead of their blocks ([P2P-4]).
+    /// Validate and store block headers ahead of their blocks ([P2P-4]). The result is
+    /// [`Chainstate::process_headers`]' for the whole of `headers`; they are taken in parts, each
+    /// under a key ([POW-2]) whose own header is stored by then.
     pub fn submit_headers(&self, headers: &[BlockHeader]) -> Result<HeadersOutcome, ChainError> {
-        self.preverify_pow(headers);
-        let result = self.state().chain.process_headers(headers, now());
-        self.check_fatal(result)
+        let now = now();
+        let mut out = HeadersOutcome::default();
+        let mut known_invalid = None;
+        let mut last: Option<BlockHash> = None;
+        let mut rest = headers;
+        while let Some(first) = rest.first() {
+            if last.is_some_and(|l| l != first.prev_hash) {
+                return Err(ChainError::NotAChain(first.hash()));
+            }
+            let n = self.preverify_pow(rest, now).max(1);
+            let (part, later) = rest.split_at(n.min(rest.len()));
+            let result = self.state().chain.process_headers(part, now);
+            match self.check_fatal(result) {
+                Ok(o) => {
+                    out.new += o.new;
+                    out.last = o.last.or(out.last);
+                }
+                // Does not end a batch: the headers after it are looked at too.
+                Err(ChainError::KnownInvalid(h)) => {
+                    known_invalid.get_or_insert(h);
+                }
+                Err(e) => return Err(e),
+            }
+            last = part.last().map(BlockHeader::hash);
+            rest = later;
+        }
+        known_invalid.map_or(Ok(out), |h| Err(ChainError::KnownInvalid(h)))
     }
 
-    /// Check the RandomX proof of work of new headers on every core without holding the state lock ([POW-3]): the
-    /// chainstate then finds them verified and does not hash them under the lock.
-    fn preverify_pow(&self, headers: &[BlockHeader]) {
-        let (items, params) = {
+    /// Check the RandomX proof of work of the next part of `headers` ([`Chainstate::next_header_part`]) on every core
+    /// without holding the state lock ([POW-3]): the chainstate then finds them verified and does not hash them under
+    /// the lock. Returns the length of the part.
+    fn preverify_pow(&self, headers: &[BlockHeader], now: u64) -> usize {
+        let (n, items, params) = {
             let st = self.state();
-            (st.chain.batch_keys(headers), st.chain.params())
+            let (n, items) = st.chain.next_header_part(headers, now);
+            (n, items, st.chain.params())
         };
         ltr_chain::verify_pow_batch(&items, params);
+        n
     }
 
-    /// Accept a transaction into the mempool.
+    /// Accept a transaction into the mempool. Its signatures are verified before the node lock is
+    /// taken for that ([`Node::preverify_tx`]).
     pub fn submit_tx(&self, tx: Transaction) -> Result<Accepted, MempoolError> {
+        let verified = self.preverify_tx(&tx)?;
+        #[cfg(test)]
+        if let Some(race) = tests::BEFORE_ACCEPT.with(std::cell::RefCell::take) {
+            race(self);
+        }
         let mut st = self.state();
         let State { chain, mempool } = &mut *st;
-        let accepted = mempool.accept(tx, chain, now())?;
+        let accepted = mempool.accept_verified(tx, chain, now(), verified.as_ref())?;
         drop(st);
         self.emit(vec![NodeEvent::TxAdded {
             txid: accepted.txid,
             wtxid: accepted.wtxid,
         }]);
         Ok(accepted)
+    }
+
+    /// Verify a transaction's signatures without holding the node lock ([POL-10]). The lock is held
+    /// for the other checks before that, so only a transaction that would be accepted now is
+    /// verified.
+    ///
+    /// This accepts nothing by itself: [`Mempool::accept_verified`] then makes every other check
+    /// again under the lock, against the chain and the mempool as they are by then, and verifies
+    /// the signatures again if what they must be valid for has changed. A failure here is final
+    /// only if it has not.
+    fn preverify_tx(&self, tx: &Transaction) -> Result<Option<Verified>, MempoolError> {
+        let check = || {
+            let st = self.state();
+            let checked = st.mempool.check(tx, &st.chain)?;
+            Ok::<_, MempoolError>((checked, st.chain.shared_sig_cache()))
+        };
+        let (checked, cache) = check()?;
+        match checked.verify(tx, self.params.genesis_hash, &cache) {
+            Ok(v) => Ok(Some(v)),
+            Err(e) => {
+                let (again, _) = check()?;
+                if again.spent == checked.spent && again.rules == checked.rules {
+                    return Err(e.into());
+                }
+                Ok(None)
+            }
+        }
     }
 
     /// Submit a transaction from this node's own user (RPC `sendrawtransaction`): as
@@ -1036,22 +1099,35 @@ impl Node {
         self.changed.notify_all();
     }
 
-    /// Bring the mempool in line with the chain after blocks were connected or disconnected.
+    /// Bring the mempool in line with the chain after blocks were connected or disconnected. A
+    /// block that cannot be read (no file handle left, say) and those after it are left for the next
+    /// call; background validation makes one every few seconds.
     fn after_chain_change(st: &mut State) -> Vec<NodeEvent> {
         let State { chain, mempool } = st;
         let changes = chain.take_events();
         let mut out = Vec::with_capacity(changes.len());
         let mut disconnected: Vec<Block> = Vec::new();
-        for change in &changes {
+        for (i, change) in changes.iter().enumerate() {
             let (hash, connected) = match change {
                 ChainEvent::Connected(h) => (*h, true),
                 ChainEvent::Disconnected(h) => (*h, false),
             };
             let height = chain.entry(&hash).map_or(0, |e| e.height);
-            let block = match chain.read_block(&hash) {
+            let block = match read_changed_block(chain, &hash) {
                 Ok(Some(b)) => b,
-                other => {
-                    tracing::error!(block = %hash, result = ?other.map(|_| ()), "cannot read block for mempool update");
+                // Only a shortage of file handles passes by itself: any other error costs this block's
+                // update, not those of the blocks after it.
+                Err(e) if !chain_out_of_file_handles(&e) => {
+                    tracing::error!(block = %hash, error = %e, "cannot read a block for the mempool update");
+                    continue;
+                }
+                Err(e) => {
+                    tracing::error!(block = %hash, error = %e, "cannot read a block for the mempool update: it is made later");
+                    chain.return_events(changes.get(i..).unwrap_or_default().to_vec());
+                    break;
+                }
+                Ok(None) => {
+                    tracing::error!(block = %hash, "no data for a block of the mempool update");
                     continue;
                 }
             };
@@ -1137,15 +1213,13 @@ impl Node {
 
     /// Flush the chainstate and save the mempool. Call before exit.
     ///
-    /// [CHAIN-7]: with damage found in the stored data, the chainstate is not written: nothing
-    /// more goes into a database that failed its checks.
+    /// [CHAIN-7]: after a fatal error (a failed write, damage found in the stored data) the
+    /// chainstate is not written again: what is on disk is a complete earlier state, and the next
+    /// start connects the stored blocks above it.
     pub fn shutdown(&self) -> Result<(), NodeError> {
         self.begin_shutdown();
-        if let Some(d) = self.damage.get() {
-            tracing::warn!(
-                damage = d,
-                "not writing the chainstate: its stored data is damaged"
-            );
+        if self.fatal_error().is_some() {
+            tracing::warn!("not writing the chainstate after the fatal error above");
         } else {
             self.state().chain.flush()?;
         }
@@ -1155,6 +1229,17 @@ impl Node {
         tracing::info!("node state saved");
         Ok(())
     }
+}
+
+/// Read a block the active chain gained or lost. Unit tests can make it fail.
+fn read_changed_block(chain: &Chainstate, hash: &BlockHash) -> Result<Option<Block>, ChainError> {
+    #[cfg(test)]
+    if let Some(code) = tests::READ_FAILS_WITH.with(std::cell::Cell::take) {
+        return Err(ChainError::Storage(ltr_storage::StorageError::Io(
+            io::Error::from_raw_os_error(code),
+        )));
+    }
+    chain.read_block(hash)
 }
 
 #[cfg(test)]

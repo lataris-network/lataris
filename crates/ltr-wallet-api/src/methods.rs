@@ -20,8 +20,8 @@ use ltr_primitives::{ActiveVersions, Address, Amount, Network, OutPoint, Transac
 use ltr_wallet::Mnemonic;
 use ltr_wallet::{
     DEFAULT_WATCH_EXPORT, Destination, Invoice, InvoiceStatus, KEY_POOL_WARN, KeyChain, OutputRole,
-    Pslt, PsltReview, SavingsKind, TxStatus, Wallet, WalletError, WalletKind, WatchKey,
-    parse_watch_keys, watch_bundle_json,
+    Pslt, PsltReview, RESCANNING, RESTORE_SCANNING, SavingsKind, TxStatus, Wallet, WalletError,
+    WalletKind, WatchKey, parse_watch_keys, watch_bundle_json,
 };
 use serde_json::{Value, json};
 
@@ -197,6 +197,10 @@ pub fn wallet_err(e: &WalletError) -> RpcError {
         WalletError::FeeCap(_) => (WALLET_FEE_CAP, Some("fee_too_high")),
         WalletError::Mnemonic(_) => (INVALID_PARAMETER, Some("invalid_words")),
         WalletError::Pslt(_) => (INVALID_PARAMETER, Some("invalid_pslt")),
+        // The first scan of a restored, watch-only or multisig wallet, or a rescan, is not done.
+        WalletError::Invalid(m) if m == RESCANNING || m == RESTORE_SCANNING => {
+            (INVALID_PARAMETER, Some("wallet_not_synced"))
+        }
         WalletError::Invalid(_) => (INVALID_PARAMETER, None),
         WalletError::Reasoned { reason, .. } => (INVALID_PARAMETER, Some(*reason)),
         WalletError::Node(_) => (MISC_ERROR, Some("node_unreachable")),
@@ -340,7 +344,7 @@ fn status_json(status: TxStatus, tip: Option<u32>) -> Value {
             "status": "confirmed",
             "height": height,
             "position": pos,
-            "confirmations": tip.map_or(0, |t| t.saturating_sub(height) + 1),
+            "confirmations": tip.map_or(0, |t| ltr_wallet::wallet::confirmations(t, height)),
         }),
         TxStatus::Pending => json!({ "status": "pending", "confirmations": 0 }),
         TxStatus::Dropped => json!({ "status": "dropped", "confirmations": 0 }),
@@ -1245,7 +1249,7 @@ fn list_unspent(svc: &dyn Host) -> R {
                 "address": Address::from_lock_active(&u.output.lock, net, active).map(|a| a.to_string()),
                 "label": g.coin_label(u),
                 "height": u.height,
-                "confirmations": u.height.map_or(0, |h| tip.map_or(0, |t| t.saturating_sub(h) + 1)),
+                "confirmations": u.height.map_or(0, |h| tip.map_or(0, |t| ltr_wallet::wallet::confirmations(t, h))),
                 "coinbase": u.coinbase,
                 "spendable": u.spendable,
                 "frozen": u.frozen,

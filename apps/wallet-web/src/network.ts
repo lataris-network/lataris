@@ -9,6 +9,11 @@ import { t } from "./i18n/t";
 /** The networks the app offers: main (a new install's) and the public test network, whose identifier is devnet. */
 export type NetworkId = "main" | "devnet";
 
+/** How many blocks a mined coin waits before it can be spent (SPEC §6.1): 1,000 on main, 100 on the test networks. */
+export function minedCoinsWait(network: string): string {
+  return formatNumber(network === "main" ? 1_000 : 100);
+}
+
 /** The network the app is on and the ones it offers (none: it cannot switch). */
 export interface NetworkState {
   network: string;

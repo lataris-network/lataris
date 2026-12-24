@@ -946,7 +946,9 @@ fn a_watch_only_wallet_follows_a_thousand_receipts_and_takes_more_keys() {
         "only the signer exports"
     );
 
-    // The merchant hands out 1,000 addresses; the shop's customers pay each one.
+    // The merchant hands out 1,000 addresses, once its first scan is done; the shop's customers pay
+    // each one.
+    sync_ok(&watch, &n);
     let mut addrs = Vec::new();
     for i in 0..1_000u32 {
         let mut g = watch.lock().unwrap();
@@ -1047,7 +1049,10 @@ fn a_two_of_three_payment_across_three_wallets_one_offline() {
     assert_eq!(coord.lock().unwrap().own_slot(), None);
     assert_eq!(coord.lock().unwrap().kind(), WalletKind::Multisig);
 
-    // Every cosigner's wallet shows the same address; it is a P2PQMS address.
+    // Every cosigner's wallet shows the same address, once its first scan is done; it is a P2PQMS
+    // address.
+    sync_ok(&coord, &n);
+    sync_ok(&alice, &n);
     let addr = coord
         .lock()
         .unwrap()
@@ -1163,6 +1168,7 @@ fn multisig_setups_refuse_mistakes_and_forged_change() {
 
     let coord = Mutex::new(create("coord", &bundles, None).unwrap());
     drop(create("bob", &bundles, Some(32)).unwrap());
+    sync_ok(&coord, &n);
     let addr = coord
         .lock()
         .unwrap()
@@ -2309,6 +2315,76 @@ impl<F: Fn()> ChainSource for Meanwhile<'_, F> {
     fn mempool_tx(&self, txid: &Txid) -> Result<Option<Transaction>, String> {
         Src(self.0).mempool_tx(txid)
     }
+}
+
+/// A source whose node gets a block after it was asked for its tip and before it is asked for its
+/// mempool: the block takes its payments out of that mempool.
+struct BlockBetween<'a, F: Fn()>(&'a Node, F, std::cell::Cell<bool>);
+
+impl<F: Fn()> ChainSource for BlockBetween<'_, F> {
+    fn tip_height(&self) -> Result<u32, String> {
+        Src(self.0).tip_height()
+    }
+    fn block_hash(&self, height: u32) -> Result<Option<BlockHash>, String> {
+        Src(self.0).block_hash(height)
+    }
+    fn block(&self, hash: &BlockHash) -> Result<ltr_primitives::Block, String> {
+        Src(self.0).block(hash)
+    }
+    fn mempool_txids(&self) -> Result<Vec<Txid>, String> {
+        if !self.2.replace(true) {
+            (self.1)();
+        }
+        Src(self.0).mempool_txids()
+    }
+    fn mempool_tx(&self, txid: &Txid) -> Result<Option<Transaction>, String> {
+        Src(self.0).mempool_tx(txid)
+    }
+}
+
+/// A block that arrives between the wallet's two questions (the tip, then the mempool) holds the
+/// payments that are no longer in the mempool: the same sync reads it, and none of them is ever
+/// marked dropped, not even until the next sync.
+#[test]
+fn a_block_between_the_tip_and_the_mempool_drops_no_payment() {
+    let dir = tempfile::tempdir().unwrap();
+    let n = node(dir.path());
+    let w = funded(dir.path(), &n, "w", 41, 6);
+    let shop = hd(dir.path(), "shop", &mnemonic(42));
+    let to = shop.lock().unwrap().new_address(KeyChain::Receive).unwrap();
+    let tx = pay(&w, &n, &to, 1, 2);
+    sync_ok(&shop, &n);
+    assert_eq!(status(&shop, &tx), TxStatus::Pending);
+    let height = n.state().chain.height() + 1;
+
+    let mine = || {
+        n.generate(1, &other(), 1_000_000).unwrap();
+    };
+    sync(&shop, &BlockBetween(&n, mine, std::cell::Cell::new(false))).unwrap();
+    assert!(
+        matches!(status(&shop, &tx), TxStatus::Confirmed { height: h, .. } if h == height),
+        "{:?}",
+        status(&shop, &tx)
+    );
+    assert_eq!(shop.lock().unwrap().synced_height(), Some(height));
+}
+
+/// A rescan asked for while a sync is ending (the node is answering for its mempool) starts after
+/// that sync's last block: the sync does not take the scan for done, but does it.
+#[test]
+fn a_rescan_asked_for_while_a_sync_ends_is_done_not_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let n = node(dir.path());
+    let w = funded(dir.path(), &n, "w", 43, 3);
+    let (balance, height) = {
+        let g = w.lock().unwrap();
+        (g.balances(), g.synced_height())
+    };
+    sync_meanwhile(&w, &n, || w.lock().unwrap().rescan().unwrap());
+    let g = w.lock().unwrap();
+    assert_eq!(g.synced_height(), height, "scanned again to the tip");
+    assert!(!g.rescanning(), "and only then done");
+    assert_eq!(g.balances(), balance);
 }
 
 /// A signed payment of one coin from `w`, neither recorded nor sent.

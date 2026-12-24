@@ -30,6 +30,7 @@ use crate::io::{self, PeerId};
 use crate::orphans::Orphans;
 use crate::overlay::Overlay;
 use crate::peer::{ConnKind, Held, Peer};
+use crate::txrequests::TxRequests;
 use crate::util::{BoundedSet, Rng};
 use crate::wire::{
     Limits, MAX_ADDRS, MIN_PROTOCOL_VERSION, Message, PROTOCOL_VERSION, PeerAddr, SERVICE_NETWORK,
@@ -106,12 +107,6 @@ pub(crate) enum Event {
     Shutdown,
 }
 
-/// A transaction or block request that is outstanding.
-struct Request {
-    peer: PeerId,
-    since: Instant,
-}
-
 /// Addresses the operator asked to stay connected to.
 struct Added {
     addr: SocketAddr,
@@ -142,7 +137,7 @@ pub(crate) struct Handler {
     network_active: bool,
     // Sync and relay.
     blocks_in_flight: HashMap<BlockHash, PeerId>,
-    txs_requested: HashMap<Hash256, Request>,
+    txs_requested: TxRequests,
     recent_rejects: BoundedSet<Hash256>,
     orphans: Orphans,
     /// Compact blocks waiting for `blocktxn`, and the peer completing each ([P2P-17]).
@@ -298,7 +293,7 @@ impl Handler {
             bans,
             network_active: true,
             blocks_in_flight: HashMap::new(),
-            txs_requested: HashMap::new(),
+            txs_requested: TxRequests::default(),
             recent_rejects: BoundedSet::new(50_000),
             orphans: Orphans::default(),
             partial_blocks: HashMap::new(),
@@ -557,8 +552,7 @@ impl Handler {
             self.auth_budget.sweep(now);
             self.schedule_downloads();
             self.orphans.sweep(now, None);
-            self.txs_requested
-                .retain(|_, r| now.duration_since(r.since) < self.config.timing.tx_request);
+            self.txs_requested.sweep(now, self.config.timing.tx_request);
             self.bans.sweep(unix());
         }
         if now.duration_since(self.last_save) >= SAVE_EVERY {
@@ -717,6 +711,7 @@ impl Handler {
             self.config.max_send_queue.unwrap_or_else(|| {
                 crate::peer::max_send_queue(self.config.serve_send_queue, self.limits)
             }),
+            self.config.filter_reads,
         );
         p.next_ping = Instant::now() + self.config.timing.ping_interval;
         self.peers.insert(id, p);
@@ -804,7 +799,7 @@ impl Handler {
             for h in p.blocks_in_flight.keys() {
                 self.blocks_in_flight.remove(h);
             }
-            self.txs_requested.retain(|_, r| r.peer != id);
+            self.txs_requested.forget_peer(id);
             self.forget_partials_of(id);
             self.orphans.sweep(Instant::now(), Some(id));
             p.io.close();

@@ -30,15 +30,17 @@ fn the_engine_hashes_as_the_plain_api_and_its_two_paths_agree() {
 }
 
 #[test]
-fn a_pinned_key_keeps_its_cache_and_other_keys_wait() {
-    // One cache: the pinned key holds it, a foreign key is refused, not evicting it.
+fn a_pinned_key_comes_first_and_other_keys_wait() {
+    // One cache: a foreign key gets one turn, the pinned key takes its place back, and the next foreign key waits.
     let engine = RandomxEngine::new(1);
     engine.pin(&[key(1)]);
     engine.hash(&key(1), &header(0)).expect("hash");
-    assert_eq!(
+    engine.hash(&key(2), &header(0)).expect("the first turn");
+    engine.hash(&key(1), &header(0)).expect("pinned");
+    assert!(matches!(
         engine.hash(&key(2), &header(0)),
-        Err(PowError::Busy("every cache holds a key the chain needs"))
-    );
+        Err(PowError::Busy(_))
+    ));
     assert_eq!(engine.cached_keys(), vec![key(1)]);
     // The chain moves to the next epoch: the new pinned key takes the slot.
     engine.pin(&[key(2)]);

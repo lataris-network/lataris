@@ -1082,7 +1082,7 @@ fn one_visitor_holds_only_a_few_requests_open() {
     );
     assert_eq!(api.get("/api/health").0, 200);
     let first = slow_claim(api.addr());
-    let _second = slow_claim(api.addr());
+    let mut others = vec![slow_claim(api.addr())];
     let deadline = Instant::now() + Duration::from_secs(10);
     let (status, v) = loop {
         let (status, v) = api.get("/api/health");
@@ -1090,6 +1090,9 @@ fn one_visitor_holds_only_a_few_requests_open() {
             break (status, v);
         }
         std::thread::sleep(Duration::from_millis(50));
+        // This question holds a place too while it is answered: a slow request that came in just
+        // then was refused and holds nothing, so another one is sent.
+        others.push(slow_claim(api.addr()));
     };
     assert_eq!((status, v["reason"].as_str()), (429, Some("rate")), "{v}");
     // One of them gives up: its slot is free again.

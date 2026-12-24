@@ -46,9 +46,15 @@ maker's own: terms take the lesser of `fund_by` and the protocol's time to fund,
 confirmations; a `lock_by` too short for that is refused at start, naming the pair and what it needs (on main
 15,000 s, or 21,600 s for a maker that also sells LTR for BTC with the full 2 hours to fund). Leave both unset to use
 the protocol's. `max_reserved_per_client` (default 1) caps the orders one client (as above) may hold accepted and
-unpaid, checked in the same lock as the acceptance; the maker notes each swap's client in `swaps.redb`. An order with
+unpaid, checked in the same lock as the acceptance; the clients of one IPv6 /48 together may hold at most half of
+`max_reserved` that way (or one client's share, if that is more), and make at most four times one client's requests
+per minute; the maker notes each swap's client in `swaps.redb`. An order with
 no lock of the taker for the agreed amount visible anywhere, mempool included, 15 minutes after `fund_by` is dropped (a source that cannot
 be read drops nothing), so unpaid orders free the maker's reservation long before `lock_by`.
+
+The API takes 256 connections at once (more wait), closes one that is idle for 3 minutes, and refuses a request
+whose body is larger than 256 KiB (413) or not complete 10 s after its headers (408). An acceptance that a limit
+refuses takes no key index and no address.
 
 Rates: `rate_source = "fixed:<satoshis per LTR>"`, or `"file:<path>"` for a file your own price feed writes;
 `spread_bps` and `tiers` set the spread. A `file:` rate counts only while the file's modification time is at most

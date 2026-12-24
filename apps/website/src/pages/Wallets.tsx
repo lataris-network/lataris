@@ -55,6 +55,7 @@ export function WalletsPage() {
 
       <Section id="backup" title={x.t("wallets.backup.title")}>
         <p>{x.rich("wallets.backup.p1")}</p>
+        <p>{x.t("wallets.backup.sheets")}</p>
         <p>{x.t("wallets.backup.p2")}</p>
         <p>{x.t("wallets.backup.p3")}</p>
       </Section>

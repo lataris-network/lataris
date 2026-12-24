@@ -411,7 +411,8 @@ pub fn subsidy(height: u32, initial: u64, halving_interval: u32) -> Amount {
 
 impl Params {
     /// This network's block subsidy at `height` ([SUBSIDY-1]): nothing during the launch's
-    /// free period (ADR 0013).
+    /// free period (ADR 0013). For heights from 1: the genesis block is fixed in code and issues
+    /// nothing ([GEN-1]), and no rule asks for `subsidy(0)`, which gives the formula's value.
     pub fn subsidy(&self, height: u32) -> Amount {
         if (1..=self.launch_free_blocks).contains(&height) {
             return Amount::ZERO;

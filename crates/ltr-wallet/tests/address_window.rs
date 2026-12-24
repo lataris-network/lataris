@@ -316,6 +316,85 @@ fn a_rescan_hands_out_no_address_until_it_reaches_the_tip() {
     g.new_address(KeyChain::Receive).unwrap();
 }
 
+/// `w` hands out no address and makes no invoice: it has not finished its first scan.
+fn hands_out_nothing(w: &mut Wallet) {
+    assert!(w.rescanning());
+    for refused in [
+        w.new_address(KeyChain::Receive).map(|_| ()),
+        w.receive_address().map(|_| ()),
+        w.create_invoice(Amount::from_units(COIN), None, None, None, 1)
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(&refused, Err(WalletError::Invalid(m)) if m == RESCANNING),
+            "{refused:?}"
+        );
+    }
+    assert!(w.invoices().is_empty());
+}
+
+/// An invoice of `w` after its scan sits past the `paid` address and is unpaid.
+fn an_invoice_is_new_and_unpaid(w: &Mutex<Wallet>, paid: &Address) {
+    let mut g = w.lock().unwrap();
+    assert!(!g.rescanning(), "done at the tip");
+    let invoice = g
+        .create_invoice(Amount::from_units(COIN), None, None, None, 1)
+        .unwrap();
+    assert_ne!(invoice.address, *paid);
+    assert_eq!(
+        g.invoice_status(invoice.id, 2).unwrap().1.state,
+        InvoiceState::Unpaid
+    );
+}
+
+/// A watch-only wallet made from the keys of a wallet that was used before (a shop's server set up
+/// again), and a coordinator made again from the same cosigners' bundles, scan the chain before they
+/// hand out an address: an invoice on an address paid long ago would be credited with that old
+/// payment. Kept across a restart; one sync at the tip ends it.
+#[test]
+fn a_wallet_made_from_used_public_keys_scans_before_it_hands_out_an_address() {
+    // covers: [WAL-5], [WAL-6], [WAL-7], [WAL-8]
+    let dir = tempfile::tempdir().unwrap();
+    let n = Node::open(NodeConfig::new(dir.path().join("node"), NET)).unwrap();
+    let giver = hd(dir.path(), "giver", &mnemonic(35), 25);
+    let giver_addr = receive_address(&giver, 0);
+    n.generate(103, &giver_addr.lock(), 1_000_000).unwrap();
+    sync_ok(&giver, &n);
+
+    // The shop's wallet and the shared wallet were each paid at their first address.
+    let shop = hd(dir.path(), "shop", &mnemonic(36), 25);
+    let shop_paid = receive_address(&shop, 0);
+    let keys = shop.lock().unwrap().export_watch_keys_ahead(30).unwrap();
+    let bundles = multisig_bundles(&[37, 38, 39], dir.path(), 30);
+    let coordinator = |name: &str| {
+        Wallet::create_multisig(&dir.path().join(name), NET, 2, &bundles, None, 0, opts(25))
+            .unwrap()
+    };
+    let first = Mutex::new(coordinator("first"));
+    sync_ok(&first, &n);
+    let shared_paid = receive_address(&first, 0);
+    pay(&giver, &n, &shop_paid, 3);
+    sync_ok(&giver, &n);
+    pay(&giver, &n, &shared_paid, 3);
+    n.generate(1, &giver_addr.lock(), 1_000_000).unwrap();
+
+    let path = dir.path().join("watch");
+    let mut watch = Wallet::create_watch_only(&path, NET, &keys, 0).unwrap();
+    hands_out_nothing(&mut watch);
+    drop(watch);
+    let mut watch = Wallet::open(&path, NET, opts(25)).unwrap();
+    hands_out_nothing(&mut watch);
+    let watch = Mutex::new(watch);
+    sync_ok(&watch, &n);
+    an_invoice_is_new_and_unpaid(&watch, &shop_paid);
+
+    let mut again = coordinator("again");
+    hands_out_nothing(&mut again);
+    let again = Mutex::new(again);
+    sync_ok(&again, &n);
+    an_invoice_is_new_and_unpaid(&again, &shared_paid);
+}
+
 /// Refused, changing nothing: a gap above the maximum or below the [WAL-5] minimum, a locked HD
 /// wallet, a watch-only wallet (it cannot derive keys: it is told to import more), and a
 /// multisig setup with too few keys (it is told to import more from every cosigner).
@@ -424,6 +503,8 @@ fn offline_addresses_are_the_coordinators() {
     )
     .unwrap();
     signer.lock();
+    // The coordinator's first scan is done (no chain in this test).
+    assert!(coord.finish_rescan().unwrap());
     let handed_out: Vec<Address> = (0..8)
         .map(|_| coord.new_address(KeyChain::Receive).unwrap())
         .collect();
@@ -495,6 +576,7 @@ fn offline_addresses_are_the_coordinators() {
         other.multisig().unwrap().id(),
         coord.multisig().unwrap().id()
     );
+    assert!(other.finish_rescan().unwrap());
     let theirs = other.new_address(KeyChain::Receive).unwrap();
     assert_ne!(theirs, handed_out[0]);
     assert_eq!(signer.locate_address(&theirs, 30).unwrap(), None);

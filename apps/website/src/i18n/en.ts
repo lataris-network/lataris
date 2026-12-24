@@ -769,6 +769,8 @@ export const en = {
 
   "wallets.backup.title": "Recovery words and the recovery card",
   "wallets.backup.p1": "The 24 recovery words, and the passphrase if you set one, restore every key. The wallet file holds them encrypted with Argon2id and XChaCha20-Poly1305. Every key comes from the words and no raw secret key can be imported, which keeps every coin open to the [drafted rescue rule](/cryptography#rescue).",
+  // “Split the backup into sheets” is the web wallet's own button.
+  "wallets.backup.sheets": "The recovery words can also be kept as sheets that follow the SLIP-39 standard: when you create a wallet, choose “Split the backup into sheets”. By default any 2 of 3 sheets restore the wallet, and one sheet alone reveals nothing. Keep each sheet in a different place. A passphrase is never on a sheet.",
   "wallets.backup.p2": "The recovery card is a printable page with what a restore needs besides the words: the network, the mnemonic scheme (BIP39 English, 24 words), the derivation pattern, the wallet file and software versions, the creation date, the block the wallet scans from, and a self-test address (the receive address at index 0). The browser never receives the words after the wallet is created, so the card has 24 numbered blank lines to write them on by hand.",
   // “Test a restore” and “Receive” are the web wallet's own names.
   "wallets.backup.p3": "“Test a restore” derives the self-test address from the words and says whether it matches. Nothing is imported or stored. Comparing the card with the Receive page is no test: once the address at index 0 has been paid, Receive shows a newer one.",
@@ -875,7 +877,7 @@ export const en = {
   "mining.pays.p2": "A block’s reward can be spent {blocks} blocks after it. The subsidy halves every {interval} blocks: see [Monetary policy](/monetary-policy).",
   "mining.odds.title": "How often you find a block",
   "mining.odds.p1": "The network finds a block about every minute. Your expected share of the blocks is your hash rate divided by the network’s hash rate. For example, {mine} H/s against a network of {network} H/s finds about one block in {ratio}, about one every {minutes} minutes.",
-  "mining.odds.p2": "The [explorer’s mining page](https://explorer.lataris.com/mining) shows the network’s hash rate. A [pool](/mining#pool) pays smaller amounts more often.",
+  "mining.odds.p2": "The [explorer’s mining page](https://explorer.lataris.com/mining) shows the network’s hash rate. A [pool](/mining#pool) pays smaller amounts more often. The [explorer’s network page](url:network) shows how recent blocks were shared among payout addresses, the reorganisations the explorer saw, and counts of node addresses.",
 
   "mining.randomx.title": "RandomX",
   "mining.randomx.p1": "The proof of work is RandomX: random programs of integer and floating-point instructions over a 2 GiB dataset, the kind of work general-purpose processors do best. Lataris uses version 2 with a salt of its own, so its dataset is its own. The dataset is built from the id of an earlier block and changes about every three days on main, announced about two hours ahead.",
@@ -1161,7 +1163,7 @@ export const en = {
 
   // “Restore with your recovery words” is the web wallet's own link: use the wallet's words in your language
   "faq.password.q": "I forgot my wallet password.",
-  "faq.password.a": "The password only unlocks the wallet file on your computer, and nobody can reset it. Restore the wallet from its 24 recovery words: choose to restore a wallet in the app and type the words, or in the web wallet choose “Restore with your recovery words” under the password field. Without the words the coins cannot be recovered.",
+  "faq.password.a": "The password only unlocks the wallet file on your computer, and nobody can reset it. Restore the wallet from its 24 recovery words: choose to restore a wallet in the app and type the words, or in the web wallet choose “Restore with your recovery words” under the password field. Without the words, or enough sheets of a split backup, the coins cannot be recovered.",
 
   "faq.reset.q": "What happens when the testnet is reset?",
   "faq.reset.a": "A reset starts a new chain: the blocks, balances and history of the old one are gone, and the coins with them. Your recovery words still give you the same addresses on the new chain, where they start empty. Install the newest release, start the app with a new data folder, restore your wallet from its words, and get test coins from the faucet again. See [Testnet](/testnet).",

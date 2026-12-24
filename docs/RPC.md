@@ -279,7 +279,7 @@ is added with its sentence in all thirteen catalogues.
 | `amount_below_dust` | -8 | `dust` (units) |
 | `invoice_amount_out_of_range` | -8 | `dust` (units) |
 | `amount_invalid`, `no_recipients`, `invalid_pslt`, `invalid_words` | -8 | |
-| `wallet_not_synced`, `node_unreachable`, `storage_error` | -8, -1 | |
+| `wallet_not_synced`, `node_unreachable`, `storage_error` | -8, -1 | `wallet_not_synced` also while a restored, new watch-only or multisig wallet, or a rescan, has not finished its scan: no address and no invoice until then |
 | `tx_rejected`, `tx_already_confirmed` | the node's -25, -26, -27 | |
 | `rate_limited` | -32003 | |
 | `method_not_allowed`, `answer_too_large` | -32001, -32002 | |

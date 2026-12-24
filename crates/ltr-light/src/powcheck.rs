@@ -161,7 +161,7 @@ pub fn every_header(batch: &[Keyed], params: &Params) -> Vec<usize> {
 /// Pin the keys of the selected headers of a batch that extends the active chain: the engine keeps their caches and
 /// does not hold them to its limit on keys nobody asked for (a batch crossing an epoch needs two at once). Only such a
 /// batch is the client's own chain; a fork's keys are never pinned, so a peer's fork waits for the engine's limit on
-/// other keys and never takes the active chain's cache ([`ltr_consensus::pow::PowHasher::pin`]).
+/// other keys, and takes the active chain's cache only rarely ([`ltr_consensus::pow::PowHasher::pin`]).
 pub fn pin_keys(batch: &[Keyed], picked: &[usize]) {
     let Some(engine) = ltr_consensus::pow::engine() else {
         return;

@@ -491,7 +491,7 @@ export const tr: Catalogue = {
   "overview.unlock": "Kilidi açın",
   "overview.to_look_for_them": " ve onları arayın.",
   "overview.balances": "Bakiyeler",
-  "overview.available_coins_can_be_sent_now": "Kullanılabilir coinler şimdi gönderilebilir. Bekleyen coinler bir blok bekler. Madencilikle kazanılan coinler 100 bloktan sonra harcanabilir.",
+  "overview.available_coins_can_be_sent_now": "Kullanılabilir coinler şimdi gönderilebilir. Bekleyen coinler bir blok bekler. Madencilikle kazanılan coinler {blocks} bloktan sonra harcanabilir.",
   "overview.send": "Gönder",
   "overview.receive": "Al",
   "overview.recent_transactions": "Son işlemler",

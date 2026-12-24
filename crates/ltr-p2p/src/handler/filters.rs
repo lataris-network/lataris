@@ -1,5 +1,7 @@
 //! Serving compact block filters ([P2P-20]) to light clients.
 
+use std::time::Instant;
+
 use ltr_crypto::Hash256;
 use ltr_primitives::BlockHash;
 use ltr_primitives::filter::{BASIC, filter_hash};
@@ -116,10 +118,20 @@ impl Handler {
         }
     }
 
+    /// Charge peer `id` for `blocks` read from the filter index ([P2P-20]): past its rate, its next
+    /// messages wait until they are paid for. The request itself is answered.
+    fn charge_filter_reads(&mut self, id: PeerId, blocks: usize) {
+        if let Some(p) = self.peers.get_mut(&id) {
+            let blocks = u64::try_from(blocks).unwrap_or(u64::MAX);
+            p.filter_reads.charge(blocks, Instant::now());
+        }
+    }
+
     pub(super) fn on_getcfheaders(&mut self, id: PeerId, range: &FilterRange) {
         let Some(hashes) = self.filter_range(id, range, MAX_CFHEADERS) else {
             return;
         };
+        self.charge_filter_reads(id, hashes.len());
         let previous_block = range
             .start
             .checked_sub(1)
@@ -161,7 +173,9 @@ impl Handler {
                 .map(|k| st.chain.block_hash(k * CFCHECKPT_INTERVAL))
                 .collect()
         };
-        let (Some(blocks), Some(index)) = (blocks, self.node.blockfilterindex()) else {
+        let Some(blocks) = blocks else { return };
+        self.charge_filter_reads(id, blocks.len());
+        let Some(index) = self.node.blockfilterindex() else {
             return;
         };
         let mut headers = Vec::with_capacity(blocks.len());

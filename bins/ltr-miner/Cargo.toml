@@ -18,6 +18,10 @@ required-features = ["cli"]
 name = "mine"
 required-features = ["cli"]
 
+[[test]]
+name = "pool_session"
+required-features = ["cli"]
+
 [features]
 default = ["cli"]
 # The solo client over a node's RPC (`miner`), the pool client (`pool`) and the command line. Without

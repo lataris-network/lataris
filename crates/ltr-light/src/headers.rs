@@ -644,7 +644,7 @@ impl HeaderChain {
             // A fork with more claimed work: before it replaces the active chain, RandomX on every header above the
             // fork point (and the checkpoint), never samples. Honest reorganisations are a block or two deep, under
             // the key the engine holds already. The fork's keys are not pinned: a key the engine does not hold waits
-            // for its limit on other keys and never takes a pinned key's cache, and the headers under keys it holds
+            // for its limit on other keys, a longer one for a pinned key's cache, and the headers under keys it holds
             // are checked first, so a fork without work fails before any cache is built for it. A failure bans the
             // sender (`crate::engine`) and is remembered.
             kept.extend(keyed);

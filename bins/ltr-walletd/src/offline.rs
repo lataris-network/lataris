@@ -220,8 +220,16 @@ mod tests {
                 "{m}: {e:?}"
             );
         }
-        let address = methods::call(&computer, "getreceiveaddress", &json!([])).unwrap();
-        assert_eq!(address, x["first_address"]);
+        // It has not seen the chain yet, and its keys may have been used before: no address.
+        let e = methods::call(&computer, "getreceiveaddress", &json!([])).unwrap_err();
+        assert_eq!(
+            e.data.as_ref().and_then(|d| d.get("reason")),
+            Some(&json!("wallet_not_synced")),
+            "{e:?}"
+        );
+        let address = &x["first_address"];
+        let mine = methods::call(&computer, "validateaddress", &json!([address])).unwrap();
+        assert_eq!(mine["mine"], true, "{mine}");
         let mine = methods::call(&phone, "validateaddress", &json!([address])).unwrap();
         assert_eq!(mine["mine"], true, "{mine}");
         assert_eq!(

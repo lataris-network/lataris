@@ -100,6 +100,16 @@ final class Evaluator {
 		}
 		$target   = PaymentPolicy::target( $invoice, $settled );
 		$decision = PaymentPolicy::decide( $state, $prev_target, $target );
+		if ( 'cancel' === $decision['action'] ) {
+			// "Expired" is the wallet's clock alone: a wallet that does not follow the chain at the
+			// moment says it of an order paid in time too. The invoice counts only as it is read
+			// after the wallet was found at its node's tip.
+			$wallet->require_at_tip();
+			$again = $wallet->get_invoice( $invoice_id, $address, $units );
+			if ( $again->status !== $invoice->status || $again->received !== $invoice->received ) {
+				throw new WalletException( WalletException::BEHIND, 'getinvoice: the invoice changed while the order was checked' );
+			}
+		}
 		if ( '' !== $reason && 'late' === $decision['note'] ) {
 			$decision['note'] = $reason;
 		}

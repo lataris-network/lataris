@@ -66,6 +66,10 @@ SHA-256 checksum that you supply (format in SPEC [P2P-28]; none ships with the n
 - A node that finds its storage damaged stops with "reindex needed"; start it once with `--reindex` (command
   line only) to rebuild the index and UTXO set from its block files, checking every block again (SPEC [CHAIN-7];
   refused on a pruning node, which must sync from peers instead).
+- To check a node's whole UTXO set, compare `gettxoutsetinfo` with a node you trust at the same `bestblock`:
+  `hash_serialized`, `txouts` and `total_amount` must be equal. Useful after a hardware
+  problem. If they differ, start it once with `--reindex` (with `--profile small`, on a node that never pruned, add
+  `--prune=0`); a pruning node syncs again from an empty data directory.
 
 ## UTXO snapshots
 A new node can also start from a UTXO snapshot (SPEC [CHAIN-6]): `dumptxoutset <path>` writes one, and

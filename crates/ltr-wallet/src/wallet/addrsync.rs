@@ -8,8 +8,8 @@ use ltr_primitives::{BlockHash, SighashCache, Transaction, TxOut, Txid, decode};
 
 use super::{Batch, Wallet, now, rand_u64, shuffle, stage_meta};
 use crate::addrsync::{
-    FetchedStatus, FetchedTx, HistoryReply, MAX_ANCHORS, MAX_KEYS_PER_REQUEST,
-    MIN_KEYS_PER_REQUEST, OWN_BROADCAST_GRACE_SECS, SyncRequest, SyncStep, index_key,
+    FetchedStatus, FetchedTx, HistoryReply, MAX_ANCHORS, MAX_HEIGHT, MAX_KEYS_PER_REQUEST,
+    MAX_LISTED, MIN_KEYS_PER_REQUEST, OWN_BROADCAST_GRACE_SECS, SyncRequest, SyncStep, index_key,
 };
 use crate::derive::KeyChain;
 use crate::error::{Result, WalletError};
@@ -18,9 +18,30 @@ use crate::store::{TxRecord, TxStatus};
 /// Meta key prefix: per chain, how many of the pool's keys a finished round asked about from
 /// genesis (the rest are asked from genesis by the next round).
 pub(super) const SCANNED_META: &str = "addrsync/scanned/";
+/// Present once the vault was asked about the whole chain by a version that records only complete rounds.
+pub(super) const WHOLE_META: &str = "addrsync/whole";
 
 /// A batch of keys to ask: the keys, the height after which, and the service's continuation.
 type Ask = (Vec<[u8; 32]>, Option<u32>, Option<String>);
+
+/// Where an answer ended: the height and position of its last transaction.
+type Place = (u32, u32);
+
+/// Refuse an answer of the wallet service that cannot be true.
+fn refused(what: &str) -> WalletError {
+    WalletError::Invalid(format!("the wallet service sent {what}"))
+}
+
+/// Refuse a height no chain reaches ([`MAX_HEIGHT`]).
+fn check_height(height: u32) -> Result<()> {
+    if height < MAX_HEIGHT {
+        Ok(())
+    } else {
+        Err(refused(&format!(
+            "block height {height}, which no chain reaches"
+        )))
+    }
+}
 
 /// Address sync's state. Only `scanned` is kept in the database; a round cut short starts over.
 #[derive(Default)]
@@ -31,6 +52,8 @@ pub(super) struct AddrSync {
     queue: VecDeque<Ask>,
     /// The batch asked last, until its answer comes.
     asked: Option<Ask>,
+    /// Where the last answer to the same keys ended, when the batch asked is its continuation.
+    ended: Option<Place>,
     /// Every key this round asks.
     keys: HashSet<[u8; 32]>,
     /// The lowest tip this round's answers were taken at.
@@ -43,6 +66,8 @@ pub(super) struct AddrSync {
     confirmed: HashSet<Txid>,
     /// Txids to fetch, with the status their listing gave.
     awaited: HashMap<Txid, FetchedStatus>,
+    /// [`WHOLE_META`] is stored.
+    whole: bool,
     /// Transactions this wallet broadcast, and when (in memory only).
     pub(super) own: HashMap<Txid, u64>,
     /// Per chain (receive, change), pool keys asked about from genesis.
@@ -192,6 +217,7 @@ impl Wallet {
             s.queue.extend(batches(known.clone(), since));
             s.keys = known.into_iter().chain(fresh).collect();
             s.asked = None;
+            s.ended = None;
             s.low_tip = None;
             s.caught_up = true;
             s.listed.clear();
@@ -213,15 +239,50 @@ impl Wallet {
         Ok(None)
     }
 
+    /// Refuse an answer to the last request that cannot be true: a height at or above
+    /// [`MAX_HEIGHT`], a reorganisation at none of the wallet's anchors, or a continuation after an answer that did not
+    /// go on from the one before.
+    fn check_history(&self, reply: &HistoryReply) -> Result<()> {
+        check_height(reply.tip.0)?;
+        if let Some(h) = reply.reorg {
+            check_height(h)?;
+            if !self.anchors().iter().any(|(a, _)| *a == h) {
+                return Err(refused(&format!(
+                    "a reorganisation at height {h}, which it was not asked about"
+                )));
+            }
+            return Ok(());
+        }
+        for e in &reply.history {
+            check_height(e.height)?;
+        }
+        if reply.next.is_some() {
+            let end = reply.history.iter().map(|e| (e.height, e.pos)).max();
+            if end.is_none() || end <= self.addr_sync.ended {
+                return Err(refused("a history that does not go on"));
+            }
+        }
+        let more = reply.history.len().saturating_add(reply.pending.len());
+        if self.addr_sync.listed.len().saturating_add(more) > MAX_LISTED {
+            return Err(refused("more transactions than a wallet can have"));
+        }
+        Ok(())
+    }
+
     /// Take the answer to the last request: the txids to fetch (`POST /txs`, at most 50 at a
     /// time) and give to [`Wallet::addr_sync_apply_txs`]. On a reorganisation the wallet rolls
-    /// back to below the lowest anchor off the service's chain and starts the round over.
+    /// back to below the lowest anchor off the service's chain and starts the round over. An answer
+    /// that cannot be true is refused whole, and the same request is asked again.
     pub fn addr_sync_apply_history(&mut self, reply: HistoryReply) -> Result<Vec<Txid>> {
+        if self.addr_sync.asked.is_some() {
+            self.check_history(&reply)?;
+        }
         let (keys, since, _) = self
             .addr_sync
             .asked
             .take()
             .ok_or_else(|| WalletError::Invalid("no history request is open".into()))?;
+        self.addr_sync.ended = None;
         if let Some(h) = reply.reorg {
             self.addr_sync.active = false;
             let removed = self.reorg_to(h.checked_sub(1), now())?;
@@ -234,6 +295,7 @@ impl Wallet {
         }
         if let Some(next) = reply.next {
             self.addr_sync.queue.push_front((keys, since, Some(next)));
+            self.addr_sync.ended = reply.history.iter().map(|e| (e.height, e.pos)).max();
         }
         let s = &mut self.addr_sync;
         if s.low_tip.is_none_or(|(h, _)| reply.tip.0 < h) {
@@ -317,6 +379,9 @@ impl Wallet {
     pub fn addr_sync_apply_txs(&mut self, fetched: &[FetchedTx]) -> Result<SyncStep> {
         let mut items = Vec::with_capacity(fetched.len());
         for f in fetched {
+            if let FetchedStatus::Confirmed { height, .. } = f.status {
+                check_height(height)?;
+            }
             let tx: Transaction = decode(&f.bytes).map_err(|e| {
                 WalletError::Invalid(format!(
                     "the wallet service sent an undecodable transaction for {}: {e}",
@@ -419,6 +484,12 @@ impl Wallet {
             return Ok(());
         }
         self.addr_sync.active = false;
+        // A listed transaction that never came (its answer was refused, or lost on the way): the round
+        // records nothing, so the next one lists it again. A pending one is listed in every round anyway.
+        let missing = |s: &FetchedStatus| matches!(s, FetchedStatus::Confirmed { .. });
+        if self.addr_sync.awaited.values().any(missing) {
+            return Ok(());
+        }
         let mut batch = Batch::default();
         if let Some((h, hash)) = self.addr_sync.low_tip
             && self.blocks.get(&h) != Some(&hash)
@@ -465,8 +536,62 @@ impl Wallet {
         Ok(())
     }
 
+    /// Put right a height above [`MAX_HEIGHT`] in the database: every recorded tip is forgotten, so
+    /// the chain is asked about again from genesis (or the birth height), and the transactions at such
+    /// heights are pending until it says where they are. Keys, labels and payments stay. Returns whether
+    /// there was anything to put right.
+    pub(super) fn repair_heights(&mut self) -> Result<bool> {
+        let at_fault = |r: &TxRecord| matches!(r.status, TxStatus::Confirmed { height, .. } if height >= MAX_HEIGHT);
+        let mut batch = Batch::default();
+        if self.birth >= MAX_HEIGHT {
+            self.birth = 0;
+            stage_meta(&mut batch, "birth".to_owned(), Some(vec![0; 4]));
+        }
+        for r in self.txs.values_mut().filter(|r| at_fault(r)) {
+            r.status = TxStatus::Pending;
+            batch.txs.push(r.clone());
+        }
+        let blocks = self
+            .blocks
+            .keys()
+            .next_back()
+            .is_some_and(|h| *h >= MAX_HEIGHT);
+        if batch.is_empty() && !blocks {
+            return Ok(false);
+        }
+        self.blocks.clear();
+        batch.blocks_from = Some(0);
+        tracing::warn!(
+            transactions = batch.txs.len(),
+            "the wallet held block heights no chain reaches: asking about the chain again"
+        );
+        self.store.commit(&batch)?;
+        Ok(true)
+    }
+
+    /// Once for each vault: forget the recorded tips, so the next round asks about the chain from genesis
+    /// (or the birth height). Transactions, keys and labels stay.
+    pub(super) fn ask_whole_chain_once(&mut self) -> Result<()> {
+        if self.addr_sync.whole {
+            return Ok(());
+        }
+        let mut batch = Batch {
+            blocks_from: Some(0),
+            ..Batch::default()
+        };
+        stage_meta(&mut batch, WHOLE_META.to_owned(), Some(vec![1]));
+        self.store.commit(&batch)?;
+        self.blocks.clear();
+        self.addr_sync.whole = true;
+        Ok(())
+    }
+
     /// Load the count of keys a round asked about from genesis.
     pub(super) fn load_addr_sync_meta(&mut self, key: &str, value: &[u8]) -> Result<bool> {
+        if key == WHOLE_META {
+            self.addr_sync.whole = true;
+            return Ok(true);
+        }
         let Some(chain) = key.strip_prefix(SCANNED_META) else {
             return Ok(false);
         };
@@ -482,5 +607,185 @@ impl Wallet {
             *s = n;
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use std::collections::BTreeMap;
+
+    use ltr_consensus::testkit::{build_block, spend};
+    use ltr_crypto::Hash256;
+    use ltr_primitives::{Amount, Network, OutPoint, OutputLock};
+
+    use super::*;
+    use crate::file::KdfParams;
+    use crate::{Mnemonic, VaultImage, WalletOptions};
+
+    const PW: &str = "test password";
+    const ID: [u8; 16] = [3; 16];
+
+    fn options() -> WalletOptions {
+        WalletOptions {
+            kdf: KdfParams::INSECURE_TEST,
+            ..WalletOptions::default()
+        }
+    }
+
+    /// The vault's stored file and rows, as a browser keeps them.
+    #[derive(Default)]
+    struct Stored {
+        ltw: Vec<u8>,
+        rows: BTreeMap<Vec<u8>, Vec<u8>>,
+    }
+
+    impl Stored {
+        fn save(&mut self, w: &mut Wallet) {
+            let ch = w.take_vault_changes();
+            if let Some(l) = ch.ltw {
+                self.ltw = l;
+            }
+            for (k, v) in ch.rows {
+                match v {
+                    Some(v) => self.rows.insert(k, v),
+                    None => self.rows.remove(&k),
+                };
+            }
+        }
+
+        fn open(&self) -> Wallet {
+            let image = VaultImage {
+                id: ID,
+                ltw: self.ltw.clone(),
+                rows: self.rows.clone().into_iter().collect(),
+            };
+            let mut w = Wallet::open_vault(image, Network::Regtest, options()).unwrap();
+            w.unlock(PW, None).unwrap();
+            w
+        }
+    }
+
+    #[test]
+    fn a_wallet_that_stored_a_height_no_chain_reaches_opens_and_asks_again_from_genesis() {
+        // covers: [WAL-14]
+        let words = Mnemonic::from_entropy(&[44; 32]);
+        let mut w = Wallet::create_vault(
+            ID,
+            Network::Regtest,
+            PW,
+            &words,
+            "",
+            u32::MAX,
+            options(),
+            false,
+        )
+        .unwrap();
+        let lock = w.addresses(KeyChain::Receive, 0, 1).unwrap()[0].1.lock();
+        let params = ltr_consensus::params(Network::Regtest);
+        let genesis = params.genesis.header;
+        let coinbase = |lock: &OutputLock| {
+            build_block(
+                params,
+                &genesis,
+                1,
+                genesis.time + 60,
+                lock,
+                Amount::ZERO,
+                vec![],
+            )
+            .txs[0]
+                .clone()
+        };
+        let paid = |n: u8| {
+            let from = OutPoint::new(Txid(Hash256::from_bytes([n; 32])), 0);
+            spend(
+                &[from],
+                vec![TxOut {
+                    value: Amount::from_units(500),
+                    lock: lock.clone(),
+                }],
+            )
+        };
+        let hash = |n: u8| BlockHash(Hash256::from_bytes([n; 32]));
+        let mut batch = Batch {
+            blocks: vec![(7, hash(7)), (u32::MAX - 1, hash(8)), (u32::MAX, hash(9))],
+            ..Batch::default()
+        };
+        for (tx, height) in [
+            (coinbase(&lock), u32::MAX),
+            (paid(1), u32::MAX - 1),
+            (paid(2), 7),
+        ] {
+            batch.txs.push(TxRecord {
+                tx,
+                status: TxStatus::Confirmed { height, pos: 0 },
+                time: 1,
+            });
+        }
+        w.store.commit(&batch).unwrap();
+        let mut stored = Stored::default();
+        stored.save(&mut w);
+
+        // Twice: what the first opening put right is stored.
+        for _ in 0..2 {
+            let mut w = stored.open();
+            assert_eq!(w.synced_height(), None);
+            assert_eq!(w.birth_height(), 0);
+            assert_eq!(w.next_sync_height(), 0);
+            assert_eq!(w.utxos().len(), 3);
+            assert_eq!(w.history().len(), 3);
+            assert_eq!(w.balances().confirmed, Amount::from_units(500));
+            let pending = w.txs.values().filter(|r| r.status == TxStatus::Pending);
+            assert_eq!(pending.count(), 2, "their real heights are asked for");
+            let req = w.addr_sync_request(1).unwrap().unwrap();
+            assert_eq!((req.since, req.anchors.len()), (None, 0));
+            stored.save(&mut w);
+        }
+        assert!(stored.open().take_vault_changes().is_empty());
+    }
+
+    #[test]
+    fn a_vault_asks_about_the_whole_chain_once() {
+        // covers: [WAL-14]
+        let words = Mnemonic::from_entropy(&[45; 32]);
+        let mut w = Wallet::create_vault(
+            ID,
+            Network::Regtest,
+            PW,
+            &words,
+            "",
+            u32::MAX,
+            options(),
+            false,
+        )
+        .unwrap();
+        let mut stored = Stored::default();
+        stored.save(&mut w);
+        let tip = (7, BlockHash(Hash256::from_bytes([7; 32])));
+        // The tip recorded before the first opening is forgotten, the one recorded after it stays.
+        for since in [None, Some(7), Some(7)] {
+            let batch = || Batch {
+                blocks: vec![tip],
+                ..Batch::default()
+            };
+            let mut w = stored.open();
+            if since.is_none() {
+                w.addr_sync.whole = false;
+                w.store
+                    .commit(&Batch {
+                        meta_remove: vec![WHOLE_META.to_owned()],
+                        ..batch()
+                    })
+                    .unwrap();
+                stored.save(&mut w);
+                w = stored.open();
+            }
+            let req = w.addr_sync_request(1).unwrap().unwrap();
+            assert_eq!(req.anchors.first().map(|(h, _)| *h), since);
+            w.store.commit(&batch()).unwrap();
+            stored.save(&mut w);
+        }
     }
 }

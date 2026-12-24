@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use ltr_miner::hasher::Mode;
 use ltr_miner::miner::{self, MinerConfig, ROLL_AFTER};
+use ltr_miner::output::Lines;
 use ltr_primitives::{Address, Network};
 use ltr_rpc::client::Client;
 
@@ -310,9 +311,11 @@ fn guide(input: &mut impl BufRead, out: &mut impl Write) -> bool {
 /// Run the guided start in this window, then wait for Enter so the window stays open to be read.
 pub(crate) fn run() -> std::process::ExitCode {
     let filter = tracing_subscriber::EnvFilter::new("info");
+    // A selection in the window holds its output: it must not hold up the mining (src/output.rs).
+    let log = Lines::new(io::stderr());
     tracing_subscriber::fmt()
         .with_env_filter(filter)
-        .with_writer(io::stderr)
+        .with_writer(move || log.clone())
         .with_ansi(false)
         .init();
     let mut input = io::stdin().lock();

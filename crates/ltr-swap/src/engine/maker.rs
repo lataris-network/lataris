@@ -16,6 +16,20 @@ use crate::record::{LockOutPoint, Payout, RawTx, Role, State, SwapRecord};
 use crate::terms::{Direction, Quote, Signed, Terms};
 use crate::timeouts::{Refusal, Timeouts, Window, confirmations, freshness, i2, is_fresh};
 
+/// An acceptance checked against the chains ([`Engine::maker_prepare`]), to be stored by
+/// [`Engine::maker_commit`].
+pub struct Acceptance {
+    quote: Quote,
+    hash_lock: [u8; 32],
+    taker_ltr_pk: PublicKey,
+    taker_btc_pk: [u8; 33],
+    fund_by: u64,
+    lock_by: u64,
+    t1: u64,
+    t2: u64,
+    now: u64,
+}
+
 /// Fee target (blocks) of the maker's lock.
 const LOCK_TARGET: u16 = 2;
 
@@ -77,9 +91,15 @@ impl Engine {
     }
 
     /// Accept a taker's acceptance of one of this maker's quotes: sign terms with
-    /// `T_c = MTP_c + D_c` and store the swap. Nothing is locked until the taker's lock has K
-    /// confirmations.
+    /// `T_c = MTP_c + D_c` and store the swap ([`Self::maker_prepare`], then
+    /// [`Self::maker_commit`]). Nothing is locked until the taker's lock has K confirmations.
     pub fn maker_accept(&self, req: &AcceptRequest) -> Result<Signed> {
+        self.maker_commit(self.maker_prepare(req)?)
+    }
+
+    /// Everything an acceptance reads from the chains, and its checks. Nothing is stored, and no key
+    /// index or address is taken: a maker may still refuse it for its limits.
+    pub fn maker_prepare(&self, req: &AcceptRequest) -> Result<Acceptance> {
         self.new_swaps_open()?;
         let identity = self.keys.maker_identity()?;
         if !req.quote.verify(&identity.public_key(), &self.genesis) {
@@ -115,6 +135,45 @@ impl Engine {
         let (fund_by, lock_by) = self.deadlines(now, &schedule)?;
         let mtp1 = self.view(c1)?.mtp_max;
         let mtp2 = self.view(c2)?.mtp_max;
+        Ok(Acceptance {
+            hash_lock,
+            taker_ltr_pk,
+            taker_btc_pk,
+            fund_by,
+            lock_by,
+            t1: mtp1
+                .checked_add(schedule.timeouts.d1)
+                .ok_or_else(|| SwapError::overflow("T1"))?,
+            t2: mtp2
+                .checked_add(schedule.timeouts.d2)
+                .ok_or_else(|| SwapError::overflow("T2"))?,
+            now,
+            quote: q,
+        })
+    }
+
+    /// Sign the terms of a prepared acceptance, with the next key index, and store the swap: no
+    /// chain is read, so a maker can hold a lock on its book around this alone.
+    pub fn maker_commit(&self, prepared: Acceptance) -> Result<Signed> {
+        let Acceptance {
+            quote: q,
+            hash_lock,
+            taker_ltr_pk,
+            taker_btc_pk,
+            fund_by,
+            lock_by,
+            t1,
+            t2,
+            now,
+        } = prepared;
+        if (self.paused)() {
+            return Err(SwapError::Refused("paused".into()));
+        }
+        if self.store.get(&q.quote_id)?.is_some() {
+            return Err(SwapError::Refused("the quote was already accepted".into()));
+        }
+        let identity = self.keys.maker_identity()?;
+        let (c1, c2) = (q.direction.c1(), q.direction.c2());
         let n = self.store.next_index()?;
         let mut terms = Terms {
             swap_id: q.quote_id,
@@ -123,12 +182,8 @@ impl Engine {
             amount_c1: q.amount_c1,
             amount_c2: q.amount_c2,
             hash_lock,
-            t1: mtp1
-                .checked_add(schedule.timeouts.d1)
-                .ok_or_else(|| SwapError::overflow("T1"))?,
-            t2: mtp2
-                .checked_add(schedule.timeouts.d2)
-                .ok_or_else(|| SwapError::overflow("T2"))?,
+            t1,
+            t2,
             fund_by,
             lock_by,
             confirmations_c1: confirmations(c1, self.networks),

@@ -328,6 +328,26 @@ fn accept_as(url: &str, client: &str, quote: &ltr_swap::terms::Signed, n: u32) -
     (status, out)
 }
 
+/// A request whose body never arrives is given up, and its connection closed.
+#[test]
+fn a_request_body_that_never_arrives_is_given_up() {
+    use std::io::{Read, Write};
+    let k = kit(100);
+    let mut s = std::net::TcpStream::connect(k.url.trim_start_matches("http://")).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(20)))
+        .unwrap();
+    write!(
+        s,
+        "POST /v1/quote HTTP/1.1\r\nHost: maker\r\nContent-Type: application/json\r\n\
+         Content-Length: 50\r\n\r\n{{"
+    )
+    .unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out)
+        .expect("answered and closed within 20 s");
+    assert!(out.starts_with("HTTP/1.1 408"), "{out}");
+}
+
 /// S-3: an order nobody pays holds the maker's reservation; one network address may hold one at a
 /// time, so its unpaid orders never block another customer.
 #[test]
@@ -346,4 +366,57 @@ fn one_client_holds_one_unpaid_order_at_a_time() {
     }
     let (status, body) = accept_as(&k.url, b, &ask(&k, 1_000_000_000).unwrap(), 4);
     assert_eq!(status, 200, "another customer: {body}");
+}
+
+/// Acceptances that arrive together: one quote is accepted once, and one client gets one order.
+#[test]
+fn acceptances_that_arrive_together_keep_every_limit() {
+    let k = kit_with(1_000, |c| {
+        c.behind_proxy = true;
+        c.risk.max_reserved = 5;
+    });
+    let together = |jobs: Vec<(String, ltr_swap::terms::Signed, u32)>| -> Vec<(u16, String)> {
+        let gate = Arc::new(std::sync::Barrier::new(jobs.len()));
+        let all: Vec<_> = jobs
+            .into_iter()
+            .map(|(who, quote, n)| {
+                let (gate, url) = (Arc::clone(&gate), k.url.clone());
+                std::thread::spawn(move || {
+                    gate.wait();
+                    accept_as(&url, &who, &quote, n)
+                })
+            })
+            .collect();
+        all.into_iter().map(|h| h.join().unwrap()).collect()
+    };
+    let ok = |r: &[(u16, String)]| r.iter().filter(|(s, _)| *s == 200).count();
+    // Twelve clients, one quote.
+    let quote = ask(&k, 1_000_000_000).unwrap();
+    let r = together(
+        (0..12)
+            .map(|i| (format!("192.0.2.{i}"), quote.clone(), i))
+            .collect(),
+    );
+    assert_eq!(ok(&r), 1, "{r:?}");
+    // One more client, twelve quotes: one order.
+    let r = together(
+        (20..32)
+            .map(|i| {
+                (
+                    "198.51.100.9".to_owned(),
+                    ask(&k, 1_000_000_000).unwrap(),
+                    i,
+                )
+            })
+            .collect(),
+    );
+    assert_eq!(ok(&r), 1, "{r:?}");
+    // Twelve clients, twelve quotes: never more than the book holds.
+    let r = together(
+        (40..52)
+            .map(|i| (format!("203.0.113.{i}"), ask(&k, 1_000_000_000).unwrap(), i))
+            .collect(),
+    );
+    println!("orders of 12 clients at once, 2 held: {} more", ok(&r));
+    assert!(ok(&r) <= 3, "{r:?}");
 }

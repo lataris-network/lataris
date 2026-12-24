@@ -603,7 +603,7 @@ export const ru: Catalogue = {
   "overview.unlock": "Разблокировать",
   "overview.to_look_for_them": ", чтобы найти их.",
   "overview.balances": "Балансы",
-  "overview.available_coins_can_be_sent_now": "Доступные монеты можно отправить сейчас. Монеты в ожидании ждут блока. Добытые монеты можно потратить после 100 блоков.",
+  "overview.available_coins_can_be_sent_now": "Доступные монеты можно отправить сейчас. Монеты в ожидании ждут блока. Добытые монеты можно потратить после {blocks} блоков.",
   "overview.send": "Отправить",
   "overview.receive": "Получить",
   "overview.recent_transactions": "Последние транзакции",

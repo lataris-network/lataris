@@ -1868,6 +1868,185 @@ async fn a_presynced_chain_is_stored_only_if_served_again_unchanged() {
     assert_eq!(score_of(&n, [127, 0, 0, 3]), Some(0));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_with_stored_headers_and_far_behind_syncs_from_an_honest_peer() {
+    // covers: [P2P-19] [P2P-4]
+    // A node that has stored some headers asks from its best header's parent on, so the first header of the full
+    // answer is one it has. Its chain is below the minimum chain work, so what it gets goes through a pre-sync of
+    // more than one message.
+    let server = bulk_node();
+    server.mine(4_300);
+    let work = |h: u32| {
+        let st = server.node.state();
+        let hash = st.chain.block_hash(h).unwrap();
+        st.chain.entry(&hash).unwrap().chainwork
+    };
+    let minimum = work(4_200);
+    let n = TestNode::start_with(
+        |nc| {
+            nc.chain.flush_every_blocks = 1_000;
+            nc.chain.minimum_chain_work = Some(minimum);
+        },
+        |_| {},
+    );
+    for h in 1..=50 {
+        let block = {
+            let st = server.node.state();
+            let hash = st.chain.block_hash(h).unwrap();
+            st.chain.read_block(&hash).unwrap().unwrap()
+        };
+        n.node.submit_block(&block).unwrap();
+    }
+    assert_eq!(n.tip().0, 50);
+    n.connect(&server);
+    wait_for("the peer's header chain", 60, || {
+        n.node.state().chain.best_header().hash == server.tip().1
+    })
+    .await;
+    wait_for("the peer's blocks", 120, || n.tip() == server.tip()).await;
+    let peers = n.p2p.peers().unwrap();
+    assert_eq!(
+        peers.iter().map(|p| p.score).collect::<Vec<_>>(),
+        [0],
+        "the peer is not blamed"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_header_of_a_message_passes_the_cheap_checks_before_any_is_handed_on() {
+    // covers: [P2P-19] [P2P-4]
+    // One header of the message has the wrong `bits`.
+    let n = TestNode::start(|_| {});
+    n.mine(3);
+    let other = TestNode::start(|_| {});
+    let good = mined_headers(&other, 6, 5);
+    let mut bad = good.clone();
+    let last = *bad.last().unwrap();
+    bad.push(ltr_primitives::BlockHeader {
+        prev_hash: last.hash(),
+        time: last.time + 1,
+        bits: 0x0300_0001,
+        ..last
+    });
+    let mut raw = Raw::connect([127, 0, 0, 2], n.addr()).await;
+    raw.handshake().await;
+    raw.send(&Message::Headers(bad)).await;
+    assert!(raw.closed_within(10).await, "an invalid header disconnects");
+    assert!(
+        n.node.state().chain.entry(&good[0].hash()).is_none(),
+        "nothing of the message is stored"
+    );
+
+    // A header that is only too far ahead in time is not the peer's fault ([BLK-8]): those before it are stored.
+    let mut early = good.clone();
+    early.push(ltr_primitives::BlockHeader {
+        prev_hash: last.hash(),
+        time: ltr_node::now() + 100_000,
+        ..last
+    });
+    let mut raw = Raw::connect([127, 0, 0, 3], n.addr()).await;
+    raw.handshake().await;
+    raw.send(&Message::Headers(early)).await;
+    let _ = until_pong(&mut raw, 6).await;
+    assert_eq!(score_of(&n, [127, 0, 0, 3]), Some(0));
+    assert_eq!(n.node.state().chain.best_header().hash, last.hash());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_has_a_bounded_number_of_transaction_requests_outstanding() {
+    // covers: [P2P-7]
+    let n = TestNode::start(|_| {});
+    n.mine(1);
+    let mut raw = Raw::connect([127, 0, 0, 2], n.addr()).await;
+    raw.handshake().await;
+    let inv = |k: u16| -> Vec<Inv> {
+        (0..1_000u16)
+            .map(|i| {
+                let mut b = [7u8; 32];
+                b[..2].copy_from_slice(&k.to_le_bytes());
+                b[2..4].copy_from_slice(&i.to_le_bytes());
+                Inv {
+                    kind: InvKind::Tx,
+                    hash: ltr_crypto::Hash256::from_bytes(b),
+                }
+            })
+            .collect()
+    };
+    let asked = |msgs: &[Message]| -> usize {
+        msgs.iter()
+            .map(|m| match m {
+                Message::GetData(v) => v.len(),
+                _ => 0,
+            })
+            .sum()
+    };
+    // One burst of announcements is asked for whole.
+    for k in 0..5 {
+        raw.send(&Message::Inv(inv(k))).await;
+    }
+    let first = until_pong(&mut raw, 1).await;
+    assert_eq!(asked(&first), 5_000);
+    // Announcements go on being counted by their rate, but none is asked for while all these are open.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    raw.send(&Message::Inv(inv(5))).await;
+    let then = until_pong(&mut raw, 2).await;
+    assert_eq!(asked(&then), 0);
+    // Answered requests make room for others.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    raw.send(&Message::NotFound(inv(0))).await;
+    raw.send(&Message::Inv(inv(6))).await;
+    let then = until_pong(&mut raw, 3).await;
+    assert!((1..=1_000).contains(&asked(&then)), "{}", asked(&then));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn filter_header_requests_past_a_peers_rate_wait_and_are_all_answered() {
+    // covers: [P2P-20] [P2P-11]
+    use ltr_p2p::wire::FilterRange;
+    let n = TestNode::start_with(
+        |c| c.blockfilterindex = true,
+        |p| p.filter_reads = (100, 100),
+    );
+    n.mine(99);
+    let node = Arc::clone(&n.node);
+    std::thread::spawn(move || node.run_blockfilterindex());
+    let index_at = || n.node.blockfilterindex().unwrap().best().map(|b| b.0);
+    wait_for("the filter index", 60, || index_at() == Some(n.tip().1)).await;
+    let ask = Message::GetCFHeaders(FilterRange {
+        filter_type: 0,
+        start: 0,
+        stop: n.tip().1,
+    });
+    let mut raw = Raw::connect([127, 0, 0, 2], n.addr()).await;
+    raw.handshake().await;
+    let mut other = Raw::connect([127, 0, 0, 3], n.addr()).await;
+    other.handshake().await;
+    let start = Instant::now();
+    // 100 blocks each: the first is paid for at once, the others a second each.
+    for _ in 0..5 {
+        raw.send(&ask).await;
+    }
+    // Another peer is not held up.
+    other.send(&ask).await;
+    let served = |got: &[Message]| {
+        got.iter()
+            .filter(|m| matches!(m, Message::CFHeaders { hashes, .. } if hashes.len() == 100))
+            .count()
+    };
+    assert_eq!(served(&until_pong(&mut other, 1).await), 1);
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(served(&until_pong(&mut raw, 1).await), 5, "none is lost");
+    assert!(
+        start.elapsed() >= Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
 /// A node keeping compact block filters, `blocks` long, its index caught up.
 async fn filter_node(blocks: u32) -> TestNode {
     let n = TestNode::start_with(|c| c.blockfilterindex = true, |_| {});
@@ -3750,4 +3929,45 @@ async fn a_mutated_block_does_not_cancel_another_peer_s_download() {
     assert_eq!(peer_from(&n, [127, 0, 0, 2]).unwrap().blocks_in_flight, 1);
     honest.send(&Message::Block(Box::new(b.clone()))).await;
     wait_for("the real block", 10, || n.tip().1 == b.hash()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn headers_the_engine_could_not_check_are_asked_for_again() {
+    // covers: [P2P-30]
+    use ltr_consensus::testkit::hold_key_busy;
+    let p = ltr_consensus::params(Network::Regtest);
+    let lock = TestKey::new(77).lock();
+    let mut chain = vec![p.genesis.header];
+    for h in 1..=80u32 {
+        let parent = chain[chain.len() - 1];
+        let b = build_block(p, &parent, h, parent.time + 60, &lock, Amount::ZERO, vec![]);
+        chain.push(b.header);
+    }
+    // Blocks 73 and later are keyed by block 64's id, which the engine cannot take up at first.
+    let key = chain[64].hash();
+    hold_key_busy(key, true);
+    let n = TestNode::start(|_| {});
+    let mut raw = Raw::connect([127, 0, 0, 2], n.addr()).await;
+    raw.handshake().await;
+    raw.send(&Message::Headers(chain[1..].to_vec())).await;
+    let best = || n.node.state().chain.best_header().height;
+    wait_for("the headers under the first key", 20, || best() == 72).await;
+    while raw.recv(2).await.is_some() {}
+    hold_key_busy(key, false);
+    // Nothing new is announced: the node asks by itself, from where it stopped.
+    let from = Instant::now();
+    let asked = loop {
+        assert!(
+            from.elapsed() < Duration::from_secs(30),
+            "never asked again"
+        );
+        match raw.recv(5).await {
+            Some(Message::GetHeaders { locator, .. }) => break locator,
+            Some(Message::Ping(x)) => raw.send(&Message::Pong(x)).await,
+            _ => {}
+        }
+    };
+    assert!(asked.contains(&chain[72].hash()) || asked.contains(&chain[71].hash()));
+    raw.send(&Message::Headers(chain[73..].to_vec())).await;
+    wait_for("the headers under the second key", 20, || best() == 80).await;
 }

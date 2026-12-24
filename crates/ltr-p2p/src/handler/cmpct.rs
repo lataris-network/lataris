@@ -7,6 +7,7 @@ use std::time::Instant;
 use ltr_primitives::{Block, BlockHash, Transaction, Wtxid};
 
 use super::Handler;
+use super::sync::HeaderPath;
 use crate::cmpct::{BlockTxn, CMPCT_VERSION, CompactBlock, GetBlockTxn, PartialBlock, roots_match};
 use crate::io::PeerId;
 use crate::peer::ConnKind;
@@ -87,9 +88,9 @@ impl Handler {
         }
         // The header first, as for `headers` ([P2P-4]): checked, and on a low-work chain
         // pre-synced instead of stored ([P2P-19]).
-        match self.start_presync(id, std::slice::from_ref(&cb.header)) {
-            Ok(true) => return,
-            Ok(false) => {}
+        match self.start_presync(id, std::slice::from_ref(&cb.header), false) {
+            Ok(HeaderPath::Presync) => return,
+            Ok(HeaderPath::Store(_)) => {}
             Err(e) => {
                 self.on_chain_error(id, &e, false);
                 return;

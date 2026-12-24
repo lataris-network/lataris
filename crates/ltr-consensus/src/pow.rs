@@ -50,8 +50,8 @@ pub trait PowHasher: Send + Sync {
     /// The two paths disagreed on `header` (a JIT fault): the engine reports it.
     fn report_mismatch(&self, _seed: &BlockHash, _header: &[u8; HEADER_SIZE]) {}
 
-    /// The keys the active chain needs next (its current and next epoch): the engine keeps their caches and lets no
-    /// other key take their place.
+    /// The keys the active chain needs next (its current and next epoch): the engine keeps their caches and lets
+    /// another key take their place only rarely.
     fn pin(&self, _keys: &[BlockHash]) {}
 
     /// Whether the fast path ([`Self::hash`]) runs compiled code: `Some(false)` once the engine knows it verifies with

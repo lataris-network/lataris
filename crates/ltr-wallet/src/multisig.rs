@@ -181,14 +181,15 @@ impl MultisigSetup {
         MultisigPolicy::new(self.threshold, keys?).ok()
     }
 
-    /// A short name of the setup, the same in every wallet made from it (each cosigner's, the
-    /// coordinator's, an offline signer's) that holds the same keys: the first 8 bytes, in hex, of
+    /// A name of the setup, the same in every wallet made from it (each cosigner's, the
+    /// coordinator's, an offline signer's) that holds the same keys: the first 20 bytes, in hex, of
     /// SHA-256 over `"lataris multisig setup v2"`, the threshold, the number of cosigners, and for
     /// each cosigner in setup order and each chain (receive, change) the number of keys and every
     /// key, in index order. Every key batch is in it (review finding M6): two wallets that show
     /// the same id hold the same keys for every address, and a key replaced in any batch, or a
     /// batch one wallet has and the other lacks, gives another id. It names a setup so two
-    /// machines can see they hold the same one; it is no secret.
+    /// machines can see they hold the same one; it is no secret. Earlier releases showed its first
+    /// 16 digits only.
     pub fn id(&self) -> String {
         let mut h = Sha256::new();
         h.update(b"lataris multisig setup v2");
@@ -201,7 +202,7 @@ impl MultisigSetup {
                 }
             }
         }
-        hex::encode(h.finalize().get(..8).unwrap_or_default())
+        hex::encode(h.finalize().get(..20).unwrap_or_default())
     }
 
     /// The cosigner whose key at index 0 of each chain is `receive0` / `change0`.
@@ -283,6 +284,7 @@ mod tests {
         };
         let a = setup(2);
         assert_eq!(a.id(), setup(2).id(), "the same keys, the same id");
+        assert_eq!(a.id().len(), 40, "20 bytes in hex");
         // A key of a later batch (index 1) replaced: the id used to stay the same.
         let mut b = a.clone();
         b.cosigners[1][0][1] = bundle(3, 2)[1].public_key.clone();

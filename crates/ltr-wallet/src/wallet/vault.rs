@@ -152,7 +152,10 @@ impl Wallet {
             )
         })?;
         let loaded = self.store.unseal_vault(Sealer::from_vault_key(&key)?)?;
-        if let Err(e) = self.load_contents(loaded) {
+        if let Err(e) = self
+            .load_contents(loaded)
+            .and_then(|()| self.ask_whole_chain_once())
+        {
             self.reseal();
             return Err(e);
         }

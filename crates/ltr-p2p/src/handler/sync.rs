@@ -1,7 +1,7 @@
 //! Headers-first sync ([P2P-4]), block download ([P2P-5]) and block announcement ([P2P-6]).
 
 use std::collections::HashSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ltr_chain::{BlockEntry, ChainError, PowCheck};
 use ltr_consensus::ConsensusError;
@@ -10,11 +10,23 @@ use ltr_primitives::{Block, BlockHash, BlockHeader};
 use super::Handler;
 use crate::io::PeerId;
 use crate::peer::MAX_BLOCKS_IN_FLIGHT;
-use crate::presync::{Next, Presync};
+use crate::presync::{Next, Presync, is_engine_busy};
 use crate::wire::{
     Inv, InvKind, MAX_HEADERS, Message, NETWORK_LIMITED_MARGIN, NETWORK_LIMITED_MIN_BLOCKS,
     SERVICE_NETWORK, SERVICE_NETWORK_LIMITED,
 };
+
+/// What a chain of headers is to be done with ([`Handler::start_presync`]).
+pub(super) enum HeaderPath {
+    /// It has too little work to be stored: the pre-sync took it.
+    Presync,
+    /// Its first so many headers go on to [P2P-4].
+    Store(usize),
+}
+
+/// How long until a peer is asked again for headers the proof-of-work engine could not check ([P2P-30]): a cache for
+/// a key the chain did not pin is built at most this often.
+const ENGINE_BUSY_RETRY: Duration = Duration::from_secs(10);
 
 /// Most headers in a tip announcement ([P2P-6]).
 pub(crate) const MAX_ANNOUNCE_HEADERS: usize = 8;
@@ -165,7 +177,7 @@ impl Handler {
             "proof-of-work budget spent: headers set aside"
         );
         if let Some(p) = self.peers.get_mut(&id) {
-            p.pow_deferred = Some(now + std::time::Duration::from_secs(2));
+            p.pow_deferred = Some(now + Duration::from_secs(2));
         }
     }
 
@@ -183,7 +195,8 @@ impl Handler {
         false
     }
 
-    /// Ask again the peers whose headers were set aside for want of budget ([P2P-30]).
+    /// Ask again the peers whose headers were set aside for want of budget, or because the engine could not check
+    /// them then ([P2P-30]).
     pub(super) fn retry_pow_deferred(&mut self, now: Instant) {
         let due: Vec<PeerId> = self
             .peers
@@ -205,21 +218,25 @@ impl Handler {
     }
 
     pub(super) fn on_headers(&mut self, id: PeerId, headers: &[BlockHeader]) {
+        // Whether the peer has more is told by the length of the message as it came, whatever part of
+        // it is new here.
+        let full = headers.len() == MAX_HEADERS;
         if !self.charge_pow(id, headers) {
             return;
         }
         if self.peers.get(&id).is_some_and(|p| p.presync.is_some()) {
-            self.continue_presync(id, headers);
+            self.continue_presync(id, headers, full);
             return;
         }
         let Some(first) = headers.first() else {
             return; // nothing more: the peer has no headers after our locator
         };
+        let mut headers = headers;
         let parent_known = self.node.state().chain.entry(&first.prev_hash).is_some();
         if parent_known {
-            match self.start_presync(id, headers) {
-                Ok(true) => return,
-                Ok(false) => {}
+            match self.start_presync(id, headers, full) {
+                Ok(HeaderPath::Presync) => return,
+                Ok(HeaderPath::Store(n)) => headers = headers.get(..n).unwrap_or(headers),
                 Err(e) => {
                     self.on_chain_error(id, &e, false);
                     return;
@@ -249,7 +266,7 @@ impl Handler {
                 }
                 if let Some(last) = outcome.last {
                     self.note_peer_has(id, last);
-                    if headers.len() == MAX_HEADERS {
+                    if full {
                         let locator = self.node.state().chain.locator(&last);
                         if let Some(p) = self.peers.get_mut(&id) {
                             p.send(&Message::GetHeaders {
@@ -266,18 +283,23 @@ impl Handler {
     }
 
     /// [P2P-19]: if `headers` (connecting to a stored header) form a chain with less work than
-    /// the threshold, start a pre-sync for the peer instead of storing them; true if it did, or if
-    /// the peer is already in one. Headers already stored are skipped. Each new header is checked
+    /// the threshold, start a pre-sync for the peer instead of storing them ([`HeaderPath::Presync`],
+    /// also if the peer is already in one). `full`: the message they came in held the most one may. Headers
+    /// already stored are skipped. Each new header is checked
     /// as it would be stored (proof of work, the expected `bits`, the time rules) before its work
-    /// counts, so a forged header cannot claim the work that skips the pre-sync. `Err`: a header
-    /// failed those checks, and nothing was stored.
+    /// counts, so a forged header cannot claim the work that skips the pre-sync; the headers after the
+    /// one that reaches the threshold pass every check but RandomX, which [P2P-4] computes for each of
+    /// them. `Err`: a header failed those checks, and nothing was stored. A header after the threshold
+    /// that is only too far ahead in time ends what goes on to [P2P-4]: those before it are stored.
     pub(super) fn start_presync(
         &mut self,
         id: PeerId,
         headers: &[BlockHeader],
-    ) -> Result<bool, ChainError> {
+        full: bool,
+    ) -> Result<HeaderPath, ChainError> {
+        let all = HeaderPath::Store(headers.len());
         let now = ltr_node::now();
-        let (walker, threshold, new) = {
+        let (walker, fork_mtp, threshold, known, new) = {
             let st = self.node.state();
             let known = headers
                 .iter()
@@ -285,12 +307,13 @@ impl Handler {
                 .count();
             let new = headers.get(known..).unwrap_or_default();
             let Some(first) = new.first() else {
-                return Ok(false); // headers we have: nothing new to fear
+                return Ok(all); // headers we have: nothing new to fear
             };
             let Some(walker) = st.chain.header_walker(&first.prev_hash) else {
-                return Ok(false); // not connected: the caller asks for what is between
+                return Ok(all); // not connected: the caller asks for what is between
             };
-            (walker, st.chain.presync_threshold(), new)
+            let mtp = st.chain.median_time_past(&first.prev_hash);
+            (walker, mtp, st.chain.presync_threshold(), known, new)
         };
         // The work is counted as the pre-sync counts it: every cheap check, and RandomX for a salted sample and
         // the last header, computed on every core and outside the node's lock. A chain that reaches the threshold
@@ -301,30 +324,39 @@ impl Handler {
         walker.preverify(new, now, sampled);
         let mut check = walker.clone();
         for (i, h) in new.iter().enumerate() {
-            let pow = if sampled(i, h) {
+            let enough = check.work() >= threshold;
+            let pow = if !enough && sampled(i, h) {
                 PowCheck::Full
             } else {
                 PowCheck::Skip
             };
-            check.step_with(h, now, pow)?;
-            if check.work() >= threshold {
-                return Ok(false);
+            match check.step_with(h, now, pow) {
+                Ok(()) => {}
+                Err(ChainError::Invalid(e)) if enough && !e.is_permanent() => {
+                    tracing::debug!(peer = id, error = %e, "headers not acceptable yet: left out");
+                    return Ok(HeaderPath::Store(known + i));
+                }
+                Err(e) => return Err(e),
             }
         }
+        if check.work() >= threshold {
+            return Ok(all);
+        }
         let Some(p) = self.peers.get_mut(&id) else {
-            return Ok(false);
+            return Ok(all);
         };
         if p.presync.is_some() {
-            return Ok(true); // one pre-sync at a time; this chain is not stored meanwhile
+            return Ok(HeaderPath::Presync); // one pre-sync at a time; this chain is not stored meanwhile
         }
         tracing::debug!(peer = id, fork = %walker.hash(), "header pre-sync: a low-work chain");
-        p.presync = Some(Box::new(Presync::new(walker, threshold)));
-        self.continue_presync(id, new);
-        Ok(true)
+        p.presync = Some(Box::new(Presync::new(walker, fork_mtp, threshold)));
+        self.continue_presync(id, new, full);
+        Ok(HeaderPath::Presync)
     }
 
-    /// [P2P-19]: the next `headers` message of a pre-sync.
-    fn continue_presync(&mut self, id: PeerId, headers: &[BlockHeader]) {
+    /// [P2P-19]: the next `headers` message of a pre-sync; `full`: the message, as it came, held the
+    /// most one may.
+    fn continue_presync(&mut self, id: PeerId, headers: &[BlockHeader], full: bool) {
         let now = ltr_node::now();
         let secret = self.presync_secret;
         let Some(ps) = self.peers.get_mut(&id).and_then(|p| p.presync.as_mut()) else {
@@ -333,11 +365,10 @@ impl Handler {
         if headers.first().is_some_and(|h| h.prev_hash != ps.last()) {
             return; // not the continuation (an announcement, say): ignored meanwhile
         }
-        let full = headers.len() == MAX_HEADERS;
         let fork = ps.fork;
         let next = ps.feed(headers, full, &secret, now);
         let last = ps.last();
-        let end = !matches!(next, Next::Ask(_) | Next::Redownload)
+        let end = !matches!(next, Next::Ask(_) | Next::Redownload | Next::Wait(_))
             && !matches!(next, Next::Store { done: false, .. });
         if end && let Some(p) = self.peers.get_mut(&id) {
             p.presync = None;
@@ -390,7 +421,7 @@ impl Handler {
             Next::Mismatch => {
                 self.misbehave(id, 100, "header pre-sync: the peer served another chain");
             }
-            Next::Invalid(e) => self.on_chain_error(id, &e, false),
+            Next::Invalid(e) | Next::Wait(e) => self.on_chain_error(id, &e, false),
         }
     }
 
@@ -506,6 +537,11 @@ impl Handler {
             }
             ChainError::Invalid(c) if !c.is_permanent() => {
                 tracing::debug!(peer = id, error = %c, "{what} not acceptable yet");
+                if is_engine_busy(e)
+                    && let Some(p) = self.peers.get_mut(&id)
+                {
+                    p.pow_deferred = Some(Instant::now() + ENGINE_BUSY_RETRY);
+                }
             }
             ChainError::KnownInvalid(h) | ChainError::InvalidAncestor(h)
                 if self.node.state().chain.invalidated_by_operator(h) =>

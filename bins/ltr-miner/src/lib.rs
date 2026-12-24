@@ -10,6 +10,8 @@ pub mod hasher;
 #[cfg(feature = "cli")]
 pub mod miner;
 #[cfg(feature = "cli")]
+pub mod output;
+#[cfg(feature = "cli")]
 pub mod pool;
 pub mod search;
 pub mod work;

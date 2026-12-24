@@ -19,9 +19,9 @@ use ltr_crypto::Hash256;
 use ltr_crypto::hash::Sha256Writer;
 use ltr_primitives::encode::{Encode, Reader};
 use ltr_primitives::{BlockHash, Network, OutPoint, decode};
-use ltr_storage::{Coins, META_BEST_BLOCK, META_SNAPSHOT_REJECTED, StorageError};
+use ltr_storage::{ChainDb, Coins, META_BEST_BLOCK, META_SNAPSHOT_REJECTED, StorageError};
 
-use super::{Chainstate, Result, encode_undo, outpoint_key};
+use super::{Chainstate, Result, outpoint_key};
 use crate::error::ChainError;
 use crate::index::{BlockEntry, FAILED, FAILED_CHILD, MANUAL, VALID};
 use crate::snapshot::{CoinReader, SnapshotError, SnapshotHeader};
@@ -46,6 +46,14 @@ pub(crate) struct Background {
     dirty: HashMap<OutPoint, Option<Coin>>,
     /// Blocks connected since the last write.
     unflushed: u32,
+}
+
+#[cfg(test)]
+impl Background {
+    /// The changes to [`Coins::Validated`] not yet written.
+    pub(crate) fn unwritten(&self) -> &HashMap<OutPoint, Option<Coin>> {
+        &self.dirty
+    }
 }
 
 /// A loaded snapshot and how far its background validation is ([CHAIN-6]).
@@ -226,8 +234,7 @@ impl Chainstate {
 
     /// Write the validated chainstate's UTXO changes, if a snapshot is being validated.
     pub(crate) fn flush_background(&mut self) -> Result<()> {
-        let Self { db, background, .. } = self;
-        let Some(bg) = background.as_mut() else {
+        let Some(bg) = &self.background else {
             return Ok(());
         };
         if bg.dirty.is_empty() && bg.unflushed == 0 {
@@ -238,9 +245,11 @@ impl Chainstate {
             .iter()
             .map(|(op, coin)| (outpoint_key(op), coin.as_ref().map(Encode::encode)))
             .collect();
-        db.write_coins_in(Coins::Validated, &changes, bg.tip.as_bytes())?;
-        bg.dirty.clear();
-        bg.unflushed = 0;
+        self.write_coins(Coins::Validated, &changes, &bg.tip)?;
+        if let Some(bg) = self.background.as_mut() {
+            bg.dirty.clear();
+            bg.unflushed = 0;
+        }
         Ok(())
     }
 
@@ -402,7 +411,7 @@ impl Chainstate {
             )));
         }
         self.flush()?;
-        self.db.clear_snapshot_coins()?;
+        self.commit(ChainDb::clear_snapshot_coins)?;
         let staged = self.stage_snapshot(r, &header).and_then(|computed| {
             if computed == trusted.utxo_hash {
                 Ok(())
@@ -414,11 +423,10 @@ impl Chainstate {
             }
         });
         if let Err(e) = staged {
-            self.db.clear_snapshot_coins()?;
+            self.commit(ChainDb::clear_snapshot_coins)?;
             return Err(e);
         }
-        self.db
-            .activate_snapshot(&encode_record(&trusted), base.as_bytes())?;
+        self.commit(|db| db.activate_snapshot(&encode_record(&trusted), base.as_bytes()))?;
         tracing::warn!(
             base = %base,
             height = trusted.height,
@@ -443,11 +451,11 @@ impl Chainstate {
         while let Some(kv) = coins.next_coin()? {
             batch.push(kv);
             if batch.len() >= STAGE_BATCH {
-                self.db.stage_snapshot_coins(&batch)?;
+                self.commit(|db| db.stage_snapshot_coins(&batch))?;
                 batch.clear();
             }
         }
-        self.db.stage_snapshot_coins(&batch)?;
+        self.commit(|db| db.stage_snapshot_coins(&batch))?;
         coins.finish()
     }
 
@@ -527,13 +535,12 @@ impl Chainstate {
             };
             // Undo data as for any connected block: after the switch a reorganisation below
             // the old base disconnects these blocks like any other.
-            let undo_pos = self.undo.append(&encode_undo(&undo))?;
-            if let Some(e) = self.index.get_mut(&hash) {
-                e.status |= VALID;
-                e.undo_pos = Some(undo_pos);
-                let e = e.clone();
-                self.persist(&e)?;
-            }
+            // Written before anything in memory changes, as in `connect`.
+            let mut entry = entry.clone();
+            entry.undo_pos = Some(self.append_undo(&undo)?);
+            entry.status |= VALID;
+            self.persist(&entry)?;
+            self.index.insert(hash, entry);
             let flush_every = self.config.flush_every_blocks;
             let Some(bg) = self.background.as_mut() else {
                 return Ok(BackgroundOutcome::Idle);
@@ -578,7 +585,7 @@ impl Chainstate {
                 data.coin_count, data.utxo_hash
             ));
         }
-        self.db.promote_snapshot(data.block_hash.as_bytes())?;
+        self.commit(|db| db.promote_snapshot(data.block_hash.as_bytes()))?;
         self.background = None;
         self.validated_snapshot = Some(data.block_hash);
         tracing::info!(
@@ -643,7 +650,7 @@ impl Chainstate {
             .map(|(k, v)| (k.as_slice(), v.as_slice()))
             .collect();
         // One transaction: the rejection and the index records it implies.
-        self.db.reject_snapshot(&rejected, &records)?;
+        self.commit(|db| db.reject_snapshot(&rejected, &records))?;
         let msg = format!(
             "UTXO snapshot of block {} at height {} FAILED background validation: {reason}. The \
              snapshot chainstate is discarded and this data directory will not load that \
@@ -652,7 +659,15 @@ impl Chainstate {
             data.block_hash, data.height
         );
         tracing::error!("{msg}");
-        self.reload()?;
+        self.reload_index()?;
+        // The snapshot is gone from here on, and the caller must hear of it: a move to the best
+        // chain that fails now is made at the next start.
+        if let Err(e) = self
+            .leave_failed_tip()
+            .and_then(|()| self.activate_best_chain())
+        {
+            tracing::warn!(error = %e, "cannot move to the best chain after the rejection");
+        }
         Ok(BackgroundOutcome::Rejected(msg))
     }
 

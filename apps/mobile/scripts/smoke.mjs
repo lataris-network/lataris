@@ -1346,10 +1346,15 @@ async function offlineSignerPhase() {
           && seen.change.from === 0 && seen.change.to === 49 && seen.first_address === exported.first,
         `${seen.network}, ${seen.keys} keys, ${seen.first_address}`);
       await watch.call("createwatchonly", { keys: asRead(frames) });
-      const info = await watch.call("getwalletinfo");
+      // It scans the chain (of at least one block) before it hands out its first address.
+      minerAddr = await otherNewAddress();
+      await mine(1, minerAddr);
+      const info = await until("the watch-only wallet's first scan", async () => {
+        const i = await watch.call("getwalletinfo");
+        return i.rescanning ? null : i;
+      }, { timeout: 180_000, every: 1000 });
       check("the host's wallet made from the frames is watch-only and hands out the phone's first address", info.kind === "watchonly" && (await watch.call("getreceiveaddress")) === exported.first, `${info.kind}`);
       // A coinbase to the phone's first address, matured by 101 more blocks; the payment goes to a fresh address of the other side.
-      minerAddr = await otherNewAddress();
       payee = await otherNewAddress();
       await mine(1, exported.first);
       await mine(101, minerAddr);

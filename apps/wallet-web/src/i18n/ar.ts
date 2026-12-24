@@ -715,7 +715,7 @@ export const ar: Catalogue = {
   "overview.unlock": "فتح القفل",
   "overview.to_look_for_them": " للبحث عنها.",
   "overview.balances": "الأرصدة",
-  "overview.available_coins_can_be_sent_now": "يمكن إرسال العملات المتاحة الآن. تنتظر العملات قيد الانتظار كتلة. ويمكن إنفاق العملات المُعدَّنة بعد 100 كتلة.",
+  "overview.available_coins_can_be_sent_now": "يمكن إرسال العملات المتاحة الآن. تنتظر العملات قيد الانتظار كتلة. ويمكن إنفاق العملات المُعدَّنة بعد {blocks} كتلة.",
   "overview.send": "إرسال",
   "overview.receive": "استلام",
   "overview.recent_transactions": "المعاملات الأخيرة",

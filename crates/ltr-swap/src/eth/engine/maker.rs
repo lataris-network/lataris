@@ -17,17 +17,26 @@ use crate::record::{Role, State};
 use crate::terms::Signed;
 use crate::timeouts::{Refusal, i2, is_fresh, refund_open};
 
-/// Signed terms and their record, prepared by [`EvmEngine::maker_prepare`] and stored by
-/// [`EvmEngine::maker_commit`].
+/// An acceptance checked against the chains ([`EvmEngine::maker_prepare`]), to be signed and stored
+/// by [`EvmEngine::maker_commit`].
 pub struct EvmAcceptance {
-    rec: EvmSwapRecord,
-    signed: Signed,
+    quote: EvmQuote,
+    hash_lock: [u8; 32],
+    taker_ltr_pk: PublicKey,
+    taker_eth: [u8; 20],
+    fund_by: u64,
+    lock_by: u64,
+    t1: u64,
+    t2: u64,
+    /// Where the search for the taker's Ethereum lock starts.
+    from_block: u64,
+    now: u64,
 }
 
 impl EvmAcceptance {
     /// The swap's id.
     pub const fn id(&self) -> [u8; 16] {
-        self.rec.id
+        self.quote.quote_id
     }
 }
 
@@ -112,19 +121,9 @@ impl EvmEngine {
         self.maker_commit(prepared)
     }
 
-    /// Store prepared terms (no chain read): created once, so of two acceptances of one quote
-    /// racing only one stores its terms. The kit holds its acceptance lock around this alone
-    /// (review E, L4).
-    pub fn maker_commit(&self, prepared: EvmAcceptance) -> Result<Signed> {
-        if (self.paused)() {
-            return Err(SwapError::Refused("paused".into()));
-        }
-        self.create(&prepared.rec, "the quote was already accepted")?;
-        Ok(prepared.signed)
-    }
-
-    /// Everything an acceptance reads from the chains (activation, both tips, the counter) and
-    /// the signed terms, not yet stored.
+    /// Everything an acceptance reads from the chains (activation, both tips), and its checks.
+    /// Nothing is stored, and no key index or address is taken: a maker may still refuse it for its
+    /// limits.
     pub fn maker_prepare(&self, req: &EvmAcceptRequest) -> Result<EvmAcceptance> {
         crate::engine::check_main_open(self.lataris)?;
         self.trees_active()?;
@@ -160,6 +159,48 @@ impl EvmEngine {
         let (fund_by, lock_by) = self.deadlines(now, &schedule)?;
         let mtp1 = self.view(c1)?.mtp_max;
         let mtp2 = self.view(c2)?.mtp_max;
+        Ok(EvmAcceptance {
+            hash_lock,
+            taker_ltr_pk,
+            taker_eth: req.taker_eth,
+            fund_by,
+            lock_by,
+            t1: mtp1
+                .checked_add(schedule.timeouts.d1)
+                .ok_or_else(|| SwapError::overflow("T1"))?,
+            t2: mtp2
+                .checked_add(schedule.timeouts.d2)
+                .ok_or_else(|| SwapError::overflow("T2"))?,
+            from_block: self.search_start()?,
+            now,
+            quote: q,
+        })
+    }
+
+    /// Sign the terms of a prepared acceptance, with the next key index, and store the swap (no chain
+    /// read): created once, so of two acceptances of one quote racing only one stores its terms. The
+    /// kit holds its acceptance lock around this alone.
+    pub fn maker_commit(&self, prepared: EvmAcceptance) -> Result<Signed> {
+        let EvmAcceptance {
+            quote: q,
+            hash_lock,
+            taker_ltr_pk,
+            taker_eth,
+            fund_by,
+            lock_by,
+            t1,
+            t2,
+            from_block,
+            now,
+        } = prepared;
+        if (self.paused)() {
+            return Err(SwapError::Refused("paused".into()));
+        }
+        if self.store.get(&q.quote_id)?.is_some() {
+            return Err(SwapError::Refused("the quote was already accepted".into()));
+        }
+        let identity = self.keys.maker_identity()?;
+        let (c1, c2) = (q.pair.direction.c1(), q.pair.direction.c2());
         let n = self.counter.next_index()?;
         let maker_eth = self.maker_address()?;
         let mut terms = EvmTerms {
@@ -172,19 +213,15 @@ impl EvmEngine {
             amount_c1: q.amount_c1,
             amount_c2: q.amount_c2,
             hash_lock,
-            t1: mtp1
-                .checked_add(schedule.timeouts.d1)
-                .ok_or_else(|| SwapError::overflow("T1"))?,
-            t2: mtp2
-                .checked_add(schedule.timeouts.d2)
-                .ok_or_else(|| SwapError::overflow("T2"))?,
+            t1,
+            t2,
             fund_by,
             lock_by,
             confirmations_c1: self.k_of(c1),
             confirmations_c2: self.k_of(c2),
             taker_ltr_pk,
             maker_ltr_pk: self.keys.lataris_key(n)?.public_key(),
-            taker_eth: req.taker_eth,
+            taker_eth,
             maker_eth,
             lataris_root: [0; 32],
         };
@@ -218,12 +255,12 @@ impl EvmEngine {
             ltr_fees: crate::lataris::bump::LtrFees::default(),
             sweep_to: None,
             swept: false,
-            eth_from_block: None,
+            eth_from_block: Some(from_block),
             owed_checked: false,
         };
-        rec.eth_from_block = Some(self.search_start()?);
         rec.note(now, "terms signed");
-        Ok(EvmAcceptance { rec, signed })
+        self.create(&rec, "the quote was already accepted")?;
+        Ok(signed)
     }
 
     /// The maker's view of swap `id`.

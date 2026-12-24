@@ -14,6 +14,7 @@ use std::time::Duration;
 use clap::Parser;
 use ltr_miner::hasher::Mode;
 use ltr_miner::miner::{self, MinerConfig, ROLL_AFTER};
+use ltr_miner::output::Lines;
 use ltr_miner::pool::{self, PoolConfig};
 use ltr_primitives::{Address, Network};
 use ltr_rpc::client::Client;
@@ -119,11 +120,22 @@ struct Args {
     log_json: bool,
 }
 
-fn init_logging(args: &Args) {
+/// How long the end of the program waits for its last lines to be written.
+const LAST_LINES: Duration = Duration::from_secs(2);
+
+/// Print the run's result as the program's last line.
+fn print_last(line: &str) {
+    Lines::new(std::io::stdout()).finish(line, LAST_LINES);
+}
+
+/// The log, on standard error, written so that it never holds up mining ([`Lines`]).
+fn init_logging(args: &Args) -> Lines {
+    let log = Lines::new(std::io::stderr());
+    let writer = log.clone();
     let filter = EnvFilter::try_new(&args.log).unwrap_or_else(|_| EnvFilter::new("info"));
     let builder = tracing_subscriber::fmt()
         .with_env_filter(filter)
-        .with_writer(std::io::stderr)
+        .with_writer(move || writer.clone())
         // Colours only on a terminal: not in log files or `docker logs`.
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()));
     if args.log_json {
@@ -131,6 +143,7 @@ fn init_logging(args: &Args) {
     } else {
         builder.init();
     }
+    log
 }
 
 /// Set `stop` when the program is asked to stop (Ctrl-C, SIGTERM; on Windows also Ctrl-Break, the
@@ -186,7 +199,7 @@ fn run(args: &Args) -> Result<(), String> {
         let stop = Arc::new(AtomicBool::new(false));
         watch_signals(Arc::clone(&stop));
         let s = pool::run(&config, &stop)?;
-        println!(
+        print_last(&format!(
             "pool: sent {} accepted {} rejected {} blocks {} | {} hashes in {}.{:03} s = {}H/s | connections {}",
             s.sent,
             s.accepted,
@@ -197,7 +210,7 @@ fn run(args: &Args) -> Result<(), String> {
             s.elapsed_ms % 1000,
             miner::si(u128::from(s.hashrate())),
             s.connections
-        );
+        ));
         return Ok(());
     }
     let address = args.address.as_deref().ok_or("--address is required")?;
@@ -236,7 +249,7 @@ fn run(args: &Args) -> Result<(), String> {
     let stop = Arc::new(AtomicBool::new(false));
     watch_signals(Arc::clone(&stop));
     let s = miner::run(&Arc::new(client), &config, &stop);
-    println!(
+    print_last(&format!(
         "found {} accepted {} rejected {} | {} hashes in {}.{:03} s = {}H/s | extranonce rolls {}",
         s.found,
         s.accepted,
@@ -246,7 +259,7 @@ fn run(args: &Args) -> Result<(), String> {
         s.elapsed_ms % 1000,
         miner::si(u128::from(s.hashrate())),
         s.rolls
-    );
+    ));
     Ok(())
 }
 
@@ -265,11 +278,11 @@ fn main() -> std::process::ExitCode {
         return guided::run();
     }
     let args = Args::parse();
-    init_logging(&args);
+    let log = init_logging(&args);
     match run(&args) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("ltr-miner: {e}");
+            log.finish(&format!("ltr-miner: {e}"), LAST_LINES);
             std::process::ExitCode::FAILURE
         }
     }

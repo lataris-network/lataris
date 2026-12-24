@@ -413,6 +413,34 @@ fn a_quote_is_accepted_once_even_by_racing_requests() {
 }
 
 #[test]
+fn an_acceptance_only_prepared_takes_no_key() {
+    let w = world();
+    let pair = EvmPair {
+        asset: Asset::Eth,
+        direction: EvmDirection::SellLtr,
+    };
+    let quote = w.maker.maker_quote(pair, LTR, WEI, 60).unwrap();
+    let ltr_pk = SwapKeys::from_seed(&[11; 64], NETS)
+        .unwrap()
+        .lataris_key(0)
+        .unwrap()
+        .public_key();
+    let req = EvmAcceptRequest {
+        quote,
+        hash_lock: hex::encode([9u8; 32]),
+        taker_ltr_pk: hex::encode(ltr_pk.as_bytes()),
+        taker_eth: [5; 20],
+    };
+    // Prepared and then refused by the maker's limits, three times.
+    for _ in 0..3 {
+        w.maker.maker_prepare(&req).unwrap();
+    }
+    w.maker.maker_accept(&req).unwrap();
+    let rec = &w.maker_store.list().unwrap()[0];
+    assert_eq!(rec.n, 0, "the first key index is the first swap's");
+}
+
+#[test]
 fn a_step_never_overwrites_a_newer_record() {
     let w = world();
     let id = w.accept(Asset::Eth, EvmDirection::SellLtr, LTR);

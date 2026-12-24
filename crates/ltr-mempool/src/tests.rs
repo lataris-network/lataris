@@ -346,6 +346,97 @@ fn replace_by_fee() {
     h.pool.assert_scores();
 }
 
+/// What the pool holds: entries in order, their package scores, and the fee history's bytes.
+fn contents(pool: &Mempool) -> Vec<(Txid, u64, u64, usize)> {
+    pool.assert_scores();
+    pool.entries()
+        .iter()
+        .map(|e| (e.txid, e.seq, e.vsize, e.children.len()))
+        .collect()
+}
+
+#[test]
+fn a_replacement_that_does_not_stay_replaces_nothing() {
+    // covers: [POL-6] [POL-7]
+    let mut h = harness(120);
+    // A low-rate parent with a child that pays for both, a third transaction, and a full pool.
+    let parent = at_rate(&h, cb(&h, 1), 1);
+    accept(&mut h, &parent).expect("parent");
+    let child = at_rate(&h, coin(&parent, 0), 40);
+    accept(&mut h, &child).expect("child");
+    let other = at_rate(&h, cb(&h, 2), 60);
+    accept(&mut h, &other).expect("other");
+    let small = h.pool.info().vsize;
+    // It pays more than both and has a higher rate than both together, but it is larger and its
+    // rate is the lowest in the pool: there is no room for it.
+    let inputs: Vec<_> = [1, 3, 4, 5, 6].map(|i| cb(&h, i)).to_vec();
+    let total: u64 = inputs.iter().map(|i| i.1.value.units()).sum();
+    let probe = signed(&h, &inputs, vec![h.key.out(total)]);
+    let big = signed(&h, &inputs, vec![h.key.out(total - 25 * probe.vsize())]);
+    assert!(big.vsize() > parent.vsize() + child.vsize());
+    h.pool.config.max_vsize = small;
+    let before = contents(&h.pool);
+    assert_eq!(rule(accept(&mut h, &big)), "POL-7");
+    assert_eq!(contents(&h.pool), before, "everything is still there");
+    assert_eq!(h.pool.spender(&cb(&h, 1).0), Some(parent.txid()));
+    assert_eq!(h.pool.spender(&cb(&h, 3).0), None);
+    // With room, the same one replaces them.
+    h.pool.config.max_vsize = 10 * small;
+    let a = accept(&mut h, &big).expect("there is room");
+    assert_eq!(a.replaced.len(), 2);
+    h.pool.assert_scores();
+}
+
+#[test]
+fn a_transaction_that_does_not_stay_evicts_nothing() {
+    // covers: [POL-7]
+    let mut h = harness(120);
+    let low = at_rate(&h, cb(&h, 1), 2);
+    accept(&mut h, &low).expect("low");
+    for i in 2..=4 {
+        let tx = at_rate(&h, cb(&h, i), 30);
+        accept(&mut h, &tx).expect("fits");
+    }
+    h.pool.config.max_vsize = h.pool.info().vsize;
+    // Above the lowest rate, but so large that evicting that one is not enough.
+    let inputs: Vec<_> = (5..=8).map(|i| cb(&h, i)).collect();
+    let total: u64 = inputs.iter().map(|i| i.1.value.units()).sum();
+    let probe = signed(&h, &inputs, vec![h.key.out(total)]);
+    let big = signed(&h, &inputs, vec![h.key.out(total - 5 * probe.vsize())]);
+    let before = contents(&h.pool);
+    assert_eq!(rule(accept(&mut h, &big)), "POL-7");
+    assert_eq!(contents(&h.pool), before);
+}
+
+#[test]
+fn a_replacement_pays_a_higher_rate_than_all_it_replaces_together() {
+    // covers: [POL-6]
+    let mut h = harness(120);
+    let parent = at_rate(&h, cb(&h, 1), 1);
+    accept(&mut h, &parent).expect("parent");
+    let child = at_rate(&h, coin(&parent, 0), 99);
+    accept(&mut h, &child).expect("child");
+    let package = (fee_at(&parent, 1) + fee_at(&child, 99)) / (parent.vsize() + child.vsize());
+    assert!((49..=50).contains(&package));
+    let inputs: Vec<_> = (1..=6).map(|i| cb(&h, i)).collect();
+    let total: u64 = inputs.iter().map(|i| i.1.value.units()).sum();
+    let probe = signed(&h, &inputs, vec![h.key.out(total)]);
+    let at = |rate: u64| signed(&h, &inputs, vec![h.key.out(total - rate * probe.vsize())]);
+    // Pays more in all than the two, and a higher rate than the one it conflicts with.
+    let lower = at(40);
+    let higher = at(52);
+    assert!(40 * probe.vsize() > fee_at(&parent, 1) + fee_at(&child, 99) + probe.vsize());
+    assert_eq!(rule(accept(&mut h, &lower)), "POL-6");
+    assert_eq!(h.pool.len(), 2);
+    accept(&mut h, &higher).expect("a higher rate");
+    assert_eq!(h.pool.len(), 1);
+    h.pool.assert_scores();
+}
+
+fn fee_at(tx: &Transaction, rate: u64) -> u64 {
+    rate * tx.vsize()
+}
+
 #[test]
 fn trims_lowest_package_fee_rate_when_full() {
     // covers: [POL-7]
@@ -999,5 +1090,47 @@ fn a_reorg_verifies_no_unchanged_transaction_again() {
     );
     for t in &waiting {
         assert!(h.pool.get(&t.txid()).is_some());
+    }
+}
+
+#[test]
+fn a_signature_check_counts_only_for_what_it_was_made_for() {
+    // covers: [POL-10]
+    let h = harness(110);
+    let tx = with_fee(&h, cb(&h, 1), 10_000);
+    let mut forged = tx.clone();
+    forged.inputs[0].witness.0[1][7] ^= 1;
+    let checked = h.pool.check(&forged, &h.cs).expect("all but the signature");
+    let same = || Verified {
+        wtxid: forged.wtxid(),
+        spent: checked.spent.clone(),
+        rules: checked.rules,
+    };
+    let accept = |verified: &Verified| {
+        Mempool::new(MempoolConfig::default()).accept_verified(
+            forged.clone(),
+            &h.cs,
+            NOW,
+            Some(verified),
+        )
+    };
+    accept(&same()).expect("the comparison is what decides");
+    let mut other_output = same();
+    other_output.spent[0].value = Amount::from_units(1);
+    let mut other_rules = same();
+    other_rules.rules.slh_dsa = !other_rules.rules.slh_dsa;
+    let other_witness = Verified {
+        wtxid: tx.wtxid(),
+        ..same()
+    };
+    for (what, verified) in [
+        ("output", other_output),
+        ("rules", other_rules),
+        ("witness", other_witness),
+    ] {
+        assert!(
+            matches!(accept(&verified), Err(MempoolError::Consensus(e)) if e.is_witness_failure()),
+            "another {what}"
+        );
     }
 }

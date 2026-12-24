@@ -26,12 +26,23 @@ pub enum Counted {
     EvmQuotes,
 }
 
-/// Per-client request counts, one-minute windows. A client is an IPv4 address or an IPv6 /64
-/// (one subscriber's network: its addresses are free to the attacker).
+/// Request counts per client and per IPv6 site in the current minute. A client is an IPv4 address or
+/// an IPv6 /64 (one subscriber's network); a site, the /48 around it, has [`SITE_FACTOR`] times one
+/// client's limit for all its /64s together.
 #[derive(Debug, Default)]
 pub struct RateLimiter {
-    windows: HashMap<(Counted, IpAddr), (u64, u32)>,
+    minute: u64,
+    counts: HashMap<(Counted, Network), u32>,
 }
+
+/// A client's address or network ([`client_key`]) with 64, or a site's ([`site_key`]) with 48.
+type Network = (IpAddr, u8);
+
+/// How many times one client's limit a whole IPv6 /48 gets.
+pub const SITE_FACTOR: u32 = 4;
+
+/// Clients and sites counted in one minute at most: a new one past it is refused until the next.
+const MAX_COUNTED: usize = 200_000;
 
 /// The client `ip` counts as: the address itself (IPv4, also when IPv4-mapped), else its /64.
 pub fn client_key(ip: IpAddr) -> IpAddr {
@@ -44,6 +55,19 @@ pub fn client_key(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// The IPv6 /48 `ip` is in; `None` for an IPv4 address (also when IPv4-mapped).
+pub fn site_key(ip: IpAddr) -> Option<IpAddr> {
+    match ip.to_canonical() {
+        IpAddr::V4(_) => None,
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            Some(IpAddr::V6(std::net::Ipv6Addr::new(
+                s[0], s[1], s[2], 0, 0, 0, 0, 0,
+            )))
+        }
+    }
+}
+
 impl RateLimiter {
     /// Count a request from `ip` at `now`; refused beyond `per_min` in the current minute.
     pub fn allow(&mut self, ip: IpAddr, now: u64, per_min: u32) -> bool {
@@ -52,20 +76,28 @@ impl RateLimiter {
 
     /// Count one of `what` from `ip` at `now`; refused beyond `per_min` in the current minute.
     pub fn allow_counted(&mut self, what: Counted, ip: IpAddr, now: u64, per_min: u32) -> bool {
-        let ip = client_key(ip);
         let minute = now / 60;
-        // Forget old windows so the map stays small.
-        if self.windows.len() > 10_000 {
-            self.windows.retain(|_, (m, _)| *m == minute);
+        if self.minute != minute {
+            self.minute = minute;
+            self.counts.clear();
         }
-        let entry = self.windows.entry((what, ip)).or_insert((minute, 0));
-        if entry.0 != minute {
-            *entry = (minute, 0);
+        let client = client_key(ip);
+        let mut nets: Vec<(Network, u32)> = vec![((client, 64), per_min)];
+        if let Some(site) = site_key(ip) {
+            nets.push(((site, 48), per_min.saturating_mul(SITE_FACTOR)));
         }
-        if entry.1 >= per_min {
+        // Counted only when both let it through: what one client is refused costs its site nothing.
+        let full = |net: Network, limit: u32| match self.counts.get(&(what, net)) {
+            Some(n) => *n >= limit,
+            None => limit == 0 || self.counts.len() >= MAX_COUNTED,
+        };
+        if nets.iter().any(|(net, limit)| full(*net, *limit)) {
             return false;
         }
-        entry.1 = entry.1.saturating_add(1);
+        for (net, _) in nets {
+            let n = self.counts.entry((what, net)).or_insert(0);
+            *n = n.saturating_add(1);
+        }
         true
     }
 }
@@ -257,8 +289,9 @@ pub fn check_evm_inventory(
 }
 
 /// Refuse an acceptance from `client` while it holds `risk.max_reserved_per_client` swaps or more
-/// that are accepted and unpaid (no lock of the taker seen, in either book): an order nobody pays
-/// otherwise blocks the maker for free until `fund_by` passes. `clients` names each swap's client.
+/// that are accepted and unpaid (no lock of the taker seen, in either book): an unpaid order reserves
+/// inventory until `fund_by`. The clients of one IPv6 /48 together may hold half of
+/// `risk.max_reserved` that way (at least one client's share). `clients` names each swap's client.
 pub fn check_client<S: std::hash::BuildHasher>(
     risk: &RiskConfig,
     btc_records: &[SwapRecord],
@@ -266,20 +299,27 @@ pub fn check_client<S: std::hash::BuildHasher>(
     clients: &HashMap<[u8; 16], String, S>,
     client: &str,
 ) -> Result<()> {
-    let theirs = |id: &[u8; 16]| clients.get(id).is_some_and(|c| c == client);
-    let unpaid = btc_records
-        .iter()
-        .filter(|r| r.role == Role::Maker && theirs(&r.id))
-        .filter(|r| {
-            r.state == State::Accepted && r.own_lock.is_none() && r.other_outpoint.is_none()
-        })
-        .count()
-        + evm_records
-            .iter()
-            .filter(|r| r.role == Role::Maker && theirs(&r.id))
-            .filter(|r| evm_reserved(r) && r.ltr_outpoint.is_none() && r.eth_lock.is_none())
-            .count();
-    if unpaid >= risk.max_reserved_per_client {
+    let unpaid_btc = btc_records.iter().filter(|r| {
+        r.role == Role::Maker
+            && r.state == State::Accepted
+            && r.own_lock.is_none()
+            && r.other_outpoint.is_none()
+    });
+    let unpaid_evm = evm_records.iter().filter(|r| {
+        r.role == Role::Maker && evm_reserved(r) && r.ltr_outpoint.is_none() && r.eth_lock.is_none()
+    });
+    let holders: Vec<&String> = unpaid_btc
+        .map(|r| &r.id)
+        .chain(unpaid_evm.map(|r| &r.id))
+        .filter_map(|id| clients.get(id))
+        .collect();
+    let site_of = |c: &str| c.parse().ok().and_then(site_key);
+    let mine = holders.iter().filter(|c| **c == client).count();
+    let near = site_of(client).map_or(0, |site| {
+        holders.iter().filter(|c| site_of(c) == Some(site)).count()
+    });
+    let per_site = (risk.max_reserved / 2).max(risk.max_reserved_per_client);
+    if mine >= risk.max_reserved_per_client || near >= per_site {
         return Err(SwapError::Refused(
             "busy: this network address has an order not yet paid; pay or cancel it first".into(),
         ));
@@ -499,6 +539,52 @@ mod tests {
             !l.allow(mapped, 62, 2),
             "an IPv4-mapped address is its IPv4 address"
         );
+    }
+
+    #[test]
+    fn one_ipv6_site_is_counted_as_a_whole_too() {
+        // The /64s of one /48 together get four times one client's requests.
+        let mut l = RateLimiter::default();
+        let of = |site: u16, net: u16| -> IpAddr {
+            format!("2001:db8:{site:x}:{net:x}::1").parse().unwrap()
+        };
+        for net in 0..8 {
+            assert!(l.allow(of(1, net), 60, 2), "{net}");
+        }
+        assert!(!l.allow(of(1, 9), 61, 2), "a ninth /64 of the /48");
+        assert!(l.allow(of(2, 9), 61, 2), "another /48");
+        assert!(l.allow(of(1, 9), 120, 2), "a new minute");
+        // A request its own /64 is refused counts for nobody else of the /48.
+        for _ in 0..20 {
+            l.allow(of(1, 9), 121, 2);
+        }
+        for net in 0..6 {
+            assert!(l.allow(of(1, net), 122, 2), "{net}");
+        }
+    }
+
+    #[test]
+    fn one_ipv6_site_never_reserves_the_whole_book() {
+        let evm = |id: u8| -> EvmSwapRecord {
+            serde_json::from_str(&format!(
+                r#"{{"id":[{id},1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"role":"maker","n":0,"terms":{{"bytes":"01","signature":"02"}},"maker_pk":"03","state":"accepted","ltr_lock":null,"ltr_outpoint":null,"ltr_claim":null,"ltr_refund":null,"eth_memo":"","eth_lock":null,"eth_txs":[],"preimage":null,"payout_ltr":"x","payout_eth":"0x0000000000000000000000000000000000000001","memo_nonce":[0,0,0,0],"maker_url":null,"sibling":null,"restored":false,"attention":[],"log":[]}}"#
+            ))
+            .unwrap()
+        };
+        let mut r = risk();
+        r.max_reserved = 5;
+        let of = |site: u16, net: u16| -> String {
+            let ip = format!("2001:db8:{site:x}:{net:x}::1");
+            client_key(ip.parse().unwrap()).to_string()
+        };
+        // Two unpaid orders from two /64s of one /48: half of five.
+        let book = [evm(1), evm(2)];
+        let clients: HashMap<[u8; 16], String> =
+            [(book[0].id, of(1, 1)), (book[1].id, of(1, 2))].into();
+        assert!(check_client(&r, &[], &book[..1], &clients, &of(1, 3)).is_ok());
+        assert!(check_client(&r, &[], &book, &clients, &of(1, 3)).is_err());
+        assert!(check_client(&r, &[], &book, &clients, &of(2, 3)).is_ok());
+        assert!(check_client(&r, &[], &book, &clients, "192.0.2.7").is_ok());
     }
 
     #[test]

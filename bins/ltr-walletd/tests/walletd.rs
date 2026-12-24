@@ -1534,6 +1534,19 @@ fn a_two_of_three_through_the_service_and_an_air_gapped_signer() {
     );
     assert_eq!(made["own_slot"], json!(0));
     s0.ok("unlock", &json!([PW, 60]));
+    // A new multisig wallet scans the chain, at a node that has caught up, before it hands out an
+    // address: its keys may have been used before. The refusal says why, for the pages' own text.
+    match coord.call("getnewaddress", &json!([])) {
+        Err(ClientError::Rpc { code, message }) => {
+            assert_eq!(code, -8);
+            assert!(message.contains("scanning the chain"), "{message}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let elsewhere = ltr_consensus::testkit::TestKey::new(9).lock();
+    node.node.generate(1, &elsewhere, 10_000_000).unwrap();
+    coord.wait_synced(1);
+    s0.wait_synced(1);
 
     let addr = coord
         .ok("getnewaddress", &json!([]))
@@ -1542,7 +1555,7 @@ fn a_two_of_three_through_the_service_and_an_air_gapped_signer() {
         .to_owned();
     assert_eq!(s0.ok("getnewaddress", &json!([])), json!(addr));
     node.mine(101, &addr);
-    coord.wait_synced(101);
+    coord.wait_synced(102);
     let dest = s0.ok("getnewaddress", &json!([])); // any valid address of this network
     assert!(matches!(
         coord.call("send", &json!([dest, "1"])),
@@ -1573,7 +1586,7 @@ fn a_two_of_three_through_the_service_and_an_air_gapped_signer() {
     assert_eq!(sent["broadcast"], json!(true));
     let txid = sent["txid"].as_str().unwrap().to_owned();
     node.mine(1, &addr);
-    coord.wait_synced(102);
+    coord.wait_synced(103);
     let tx = coord.ok("gettransaction", &json!([txid]));
     assert_eq!(tx["confirmations"], json!(1), "{tx}");
 

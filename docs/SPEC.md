@@ -308,7 +308,8 @@ Block = header ‖ txs: Vec<Transaction>   (count ≤ 100_000, a decoding cap th
   compact target: the top byte is a size `s` in bytes, bit 23 a sign bit and the low 23 bits a mantissa `m`;
   `target(bits) = m × 256^(s − 3)`, or `floor(m / 256^(3 − s))` when `s < 3`. An encoding with the sign bit set
   and `m ≠ 0` (negative), one whose target does not fit in 256 bits (overflowing), and one whose target is zero
-  are invalid.
+  are invalid. An encoding can be more than one of these (`0x01800001` is negative and its target is zero); which
+  one a node names is not specified.
 - **[POW-2]** The key of a block at height `h` is the id ([HASH-3]) of its own ancestor at height
   `seed_height(h) = 0 if h ≤ E + G, else ⌊(h − G − 1) / E⌋ · E`, with the network's epoch `E` and lag `G` (§6.1).
   So the key changes every `E` blocks, `G` blocks after the block that gives it, and a block on any branch is keyed
@@ -344,12 +345,16 @@ Block = header ‖ txs: Vec<Transaction>   (count ≤ 100_000, a decoding cap th
 - **[BLK-13]** No transaction creates an outpoint that already exists unspent in the UTXO set.
 - **[SUBSIDY-1]** `subsidy(h) = 0` for `1 ≤ h ≤ launch_free_blocks` (the launch's free period, ADR 0013);
   otherwise `subsidy(h) = initial_subsidy >> (h / halving_interval)`, and 0 once the shift reaches 64, with all
-  three values the network's (§6.1). Height 0, the genesis block, issues nothing ([GEN-1]). In total at most
+  three values the network's (§6.1). The function is for `h ≥ 1`: the genesis block, height 0, is not checked by
+  [BLK-11] and issues nothing ([GEN-1]), whatever an implementation's function returns for 0. In total at most
   2,097,839,472,700,000 units are issued on main (20,978,394.727 LTR: the 4,320 free blocks and the genesis block
   issue nothing), 2,099,999,472,700,000 on devnet and 2,099,994,997,690,000 on regtest, all below `MAX_MONEY`
   (ADR 0011, ADR 0013). These are ceilings: a coinbase may claim less ([BLK-11]).
 - **[CHAIN-1]** The active chain is the valid chain with the most cumulative work, where the work of a block is
   `floor(2^256 / (target + 1))`. Ties go to the chain seen first.
+  A node keeps each block's chain work in its index as the work of its parent plus its own, for a block on an
+  invalid chain too, and computes it again from the headers at every start and when the operator reconsiders a
+  block.
 - **[DIFF-1]** Difficulty is **ASERT** (the aserti3-2d algorithm: absolutely scheduled, exponentially rising targets), evaluated for
   every block and **anchored at block 1**, the first block mined after genesis. Block 1 has `bits = genesis.bits`.
   A network with a launch period (`launch_until = R > 0`, §6.1, ADR 0013) **re-anchors at block R**.
@@ -359,7 +364,7 @@ Block = header ‖ txs: Vec<Transaction>   (count ≤ 100_000, a decoding cap th
   - if `P.height ≥ R > 0`: `A` the height-`R` ancestor of `P` (`P` itself when `P.height = R`),
     `anchor_target = target(A.bits)`, and `L` the network's ASERT half-life;
   ```
-  time_delta   = P.time − A.time                              (signed 64-bit)
+  time_delta   = P.time − A.time                              (signed, exact: the times are u64)
   height_delta = P.height − A.height
   exponent     = ((time_delta − T × height_delta) × 65536) / L         (signed, truncated toward zero)
   shifts       = exponent >> 16                               (arithmetic shift: floor)
@@ -537,9 +542,13 @@ checked before allocation ([SER-4]).
   `inv(kind 1, wtxid)` to every peer not known to have it and that asked for relay (`version.relay = 1`), in
   batches at most every 250 ms. A node requests an announced transaction with `getdata` unless it is in its
   mempool, already requested, or was rejected since the tip last changed; it is answered with `tx` or
-  `notfound`. A rejected transaction is remembered by wtxid, and also by txid unless its witness failed (another
+  `notfound`. At most **5,000** requested transactions are outstanding per peer; what a peer announces beyond
+  that is not requested from it. A rejected transaction is remembered by wtxid, and also by txid unless its witness failed (another
   witness could make the same txid valid); an orphan whose parent is remembered by txid is dropped. A transaction whose inputs are missing is held as an orphan (at most **100**, each at most
-  400,000 WU, for at most **20 min**) and its missing parents are requested with `inv` kind 3. When a
+  400,000 WU, for at most **20 min**) and its missing parents are requested with `inv` kind 3. Orphans are held
+  by wtxid: up to **4** with the same txid and different witnesses, at most one of them from each peer, and each
+  is tried when a parent arrives. When 100 are held, a new one takes the place of the oldest from the peer that
+  holds the most. When a
   transaction is accepted, orphans that spend it are tried again. Transactions that return to the mempool after
   a reorganisation ([POL-9]) are announced again.
 - **[P2P-8]** Address gossip. After the handshake, a peer with `listen_port ≠ 0` is recorded as reachable at
@@ -564,7 +573,9 @@ checked before allocation ([SER-4]).
   where an address lands. Outbound connections pick tried or new with equal chance, then a random occupied slot.
   A node makes **at most one automatic outbound connection per group** (connections being dialled count), so one
   network range cannot hold several of its outbound slots. Connections the operator asks for (`addnode`,
-  `--connect`) are neither counted nor limited. The tables are saved to `peers.dat`.
+  `--connect`) are neither counted nor limited. The tables are saved to `peers.dat`. The name of an onion or
+  I2P address ([P2P-22]) is kept as long as an entry with its IP, on any port, is in either table: also when an
+  entry moves from one table to the other, and across a save and a load.
 - **[P2P-10]** Misbehaviour. Each peer has a score; reaching **100** disconnects it and **discourages** its IP for
   24 hours (inbound connections from it are refused, none are made to it). An IPv6 address is discouraged or
   banned with its whole /64, which one host usually holds. At most **10,000** discouragements are kept (past
@@ -589,7 +600,8 @@ checked before allocation ([SER-4]).
 
   A block or header that is invalid only because the node's operator invalidated it or one of its ancestors
   (RPC `invalidateblock`) is ignored without a score: the peer broke no rule, and banning it would split the
-  network over a local decision.
+  network over a local decision. A header that breaks a rule itself is an offence on such a chain as well, and
+  stays invalid when the operator reconsiders the chain (RPC `reconsiderblock`).
   A block whose merkle commitments do not match its transactions (mutated in transit, [BLK-3]) disconnects the
   peer without a score and does not mark the block invalid; a request for that block from another peer stands,
   so the real block still comes from it. A block too far in the future ([BLK-8]) scores nothing.
@@ -784,7 +796,10 @@ checked before allocation ([SER-4]).
      header. The work is counted only for headers that passed those checks, so a forged chain is caught at its
      first sampled header or at the end of its first message; a header that fails them is treated as in
      [P2P-10] and nothing of the message is stored. A chain that reaches `threshold` within the message it
-     arrives in is handed to [P2P-4], which checks every header's proof of work before storing it. The keys of
+     arrives in is handed to [P2P-4], which checks every header's proof of work before storing it, once the
+     headers after the one that reaches `threshold` have passed every check but RandomX too; one of those that is
+     only too far ahead in time ([BLK-8]) is left out with the headers after it. Whether the peer has more to
+     send is told by the length of its message as it came (2,000 headers), headers already stored included. The keys of
      [POW-2] come from the chain being checked: the node keeps the ids at the two latest multiples of `E` it has
      passed, so a chain crossing an epoch boundary after the fork point is checked under its own keys.
      For that peer it keeps only the last header, the work so far, the last 11 times, the ids at the two latest
@@ -792,7 +807,7 @@ checked before allocation ([SER-4]).
      bit for every header whose height is `offset` modulo **600**. The bit is the low bit of
      `TaggedHash("LTR/presync", salt ‖ header hash)`, where `salt` (32 bytes) and `offset` (below 600) are
      random per node. It asks the peer for more with a locator that starts at the last header checked. A peer
-     whose pre-sync passes `6 × (now + 7,200 − time of the fork point)` headers, more than the time rules
+     whose pre-sync passes `6 × (now + 7,200 − median time past of the fork point)` headers, the most the time rules
      ([BLK-7], [BLK-8]) allow, is disconnected (no score).
   3. **Redownload.** Once the work reaches `threshold`, the node asks the same peer again from the fork point
      and checks every header once more, its RandomX proof of work included, and every committed bit against the
@@ -836,6 +851,12 @@ checked before allocation ([SER-4]).
      A request to a node that does not serve filters, with another type, with `start` above `stop`'s height,
      or spanning more than the limit, disconnects the peer (no score). A request whose `stop` is unknown, off
      the active chain, or not yet indexed is ignored.
+
+     Each peer may have **50,000** blocks of the filter index read for its `getcfheaders` and `getcfcheckpt`
+     requests at once and **5,000** per second after: a `getcfheaders` counts every block of its range, a
+     `getcfcheckpt` every checkpoint. A request is always answered; past the rate, the peer's next messages wait
+     (no score), so a light client that syncs from genesis gets the filter headers of 50,000 blocks at once and
+     5,000 a second after.
   5. The index follows the active chain on its own, as the transaction index does, continues after a restart,
      and keeps the filters of blocks that left the active chain (a filter depends only on its block). RPC
      `getblockfilter <blockhash>` returns a block's filter and header.
@@ -1000,9 +1021,13 @@ checked before allocation ([SER-4]).
   charged **1** more hash.
   A message whose cost is not available is set aside, with no score, and the peer is asked again for its headers
   after 2 seconds (from the pre-sync's last header in a pre-sync). The proof-of-work engine keeps at most two
-  256 MiB caches (one with `--randomxcaches 1`); keys the active chain needs next are pinned, and a cache for any
-  other key is built at most once every 10 seconds and never in place of a pinned one: a header under such a key
-  waits (not scored) until one can be.
+  256 MiB caches (one with `--randomxcaches 1`); keys the active chain and the best header need next are pinned,
+  ids of headers of the stored chain. A `headers` message that crosses an epoch is
+  therefore checked and stored in parts, one for each key, and within a part the checks that cost no hash come
+  first. A cache for any other key is built at most once every 10 seconds, and where the pinned keys have no place to
+  spare (a node with one cache following a heavier chain across a change of key) at most once every 60 seconds: a
+  header under such a key waits (not scored) until one can be, and the peer is asked again for its headers after 10
+  seconds (from the pre-sync's last header in a pre-sync).
 - **[RPC-1]** Transaction inclusion proofs (`gettxoutproof` and `verifytxoutproof`): a partial merkle tree,
   shaped as the [HASH-4] tree. A proof is `header (120 bytes, §6) ‖ tx_count: u32 ‖
   Vec<Hash256> ‖ flags: Bytes`. The tree has `tx_count` leaves, the block's txids in order; level `h` has
@@ -1058,12 +1083,14 @@ Identifiers are `[POL-n]`; they are tested like consensus rules.
   transactions and **101,000 vB**; no transaction may get more than **25** unconfirmed descendants (itself included).
 - **[POL-6]** Replacement (full RBF, no signalling needed). A transaction that conflicts with mempool
   transactions replaces them, together with all their descendants, when: (a) its fee rate is higher than
-  each directly conflicting transaction's; (b) its fee is at least the total fee of everything it evicts plus
+  each directly conflicting transaction's, and than that of everything it evicts taken together; (b) its fee is at least the total fee of everything it evicts plus
   `1 unit/vB × its own vsize`; (c) it evicts at most **100** transactions; (d) it spends no unconfirmed
   output that the transactions it conflicts with did not spend.
 - **[POL-7]** Size limit: the mempool holds at most **100,000,000 vB** by default (about 360 MiB of ML-DSA
   transactions, whose witnesses count a quarter toward vsize; 500 blocks of 800,000 WU). When over the limit, the
   transaction with the lowest descendant-package fee rate is evicted (with its descendants) until it fits.
+  A new transaction that would itself be evicted is refused and changes nothing: what it would have replaced
+  ([POL-6]) or evicted stays.
 - **[POL-8]** Block templates select by **ancestor fee rate** (a transaction's fee plus its unconfirmed
   ancestors' fees, over their combined vsize), adding each pick together with its missing ancestors, until the
   block is full. Low-fee parents with high-fee children are therefore mined (CPFP).
@@ -1076,7 +1103,9 @@ Identifiers are `[POL-n]`; they are tested like consensus rules.
   node skips verifying them again when they arrive in a block, or when the mempool offers them again after a
   reorganisation ([POL-9]; the entry then stays for the block). The key covers every input of the
   verification (the wtxid commits to the witnesses, `rules` to which meanings the spent versions had), so a hit gives the same answer as verifying, and only
-  successes are stored. The cache is bounded (100,000 entries by default, oldest evicted first) and an entry is
+  successes are stored. So a node may verify a new transaction's witnesses before it takes the lock under which it
+  adds the transaction: every other check is made again under the lock, against the chain and the mempool as they
+  are then. The cache is bounded (100,000 entries by default, oldest evicted first) and an entry is
   dropped once its block connects.
 - **[POL-11]** Expiry: a transaction that has waited in the mempool for more than **14 days** by default
   (from its arrival) is dropped with its descendants, when a block connects or the saved mempool is loaded.
@@ -1161,12 +1190,17 @@ Identifiers are `[POL-n]`; they are tested like consensus rules.
   active chain and the blocks of the newest 6 records of the block files and of the undo files: each must
   decode, carry its index entry's header, match the header's merkle roots, and its undo data must decode and
   hold one coin per input the block spends; a file that cannot be read for another reason (its permissions)
-  is an error naming it, not damage. (4) Any damage found, at start or by any later read (a checksum or
+  is an error naming it, not damage. The UTXO set must match the newest 6 blocks below its best block: every
+  output they created and did not spend is in it as they created it, and no output they spent is (both sets,
+  while a snapshot is validated). (4) Any damage found, at start or by any later read (a checksum or
   record mismatch, a record cut short, an error of redb saying its file is corrupt, or a panic inside redb,
   which is caught at the storage boundary), stops the node with an error that says a reindex is needed
   ("start once with --reindex"); from then on nothing is written to the chain database or the block
   files, by any thread, and the chainstate is not written on the way out. A start on damaged data exits
-  with status 1 and that error. (5) The remedy is a reindex (`--reindex`, one start, command line only):
+  with status 1 and that error. A write that fails (a full disk, an I/O error) stops the node too: the UTXO
+  changes and the best block they belong to are written in one transaction, the pending changes are kept until
+  that write has succeeded, and after a failed one nothing more is written, so the data directory holds a
+  complete earlier state and the next start connects the stored blocks above it. (5) The remedy is a reindex (`--reindex`, one start, command line only):
   `chain.redb` (block index, UTXO set, undo data) is built again from the block files alone, beside the
   old state in `reindex/` (the block files hard-linked there, the newest copied; a file that cannot be
   hard-linked, or a `blocks/` that is a symbolic link, refuses the reindex before the rebuild rather than
@@ -1278,7 +1312,8 @@ Identifiers are `[WAL-n]`; they are tested like consensus rules.
   index on each chain (receive and change), and extends the window whenever one of them is used. A restore
   scans with this window, so it finds every output sent to addresses within the gap. A rescan (with the
   same or a wider window) hands out no address until it reaches the node's tip: the next address may be
-  one the scan is yet to find paid.
+  one the scan is yet to find paid. A new watch-only ([WAL-6]) or multisig ([WAL-7]) wallet waits for its
+  first scan in the same way: its keys may have been used before it was made.
   Change goes to the **first change index after the highest used one**: building a transaction that is
   never broadcast (a cancelled review, an abandoned PSLT) must not move later change beyond the gap. Two
   transactions built before either is seen share that change address. A receive address shown again is

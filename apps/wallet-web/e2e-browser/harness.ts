@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 export const STATE_FILE = path.join(REPO, "target", "wallet-browser-e2e.json");
-export const SHOTS_DIR = "/home/jwick/Downloads/lataris-plans/s3b-shots";
+export const SHOTS_DIR = process.env.LTR_SHOTS_DIR ?? "test-results/shots";
 export const WALLET_CADDY = path.join(REPO, "contrib", "deploy", "templates", "caddy", "sites", "wallet.caddy");
 
 export interface Endpoint {
@@ -278,6 +278,8 @@ export async function readWords(page: Page): Promise<string[]> {
 
 /** The check step: the three positions asked (from the labels), answered from `words`. */
 export async function answerCheck(page: Page, words: string[], opts: { wrong?: boolean } = {}) {
+  // The heading is there a moment before the form: read the labels once all three are on the page.
+  await expect(page.locator(".word-open label")).toHaveCount(3);
   const labels = await page.locator(".word-open label").evaluateAll((els) => els.map((e) => e.textContent ?? ""));
   const positions = labels.map((l) => Number(l.replace(/\D+/g, "")));
   expect(positions).toHaveLength(3);

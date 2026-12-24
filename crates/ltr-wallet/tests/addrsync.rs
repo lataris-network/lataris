@@ -564,6 +564,116 @@ fn a_long_history_answer_continues() {
 }
 
 #[test]
+fn an_answer_with_a_height_no_chain_reaches_is_refused_and_asked_for_again() {
+    // covers: [WAL-14]
+    let mut w = wallet(false);
+    let mut svc = Service::new();
+    let tx = pay(&receive(&mut w, 0).lock(), 500, 1);
+    svc.mine(vec![tx.clone()]);
+    round(&mut w, &svc);
+    svc.mine(vec![]);
+    let now = ltr_wallet::wallet::now();
+    let too_high = [500_000_000, u32::MAX - 1, u32::MAX];
+    for h in too_high {
+        let bad: [&dyn Fn(&mut HistoryReply); 3] = [
+            &|r| r.tip.0 = h,
+            &|r| {
+                r.history = vec![HistoryEntry {
+                    txid: Txid(Hash256::from_bytes([9; 32])),
+                    height: h,
+                    pos: 0,
+                }];
+            },
+            &|r| r.reorg = Some(h),
+        ];
+        for change in bad {
+            let req = w.addr_sync_request(now).unwrap().unwrap();
+            let mut reply = svc.history(&req);
+            change(&mut reply);
+            let e = w.addr_sync_apply_history(reply).unwrap_err();
+            assert!(e.to_string().contains("height"), "{e}");
+            assert_eq!(w.addr_sync_request(now).unwrap(), Some(req), "asked again");
+        }
+        // A fetched transaction the round did not list carries its own height.
+        let other = pay(&receive(&mut w, 1).lock(), 700, 2);
+        let fetched = FetchedTx {
+            txid: other.txid(),
+            bytes: other.encode(),
+            status: FetchedStatus::Confirmed { height: h, pos: 0 },
+        };
+        assert!(w.addr_sync_apply_txs(&[fetched]).is_err());
+        assert_eq!(status(&w, &other), None);
+    }
+    // The wallet is as it was, and goes on with a service that answers well.
+    assert_eq!(w.synced_height(), Some(1));
+    round(&mut w, &svc);
+    assert_eq!(w.synced_height(), Some(2));
+    assert_eq!(w.balances().confirmed, Amount::from_units(500));
+}
+
+#[test]
+fn only_a_recorded_tip_can_be_named_as_off_the_chain() {
+    // covers: [WAL-14]
+    let mut w = wallet(false);
+    let mut svc = Service::new();
+    let now = ltr_wallet::wallet::now();
+    let named = |w: &mut Wallet, svc: &Service, h: u32| {
+        let req = w.addr_sync_request(now).unwrap().unwrap();
+        let mut reply = svc.history(&req);
+        reply.reorg = Some(h);
+        w.addr_sync_apply_history(reply)
+    };
+    // No tip recorded: there is nothing to roll back.
+    assert!(named(&mut w, &svc, 0).is_err());
+    svc.mine(vec![]);
+    round(&mut w, &svc);
+    assert!(named(&mut w, &svc, 0).is_err());
+    assert_eq!(w.synced_height(), Some(1));
+    assert!(named(&mut w, &svc, 1).is_ok());
+    assert_eq!(w.synced_height(), None);
+}
+
+#[test]
+fn a_continued_answer_must_go_on_from_where_the_last_one_ended() {
+    // covers: [WAL-14]
+    let mut w = wallet(false);
+    let mut svc = Service::new();
+    let lock = receive(&mut w, 0).lock();
+    for n in 1..=3 {
+        svc.mine(vec![pay(&lock, 100, n)]);
+    }
+    svc.page = 1;
+    let now = ltr_wallet::wallet::now();
+    let req = w.addr_sync_request(now).unwrap().unwrap();
+    let first = svc.history(&req);
+    assert!(first.next.is_some());
+    // An empty page that says there is more.
+    let mut empty = first.clone();
+    empty.history.clear();
+    assert!(w.addr_sync_apply_history(empty).is_err());
+    w.addr_sync_apply_history(first.clone()).unwrap();
+    // The same page again, with another continuation.
+    let again = w.addr_sync_request(now).unwrap().unwrap();
+    assert_eq!(again.after, first.next);
+    let mut same = first;
+    same.next = Some("7".into());
+    assert!(w.addr_sync_apply_history(same).is_err());
+    // The round ends with the right pages.
+    let fetch = |w: &mut Wallet, missing: Vec<Txid>| {
+        for chunk in missing.chunks(50) {
+            w.addr_sync_apply_txs(&svc.txs(chunk)).unwrap();
+        }
+    };
+    let all: Vec<Txid> = svc.chain[1..].iter().map(|b| b.txs[1].txid()).collect();
+    fetch(&mut w, all);
+    while let Some(req) = w.addr_sync_request(now).unwrap() {
+        let missing = w.addr_sync_apply_history(svc.history(&req)).unwrap();
+        fetch(&mut w, missing);
+    }
+    assert_eq!(w.balances().confirmed, Amount::from_units(300));
+}
+
+#[test]
 fn a_restore_with_a_5000_address_window_finishes() {
     // covers: [WAL-14]
     let mut w = wallet(true);
@@ -620,6 +730,84 @@ fn after_a_wide_restore_the_rounds_ask_only_up_to_the_last_used_key_and_the_look
     );
     assert_eq!(
         status(&w, &t),
+        Some(TxStatus::Confirmed { height: 2, pos: 1 })
+    );
+}
+
+#[test]
+fn a_payment_whose_bytes_did_not_come_once_is_found_by_the_next_round() {
+    // covers: [WAL-14]
+    // A `/txs` answer that is refused (or lost on the way): the payment it was for must not be missing
+    // from the wallet for good.
+    let mut lost = 0;
+    for refusal in 0..3 {
+        let mut w = wallet(false);
+        let mut svc = Service::new();
+        svc.mine(vec![]);
+        round(&mut w, &svc);
+        let tx = pay(&receive(&mut w, 0).lock(), 500, 1);
+        svc.mine(vec![tx.clone()]);
+        let now = ltr_wallet::wallet::now();
+        let mut hit = false;
+        while let Some(req) = w.addr_sync_request(now).unwrap() {
+            let missing = w.addr_sync_apply_history(svc.history(&req)).unwrap();
+            if missing.is_empty() {
+                continue;
+            }
+            hit = true;
+            let mut bad = svc.txs(&missing);
+            match refusal {
+                0 => {
+                    bad[0].status = FetchedStatus::Confirmed {
+                        height: u32::MAX,
+                        pos: 0,
+                    };
+                    assert!(w.addr_sync_apply_txs(&bad).is_err());
+                }
+                1 => {
+                    bad[0].bytes = vec![1, 2, 3];
+                    assert!(w.addr_sync_apply_txs(&bad).is_err());
+                }
+                // The request failed on the way: no answer to apply.
+                _ => {}
+            }
+            break;
+        }
+        assert!(hit);
+        // The service answers well from now on.
+        for _ in 0..3 {
+            round(&mut w, &svc);
+        }
+        assert_eq!(w.synced_height(), Some(2));
+        svc.mine(vec![]);
+        round(&mut w, &svc);
+        let got = (w.balances().confirmed, status(&w, &tx));
+        lost += usize::from(got.1.is_none());
+    }
+    assert_eq!(lost, 0, "every payment is found");
+}
+
+#[test]
+fn a_pending_payment_that_is_gone_again_does_not_hold_up_the_round() {
+    // covers: [WAL-14]
+    // Listed as pending, gone when its bytes are asked for: the round ends as usual, and the payment is found
+    // once it is in a block.
+    let mut w = wallet(false);
+    let mut svc = Service::new();
+    svc.mine(vec![]);
+    let tx = pay(&receive(&mut w, 0).lock(), 500, 1);
+    svc.mempool.push(tx.clone());
+    let now = ltr_wallet::wallet::now();
+    let mut listed = 0;
+    while let Some(req) = w.addr_sync_request(now).unwrap() {
+        listed += w.addr_sync_apply_history(svc.history(&req)).unwrap().len();
+    }
+    assert_eq!((listed, w.synced_height()), (1, Some(1)));
+    svc.mempool.clear();
+    svc.mine(vec![tx.clone()]);
+    round(&mut w, &svc);
+    assert_eq!(
+        status(&w, &tx),
         Some(TxStatus::Confirmed { height: 2, pos: 1 })
     );
 }

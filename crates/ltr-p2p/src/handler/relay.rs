@@ -7,7 +7,7 @@ use std::time::Instant;
 use ltr_mempool::MempoolError;
 use ltr_primitives::{BlockHash, Transaction, Txid, Wtxid};
 
-use super::{Handler, Request};
+use super::Handler;
 use crate::cmpct::CompactBlock;
 use crate::io::PeerId;
 use crate::wire::{Inv, InvKind, MAX_INV, Message};
@@ -118,13 +118,15 @@ impl Handler {
                         // [P2P-24]: a peer that announces it already has it.
                         self.node.broadcast_done(&wtxid);
                         if self.recent_rejects.contains(&i.hash)
-                            || self.txs_requested.contains_key(&i.hash)
+                            || self.txs_requested.contains(&i.hash)
                             || self.orphans.contains_wtxid(&wtxid)
                             || st.mempool.get_by_wtxid(&wtxid).is_some()
                         {
                             continue;
                         }
-                        want.push(*i);
+                        if self.txs_requested.add(i.hash, id, now) {
+                            want.push(*i);
+                        }
                     }
                     InvKind::Block => {
                         if st.chain.entry(&BlockHash(i.hash)).is_none() {
@@ -135,19 +137,10 @@ impl Handler {
                 }
             }
         }
-        if !want.is_empty() {
-            for i in &want {
-                self.txs_requested.insert(
-                    i.hash,
-                    Request {
-                        peer: id,
-                        since: now,
-                    },
-                );
-            }
-            if let Some(p) = self.peers.get_mut(&id) {
-                p.send(&Message::GetData(want));
-            }
+        if !want.is_empty()
+            && let Some(p) = self.peers.get_mut(&id)
+        {
+            p.send(&Message::GetData(want));
         }
         if unknown_block {
             self.start_headers_sync(id);
@@ -167,15 +160,7 @@ impl Handler {
                 InvKind::Block | InvKind::CompactBlock => {
                     self.block_not_found(id, BlockHash(i.hash));
                 }
-                InvKind::Tx | InvKind::TxByTxid => {
-                    if self
-                        .txs_requested
-                        .get(&i.hash)
-                        .is_some_and(|r| r.peer == id)
-                    {
-                        self.txs_requested.remove(&i.hash);
-                    }
-                }
+                InvKind::Tx | InvKind::TxByTxid => self.txs_requested.refused(&i.hash, id),
             }
         }
     }
@@ -284,14 +269,7 @@ impl Handler {
                 let now = Instant::now();
                 let mut want = Vec::new();
                 for t in parents {
-                    if !self.txs_requested.contains_key(&t.0) && !self.orphans.contains(&t) {
-                        self.txs_requested.insert(
-                            t.0,
-                            Request {
-                                peer: from,
-                                since: now,
-                            },
-                        );
+                    if !self.orphans.contains(&t) && self.txs_requested.add(t.0, from, now) {
                         want.push(Inv {
                             kind: InvKind::TxByTxid,
                             hash: t.0,

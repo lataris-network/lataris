@@ -14,7 +14,7 @@ import { linkKind, linkTargets, NAMED_URLS, plainText, renderRich } from "./i18n
 import { localePath, PREFIXED, splitLocale, stripBase } from "./i18n/paths";
 import { DOCS } from "./sources";
 import { ROUTES, routeText } from "./routes";
-import { siteSources } from "./repo.test-helpers";
+import { repoText, siteSources } from "./repo.test-helpers";
 
 const ENGLISH = en as Readonly<Record<string, string>>;
 
@@ -131,7 +131,7 @@ describe("the catalogues", () => {
       }
     }
     expect(bad).toEqual([]);
-    expect(Object.keys(NAMED_URLS)).toEqual(["repo", "releases", "community", "wallet", "testnetwallet", "report"]);
+    expect(Object.keys(NAMED_URLS)).toEqual(["repo", "releases", "community", "wallet", "testnetwallet", "report", "network"]);
   });
 
   it("name every document the pages link to, and every page's heading, title, label and description", () => {
@@ -191,5 +191,24 @@ describe("the languages of the site", () => {
   it("are the thirteen of the kit", () => {
     const locales: Locale[] = [...LOCALES];
     expect(locales).toEqual(["en", "es", "pt-BR", "fr", "de", "zh-CN", "ja", "it", "tr", "ko", "ru", "ar", "sq"]);
+  });
+});
+
+describe("names of the wallet's own controls", () => {
+  /** The wallet's text for `key`, from its catalogue's source: a site test must not load the wallet's code. */
+  function walletText(locale: Locale, key: string): string {
+    const files = locale === "en" ? ["en", "en-browser"] : [locale];
+    const source = files.map((f) => repoText(`apps/wallet-web/src/i18n/${f}.ts`)).join("\n");
+    const literal = source.match(new RegExp(`"${key.replaceAll(".", "\\.")}":\\s*("(?:[^"\\\\]|\\\\.)*")`))?.[1];
+    if (!literal) throw new Error(`${key} is not in the wallet's ${locale} catalogue`);
+    return JSON.parse(literal) as string;
+  }
+
+  it("are quoted as the wallet shows them, in every language", () => {
+    for (const l of LOCALES) {
+      const site = CATALOGUES[l] as Readonly<Record<string, string>>;
+      expect(site["faq.password.a"], l).toContain(walletText(l, "vaultunlock.restore_with_your_recovery_words"));
+      expect(site["wallets.backup.sheets"], l).toContain(walletText(l, "sheets.split_the_backup_into_sheets"));
+    }
   });
 });

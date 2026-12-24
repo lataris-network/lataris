@@ -966,6 +966,11 @@ fn bump_candidate(
     )
 }
 
+/// The confirmations of a transaction in block `height` when the chain's tip is `tip`.
+pub const fn confirmations(tip: u32, height: u32) -> u32 {
+    tip.saturating_sub(height).saturating_add(1)
+}
+
 impl Wallet {
     fn empty(
         home: Home,
@@ -1120,6 +1125,9 @@ impl Wallet {
             batch
                 .meta
                 .push((CREATED_META.into(), t.to_le_bytes().to_vec()));
+        }
+        if self.is_vault() {
+            batch.meta.push((addrsync::WHOLE_META.into(), vec![1]));
         }
         self.next_meta(batch);
     }
@@ -1309,6 +1317,7 @@ impl Wallet {
             batch.keys.push((program, entry));
         }
         w.base_meta(&mut batch);
+        w.scan_first(&mut batch);
         w.store.commit(&batch)?;
         Ok(w)
     }
@@ -1400,6 +1409,7 @@ impl Wallet {
         }
         let mut batch = Batch::default();
         w.base_meta(&mut batch);
+        w.scan_first(&mut batch);
         w.top_up(&mut batch);
         w.store.commit(&batch)?;
         Ok(w)
@@ -1684,6 +1694,7 @@ impl Wallet {
         for tx in &all {
             w.note_used(tx);
         }
+        w.repair_heights()?;
         Ok(())
     }
 
@@ -1736,7 +1747,8 @@ impl Wallet {
 
     /// The height the next block to apply must have.
     pub fn next_sync_height(&self) -> u32 {
-        self.synced_height().map_or(self.birth, |h| h + 1)
+        self.synced_height()
+            .map_or(self.birth, |h| h.saturating_add(1))
     }
 
     /// Lowest height recorded.
@@ -2780,7 +2792,7 @@ impl Wallet {
                     txid: r.tx.txid(),
                     value,
                     confirmations: match r.status {
-                        TxStatus::Confirmed { height, .. } => tip.saturating_sub(height) + 1,
+                        TxStatus::Confirmed { height, .. } => confirmations(tip, height),
                         _ => 0,
                     },
                     seen: r.time,
@@ -2818,7 +2830,7 @@ impl Wallet {
                     txid: *txid,
                     value,
                     confirmations: match r.status {
-                        TxStatus::Confirmed { height, .. } => tip.saturating_sub(height) + 1,
+                        TxStatus::Confirmed { height, .. } => confirmations(tip, height),
                         _ => 0,
                     },
                     seen: r.time,
@@ -3078,7 +3090,7 @@ impl Wallet {
         keep: Option<u32>,
         batch: &mut Batch,
     ) -> (usize, Vec<(Txid, u32)>) {
-        let from = keep.map_or(0, |h| h + 1);
+        let from = keep.map_or(0, |h| h.saturating_add(1));
         let removed = self.blocks.split_off(&from).len();
         batch.blocks_from = Some(from);
         let mut affected = Vec::new();
@@ -3316,7 +3328,7 @@ impl Wallet {
                     continue;
                 }
                 let mature = !coinbase
-                    || matches!((height, tip), (Some(h), Some(t)) if t + 1 >= h + maturity);
+                    || matches!((height, tip), (Some(h), Some(t)) if confirmations(t, h) >= maturity);
                 out.push(Utxo {
                     outpoint,
                     output: o.clone(),
@@ -3397,7 +3409,7 @@ impl Wallet {
                     None
                 };
                 let confirmations = match r.status {
-                    TxStatus::Confirmed { height, .. } => tip.saturating_sub(height) + 1,
+                    TxStatus::Confirmed { height, .. } => confirmations(tip, height),
                     _ => 0,
                 };
                 // Kept only for a vault ([WAL-15]) and moving none of the wallet's own coins (a

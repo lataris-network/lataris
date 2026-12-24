@@ -31,6 +31,9 @@ class WalletException extends \RuntimeException {
 	/** The answer is not what the API documents, or does not match what was asked. */
 	public const RESPONSE = 'response';
 
+	/** The wallet answers but does not follow the chain at the moment (no node, behind it, or scanning). */
+	public const BEHIND = 'behind';
+
 	/** The plugin is not set up (no wallet URL or no credential). */
 	public const NOT_CONFIGURED = 'not_configured';
 

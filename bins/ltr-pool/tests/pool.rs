@@ -832,6 +832,92 @@ async fn a_miner_over_the_share_cap_is_not_disconnected() {
     );
 }
 
+// A miner whose line broke without a word connects again while the pool still holds the old connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_connection_gives_its_place_to_a_new_one_from_its_address() {
+    let s = start_node().await;
+    let p = start_pool(&s, &TestKey::new(14), |c| {
+        c.max_per_ip = 2;
+        c.silent_after = Duration::from_secs(3);
+        c.vardiff.start_work = 1;
+        c.vardiff.min_work = 1;
+        c.vardiff.retarget_secs = 3600;
+    })
+    .await;
+    let user = addr(&TestKey::new(15), Network::Regtest);
+    let mut silent = Miner::connect(p.addr).await;
+    let mut heard = Miner::connect(p.addr).await;
+    for m in [&mut silent, &mut heard] {
+        let (en1, job) = sign_in(m, &user).await;
+        assert_eq!(mine_one(m, &en1, &job).await["result"]["accepted"], true);
+    }
+    // Both were heard from just now: the address has its share of the connections.
+    let mut early = Miner::connect(p.addr).await;
+    assert!(closed_within(&mut early, 10).await);
+    for _ in 0..4 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let r = heard.call("authorize", json!({"user": user})).await;
+        assert_eq!(r["result"], true);
+    }
+    let mut again = Miner::connect(p.addr).await;
+    let r = again.call("subscribe", json!({"protocol": PROTOCOL})).await;
+    assert!(r["error"].is_null(), "{r}");
+    assert!(closed_within(&mut silent, 10).await);
+    // One place was made, by the one that had said nothing.
+    let mut more = Miner::connect(p.addr).await;
+    assert!(closed_within(&mut more, 10).await);
+    let r = heard.call("authorize", json!({"user": user})).await;
+    assert_eq!(r["result"], true);
+}
+
+// An accepted share lowers the count by one.
+#[tokio::test(flavor = "multi_thread")]
+async fn shares_below_the_target_add_up_across_good_ones() {
+    let s = start_node().await;
+    let p = start_pool(&s, &TestKey::new(14), |c| {
+        // Harder than a block, so the share target is the block target, which half of all hashes miss.
+        c.vardiff.start_work = 4;
+        c.vardiff.min_work = 4;
+        c.vardiff.retarget_secs = 3600;
+        c.max_errors = 5;
+    })
+    .await;
+    let mut m = Miner::connect(p.addr).await;
+    let (en1, mut job) = sign_in(&mut m, &addr(&TestKey::new(15), Network::Regtest)).await;
+    let mut sent = 0;
+    // Three misses and a good share, repeated.
+    'rounds: for _ in 0..10 {
+        let target = parse_target_hex(job["share_target"].as_str().unwrap()).unwrap();
+        let (en2, time) = ([0, 0, 0, 2], job["time"].as_u64().unwrap());
+        let mut nonces = 0..u64::MAX;
+        for good in [false, false, false, true] {
+            let nonce = nonces
+                .find(|n| (pow(&job, &header(&job, &en1, &en2, time, *n)) <= target) == good)
+                .unwrap();
+            let r = m.call("submit", submit(&job, &en2, time, nonce)).await;
+            sent += 1;
+            if good {
+                assert_eq!(r["result"]["accepted"], true, "{r}");
+            } else {
+                assert_eq!(code(&r), 23, "{r}");
+                if sent == 7 {
+                    break 'rounds;
+                }
+            }
+        }
+        // The good one was a block: the next job is on it.
+        let old = job["prev"].clone();
+        while job["prev"] == old {
+            job = m.note("notify").await;
+        }
+    }
+    assert_eq!(sent, 7, "3 misses, 1 taken back, 3 more");
+    assert!(
+        closed_within(&mut m, 5).await,
+        "five misses beyond the good shares"
+    );
+}
+
 // Review finding M12: one IPv4 /24 (or IPv6 /48) holds at most `max_per_subnet` connections,
 // whatever the number of its addresses.
 #[cfg(target_os = "linux")]

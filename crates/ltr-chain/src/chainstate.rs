@@ -19,7 +19,7 @@ use ltr_primitives::{Amount, Block, BlockHash, BlockHeader, OutPoint, TxOut, dec
 /// panic hook says it too.
 pub use ltr_storage::REINDEX_NEEDED;
 use ltr_storage::{
-    ChainDb, Coins, Damage, FilePos, FlatFiles, META_BEST_BLOCK, META_SNAPSHOT,
+    ChainDb, CoinChange, Coins, Damage, FilePos, FlatFiles, META_BEST_BLOCK, META_SNAPSHOT,
     META_SNAPSHOT_BEST_BLOCK, META_SNAPSHOT_VALIDATED, StorageError,
 };
 use rayon::prelude::*;
@@ -28,9 +28,15 @@ use crate::error::ChainError;
 use crate::index::{BlockEntry, FAILED, FAILED_CHILD, HAVE_DATA, MANUAL, PRUNED, VALID};
 
 mod assume;
+#[cfg(test)]
+mod fault;
+#[cfg(test)]
+mod fault_tests;
 mod headers;
 mod presync;
 mod reindex;
+#[cfg(test)]
+mod repair_tests;
 mod seeds;
 use assume::{Background, decode_record};
 pub use assume::{BackgroundOutcome, DumpInfo, SnapshotStatus};
@@ -150,7 +156,7 @@ pub struct Chainstate {
     /// the end of the launch period (review finding C-1). Kept in memory only, rebuilt on load.
     anchors: HashMap<BlockHash, Anchors>,
     /// Transactions whose witnesses the mempool verified ([POL-10]).
-    sig_cache: SigCache,
+    sig_cache: Arc<SigCache>,
     /// Some block's data or undo data has been deleted by pruning ([CHAIN-5]).
     pruned: bool,
     /// While a loaded UTXO snapshot is not yet validated ([CHAIN-6]): the validated chainstate
@@ -242,7 +248,7 @@ impl Chainstate {
             .with_damage(Arc::clone(&damage));
         let undo = FlatFiles::open(&dir.join("blocks"), "rev", magic, config.max_file_size)?
             .with_damage(Arc::clone(&damage));
-        let sig_cache = SigCache::new(config.sig_cache_entries);
+        let sig_cache = Arc::new(SigCache::new(config.sig_cache_entries));
         let mut cs = Self {
             params,
             config,
@@ -272,6 +278,8 @@ impl Chainstate {
         cs.load()?;
         cs.verify_files(report.repaired)?;
         cs.verify_recent()?;
+        cs.verify_recent_coins()?;
+        cs.leave_failed_tip()?;
         cs.recompute_best_header();
         cs.activate_best_chain()?;
         Ok(cs)
@@ -392,6 +400,85 @@ impl Chainstate {
         Ok(())
     }
 
+    /// The start-up check of the UTXO set ([CHAIN-7]): what the newest [`STARTUP_CHECK_BLOCKS`]
+    /// blocks below a set's best block created and did not spend is in the set, as they created
+    /// it, and what they spent is not. A set that lacks a block's changes, or holds those of a
+    /// block above its best one, is damage ([`REINDEX_NEEDED`]): the node would judge later blocks
+    /// by it. Called before anything is connected, so the sets on disk are all there is.
+    fn verify_recent_coins(&self) -> Result<()> {
+        let mut sets = vec![(self.active_set(), self.height(), 0)];
+        if let Some(s) = self.snapshot() {
+            sets = vec![
+                (Coins::Snapshot, self.height(), s.base_height),
+                (Coins::Validated, s.validated_height, 0),
+            ];
+        }
+        for (set, top, floor) in sets {
+            if let Some((height, op)) = self.recent_coin_mismatch(set, top, floor)? {
+                let msg = format!(
+                    "start-up check: the UTXO set does not match the block at height {height}, \
+                     which it says it includes (output {} of transaction {})",
+                    op.vout, op.txid
+                );
+                self.damage.report(&msg);
+                return Err(ChainError::Corrupt(format!("{msg}; {REINDEX_NEEDED}")));
+            }
+        }
+        Ok(())
+    }
+
+    /// The first difference between `set` and the active chain's newest blocks at or below height
+    /// `top` and above `floor`, as far as they are stored: the block's height and the output.
+    fn recent_coin_mismatch(
+        &self,
+        set: Coins,
+        top: u32,
+        floor: u32,
+    ) -> Result<Option<(u32, OutPoint)>> {
+        // Outputs the blocks already looked at spend.
+        let mut spent: HashSet<OutPoint> = HashSet::new();
+        for height in (floor.saturating_add(1)..=top)
+            .rev()
+            .take(STARTUP_CHECK_BLOCKS)
+        {
+            let Some(hash) = self.block_hash(height) else {
+                break;
+            };
+            let Some(block) = self.read_block(&hash)? else {
+                break;
+            };
+            for tx in block.txs.iter().rev() {
+                let txid = tx.txid();
+                for (vout, out) in tx.outputs.iter().enumerate() {
+                    if out.lock.is_unspendable() {
+                        continue;
+                    }
+                    let op = OutPoint::new(txid, u32::try_from(vout).unwrap_or(u32::MAX));
+                    let want = (!spent.contains(&op)).then(|| Coin {
+                        output: out.clone(),
+                        height,
+                        is_coinbase: tx.is_coinbase(),
+                    });
+                    let found = self.db.coin_in(set, &outpoint_key(&op))?;
+                    if found != want.map(|c| c.encode()) {
+                        return Ok(Some((height, op)));
+                    }
+                }
+                if tx.is_coinbase() {
+                    continue;
+                }
+                for input in &tx.inputs {
+                    let op = input.prevout;
+                    if self.db.coin_in(set, &outpoint_key(&op))?.is_some() {
+                        return Ok(Some((height, op)));
+                    }
+                    spent.insert(op);
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Read back one block's data and undo data and check them against its index entry.
     fn verify_stored(&self, entry: &BlockEntry) -> Result<()> {
         let block = match entry.data_pos {
@@ -446,26 +533,77 @@ impl Chainstate {
 
     /// Forget everything held in memory and read it again from disk, as a restart would: the
     /// block index, the active chain (and which UTXO set it uses, [CHAIN-6]), then move to the
-    /// best chain. Unflushed UTXO changes and untaken events are dropped.
+    /// best chain. Unflushed UTXO changes and untaken events are dropped. If the disk cannot be
+    /// read, everything in memory stays as it was.
     fn reload(&mut self) -> Result<()> {
-        self.index.clear();
-        self.children.clear();
-        self.linked.clear();
-        self.candidates.clear();
-        self.active.clear();
-        self.dirty.clear();
-        self.unflushed_blocks = 0;
-        self.next_seq = 0;
-        self.connect_failures.clear();
-        self.events.clear();
-        self.best_header = self.params.genesis_hash;
-        self.anchors.clear();
-        self.pruned = false;
-        self.background = None;
-        self.validated_snapshot = None;
-        self.load()?;
+        self.reload_index()?;
+        self.leave_failed_tip()?;
         self.recompute_best_header();
         self.activate_best_chain()
+    }
+
+    /// If the active chain just read from disk has a block marked invalid, move it back below that
+    /// block, on disk too. The marks and the move are one transaction
+    /// ([`Chainstate::invalidate_block`]); this covers a chain stored otherwise. A mark at or below
+    /// the base of a snapshot being validated is background validation's to act on ([CHAIN-6]).
+    fn leave_failed_tip(&mut self) -> Result<()> {
+        let from = self
+            .snapshot()
+            .map_or(0, |s| s.base_height.saturating_add(1));
+        let Some(failed) = self
+            .active
+            .iter()
+            .filter_map(|h| self.index.get(h))
+            .find(|e| e.height >= from && e.is_failed())
+            .map(|e| (e.hash, e.height))
+        else {
+            return Ok(());
+        };
+        tracing::warn!(
+            block = %failed.0,
+            height = failed.1,
+            "the stored active chain has a block marked invalid: moving back below it"
+        );
+        while self.is_active(&failed.0) {
+            self.disconnect_tip()?;
+        }
+        self.write_tip(&[])?;
+        self.rebuild_candidates_after_change();
+        Ok(())
+    }
+
+    /// [`Chainstate::reload`] without the move to the best chain.
+    fn reload_index(&mut self) -> Result<()> {
+        use std::mem::take;
+        let index = take(&mut self.index);
+        let children = take(&mut self.children);
+        let linked = take(&mut self.linked);
+        let candidates = take(&mut self.candidates);
+        let active = take(&mut self.active);
+        let anchors = take(&mut self.anchors);
+        let background = take(&mut self.background);
+        let validated_snapshot = take(&mut self.validated_snapshot);
+        let pruned = take(&mut self.pruned);
+        let next_seq = take(&mut self.next_seq);
+        if let Err(e) = self.load() {
+            self.index = index;
+            self.children = children;
+            self.linked = linked;
+            self.candidates = candidates;
+            self.active = active;
+            self.anchors = anchors;
+            self.background = background;
+            self.validated_snapshot = validated_snapshot;
+            self.pruned = pruned;
+            self.next_seq = next_seq;
+            return Err(e);
+        }
+        self.dirty.clear();
+        self.unflushed_blocks = 0;
+        self.connect_failures.clear();
+        self.events.clear();
+        self.recompute_best_header();
+        Ok(())
     }
 
     fn load(&mut self) -> Result<()> {
@@ -517,23 +655,7 @@ impl Chainstate {
                 "data directory belongs to another network (genesis {genesis:?})"
             )));
         }
-        for e in entries {
-            self.next_seq = self.next_seq.max(e.seq + 1);
-            if e.height > 0 {
-                self.children
-                    .entry(e.header.prev_hash)
-                    .or_default()
-                    .push(e.hash);
-            }
-            let linked = !e.is_failed()
-                && ((e.has_data() && (e.height == 0 || self.linked.contains(&e.header.prev_hash)))
-                    || base == Some(e.hash));
-            if linked {
-                self.linked.insert(e.hash);
-            }
-            self.pruned |= e.is_pruned();
-            self.insert_entry(e);
-        }
+        self.index_loaded(entries, base)?;
         // Active chain: from the flushed best block back to genesis.
         let best_key = if snapshot.is_some() {
             META_SNAPSHOT_BEST_BLOCK
@@ -569,6 +691,47 @@ impl Chainstate {
         Ok(())
     }
 
+    /// Put the entries read from disk, parents before children, in the maps in memory. `base` is
+    /// that of a snapshot being validated: linked without its ancestors' data.
+    fn index_loaded(&mut self, entries: Vec<BlockEntry>, base: Option<BlockHash>) -> Result<()> {
+        // What an entry derives from its parent is computed again, parents first.
+        let mut repaired = Vec::new();
+        for mut e in entries {
+            if let Some(parent) = self.index.get(&e.header.prev_hash)
+                && e.height > 0
+            {
+                let right = self.rederived(&e, parent);
+                if right != e {
+                    repaired.push(right.clone());
+                    e = right;
+                }
+            }
+            self.next_seq = self.next_seq.max(e.seq + 1);
+            if e.height > 0 {
+                self.children
+                    .entry(e.header.prev_hash)
+                    .or_default()
+                    .push(e.hash);
+            }
+            let linked = !e.is_failed()
+                && ((e.has_data() && (e.height == 0 || self.linked.contains(&e.header.prev_hash)))
+                    || base == Some(e.hash));
+            if linked {
+                self.linked.insert(e.hash);
+            }
+            self.pruned |= e.is_pruned();
+            self.insert_entry(e);
+        }
+        if !repaired.is_empty() {
+            tracing::info!(
+                entries = repaired.len(),
+                "block index: chain work or failure marks put right"
+            );
+            self.persist_all(&repaired)?;
+        }
+        Ok(())
+    }
+
     fn init_genesis(&mut self) -> Result<()> {
         let g = &self.params.genesis;
         let pos = self.blocks.append(&g.encode())?;
@@ -585,9 +748,10 @@ impl Chainstate {
             data_pos: Some(pos),
             undo_pos: None,
         };
+        // The best-block marker first: a stop between the two leaves an empty index, and the next
+        // start begins again.
+        self.write_coins(Coins::Validated, &[], &self.params.genesis_hash)?;
         self.persist(&entry)?;
-        self.db
-            .write_coins(&[], self.params.genesis_hash.as_bytes())?;
         self.linked.insert(entry.hash);
         self.active = vec![entry.hash];
         self.index.insert(entry.hash, entry);
@@ -597,8 +761,16 @@ impl Chainstate {
     }
 
     fn persist(&self, e: &BlockEntry) -> Result<()> {
-        self.db.put_index(&[(e.hash.as_bytes(), &e.encode())])?;
-        Ok(())
+        self.write_index(&[(e.hash.as_bytes(), &e.encode())])
+    }
+
+    /// Write `entries` in one transaction: all of them or none.
+    fn persist_all(&self, entries: &[BlockEntry]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let encoded: Vec<Vec<u8>> = entries.iter().map(Encode::encode).collect();
+        self.write_index(&index_records(entries, &encoded))
     }
 
     fn rebuild_candidates(&mut self) {
@@ -621,9 +793,21 @@ impl Chainstate {
         std::mem::take(&mut self.events)
     }
 
+    /// Give back events of [`Chainstate::take_events`] that could not be handled yet: the next
+    /// call returns them first. Pruning keeps their blocks meanwhile ([CHAIN-5]).
+    pub fn return_events(&mut self, mut events: Vec<ChainEvent>) {
+        events.append(&mut self.events);
+        self.events = events;
+    }
+
     /// The signature cache shared with the mempool ([POL-10]).
     pub fn sig_cache(&self) -> &SigCache {
         &self.sig_cache
+    }
+
+    /// [`Chainstate::sig_cache`] for use without holding the chainstate.
+    pub fn shared_sig_cache(&self) -> Arc<SigCache> {
+        Arc::clone(&self.sig_cache)
     }
 
     /// Consensus parameters.
@@ -666,6 +850,8 @@ impl Chainstate {
         let Some(pos) = self.index.get(hash).and_then(|e| e.data_pos) else {
             return Ok(None);
         };
+        #[cfg(test)]
+        fault::before(fault::Op::Open)?;
         let bytes = self.blocks.read(pos)?;
         decode::<Block>(&bytes)
             .map(Some)
@@ -678,6 +864,8 @@ impl Chainstate {
         let Some(pos) = self.index.get(hash).and_then(|e| e.undo_pos) else {
             return Ok(None);
         };
+        #[cfg(test)]
+        fault::before(fault::Op::Open)?;
         decode_undo(&self.undo.read(pos)?).map(Some)
     }
 
@@ -841,13 +1029,24 @@ impl Chainstate {
         stored: Option<FilePos>,
     ) -> Result<BlockOutcome> {
         let hash = block.hash();
-        if let Some(e) = self.index.get(&hash) {
-            if e.is_failed() {
-                return Err(ChainError::KnownInvalid(hash));
+        let known = self.index.get(&hash).map(|e| (e.is_failed(), e.has_data()));
+        if let Some((failed, data)) = known
+            && (failed || data)
+        {
+            // A call that failed on its way to the best chain (out of file handles, say) left a
+            // better chain than the active one: the move goes on now.
+            if self.better_candidate() {
+                self.connect_failures.clear();
+                self.activate_best_chain()?;
+                if !failed && self.block_outcome(&hash)? == BlockOutcome::NewTip {
+                    return Ok(BlockOutcome::NewTip);
+                }
             }
-            if e.has_data() {
-                return Ok(BlockOutcome::AlreadyHave);
-            }
+            return if failed {
+                Err(ChainError::KnownInvalid(hash))
+            } else {
+                Ok(BlockOutcome::AlreadyHave)
+            };
         }
         let parent_hash = block.header.prev_hash;
         let Some(parent) = self.index.get(&parent_hash).cloned() else {
@@ -903,7 +1102,7 @@ impl Chainstate {
 
         let pos = match stored {
             Some(pos) => pos,
-            None => self.blocks.append(&block.encode())?,
+            None => self.append_block(block)?,
         };
         let target = target_from_compact(block.header.bits)
             .map_err(|e| ChainError::Invalid(ConsensusError::BadBits(e)))?;
@@ -934,15 +1133,20 @@ impl Chainstate {
         self.link(hash);
         self.connect_failures.clear();
         self.activate_best_chain()?;
-        // A block can pass every check above and still fail when connected (inputs, fees,
-        // signatures). Report that to the caller, which may need to penalise the sender.
-        if let Some((_, e)) = self.connect_failures.iter().find(|(h, _)| *h == hash) {
+        self.block_outcome(&hash)
+    }
+
+    /// What became of the stored block `hash` in the move to the best chain just made. A block
+    /// can pass every check before it is stored and still fail when connected (inputs, fees,
+    /// signatures): the caller is told, as it may need to penalise the sender.
+    fn block_outcome(&self, hash: &BlockHash) -> Result<BlockOutcome> {
+        if let Some((_, e)) = self.connect_failures.iter().find(|(h, _)| h == hash) {
             return Err(ChainError::Invalid(e.clone()));
         }
-        if self.index.get(&hash).is_some_and(BlockEntry::is_failed) {
-            return Err(ChainError::InvalidAncestor(hash));
+        if self.index.get(hash).is_some_and(BlockEntry::is_failed) {
+            return Err(ChainError::InvalidAncestor(*hash));
         }
-        Ok(if self.tip().hash == hash {
+        Ok(if self.tip().hash == *hash {
             BlockOutcome::NewTip
         } else {
             BlockOutcome::Stored
@@ -971,16 +1175,9 @@ impl Chainstate {
         status: u8,
     ) -> Result<()> {
         let hash = header.hash();
-        if let Some(e) = self.index.get_mut(&hash) {
+        if self.index.contains_key(&hash) {
             // Known as a header: just mark it (and its descendants) failed.
-            e.status |= status;
-            let e = e.clone();
-            self.persist(&e)?;
-            if let Some(kids) = self.children.get(&hash).cloned() {
-                for k in kids {
-                    self.mark_failed_from(k, FAILED_CHILD)?;
-                }
-            }
+            self.mark_failed_from(hash, status)?;
             self.recompute_best_header();
             return Ok(());
         }
@@ -988,7 +1185,7 @@ impl Chainstate {
             hash,
             header: *header,
             height: parent.height + 1,
-            chainwork: parent.chainwork,
+            chainwork: self.claimed_chain_work(header).unwrap_or(parent.chainwork),
             status,
             seq: self.take_seq(),
             tx_count: 0,
@@ -1029,28 +1226,61 @@ impl Chainstate {
         Ok(())
     }
 
+    /// Add `flag` to `hash`, and [`FAILED_CHILD`] to its descendants: written in one transaction,
+    /// then applied in memory, so a failed write marks nothing.
     fn mark_failed_from(&mut self, hash: BlockHash, flag: u8) -> Result<()> {
+        let marked = self.failed_marks(hash, flag);
+        self.persist_all(&marked)?;
+        self.apply_failed_marks(marked);
+        Ok(())
+    }
+
+    /// The entries of `hash` with `flag` and of its descendants with [`FAILED_CHILD`].
+    fn failed_marks(&self, hash: BlockHash, flag: u8) -> Vec<BlockEntry> {
+        let mut marked = Vec::new();
         let mut queue = VecDeque::from([(hash, flag)]);
         while let Some((h, flag)) = queue.pop_front() {
-            if let Some(e) = self.index.get_mut(&h) {
+            if let Some(e) = self.index.get(&h) {
+                let mut e = e.clone();
                 e.status |= flag;
-                let e = e.clone();
-                self.candidates.remove(&(Reverse(e.chainwork), e.seq, h));
-                self.linked.remove(&h);
-                self.persist(&e)?;
+                marked.push(e);
             }
             if let Some(kids) = self.children.get(&h) {
                 queue.extend(kids.iter().map(|k| (*k, FAILED_CHILD)));
             }
         }
-        Ok(())
+        marked
+    }
+
+    fn apply_failed_marks(&mut self, marked: Vec<BlockEntry>) {
+        for e in marked {
+            self.candidates
+                .remove(&(Reverse(e.chainwork), e.seq, e.hash));
+            self.linked.remove(&e.hash);
+            self.index.insert(e.hash, e);
+        }
     }
 
     // -----------------------------------------------------------------------------------------
     // Chain selection
     // -----------------------------------------------------------------------------------------
 
+    /// Whether a stored chain is better than the active one ([CHAIN-1]). After a completed
+    /// [`Chainstate::activate_best_chain`] none is.
+    fn better_candidate(&self) -> bool {
+        let tip = self.tip();
+        self.candidates
+            .iter()
+            .next()
+            .is_some_and(|(Reverse(work), seq, _)| {
+                *work > tip.chainwork || (*work == tip.chainwork && *seq < tip.seq)
+            })
+    }
+
     /// Move the active chain to the valid chain with the most work ([CHAIN-1]).
+    ///
+    /// If a storage call fails on the way, the active chain ends where it had got to, the UTXO
+    /// set in memory is that chain's, and the next call goes on from there.
     ///
     /// A chain that can only be reached through pruned blocks ([CHAIN-5]) is refused before
     /// anything is disconnected: it leaves the candidates, the active chain stays as it was, and
@@ -1146,20 +1376,34 @@ impl Chainstate {
     }
 
     /// Write the UTXO cache and the best-block marker to disk atomically.
+    ///
+    /// The pending changes are kept until the write has succeeded: the UTXO set in memory is the
+    /// tip's whether it did or not, and a later flush writes all of them. (A write reported as
+    /// failed can still have reached the disk; writing the same changes again gives the same set.)
     pub fn flush(&mut self) -> Result<()> {
-        let changes: Vec<_> = self
-            .dirty
-            .drain()
-            .map(|(op, coin)| (outpoint_key(&op), coin.map(|c| c.encode())))
-            .collect();
-        let tip = self.tip().hash;
-        self.db
-            .write_coins_in(self.active_set(), &changes, tip.as_bytes())?;
-        self.unflushed_blocks = 0;
+        self.write_tip(&[])?;
         self.flush_background()?;
         if self.config.prune_target > 0 {
             self.prune()?;
         }
+        Ok(())
+    }
+
+    /// Write the pending UTXO changes, the best-block marker and the index entries `entries` in one
+    /// transaction. The entries in memory are the caller's to change once it has succeeded.
+    fn write_tip(&mut self, entries: &[BlockEntry]) -> Result<()> {
+        let changes: Vec<_> = self
+            .dirty
+            .iter()
+            .map(|(op, coin)| (outpoint_key(op), coin.as_ref().map(Encode::encode)))
+            .collect();
+        let tip = self.tip().hash;
+        let encoded: Vec<Vec<u8>> = entries.iter().map(Encode::encode).collect();
+        let records = index_records(entries, &encoded);
+        let set = self.active_set();
+        self.commit(|db| db.write_coins_and_index(set, &changes, tip.as_bytes(), &records))?;
+        self.dirty.clear();
+        self.unflushed_blocks = 0;
         Ok(())
     }
 
@@ -1278,15 +1522,7 @@ impl Chainstate {
                 changed.push(n);
             }
         }
-        let encoded: Vec<(Vec<u8>, Vec<u8>)> = changed
-            .iter()
-            .map(|e| (e.hash.as_bytes().to_vec(), e.encode()))
-            .collect();
-        let records: Vec<(&[u8], &[u8])> = encoded
-            .iter()
-            .map(|(k, v)| (k.as_slice(), v.as_slice()))
-            .collect();
-        self.write_index(&records)?;
+        self.persist_all(&changed)?;
         let blocks = changed.len();
         for e in changed {
             self.index.insert(e.hash, e);
@@ -1321,14 +1557,50 @@ impl Chainstate {
                 std::io::Error::other("index write failed (test)"),
             )));
         }
-        self.db.put_index(records)?;
+        self.commit(|db| db.put_index(records))
+    }
+
+    /// Every write to the chain database while it runs goes through here: one transaction. Unit
+    /// tests can make it fail.
+    fn commit(&self, write: impl FnOnce(&ChainDb) -> ltr_storage::Result<()>) -> Result<()> {
+        #[cfg(test)]
+        fault::before(fault::Op::Write)?;
+        write(&self.db)?;
+        #[cfg(test)]
+        fault::after()?;
         Ok(())
+    }
+
+    /// Write UTXO changes and the best-block marker of `set` in one transaction.
+    fn write_coins(&self, set: Coins, changes: &[CoinChange], best: &BlockHash) -> Result<()> {
+        self.commit(|db| db.write_coins_in(set, changes, best.as_bytes()))
+    }
+
+    /// Append a block to the block files. Unit tests can make it fail.
+    fn append_block(&self, block: &Block) -> Result<FilePos> {
+        #[cfg(test)]
+        fault::before(fault::Op::Open)?;
+        #[cfg(test)]
+        fault::before(fault::Op::Write)?;
+        Ok(self.blocks.append(&block.encode())?)
+    }
+
+    /// Append a block's undo data to the undo files. Unit tests can make it fail.
+    fn append_undo(&self, undo: &[Coin]) -> Result<FilePos> {
+        #[cfg(test)]
+        fault::before(fault::Op::Open)?;
+        #[cfg(test)]
+        fault::before(fault::Op::Write)?;
+        Ok(self.undo.append(&encode_undo(undo))?)
     }
 
     // -----------------------------------------------------------------------------------------
     // Connect / disconnect
     // -----------------------------------------------------------------------------------------
 
+    /// Connect the stored block `hash` on the tip. Everything that can fail comes first (reading
+    /// the block, checking it, its undo data, its index entry); only then do the UTXO set and the
+    /// active chain in memory change, together.
     fn connect(&mut self, hash: BlockHash) -> Result<()> {
         if self.index.get(&hash).is_some_and(BlockEntry::is_pruned) {
             return Err(ChainError::Pruned(hash));
@@ -1336,7 +1608,7 @@ impl Chainstate {
         let block = self
             .read_block(&hash)?
             .ok_or_else(|| ChainError::Corrupt(format!("no data for {hash}")))?;
-        let entry = self
+        let mut entry = self
             .index
             .get(&hash)
             .cloned()
@@ -1347,14 +1619,11 @@ impl Chainstate {
             ));
         }
         let (changes, undo) = self.connect_block(&block, entry.height)?;
-        let undo_pos = self.undo.append(&encode_undo(&undo))?;
+        entry.undo_pos = Some(self.append_undo(&undo)?);
+        entry.status |= VALID;
+        self.persist(&entry)?;
+        self.index.insert(hash, entry);
         self.dirty.extend(changes);
-        if let Some(e) = self.index.get_mut(&hash) {
-            e.status |= VALID;
-            e.undo_pos = Some(undo_pos);
-            let e = e.clone();
-            self.persist(&e)?;
-        }
         self.active.push(hash);
         self.unflushed_blocks += 1;
         self.events.push(ChainEvent::Connected(hash));
@@ -1509,10 +1778,9 @@ impl Chainstate {
         let block = self
             .read_block(&tip.hash)?
             .ok_or_else(|| ChainError::Corrupt("no data".into()))?;
-        let undo_pos = tip
-            .undo_pos
+        let mut undo = self
+            .read_undo(&tip.hash)?
             .ok_or_else(|| ChainError::Corrupt("no undo data".into()))?;
-        let mut undo = decode_undo(&self.undo.read(undo_pos)?)?;
         let mut changes: HashMap<OutPoint, Option<Coin>> = HashMap::new();
         for tx in block.txs.iter().rev() {
             let txid = tx.txid();
@@ -1551,6 +1819,8 @@ impl Chainstate {
     // -----------------------------------------------------------------------------------------
 
     /// Treat `hash` as invalid (and its descendants), leaving it if active (RPC `invalidateblock`).
+    /// The marks and the chain without `hash` are written in one transaction, so a start never
+    /// finds one without the other.
     pub fn invalidate_block(&mut self, hash: BlockHash) -> Result<()> {
         let entry = self
             .index
@@ -1585,7 +1855,9 @@ impl Chainstate {
         } else {
             FAILED
         };
-        self.mark_failed_from(hash, flag)?;
+        let marked = self.failed_marks(hash, flag);
+        self.write_tip(&marked)?;
+        self.apply_failed_marks(marked);
         self.recompute_best_header();
         self.rebuild_candidates_after_change();
         self.activate_best_chain()
@@ -1608,20 +1880,36 @@ impl Chainstate {
     }
 
     /// Clear manual or recorded invalidity of `hash` and its descendants (RPC `reconsiderblock`).
+    /// A header that breaks a rule of its own stays invalid, and so does what follows it or an
+    /// invalid ancestor of `hash`.
     pub fn reconsider_block(&mut self, hash: BlockHash) -> Result<()> {
         if !self.index.contains_key(&hash) {
             return Err(ChainError::UnknownBlock(hash));
         }
+        // Parents before children: each is judged by its parent's new entry.
+        let mut cleared: HashMap<BlockHash, BlockEntry> = HashMap::new();
         let mut queue = VecDeque::from([hash]);
         while let Some(h) = queue.pop_front() {
-            if let Some(e) = self.index.get_mut(&h) {
+            if let Some(e) = self.index.get(&h) {
+                let mut e = e.clone();
                 e.status &= !(FAILED | FAILED_CHILD | MANUAL);
-                let e = e.clone();
-                self.persist(&e)?;
+                let prev = e.header.prev_hash;
+                if let Some(parent) = cleared.get(&prev).or_else(|| self.index.get(&prev))
+                    && e.height > 0
+                {
+                    e = self.rederived(&e, parent);
+                }
+                cleared.insert(h, e);
             }
             if let Some(kids) = self.children.get(&h) {
                 queue.extend(kids.iter().copied());
             }
+        }
+        // One transaction, then memory: a failed write clears nothing.
+        let cleared: Vec<BlockEntry> = cleared.into_values().collect();
+        self.persist_all(&cleared)?;
+        for e in cleared {
+            self.index.insert(e.hash, e);
         }
         let entries: Vec<_> = self
             .index
@@ -1667,6 +1955,18 @@ impl Chainstate {
 // (`ltr_storage::MAX_RECORD_LEN`): raising the block weight past half of it must raise the limit too.
 const _: () =
     assert!(ltr_storage::MAX_RECORD_LEN as u64 >= 2 * ltr_consensus::params::MAX_BLOCK_WEIGHT);
+
+/// The block-index records of `entries`, whose encodings are `encoded`.
+fn index_records<'a>(
+    entries: &'a [BlockEntry],
+    encoded: &'a [Vec<u8>],
+) -> Vec<(&'a [u8], &'a [u8])> {
+    entries
+        .iter()
+        .zip(encoded)
+        .map(|(e, bytes)| (e.hash.as_bytes().as_slice(), bytes.as_slice()))
+        .collect()
+}
 
 /// Undo data of one block: the coins its transactions spent, in order (the `.rev` record).
 pub fn encode_undo(coins: &[Coin]) -> Vec<u8> {

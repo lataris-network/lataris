@@ -9,7 +9,8 @@ use ltr_consensus::validation::check_pow;
 use ltr_consensus::{ConsensusError, Params, pow};
 use ltr_primitives::{BlockHash, BlockHeader};
 
-use super::Chainstate;
+use super::{Chainstate, HeaderWalker, PowCheck};
+use crate::error::ChainError;
 use crate::index::BlockEntry;
 
 /// Most entries kept in [`SeedMemo`]: far more than the headers of one `headers` message, so a header chain being
@@ -123,9 +124,82 @@ impl Chainstate {
         }
     }
 
-    /// The new headers of a batch that connects to a stored header, each with its key ([POW-2]), for checking their
-    /// proof of work before the chainstate's lock is taken ([`verify_pow_batch`]). Stops at a break in the chain;
-    /// headers already stored are left out (they passed when stored).
+    /// The part of `headers` that can be checked now, for doing the proof of work before the
+    /// chainstate's lock is taken ([`verify_pow_batch`]): how many of them to give to
+    /// [`Chainstate::process_headers`] next, and those of them whose proof of work it will ask
+    /// for, each with its key ([POW-2]).
+    ///
+    /// The cheap checks come first ([POW-1], [BLK-6]-[BLK-8]): a header that fails one ends the
+    /// part, and is among those to hash only if it would be stored as invalid. The part also ends
+    /// before the first header whose key is the id of a header of the same part: a key is used
+    /// once its header is stored, so once its own proof of work was checked. As the engine is
+    /// told of the keys of the stored chain only ([`Self::pin_tip_keys`]), a batch that crosses an
+    /// epoch is checked in one part for each key, under a key it holds.
+    pub fn next_header_part(
+        &self,
+        headers: &[BlockHeader],
+        now: u64,
+    ) -> (usize, Vec<(BlockHeader, BlockHash)>) {
+        let mut items = Vec::new();
+        // The walk through the new headers, and the height of the first of them.
+        let mut walk: Option<(HeaderWalker, u32)> = None;
+        let mut prev: Option<BlockHash> = None;
+        for (h, n) in headers.iter().zip(1_usize..) {
+            // A break in the chain: what `process_headers` makes of it needs no hash.
+            if prev.is_some_and(|p| p != h.prev_hash) {
+                return (n, items);
+            }
+            let hash = h.hash();
+            prev = Some(hash);
+            if walk.is_none() {
+                if self.index.contains_key(&hash) {
+                    continue;
+                }
+                let Some(w) = self.header_walker(&h.prev_hash) else {
+                    return (n, items);
+                };
+                let first = w.height().saturating_add(1);
+                walk = Some((w, first));
+            }
+            let Some((w, first)) = walk.as_mut() else {
+                return (n, items);
+            };
+            let height = w.height().saturating_add(1);
+            if self.params.seed_height(height) >= *first {
+                return (n.saturating_sub(1), items);
+            }
+            let Some(key) = w.next_key() else {
+                return (n, items);
+            };
+            // Only the first new header after an invalid one is stored.
+            let last = self
+                .index
+                .get(&h.prev_hash)
+                .is_some_and(BlockEntry::is_failed);
+            match w.step_with(h, now, PowCheck::Skip) {
+                Ok(()) => items.push((*h, key)),
+                Err(ChainError::Invalid(e)) => {
+                    let no_target = matches!(
+                        e,
+                        ConsensusError::BadBits(_) | ConsensusError::TargetAboveLimit
+                    );
+                    if e.is_permanent() && !no_target {
+                        items.push((*h, key));
+                    }
+                    return (n, items);
+                }
+                Err(_) => return (n, items),
+            }
+            if last {
+                return (n, items);
+            }
+        }
+        (headers.len(), items)
+    }
+
+    /// The new headers of a batch that connects to a stored header, each with its key ([POW-2]). Stops at a break in
+    /// the chain; headers already stored are left out (they passed when stored). See also
+    /// [`Self::next_header_part`].
     pub fn batch_keys(&self, headers: &[BlockHeader]) -> Vec<(BlockHeader, BlockHash)> {
         let mut out = Vec::new();
         let Some(parent) = headers.first().and_then(|f| self.index.get(&f.prev_hash)) else {
@@ -159,22 +233,6 @@ impl Chainstate {
                 out.push((*h, k));
             }
         }
-        // A batch that extends this node's best header is its own chain's work: its keys are pinned too, so caches
-        // for them are not held to the limit on keys the chain did not ask for.
-        let extends_best = headers
-            .first()
-            .is_some_and(|f| f.prev_hash == self.best_header().hash);
-        if extends_best && let Some(engine) = pow::engine() {
-            let mut keys = self.pinned.clone();
-            for (_, k) in &out {
-                if !keys.contains(k) {
-                    keys.push(*k);
-                }
-            }
-            if keys != self.pinned {
-                engine.pin(&keys);
-            }
-        }
         out
     }
 
@@ -184,7 +242,7 @@ impl Chainstate {
     }
 }
 
-/// Check the proof of work of `items` (from [`Chainstate::batch_keys`]) on every core, a few at a time, stopping at
+/// Check the proof of work of `items` (from [`Chainstate::next_header_part`]) on every core, a few at a time, stopping at
 /// the first group with a failure: an invalid batch costs at most one group of hashes more than checking it one by
 /// one would. Passes land in the engine's memo ([`pow::already_verified`]), so the chainstate does not hash them
 /// again; failures are found again, and decided, by the chainstate.

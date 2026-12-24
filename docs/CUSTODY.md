@@ -50,6 +50,8 @@ These commands work in bash and zsh. Enter the wallet password without echo firs
    { echo '['; cat a.json; echo ','; cat b.json; echo ','; cat c.json; echo ']'; } |
        ltr-wallet-cli --network regtest call createmultisig 2 -
    ```
+   It scans the chain before it hands out an address (the keys may have been used before): `getnewaddress`
+   answers once `getwalletinfo` shows `rescanning: false`.
 4. **Each signing cosigner (A and B)** creates its multisig wallet once, offline, from its words and the
    three bundles in the agreed order; it prints which cosigner it is. The command reads the 24 words on
    standard input. Type them without echo into a shell variable and pipe them in; never save them to a
@@ -77,8 +79,8 @@ These commands work in bash and zsh. Enter the wallet password without echo firs
      `<n>` is the index the coordinator gave the address at (`validateaddress` on the coordinator shows
      its `index`). `check-address --index` must answer `mine: true` and the same `setup_id` as the
      coordinator's `getwalletinfo`; otherwise it exits 1 saying the address is not this setup's at that
-     index (or, past the keys B holds, that B needs the later key batch first). The `setup_id` is a short
-     hash of the threshold and of every key in every batch, cosigner by cosigner in the agreed order: the
+     index (or, past the keys B holds, that B needs the later key batch first). The `setup_id` (40 digits:
+     compare all of them) is a hash of the threshold and of every key in every batch, cosigner by cosigner in the agreed order: the
      same id means the same keys at every index. It changes with each key batch, so B and the coordinator
      show the same id only once both hold the same batches. Setup ids printed by earlier builds differ
      (they covered only the keys at index 0): compare ids printed by this version on both machines. It computes one address per

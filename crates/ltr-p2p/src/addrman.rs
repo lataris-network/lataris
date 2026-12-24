@@ -335,11 +335,6 @@ impl AddrMan {
         self.new_table.fill(None);
         self.tried_table.fill(None);
         self.place_all(placed.into_iter().map(|(e, _)| e).collect(), now);
-        // A name whose entry found no slot again is forgotten, as when an entry is removed.
-        let held: std::collections::HashSet<IpAddr> =
-            self.entries.keys().map(SocketAddr::ip).collect();
-        self.overlays
-            .retain(|ip, (_, given)| *given || held.contains(&IpAddr::V6(*ip)));
     }
 
     /// `group` hashed with this node's secret key: an order on groups that peers cannot predict
@@ -349,7 +344,10 @@ impl AddrMan {
     }
 
     /// Place `entries` with the current key and groups, tried ones first so they get their slots.
+    /// Only then are the names that no placed entry has forgotten: while entries are being placed, one
+    /// that goes says nothing about another port of its address still to come.
     fn place_all(&mut self, entries: Vec<Entry>, now: u64) {
+        let names = std::mem::take(&mut self.overlays);
         let (tried, new): (Vec<Entry>, Vec<Entry>) = entries.into_iter().partition(|e| e.tried);
         for e in tried.into_iter().chain(new) {
             let pos = if e.tried {
@@ -359,6 +357,11 @@ impl AddrMan {
             };
             self.place(e, pos, now);
         }
+        self.overlays = names;
+        let held: std::collections::HashSet<IpAddr> =
+            self.entries.keys().map(SocketAddr::ip).collect();
+        self.overlays
+            .retain(|ip, (_, given)| *given || held.contains(&IpAddr::V6(*ip)));
     }
 
     /// Remember `o` as an operator-given name (`--addnode`, `--connect`).
@@ -399,9 +402,12 @@ impl AddrMan {
         kept
     }
 
+    /// Forget the name behind `addr` once no entry has its address, whatever the port (names the
+    /// operator gave stay).
     fn forget_overlay(&mut self, addr: &SocketAddr) {
         if let IpAddr::V6(v6) = addr.ip()
             && self.overlays.get(&v6).is_some_and(|(_, given)| !given)
+            && !self.entries.keys().any(|a| a.ip() == addr.ip())
         {
             self.overlays.remove(&v6);
         }
@@ -465,9 +471,10 @@ impl AddrMan {
         table.get(i).copied().flatten()
     }
 
-    fn remove(&mut self, addr: &SocketAddr) -> Option<Entry> {
+    /// Take `addr` out of its table. Its name is kept: it may be placed again, or another port of the same
+    /// address be known ([`Self::forget_overlay`]).
+    fn detach(&mut self, addr: &SocketAddr) -> Option<Entry> {
         let (entry, pos) = self.entries.remove(addr)?;
-        self.forget_overlay(addr);
         if let Some(c) = self.cell(pos)
             && *c == Some(*addr)
         {
@@ -479,7 +486,8 @@ impl AddrMan {
     /// Put `entry` at `pos`, evicting a terrible occupant if needed. False if the slot holds a
     /// good address (the newcomer is dropped).
     fn place(&mut self, entry: Entry, pos: Pos, now: u64) -> bool {
-        if let Some(other) = self.occupant(pos) {
+        let occupant = self.occupant(pos);
+        if let Some(other) = occupant {
             let keep = self
                 .entries
                 .get(&other)
@@ -487,13 +495,17 @@ impl AddrMan {
             if keep {
                 return false;
             }
-            self.remove(&other);
+            self.detach(&other);
         }
         let addr = entry.addr;
         if let Some(c) = self.cell(pos) {
             *c = Some(addr);
         }
         self.entries.insert(addr, (entry, pos));
+        // Once the newcomer is there: it may be another port of the same address.
+        if let Some(other) = occupant {
+            self.forget_overlay(&other);
+        }
         true
     }
 
@@ -580,7 +592,7 @@ impl AddrMan {
 
     /// A handshake with `addr` completed: move it to the tried table.
     pub fn good(&mut self, addr: &SocketAddr, now: u64) {
-        let Some(mut entry) = self.remove(addr) else {
+        let Some(mut entry) = self.detach(addr) else {
             return;
         };
         entry.last_success = now;
@@ -589,15 +601,18 @@ impl AddrMan {
         entry.attempts = 0;
         entry.tried = true;
         let pos = self.tried_pos(addr);
-        // A tried slot's occupant goes back to the new table to make room.
-        if let Some(other) = self.occupant(pos)
-            && let Some(mut old) = self.remove(&other)
-        {
-            old.tried = false;
-            let back = self.new_pos(&old.addr, &old.source_group);
-            self.place(old, back, now);
-        }
+        // A tried slot's occupant goes back to the new table to make room; its name goes only if it
+        // finds no slot there.
+        let old = self.occupant(pos).and_then(|other| self.detach(&other));
         self.place(entry, pos, now);
+        if let Some(mut old) = old {
+            old.tried = false;
+            let addr = old.addr;
+            let back = self.new_pos(&addr, &old.source_group);
+            if !self.place(old, back, now) {
+                self.forget_overlay(&addr);
+            }
+        }
     }
 
     /// Choose an address to connect to: tried or new with equal chance, then weighted by
@@ -1062,6 +1077,118 @@ mod tests {
             AddrMan::deserialize(&v1, NOW).map(|m| m.len()).ok(),
             Some(1)
         );
+    }
+
+    fn onion(key: u8) -> Overlay {
+        Overlay {
+            net: Net::Tor,
+            key: [key; 32],
+        }
+    }
+
+    fn internal(o: Overlay, port: u16) -> SocketAddr {
+        SocketAddr::new(IpAddr::V6(o.internal_ip()), port)
+    }
+
+    #[test]
+    fn an_overlay_address_keeps_its_name_when_it_moves_to_tried_and_after_a_reload() {
+        // covers: [P2P-9] [P2P-22]
+        let src = ip([8, 8, 8, 8]);
+        let mut am = AddrMan::new([3; 32]);
+        let o = onion(5);
+        let i2p = Overlay {
+            net: Net::I2p,
+            key: [6; 32],
+        };
+        for (o, port) in [(o, 47333), (i2p, 47334)] {
+            assert!(am.add_overlay(&ta([0, 0, 0, 0], port), o, &src, NOW));
+            let a = internal(o, port);
+            // Twice: a peer already in the tried table connects again.
+            for _ in 0..2 {
+                am.good(&a, NOW);
+                assert_eq!(am.overlay(&a.ip()), Some(o));
+            }
+        }
+        assert_eq!(am.tried_count(), 2);
+        let re = AddrMan::deserialize(&am.serialize(), NOW).unwrap();
+        assert_eq!(re.tried_count(), 2);
+        assert_eq!(re.overlay(&internal(o, 47333).ip()), Some(o));
+        assert_eq!(re.overlay(&internal(i2p, 47334).ip()), Some(i2p));
+    }
+
+    #[test]
+    fn a_name_is_kept_while_any_port_of_its_address_is_known() {
+        // covers: [P2P-9] [P2P-22]
+        let src = ip([8, 8, 8, 8]);
+        let mut am = AddrMan::new([3; 32]);
+        let o = onion(5);
+        for port in [47333, 47334] {
+            assert!(am.add_overlay(&ta([0, 0, 0, 0], port), o, &src, NOW));
+        }
+        let remove = |am: &mut AddrMan, port| {
+            let addr = internal(o, port);
+            am.detach(&addr).unwrap();
+            am.forget_overlay(&addr);
+        };
+        remove(&mut am, 47333);
+        assert_eq!(am.overlay(&internal(o, 47334).ip()), Some(o));
+        remove(&mut am, 47334);
+        assert_eq!(am.overlay(&internal(o, 47334).ip()), None, "none left");
+    }
+
+    #[test]
+    fn a_tried_address_making_room_keeps_its_name() {
+        // covers: [P2P-9] [P2P-22]
+        let src = ip([8, 8, 8, 8]);
+        let mut am = AddrMan::new([3; 32]);
+        // Two addresses with the same place in the tried table: of other names, and of one name.
+        let first = internal(onion(1), 1);
+        let place = am.tried_pos(&first);
+        let same_name = (2..u16::MAX)
+            .find(|p| am.tried_pos(&internal(onion(1), *p)) == place)
+            .unwrap();
+        let (other, port) = (2..=u8::MAX)
+            .flat_map(|k| (1..2_000).map(move |p| (onion(k), p)))
+            .find(|(o, p)| am.tried_pos(&internal(*o, *p)) == place)
+            .unwrap();
+        for (o, p) in [(onion(1), 1), (other, port), (onion(1), same_name)] {
+            assert!(am.add_overlay(&ta([0, 0, 0, 0], p), o, &src, NOW));
+            am.good(&internal(o, p), NOW);
+            assert_eq!(am.tried_count(), 1);
+            am.check_invariants().unwrap();
+        }
+        // The two that made room are in the new table again, and every name is known.
+        assert_eq!(am.len(), 3);
+        for o in [onion(1), other] {
+            assert_eq!(am.overlay(&IpAddr::V6(o.internal_ip())), Some(o));
+        }
+    }
+
+    #[test]
+    fn names_stay_with_their_addresses_when_the_table_is_placed_again() {
+        // covers: [P2P-22] [P2P-28]
+        // Placing again lets worn-out entries go for others; one port of a name must not take the name
+        // from another port that is placed after it.
+        let src = ip([8, 8, 8, 8]);
+        let mut am = AddrMan::new([3; 32]);
+        for k in 1..=60u8 {
+            for port in 1..=20u16 {
+                am.add_overlay(&ta([0, 0, 0, 0], port), onion(k), &src, NOW);
+                if port % 2 == 0 {
+                    for _ in 0..3 {
+                        am.attempt(&internal(onion(k), port), NOW - 1_000);
+                    }
+                }
+            }
+        }
+        am.set_asmap(Some(ten_slash_eight_is_one_as()), NOW);
+        am.check_invariants().unwrap();
+        for a in am.entries.keys() {
+            assert!(am.overlay(&a.ip()).is_some(), "{a} has lost its name");
+        }
+        let held: std::collections::HashSet<IpAddr> =
+            am.entries.keys().map(SocketAddr::ip).collect();
+        assert_eq!(am.overlays.len(), held.len(), "and no other name is kept");
     }
 
     #[test]

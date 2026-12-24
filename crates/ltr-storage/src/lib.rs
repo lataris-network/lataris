@@ -1049,9 +1049,26 @@ impl ChainDb {
         changes: &[CoinChange],
         best_block: &[u8],
     ) -> Result<()> {
+        self.write_coins_and_index(set, changes, best_block, &[])
+    }
+
+    /// [`ChainDb::write_coins_in`] and block-index records, in one transaction.
+    pub fn write_coins_and_index(
+        &self,
+        set: Coins,
+        changes: &[CoinChange],
+        best_block: &[u8],
+        index: &[(&[u8], &[u8])],
+    ) -> Result<()> {
         self.write("writing coins", |db| {
             let mut txn = db.begin_write()?;
             txn.set_durability(Durability::Immediate)?;
+            if !index.is_empty() {
+                let mut table = txn.open_table(INDEX)?;
+                for (k, v) in index {
+                    table.insert(*k, seal(TAG_INDEX, k, v).as_slice())?;
+                }
+            }
             {
                 let mut coins = txn.open_table(set.table())?;
                 for (k, v) in changes {
@@ -1175,6 +1192,11 @@ impl ChainDb {
         self.write("clearing the snapshot coins", |db| {
             let mut txn = db.begin_write()?;
             txn.set_durability(Durability::Immediate)?;
+            {
+                let mut meta = txn.open_table(META)?;
+                meta.remove(META_SNAPSHOT)?;
+                meta.remove(META_SNAPSHOT_BEST_BLOCK)?;
+            }
             txn.delete_table(SNAPSHOT_COINS)?;
             txn.open_table(SNAPSHOT_COINS)?;
             txn.commit()?;
@@ -2310,5 +2332,109 @@ mod tests {
             db.load_index().expect("index"),
             vec![(b"h1".to_vec(), b"r1".to_vec())]
         );
+    }
+
+    /// A database file in memory whose `fail_at`-th access from now fails once, as a full disk or
+    /// a failing one does; the accesses after it work again.
+    #[derive(Clone, Debug, Default)]
+    struct FailingFile {
+        bytes: Arc<Mutex<Vec<u8>>>,
+        fail_at: Arc<Mutex<Option<u32>>>,
+    }
+
+    impl FailingFile {
+        fn access(&self) -> std::result::Result<(), redb::BackendError> {
+            let mut at = self.fail_at.lock().expect("lock");
+            *at = match *at {
+                Some(0 | 1) => {
+                    *at = None;
+                    return Err(std::io::Error::from_raw_os_error(28).into());
+                }
+                Some(n) => Some(n - 1),
+                None => None,
+            };
+            Ok(())
+        }
+    }
+
+    impl redb::StorageBackend for FailingFile {
+        fn len(&self) -> std::result::Result<u64, redb::BackendError> {
+            self.access()?;
+            Ok(self.bytes.lock().expect("lock").len() as u64)
+        }
+
+        fn read(&self, at: u64, out: &mut [u8]) -> std::result::Result<(), redb::BackendError> {
+            self.access()?;
+            let at = usize::try_from(at).expect("offset");
+            out.copy_from_slice(&self.bytes.lock().expect("lock")[at..at + out.len()]);
+            Ok(())
+        }
+
+        fn set_len(&self, len: u64) -> std::result::Result<(), redb::BackendError> {
+            self.access()?;
+            let len = usize::try_from(len).expect("length");
+            self.bytes.lock().expect("lock").resize(len, 0);
+            Ok(())
+        }
+
+        fn sync_data(&self) -> std::result::Result<(), redb::BackendError> {
+            self.access()
+        }
+
+        fn write(&self, at: u64, data: &[u8]) -> std::result::Result<(), redb::BackendError> {
+            self.access()?;
+            let at = usize::try_from(at).expect("offset");
+            self.bytes.lock().expect("lock")[at..at + data.len()].copy_from_slice(data);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn after_a_failed_write_the_database_takes_no_other_until_it_is_opened_again() {
+        // covers: [CHAIN-7]
+        // What one transaction guarantees: whichever file access of
+        // a transaction fails, the transactions after it are refused, and the file holds the
+        // state before the failed one or after it, never a part of it.
+        let open = |file: &FailingFile| ChainDb {
+            db: Contained::new(
+                Database::builder()
+                    .create_with_backend(file.clone())
+                    .expect("open"),
+                Store::Chain,
+                "closing",
+            ),
+            damage: Arc::default(),
+        };
+        let before = (vec![(b"a".to_vec(), b"1".to_vec())], b"tip1".to_vec());
+        let after = (vec![(b"b".to_vec(), b"2".to_vec())], b"tip2".to_vec());
+        let mut seen = [false; 2];
+        let mut failures = 0;
+        for n in 1.. {
+            let file = FailingFile::default();
+            let db = open(&file);
+            db.write_coins(&[(b"a".to_vec(), Some(b"1".to_vec()))], b"tip1")
+                .expect("write");
+            *file.fail_at.lock().expect("lock") = Some(n);
+            let changes = [(b"a".to_vec(), None), (b"b".to_vec(), Some(b"2".to_vec()))];
+            let result = db.write_coins(&changes, b"tip2");
+            if file.fail_at.lock().expect("lock").take().is_some() {
+                result.expect("no access failed");
+                break;
+            }
+            failures += 1;
+            assert!(result.is_err(), "access {n}");
+            assert!(db.write_coins(&[], b"tip2").is_err(), "access {n}: coins");
+            assert!(db.put_index(&[(b"h", b"r")]).is_err(), "access {n}: index");
+            drop(db);
+            let db = open(&file);
+            let found = (
+                db.all_coins().expect("coins"),
+                db.meta(META_BEST_BLOCK).expect("meta").expect("marker"),
+            );
+            assert!(found == before || found == after, "access {n}: {found:?}");
+            seen[usize::from(found == after)] = true;
+        }
+        assert!(failures > 0);
+        assert!(seen[0], "a failure before the commit leaves the old state");
     }
 }

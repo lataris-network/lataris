@@ -93,13 +93,9 @@ pub fn router(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
-/// Serve `app` on `listener` until the process ends.
+/// Serve `app` on `listener` until the process ends, within the bounds of [`crate::listen`].
 pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener) -> std::io::Result<()> {
-    axum::serve(
-        listener,
-        router(app).into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await
+    crate::listen::serve(router(app), listener).await
 }
 
 async fn blocking<T: Send + 'static>(
@@ -267,12 +263,14 @@ async fn accept(
     let client = client_key(app.client_ip(peer, &headers)).to_string();
     let a = app.clone();
     let r = blocking(move || {
+        let q = Quote::decode(&req.quote.bytes)?;
+        // The chain reads first, outside the lock: a slow source of one acceptance holds up no other.
+        let prepared = a.engine.maker_prepare(&req)?;
         // One acceptance at a time: the limits read the book, and two acceptances racing would
         // both pass them.
         let _one = ACCEPTS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let q = Quote::decode(&req.quote.bytes)?;
         check_client(
             &a.config.risk,
             &a.engine.store().list()?,
@@ -301,7 +299,7 @@ async fn accept(
             &q.quote_id,
             &client,
             a.engine.store().get(&q.quote_id)?.is_some(),
-            || a.engine.maker_accept(&req),
+            || a.engine.maker_commit(prepared),
         )
     })
     .await?;

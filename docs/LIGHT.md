@@ -33,7 +33,7 @@ whole (`src/powcheck.rs`):
   fork point (and the checkpoint) is hashed, never sampled; honest reorganisations are a block or two deep. Headers
   under keys whose cache the engine holds are checked first, and a fork's keys are never pinned, so a fork without
   work fails before any cache is built for it, and a key of its own waits for the engine's limit on other keys
-  (one cache every 10 s, never in place of the active chain's). A branch with no more work than the tip is kept
+  (one cache every 10 s, or every 60 s in place of the active chain's). A branch with no more work than the tip is kept
   without hashing until it overtakes.
 - **Failures.** A header that fails bans the peer, keeps nothing of its batch, and is remembered (the last 1,024):
   the same chain sent again, or a header on a failed one, is refused and its sender banned without hashing. A batch

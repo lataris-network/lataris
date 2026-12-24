@@ -178,7 +178,7 @@ export function llmsTxt(site: string): string {
 }
 
 const APP_LINES = [
-  "- [Explorer](https://explorer.lataris.com/): blocks, transactions, addresses, the mempool and the supply of the main network",
+  "- [Explorer](https://explorer.lataris.com/): blocks, transactions, addresses, the mempool, the supply and the network page of the main network",
   "- [Explorer API](https://explorer.lataris.com/api-docs): the explorer's public JSON routes",
   "- [Web wallet](https://wallet.lataris.com/): a wallet in the browser; the keys stay on the device",
   "- [Source code](https://github.com/lataris-network/lataris): the node, the wallets, the miner and the specification, under the MIT licence",

@@ -1,10 +1,12 @@
 import { formatNumber } from "@ltr/ui-kit";
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   answerText,
   choiceDetail,
   choiceName,
   type Connection,
+  minedCoinsWait,
   type NetworkState,
   networkBridge,
   offersSwitch,
@@ -30,6 +32,18 @@ function state(over: Partial<NetworkState> = {}): NetworkState {
 function answer(over: Partial<SwitchAnswer> = {}): SwitchAnswer {
   return { outcome: "done", state: state(), error: null, ...over };
 }
+
+describe("how long a mined coin waits", () => {
+  it("is each network's own number, the one its rules have", () => {
+    expect([minedCoinsWait("main"), minedCoinsWait("devnet"), minedCoinsWait("regtest")]).toEqual([formatNumber(1_000), "100", "100"]);
+    const rules = readFileSync(new URL("../../../crates/ltr-consensus/src/params.rs", import.meta.url), "utf8");
+    expect([...rules.matchAll(/coinbase_maturity: ([\d_]+),/g)].map((m) => Number(m[1]!.replaceAll("_", "")))).toEqual([1_000, 100, 100]);
+  });
+
+  it("is said in the sentence under the balances", () => {
+    expect(t("overview.available_coins_can_be_sent_now", { blocks: minedCoinsWait("main") })).toContain(`${formatNumber(1_000)} blocks`);
+  });
+});
 
 describe("where the network is chosen", () => {
   it("is nowhere but the Android app, whose window script defines it", () => {

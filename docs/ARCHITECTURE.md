@@ -82,6 +82,26 @@ The chain's data directory holds `chain.redb` (block index, UTXO sets, metadata)
   them, and a new file's directory entry is synced too), so one that is referenced is damage. A file that
   cannot be read for another reason (its permissions, too many open files) is an I/O error naming it, not
   damage.
+- **Failed writes.** Whatever call fails while blocks are connected, disconnected, marked or pruned, the UTXO
+  set in memory stays that of the tip in memory, and the one on disk that of the stored best block. The order
+  that gives this: read and check, write the undo record, write the index entry, and only then change memory
+  (`Chainstate::connect`); the pending UTXO changes are dropped only after the transaction that holds them and
+  the best block has succeeded (`Chainstate::flush`); a reorganisation that stops half way leaves a shorter
+  chain that is whole, and the next call goes on from it. redb takes no write after a failed one until the file
+  is opened again, and then shows the state before the failed transaction or after it, never a part (a test
+  in `ltr-storage` fails each file access of a transaction in turn). `Node::shutdown` does not write the
+  chainstate after a fatal error. The tests in `chainstate/fault_tests.rs` fail every storage call of each
+  operation in turn and compare the whole set with one computed from the blocks alone.
+- **`invalidateblock`.** The marks on the block and its descendants, the UTXO changes of leaving it and the new
+  best block are one transaction. If the stored active chain has a block marked invalid, the start moves it back
+  below that block first (`Chainstate::leave_failed_tip`).
+- **What an index entry derives from its parent.** Chain work and the mark "an ancestor is invalid" are computed
+  again for every entry at each start (`Chainstate::rederived`), and entries that differ are written back in one
+  transaction. The storage format is unchanged.
+- **The newest blocks' coins.** Each start checks that the UTXO set holds what the newest 6 blocks below its best
+  block created and did not spend, and nothing they spent (`Chainstate::verify_recent_coins`), at
+  most about 28,000 lookups with full blocks. A difference further down is not looked for: `docs/NODE.md` says how an
+  operator compares the whole set with another node's.
 - **Panics.** Every call into redb runs inside `ltr_storage::contain`, which catches a panic and returns
   `StorageError::Corrupt` naming the database (`Store`) and what was being done. `latarisd` installs
   `install_panic_hook` first thing: inside `contain` it keeps the message for the error instead of

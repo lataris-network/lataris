@@ -30,6 +30,19 @@ final class FakeWallet implements Transport {
 			'headers' => $headers,
 			'body'    => $body,
 		);
+		// The two questions before an order is cancelled, unless a test answers them itself: the
+		// wallet is at its node's tip, and the invoice is as it was read a moment ago.
+		$asked = json_decode( $body, true );
+		$says  = static fn( array $result ): array => array( 'status' => 200, 'body' => json_encode( array( 'jsonrpc' => '2.0', 'id' => $asked['id'] ?? null, 'result' => $result ) ) );
+		if ( $this->at_tip && array() === $this->answers && 'getwalletinfo' === ( $asked['method'] ?? '' ) ) {
+			$this->again = $this->invoice;
+			return $says( array( 'loaded' => true, 'network' => 'regtest', 'synced_height' => 160, 'node_height' => 160, 'sync_error' => null, 'rescanning' => false, 'restore_scanning' => false ) );
+		}
+		if ( array() !== $this->again && 'getinvoice' === ( $asked['method'] ?? '' ) ) {
+			$again       = $this->again;
+			$this->again = array();
+			return $says( $again );
+		}
 		$a = array_shift( $this->answers ) ?? $this->fallback;
 		if ( null === $a ) {
 			throw new WalletException( WalletException::UNREACHABLE, 'no answer queued' );
@@ -49,6 +62,10 @@ final class FakeWallet implements Transport {
 		}
 		return $resp;
 	}
+	/** @var bool Answer getwalletinfo as a wallet at its node's tip, without the queue. */
+	public $at_tip = false;
+	/** @var array<string,mixed> The invoice to serve once more. */
+	private $again = array();
 	/** @var callable|null Answers every request once the queue is empty. */
 	public $fallback = null;
 	/** @var array<string,mixed> The last invoice this fake served. */

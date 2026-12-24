@@ -249,6 +249,7 @@ ltr-wallet-cli --network regtest --walletdir ~/signer create
 ltr-wallet-cli --network regtest --walletdir ~/signer export-watch > keys.json
 # Online: watch, and build an unsigned payment.
 ltr-wallet-cli --network regtest call createwatchonly - < keys.json
+# It scans the chain first; until `getwalletinfo` shows "rescanning": false it hands out no address.
 ltr-wallet-cli --network regtest call createpslt '{"rlt1…": "3"}'
 # Offline: sign; it shows what the PSLT really pays and asks.
 ltr-wallet-cli --network regtest --walletdir ~/signer sign <PSLT base64>

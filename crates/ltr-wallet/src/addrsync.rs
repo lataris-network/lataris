@@ -15,6 +15,10 @@
 //! taken at, and dropping pending transactions the service no longer lists (the wallet's own
 //! broadcasts are kept for [`OWN_BROADCAST_GRACE_SECS`]).
 //!
+//! An answer that cannot be true is refused before anything of it is taken, and the same request is
+//! asked again: a height no chain reaches ([`MAX_HEIGHT`]), a reorganisation at a height that is not one
+//! of the request's anchors, a continuation that does not go on from the last answer.
+//!
 //! The service is trusted for what it shows (balances and history), not with any key: it can
 //! hide a payment or show one that is not confirmed, never move funds (docs/WALLET.md).
 
@@ -28,6 +32,12 @@ pub const MAX_KEYS_PER_REQUEST: usize = 200;
 pub const MIN_KEYS_PER_REQUEST: usize = 100;
 /// The most anchors a request carries.
 pub const MAX_ANCHORS: usize = 50;
+/// Every height is below this (`LOCKTIME_THRESHOLD`: a lock time from here on is a time, not a
+/// height), so sums of a height and the numbers of blocks the wallet adds to it stay in range. At a
+/// block a minute it is some 950 years away.
+pub const MAX_HEIGHT: u32 = 500_000_000;
+/// The most transactions one round may list, confirmed and pending.
+pub const MAX_LISTED: usize = 1_000_000;
 /// How long a transaction the wallet broadcast itself stays pending when the service does not
 /// list it (it may not have reached the service's node yet).
 pub const OWN_BROADCAST_GRACE_SECS: u64 = 600;

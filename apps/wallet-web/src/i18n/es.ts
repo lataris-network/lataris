@@ -547,7 +547,7 @@ export const es: Catalogue = {
   "overview.unlock": "Desbloquear",
   "overview.to_look_for_them": " para buscarlos.",
   "overview.balances": "Saldos",
-  "overview.available_coins_can_be_sent_now": "Las monedas disponibles se pueden enviar ahora. Las monedas pendientes esperan un bloque. Las monedas minadas se pueden gastar después de 100 bloques.",
+  "overview.available_coins_can_be_sent_now": "Las monedas disponibles se pueden enviar ahora. Las monedas pendientes esperan un bloque. Las monedas minadas se pueden gastar después de {blocks} bloques.",
   "overview.send": "Enviar",
   "overview.receive": "Recibir",
   "overview.recent_transactions": "Transacciones recientes",

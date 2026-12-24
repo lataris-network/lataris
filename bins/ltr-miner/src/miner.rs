@@ -193,6 +193,7 @@ fn worker(
         let Some(search) = slot.as_mut() else {
             continue;
         };
+        let mut failed = false;
         'roll: loop {
             let mut extra = config.tag.clone();
             extra.extend_from_slice(&u16::try_from(index).unwrap_or(u16::MAX).to_le_bytes());
@@ -219,8 +220,9 @@ fn worker(
                 let out = match search.search(&bytes, nonce, count, &job.target, 1) {
                     Ok(o) => o,
                     Err(e) => {
-                        tracing::error!(error = %e, "RandomX search failed; worker stops");
-                        return;
+                        tracing::error!(error = %e, "RandomX search failed; starting it again");
+                        failed = true;
+                        break 'roll;
                     }
                 };
                 shared.hashes.fetch_add(out.tried, Ordering::Relaxed);
@@ -238,6 +240,11 @@ fn worker(
                 nonce = nonce.saturating_add(out.tried);
             }
             shared.rolls.fetch_add(1, Ordering::Relaxed);
+        }
+        if failed {
+            // A new virtual machine in the next round.
+            slot = None;
+            std::thread::sleep(Duration::from_secs(1));
         }
     }
 }

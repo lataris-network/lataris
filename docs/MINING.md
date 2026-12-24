@@ -75,8 +75,21 @@ ltr-miner --network testnet --pool pool.example:47450 --user <your tlt1… addre
   again. `--worker` is a label. `--shares N` stops after N accepted shares.
 - The miner asks for protocol version 2 and reconnects with a backoff (1 s doubling to 60 s) if the pool goes
   away, including when the connection drops or the pool does not answer within 30 s during `subscribe` or
-  `authorize`. It stops only when the pool answers `authorize` with error 29 (address not valid for the pool's
-  network), 24 (not authorized) or −32602 (bad parameters).
+  `authorize`. The wait starts from 1 s again after a connection that brought an accepted share or lasted a
+  minute. Every address the pool's name has is tried. It stops only when the pool answers the first `authorize`
+  with error 29 (address not valid for the pool's network), 24 (not authorized) or −32602 (bad parameters).
+- A connection that no longer works is closed and a new one opened: when nothing has come from the pool for 4
+  minutes although the miner asked for a sign of life each minute (it repeats its `authorize`, which any pool
+  of this protocol answers), when a share has had no answer for 3 minutes, or when there has been no usable job
+  for 2 minutes (none came, or the pool finds every share of the newest one stale). Finding no share for a long time is no reason: a slow computer keeps its connection. There is
+  one connection at a time, and shares found on an earlier one are not sent on the next.
+- After a share that is a block the threads rest for up to 2 s, until the pool's next job comes; without one
+  they go on with the job they have.
+- If a mining thread is lost, or RandomX keeps failing for 5 minutes, the miner starts its threads and its
+  connection again by itself: after 10 s, then after a pause that doubles up to 5 minutes, from 10 s again once it
+  has run well for 10 minutes. It ends with an error (exit code 1) only when the pool refuses the address.
+- The log never holds up the mining: when nobody takes it (text selected in a Windows console, a stopped
+  terminal), lines are dropped and counted.
 - Shares are found at the job's `share_target` (set by the pool's vardiff, about one share per 10 s); when a share
   is also a block, the pool submits it to its node.
 - The pool's coinbase pays the pool; the pool owes you by PPLNS (`docs/POOL.md` §8). **Paying out is a manual
@@ -122,5 +135,7 @@ so no time per block is given here.
   go-randomx, an independent implementation.
 - `cargo test -p ltr-miner`: the RandomX search (exactly the nonces at or below the target, pipelined hashes equal
   single ones); solo mining against an in-process regtest node that checks RandomX, through the library and
-  through the binary; the binary's `--pool` mode against a scripted pool.
+  through the binary; the binary's `--pool` mode against a scripted pool, and against
+  pools that go silent, never answer a share, refuse a block, send no job, or change the key in the middle of a
+  session (`bins/ltr-miner/tests/pool_session.rs`).
 - `cargo test -p ltr-pool`: the pool, including `ltr-miner`'s pool mode mining through it (`docs/POOL.md` §12).

@@ -1883,6 +1883,33 @@ fn an_unpaid_acceptance_is_dropped_shortly_after_fund_by() {
 }
 
 #[test]
+fn an_acceptance_only_prepared_takes_no_key() {
+    let w = world();
+    let quote = w
+        .maker
+        .maker_quote(Direction::SellBtcForLtr, SATS, LTR, 60)
+        .unwrap();
+    let taker = SwapKeys::from_seed(&[11; 64], NETS).unwrap();
+    let req = AcceptRequest {
+        quote,
+        hash_lock: hex::encode([9u8; 32]),
+        taker_ltr_pk: hex::encode(taker.lataris_key(0).unwrap().public_key().as_bytes()),
+        taker_btc_pk: hex::encode(taker.htlc_key(0).unwrap().public()),
+    };
+    // Prepared and then refused by the maker's limits, three times.
+    for _ in 0..3 {
+        w.maker.maker_prepare(&req).unwrap();
+    }
+    let prepared = w.maker.maker_prepare(&req).unwrap();
+    let again = w.maker.maker_prepare(&req).unwrap();
+    w.maker.maker_commit(prepared).unwrap();
+    assert!(w.maker.maker_commit(again).is_err(), "accepted already");
+    let all = w.maker.store().list().unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].n, 0, "the first key index is the first swap's");
+}
+
+#[test]
 fn a_lock_in_the_mempool_or_a_silent_source_keeps_the_acceptance() {
     // The taker's Lataris lock is sent but not mined: the maker waits for it.
     let w = world();

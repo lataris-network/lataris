@@ -232,7 +232,9 @@ until it is done.
   saying so, and `getwalletinfo` shows `rescanning: true`. The point of a wider scan is to find payments
   to addresses the wallet has not seen used, and those are the next ones it would hand out: an invoice
   made on one while the scan is still climbing would later be credited with the old payment. This holds
-  for every rescan (a plain one, and the one an unlock starts after `gap_exceeded`), survives a restart,
+  for every rescan (a plain one, and the one an unlock starts after `gap_exceeded`) and for a new
+  watch-only or multisig wallet until its first scan is done (its keys may have been used before: a lost
+  server set up again, a copy of a wallet with a history), survives a restart,
   and a scan cut short by `gap_exceeded` on a locked HD wallet keeps it until an unlock and the rescan
   that follows.
 - **Bounded: 20 to 5,000.** Each address in the window is a key the wallet derives and keeps, on both
@@ -299,7 +301,7 @@ Results give every amount twice: `"amount": "1.50000000"` and `"amount_units": 1
 | `exportlabels` | | every label as BIP-329 JSON Lines (one string; see "Labels") |
 | `importlabels` | `jsonl`, `include_contacts`? (default false) | `addresses` (labels of the wallet's own addresses), `contacts` (labels of other addresses, only with `include_contacts`), `held_back` (`[{address, label, current}]`: the contacts the file would add, rename or clear, not applied), `transactions`, `outputs` (labels set or cleared), `frozen` (coins frozen or unfrozen), `skipped` (records of other BIP-329 types); the file is checked as a whole first (see "Labels") |
 | `freezecoins` / `unfreezecoins` | `coins`: `["<txid>:<vout>", …]` | `frozen`: every frozen coin; only an unspent coin of the wallet can be frozen (see "Coin control") |
-| `getbalances` | | `confirmed` (spendable), `unconfirmed`, `immature` (coinbase < 100 confirmations), `total`: ordinary coins only; when the wallet holds savings coins, also `savings` with the same four fields (see "Savings") |
+| `getbalances` | | `confirmed` (spendable), `unconfirmed`, `immature` (mined coins with fewer confirmations than the network asks for: 1,000 on main, 100 on the test networks), `total`: ordinary coins only; when the wallet holds savings coins, also `savings` with the same four fields (see "Savings") |
 | `listunspent` | | coins with `txid`, `vout`, `outpoint` (`<txid>:<vout>`), `address`, `label` (the coin's own, else its address's), `amount`, `height`, `confirmations`, `coinbase`, `spendable`, `frozen`, `path`, `kind` (`p2pqh`, `p2pqms`, `p2slh` or `hybrid`); a savings coin has no `address`, its savings `path` and its `lock` (hex) |
 | `listtransactions` | `count` (100), `skip` (0), then the search parameters `query`, `direction`, `since`, `until`, `min_amount`, `max_amount` (see "Searching the history") | newest first: `txid`, `status` (confirmed/pending/dropped), `confirmations`, `received`, `sent`, `fee`, `label` (the transaction's own label, if it has one), and `pre_restore_address: true` for a transaction paying a receive address from before the restore (see "After a restore"). Not the work on top: that takes the node's headers for every block listed |
 | `gettransaction` | `txid` | as above (with `label`) plus `hex`, `decoded` and `work`: what `gettransactionwork` gives, or `null` when the node did not answer |
@@ -1545,6 +1547,15 @@ on the same words handed out is found by the desktop wallet, or by restoring aga
 with no estimate the wallet uses its floor, and it never signs below the floor. A finalized payment is sent
 through the service and recorded only once the service accepted it.
 
+**Answers that cannot be true.** The wallet refuses an answer of the service whole, keeps what it had and asks
+again when it names a height of 500,000,000 or more (from there on a lock time is a time, [TX-8]), a
+reorganisation at a height the wallet did not give as an anchor, a continued history that does not go on from
+the last one, or more than 1,000,000 transactions in one round. A stored height above that limit is put
+right when the wallet opens: its record of the synced blocks is dropped, the transactions at those heights
+are pending, and the next sync asks about the chain again and puts them right. Keys, labels and payments stay.
+A round that did not get every transaction in a block it was told of records nothing, so the next one asks for it
+again. The first opening after an update to this version asks about the whole chain once.
+
 **Forgot the password.** Restore with the words: first the words and passphrase typed are checked against the
 old vault (each vault keeps a words check beside it in plain, HMAC-SHA256 under the seed of its id, which tells
 nothing of the words; `Wallet::words_check`), and other words, or another passphrase, are refused ("These words and
@@ -1611,6 +1622,8 @@ ltr-wallet-cli --network regtest --walletdir ~/signer export-watch > keys.json  
 
 # Online machine: a watch-only service.
 ltr-wallet-cli --network regtest call createwatchonly - < keys.json   # `-`: from standard input
+# It scans the chain first: no address until `getwalletinfo` shows "rescanning": false. On a new regtest
+# chain, mine one block for that.
 ltr-wallet-cli --network regtest call createpslt '{"rlt1…": "3"}' > unsigned.json
 
 # Offline: review and sign. `sign` prints what the PSLT pays before signing.
@@ -1653,6 +1666,7 @@ ltr-wallet-cli --network regtest --walletdir ~/signer export-watch --multisig --
 # The cosigners' list goes in on standard input (`-`): bundles are megabytes, too big for arguments.
 { echo '['; cat alice.json; echo ','; cat bob.json; echo ','; cat carol.json; echo ']'; } |
     ltr-wallet-cli --network regtest call createmultisig 2 -
+# It scans the chain first: `getnewaddress` answers once `getwalletinfo` shows "rescanning": false.
 ltr-wallet-cli --network regtest call getnewaddress
 ltr-wallet-cli --network regtest call createpslt '{"rlt1…": "3"}' 2 > unsigned.json
 
@@ -1677,12 +1691,13 @@ twice (the same seed for two cosigners) is refused, and nodes do not relay spend
 no node, no service, no network, so they run on an air-gapped signer. For a multisig wallet they compute
 the setup's own addresses: the P2PQMS address of the policy of the cosigners' keys at each index, in setup
 order, with this network's prefix, which is exactly what a coordinator of the same setup hands out at that
-index (`getnewaddress`, `listreceiveaddresses`). They print the setup's `setup_id` (the first 8 bytes, in
+index (`getnewaddress`, `listreceiveaddresses`). They print the setup's `setup_id` (the first 20 bytes, in
 hex, of SHA-256 over the threshold, the number of cosigners and, per cosigner in setup order and per chain,
 the number of keys and every key), which the coordinator's `getwalletinfo` shows under `multisig` too: the
 same id means the same cosigners in the same order with the same keys at every index. Every key batch is in
 it, so two wallets compare equal only once they hold the same batches (a wallet that has imported a batch
-the other has not shows another id). Earlier releases hashed only the index-0 keys: ids they printed differ.
+the other has not shows another id). Compare all
+40 digits, on every device. Programs of 0.1.1 from before patch 6 print the first 16 of them only.
 A cosigner's wallet refuses a setup, or a later batch (`importmultisigkeys`, which then needs it unlocked),
 whose own slot holds a key its recovery words do not derive.
 

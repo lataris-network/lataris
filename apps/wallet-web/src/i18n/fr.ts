@@ -547,7 +547,7 @@ export const fr: Catalogue = {
   "overview.unlock": "Déverrouiller",
   "overview.to_look_for_them": " pour les rechercher.",
   "overview.balances": "Soldes",
-  "overview.available_coins_can_be_sent_now": "Les pièces disponibles peuvent être envoyées maintenant. Les pièces en attente attendent un bloc. Les pièces minées peuvent être dépensées après 100 blocs.",
+  "overview.available_coins_can_be_sent_now": "Les pièces disponibles peuvent être envoyées maintenant. Les pièces en attente attendent un bloc. Les pièces minées peuvent être dépensées après {blocks} blocs.",
   "overview.send": "Envoyer",
   "overview.receive": "Recevoir",
   "overview.recent_transactions": "Transactions récentes",

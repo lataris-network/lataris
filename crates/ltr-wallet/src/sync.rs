@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use ltr_primitives::{Block, BlockHash, Transaction, Txid};
 
 use crate::error::{Result, WalletError};
-use crate::wallet::Wallet;
+use crate::wallet::{MempoolRead, Wallet};
 
 /// What the wallet needs from a node.
 pub trait ChainSource {
@@ -73,10 +73,74 @@ const MAX_RACES: u32 = 10;
 /// unlock catches up from the last block the wallet recorded (the node keeps the blocks, so
 /// nothing needs to be buffered).
 pub fn sync(wallet: &Mutex<Wallet>, src: &(impl ChainSource + ?Sized)) -> Result<SyncReport> {
+    let mut report = SyncReport::default();
+    // The wallet is not held while the node answers. A rescan asked for meanwhile, or another sync, moves its tip:
+    // what was read for the old one is then out of date, above all that the scan is done, and the sync goes on.
+    while !settle(wallet, src, &mut report)? {}
+    Ok(report)
+}
+
+/// One round of [`sync`]: follow the chain to the node's tip, then bring the unconfirmed transactions up to date
+/// and end a scan that is done. False if the wallet's tip was moved by someone else meanwhile: nothing was
+/// concluded from what the node said about the old one.
+fn settle(
+    wallet: &Mutex<Wallet>,
+    src: &(impl ChainSource + ?Sized),
+    report: &mut SyncReport,
+) -> Result<bool> {
+    let AtTip { tip, read, present } = follow(wallet, src, report)?;
+    let unseen = lock(wallet).unseen_mempool(&present);
+    let mut fetched = Vec::with_capacity(unseen.len());
+    for txid in unseen {
+        if let Some(tx) = node(src.mempool_tx(&txid))? {
+            fetched.push(tx);
+        }
+    }
+    let scanning = {
+        let mut w = lock(wallet);
+        if w.tip() != tip {
+            return Ok(false);
+        }
+        w.update_mempool(read, &present, fetched)?;
+        w.restore_scanning() || w.rescanning()
+    };
+    // At the node's tip, with its mempool, and the node at the network's tip: a restored
+    // wallet's first scan is done ([WAL-8]). A node still catching up has not shown the wallet
+    // the old wallet's history yet, so the scan waits for a later sync.
+    let caught_up = scanning && node(src.caught_up())?;
+    let mut w = lock(wallet);
+    if w.tip() != tip {
+        return Ok(false);
+    }
+    if caught_up {
+        w.finish_restore_scan()?;
+        w.finish_rescan()?;
+    } else if scanning {
+        tracing::debug!("the scan waits for the node to catch up with the network");
+    }
+    report.height = w.synced_height();
+    Ok(true)
+}
+
+/// Where [`follow`] arrived.
+struct AtTip {
+    /// The wallet's tip, the node's own when it answered.
+    tip: Option<(u32, BlockHash)>,
+    /// When the read of the node's mempool began.
+    read: MempoolRead,
+    /// What the mempool held.
+    present: HashSet<Txid>,
+}
+
+/// Follow the chain to the node's tip.
+fn follow(
+    wallet: &Mutex<Wallet>,
+    src: &(impl ChainSource + ?Sized),
+    report: &mut SyncReport,
+) -> Result<AtTip> {
     if lock(wallet).is_db_sealed() {
         return Err(WalletError::DbLocked);
     }
-    let mut report = SyncReport::default();
     let mut races = 0;
     loop {
         let (tip, first, next) = {
@@ -122,7 +186,22 @@ pub fn sync(wallet: &Mutex<Wallet>, src: &(impl ChainSource + ?Sized)) -> Result
             continue;
         }
         if next > node(src.tip_height())? {
-            break;
+            // The wallet is not held while the node answers: a payment sent meanwhile is not in
+            // the answer, and the wallet is told when the read began so it is not taken for
+            // dropped.
+            let read = lock(wallet).begin_mempool_read();
+            let present: HashSet<Txid> = node(src.mempool_txids())?.into_iter().collect();
+            // A block that came since the tip was asked for took its payments out of that mempool:
+            // they are not gone, they are in a block the wallet has not read. Read it first.
+            let at_tip = next > node(src.tip_height())?
+                && match tip {
+                    Some((height, hash)) => node(src.block_hash(height))? == Some(hash),
+                    None => true,
+                };
+            if at_tip {
+                return Ok(AtTip { tip, read, present });
+            }
+            continue;
         }
         let Some(hash) = node(src.block_hash(next))? else {
             continue;
@@ -145,34 +224,4 @@ pub fn sync(wallet: &Mutex<Wallet>, src: &(impl ChainSource + ?Sized)) -> Result
             Err(e) => return Err(e),
         }
     }
-
-    // The wallet is not held while the node answers: a payment sent meanwhile is not in the
-    // answer, and the wallet is told when the read began so it is not taken for dropped.
-    let read = lock(wallet).begin_mempool_read();
-    let present: HashSet<Txid> = node(src.mempool_txids())?.into_iter().collect();
-    let unseen = lock(wallet).unseen_mempool(&present);
-    let mut fetched = Vec::with_capacity(unseen.len());
-    for txid in unseen {
-        if let Some(tx) = node(src.mempool_tx(&txid))? {
-            fetched.push(tx);
-        }
-    }
-    let scanning = {
-        let mut w = lock(wallet);
-        w.update_mempool(read, &present, fetched)?;
-        w.restore_scanning() || w.rescanning()
-    };
-    // At the node's tip, with its mempool, and the node at the network's tip: a restored
-    // wallet's first scan is done ([WAL-8]). A node still catching up has not shown the wallet
-    // the old wallet's history yet, so the scan waits for a later sync.
-    let caught_up = scanning && node(src.caught_up())?;
-    let mut w = lock(wallet);
-    if caught_up {
-        w.finish_restore_scan()?;
-        w.finish_rescan()?;
-    } else if scanning {
-        tracing::debug!("the scan waits for the node to catch up with the network");
-    }
-    report.height = w.synced_height();
-    Ok(report)
 }

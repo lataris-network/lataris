@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "Run everything (all), or only one emulator smoke test: Lataris Miner's (miner-smoke) or the wallet's (wallet-smoke)"
+        description: "Run everything (all), or only one emulator smoke test: Lataris Miner's (miner-smoke) or the wallet's (wallet-smoke), or only the browser wallet's Playwright suite (browser-wallet)"
         type: choice
-        options: [all, miner-smoke, wallet-smoke]
+        options: [all, miner-smoke, wallet-smoke, browser-wallet]
         default: all
       smoke_args:
         description: "Extra arguments for the wallet's smoke test, for example --only-signer (the offline signer phase alone; the one-node run is then skipped)"
@@ -52,7 +52,7 @@ jobs:
   # blocks under a 4 GB limit. The rehearsal publishes Caddy on 127.0.0.1 ports 80 and 443, free on a runner.
   staging:
     # By hand with only=miner-smoke, the other jobs are skipped.
-    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' }}
+    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' && inputs.only != 'browser-wallet' }}
     name: staging rehearsal, smoke test, seed memory under 4 GB
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -127,7 +127,7 @@ jobs:
   # ports 80 and 443, free on a runner (its own job, so never beside the regtest one).
   staging-main:
     # By hand with only=miner-smoke, the other jobs are skipped.
-    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' }}
+    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' && inputs.only != 'browser-wallet' }}
     name: staging rehearsal of main, smoke test, seed memory under 4 GB
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -200,7 +200,7 @@ jobs:
   # mode, 256 MiB each, so the whole devnet is some 5 GB, well inside the runner's 16.
   devnet:
     # By hand with only=miner-smoke, the other jobs are skipped.
-    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' }}
+    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' && inputs.only != 'browser-wallet' }}
     name: devnet end-to-end success check
     runs-on: ubuntu-24.04
     timeout-minutes: 300
@@ -265,11 +265,10 @@ jobs:
   # playwright.config.ts). Left out per engine, each with its reason in the configs: the PWA install checks
   # (pwa.spec.ts, Chromium's own installability), and on Firefox the phone projects (no mobile emulation).
   # A job here, not in check.yml: it builds the same apps and debug binaries again and runs every suite twice
-  # more, a good hour on top of every push. The browser wallet's suite (e2e-browser, the wasm core, Chromium
-  # only) is not part of check.yml today and is not run here either.
+  # more, a good hour on top of every push. The browser wallet has a suite and a job of its own, below.
   browsers:
     # By hand with only=miner-smoke, the other jobs are skipped.
-    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' }}
+    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' && inputs.only != 'browser-wallet' }}
     name: Playwright on Firefox and WebKit - website, wallet
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -327,6 +326,71 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+  # The browser wallet's Playwright suite (apps/wallet-web/e2e-browser, playwright.browser.config.ts): the wallet that
+  # runs in the page alone, on its WebAssembly core. A job here, not in check.yml: it builds the regtest core and a
+  # browser build of its own. Chromium only, as the suite is written. Alone by hand: only=browser-wallet.
+  browser-wallet:
+    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' }}
+    name: Playwright on Chromium - browser wallet
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain from rust-toolchain.toml, with the wasm32 target
+        run: rustup toolchain install && rustup target add wasm32-unknown-unknown && rustc -vV
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/.cargo/bin/wasm-bindgen
+            target
+          key: browser-wallet-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: browser-wallet-cargo-
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: pnpm, the version package.json names
+        run: npm install -g "pnpm@$PNPM_VERSION" && pnpm --version
+      - name: wasm-bindgen, the version Cargo.lock names
+        run: |
+          version="$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')"
+          wasm-bindgen --version 2>/dev/null | grep -q " $version\$" \
+            || cargo install wasm-bindgen-cli --locked --force --version "$version"
+      - name: web apps - install (frozen lockfile), the TypeScript SDK
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm -r --filter "./packages/*" --if-present run build
+      - name: the regtest core, and the services the suite starts (debug builds)
+        run: |
+          scripts/build-wallet-wasm.sh --test-net
+          scripts/heavy.sh cargo build --locked -p latarisd -p ltr-walletd -p ltr-explorer
+      - name: the browser build on that core
+        working-directory: apps/wallet-web
+        env:
+          LTR_WALLET_TEST_CORE: "1"
+          LTR_WALLET_WASM_DIR: ../../target/wallet-wasm-test/pkg
+          VITE_WALLET_BACKEND: browser
+        run: pnpm build
+      - name: Playwright's Chromium and its system libraries
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          pnpm --filter @ltr/wallet-web exec playwright install --with-deps chromium
+      - name: the browser wallet's suite
+        working-directory: apps/wallet-web
+        run: pnpm exec playwright test -c playwright.browser.config.ts
+      - name: keep the Playwright traces of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-browser-wallet
+          path: apps/wallet-web/test-results/
+          retention-days: 14
+          if-no-files-found: ignore
+
   # The Android app's emulator smoke test (docs/ANDROID.md, "Smoke test on an emulator"): two regtest latarisd and a
   # regtest ltr-walletd (debug builds of this workspace), the x86_64 emulator on the 16 KB-page image under KVM, the
   # smoke build of the app, and smoke.mjs driving the page: a wallet created, coins mined, seen at 1 and 3
@@ -338,7 +402,7 @@ jobs:
   # and the nodes want exist.
   android-smoke:
     # By hand with only=miner-smoke, the other jobs are skipped.
-    if: ${{ inputs.only != 'miner-smoke' }}
+    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'browser-wallet' }}
     name: Android app - emulator smoke test (x86_64, 16 KB pages, KVM)
     runs-on: ubuntu-24.04
     # The two runs, each tried once more when it fails, and the offline signer phase (a second wallet creation, 200
@@ -533,7 +597,7 @@ jobs:
   # charging and heat, Stop, and no start by itself after the app is killed.
   miner-smoke:
     name: Lataris Miner - emulator smoke test (x86_64, 16 KB pages, KVM)
-    if: ${{ inputs.only != 'wallet-smoke' }}
+    if: ${{ inputs.only != 'wallet-smoke' && inputs.only != 'browser-wallet' }}
     runs-on: ubuntu-24.04
     # Four reboots of the emulator, two updates in place and two kills of the miner's process, each followed by a block
     # the node accepts or a minute of watching that nothing runs, and a run of two minutes before each (no quick end): a

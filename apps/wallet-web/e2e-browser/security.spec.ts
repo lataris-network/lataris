@@ -253,13 +253,14 @@ test("unlock: nothing leaks after the password is typed again", async () => {
 });
 
 test("close: nothing leaks after the vault closes on its own", async () => {
-  // The fast clock for this load: hidden for 15 minutes is 15 s here.
-  await page.goto("/?fast=60");
+  // The fast clock for this load: hidden for 15 minutes is 90 s here, and 5 minutes idle are 30 s, so that a slow
+  // machine sees the wallet open first.
+  await page.goto("/?fast=10");
   await heading(page, "Unlock your wallet");
   await unlock(page);
   await expect(unlockedChip(page)).toBeVisible();
   await setHidden(page, true);
-  await expect(page.getByRole("heading", { level: 1, name: "Unlock your wallet" })).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole("heading", { level: 1, name: "Unlock your wallet" })).toBeVisible({ timeout: 120_000 });
   await setHidden(page, false);
   await scan("after close", { dom: true });
 });

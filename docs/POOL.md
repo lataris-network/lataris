@@ -94,7 +94,10 @@ restarted pool does not hand a reconnecting miner the headers it had before).
 Params: `user` (a Lataris address of the pool's network, required), `worker` (optional, printable
 ASCII, at most 64 bytes; shown in logs only). Result `true`. The address is checked with the same
 parser as the wallet (checksum, network prefix); a wrong network or a typo is error 29. One
-connection has one address; authorizing the same address again is harmless, another is error 24.
+connection has one address; authorizing the same address again is harmless (result `true`, nothing
+changes), another is error 24. A miner that has heard nothing for a while can therefore repeat its
+`authorize` to learn whether the connection still works; `ltr-miner` does so after 60 s without a line from
+the pool.
 
 After a successful `authorize` the pool sends `set_target`, then `notify` for the current template
 (if it has one).
@@ -128,7 +131,9 @@ After a successful `authorize` the pool sends `set_target`, then `notify` for th
 | `clean` | `true` when the job is on a new parent (a new block): earlier jobs are now stale. `false` for a new job on the same parent (new transactions, or a new share target). |
 
 A miner should switch to each new job at once. Earlier jobs on the same parent stay valid while they
-are among the last 16 jobs of the connection.
+are among the last 16 jobs of the connection. A job stays the one to work on until another replaces it:
+the pool sends none when a share that meets the block target is refused, and none on the same parent
+while the template does not change, so a miner must not wait for a new job after a block.
 
 ### `set_target` (pool to miner)
 
@@ -419,16 +424,23 @@ refuses payouts and the wallet's options, and the payer listens on nothing.
 |---|---|---|
 | Connections | 1,024 | `--max-connections` |
 | Connections per IPv4 address or IPv6 /64 (an IPv4-mapped IPv6 address counts as IPv4) | 4 | `--max-per-ip` |
+| Silence after which a connection gives its place to a new one from the same address, when the address has all its connections | 300 s | (fixed) |
 | Connections per IPv4 /24 or IPv6 /48 | 64 | `--max-per-subnet` |
 | Time to subscribe and authorize | 30 s | (fixed) |
 | First accepted share after `authorize` | 90 s, then the connection is closed | (fixed) |
 | Authorized connection with no accepted share since the last one (empty lines, repeated `authorize`, refused or stale shares do not count) | 600 s, then the connection is closed | (fixed) |
 | One write to a miner | 10 s, then the connection is closed | (fixed) |
 | Consecutive refused requests or shares | 50, then the connection is closed (stale shares and shares over the per-parent cap do not count: the first are an ordinary race with a new block, the second met their target and make vardiff retarget at once) | (fixed) |
+| Shares above the share target (error 23) beyond the accepted ones: each adds one, each accepted share takes one back, never below zero | 50, then the connection is closed | (fixed) |
 | Line from a miner | 4,096 bytes | (fixed) |
 | Jobs remembered per connection | 16 | (fixed) |
 
-A refused connection is closed at once and counted. When all `--max-connections` slots are taken, a
+A refused connection is closed at once and counted. A miner whose line broke without a word leaves a
+connection that looks open to the pool until it times out; so that such ones never keep the same miner
+out, a new connection from an address that has all its `--max-per-ip` connections takes the place of the one
+silent the longest, if nothing has come on it for 300 s (counted in `ltr_pool_connections_evicted_total`).
+`ltr-miner` sends something at least every 60 s or so on a quiet line; an older one that finds no share for
+300 s can lose its place this way only to another connection from its own address, and connects again. When all `--max-connections` slots are taken, a
 new connection is still served if one of the open connections has not had a share accepted: that one
 is closed to make room (from the subnet with the most connections, the oldest first; counted in
 `ltr_pool_connections_evicted_total`). Only when every open connection has mined is the new one
@@ -535,7 +547,9 @@ node and RPC server):
   stalled; a block's payable, immature or orphaned status;
 - vardiff moves the target both ways, ignores small changes, and stays within its bounds;
 - connection limits per IP (IPv6 counted by /64) and per /24 (IPv6 /48), and the 4,096-byte line
-  limit; an authorized connection that only sends empty lines and repeated `authorize` is closed at the
+  limit; a new connection takes the place of a silent one from its address, and never of one that
+  has just been heard; shares above the target add up across accepted ones until the connection is closed;
+  an authorized connection that only sends empty lines and repeated `authorize` is closed at the
   first-share deadline, and one that mined at the no-share timeout; a full pool closes a connection
   that has not mined to serve a new one, and refuses the new one when every connection has mined;
 - `ltr-miner`'s pool mode mines blocks through the pool, and stops when the pool refuses its address;

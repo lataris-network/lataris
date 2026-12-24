@@ -491,7 +491,7 @@ export const sq: Catalogue = {
   "overview.unlock": "Zhblloko",
   "overview.to_look_for_them": " për t'i kërkuar.",
   "overview.balances": "Bilancet",
-  "overview.available_coins_can_be_sent_now": "Monedhat e disponueshme mund të dërgohen tani. Monedhat në pritje presin një bllok. Monedhat e minuara mund të shpenzohen pas 100 blloqesh.",
+  "overview.available_coins_can_be_sent_now": "Monedhat e disponueshme mund të dërgohen tani. Monedhat në pritje presin një bllok. Monedhat e minuara mund të shpenzohen pas {blocks} blloqesh.",
   "overview.send": "Dërgo",
   "overview.receive": "Merr",
   "overview.recent_transactions": "Transaksionet e fundit",

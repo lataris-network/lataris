@@ -8,7 +8,9 @@
 use std::str::FromStr;
 
 use ltr_primitives::{BlockHash, Txid};
-use ltr_wallet::addrsync::{FetchedStatus, FetchedTx, HistoryEntry, HistoryReply, SyncRequest};
+use ltr_wallet::addrsync::{
+    FetchedStatus, FetchedTx, HistoryEntry, HistoryReply, MAX_HEIGHT, SyncRequest,
+};
 use serde_json::{Value, json};
 
 /// A refused answer: what was wrong with it.
@@ -24,6 +26,16 @@ fn u32_of(v: &Value, name: &str) -> Result<u32, Bad> {
         .as_u64()
         .and_then(|n| u32::try_from(n).ok())
         .ok_or_else(|| format!("{name} is not a height or position"))
+}
+
+/// A block height: below [`MAX_HEIGHT`], which no chain reaches.
+fn height_of(v: &Value, name: &str) -> Result<u32, Bad> {
+    let h = u32_of(v, name)?;
+    if h < MAX_HEIGHT {
+        Ok(h)
+    } else {
+        Err(format!("{name} is not a block height"))
+    }
 }
 
 fn u64_of(v: &Value, name: &str) -> Result<u64, Bad> {
@@ -69,7 +81,7 @@ impl Tip {
         Ok(Self {
             network: str_of(v, "network")?.to_owned(),
             genesis: parsed(v, "genesis")?,
-            height: u32_of(v, "height")?,
+            height: height_of(v, "height")?,
             hash: parsed(v, "hash")?,
             caught_up: bool_of(v, "caught_up")?,
         })
@@ -142,7 +154,7 @@ pub fn history_reply(v: &Value) -> Result<HistoryReply, Bad> {
         .map(|e| {
             Ok(HistoryEntry {
                 txid: parsed::<Txid>(e, "txid")?,
-                height: u32_of(e, "height")?,
+                height: height_of(e, "height")?,
                 pos: u32_of(e, "pos")?,
             })
         })
@@ -153,18 +165,19 @@ pub fn history_reply(v: &Value) -> Result<HistoryReply, Bad> {
         .collect::<Result<Vec<_>, Bad>>()?;
     let next = match v.get("next") {
         None | Some(Value::Null) => None,
-        Some(n) => Some(format!("{}:{}", u32_of(n, "height")?, u32_of(n, "pos")?)),
+        Some(n) => Some(format!("{}:{}", height_of(n, "height")?, u32_of(n, "pos")?)),
     };
     let reorg = match v.get("reorg") {
         None | Some(Value::Null) => None,
         Some(r) => Some(
             r.as_u64()
                 .and_then(|h| u32::try_from(h).ok())
+                .filter(|h| *h < MAX_HEIGHT)
                 .ok_or("reorg is not a height")?,
         ),
     };
     Ok(HistoryReply {
-        tip: (u32_of(tip, "height")?, parsed(tip, "hash")?),
+        tip: (height_of(tip, "height")?, parsed(tip, "hash")?),
         reorg,
         history,
         pending,
@@ -183,7 +196,7 @@ pub fn fetched_txs(v: &Value) -> Result<Vec<FetchedTx>, Bad> {
             "unknown" => continue,
             "mempool" => FetchedStatus::Pending,
             "confirmed" => FetchedStatus::Confirmed {
-                height: u32_of(t, "height")?,
+                height: height_of(t, "height")?,
                 pos: u32_of(t, "pos")?,
             },
             other => return Err(format!("unknown status {other}")),
@@ -203,6 +216,22 @@ mod tests {
     use super::*;
 
     const H: &str = "00000000000000000000000000000000000000000000000000000000000000aa";
+
+    #[test]
+    fn a_height_no_chain_reaches_is_refused() {
+        // covers: [WAL-14]
+        for h in [500_000_000u64, u64::from(u32::MAX), u64::MAX] {
+            let tip = json!({
+                "network": "regtest", "genesis": H, "height": h, "hash": H, "caught_up": true,
+            });
+            assert!(Tip::from_json(&tip).is_err());
+            let reply = json!({
+                "tip": { "height": 20, "hash": H }, "reorg": null, "history": [],
+                "next": { "height": h, "pos": 3 }, "pending": [], "caught_up": true,
+            });
+            assert!(history_reply(&reply).is_err());
+        }
+    }
 
     #[test]
     fn the_cursor_travels_as_height_and_position() {

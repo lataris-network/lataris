@@ -491,7 +491,7 @@ export const de: Catalogue = {
   "overview.unlock": "Entsperren",
   "overview.to_look_for_them": ", um danach zu suchen.",
   "overview.balances": "Guthaben",
-  "overview.available_coins_can_be_sent_now": "Verfügbare Coins können jetzt gesendet werden. Ausstehende Coins warten auf einen Block. Geschürfte Coins können nach 100 Blöcken ausgegeben werden.",
+  "overview.available_coins_can_be_sent_now": "Verfügbare Coins können jetzt gesendet werden. Ausstehende Coins warten auf einen Block. Geschürfte Coins können nach {blocks} Blöcken ausgegeben werden.",
   "overview.send": "Senden",
   "overview.receive": "Empfangen",
   "overview.recent_transactions": "Letzte Transaktionen",
