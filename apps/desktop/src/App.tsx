@@ -532,7 +532,7 @@ export function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone:
                   )}
                 </Field>
               </Panel>
-              <Panel number={plate()} className="setup-plate">
+              <Panel number={plate()} className="setup-plate plate-check">
                 <AcceptIncoming
                   checked={form.acceptIncoming}
                   port={p2pPort(form.network)}
@@ -581,9 +581,9 @@ export function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone:
               </Panel>
             </>
           )}
-          {form.mode === "remote" && <RemoteFields form={form} set={set} shown={shown} saved={saved} plate={plate} />}
+          {form.mode === "remote" && <RemoteFields form={form} set={set} shown={shown} saved={saved} numbers={[plate(), plate()]} />}
           {form.mode !== "cold" && (
-            <Panel number={plate()} className="setup-plate">
+            <Panel number={plate()} className="setup-plate plate-lead">
               <Field id="swap-servers" label={tr("app.swap_servers")} hint={tr("app.swap_servers_hint")} error={shown.swap}>
                 {(c) => (
                   <input
@@ -602,6 +602,10 @@ export function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone:
                   {tr("app.restore_defaults")}
                 </button>
               </div>
+            </Panel>
+          )}
+          {form.mode !== "cold" && (
+            <Panel number={plate()} className="setup-plate plate-lead">
               <Field id="swap-eth-servers" label={tr("app.swap_eth_servers")} hint={tr("app.swap_eth_servers_hint")} error={shown.swapEth}>
                 {(c) => (
                   <input
@@ -622,7 +626,7 @@ export function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone:
               </div>
             </Panel>
           )}
-          <Panel number={plate()} className="setup-plate">
+          <Panel number={plate()} className="setup-plate plate-check">
             <UseTor checked={form.tor} address={form.torAddress} remote={form.mode === "remote"} error={shown.tor} onChange={(tor) => set({ tor })} onAddress={(torAddress) => set({ torAddress })} />
           </Panel>
           {form.mode === "cold" && (
@@ -661,18 +665,19 @@ function RemoteFields({
   set,
   shown,
   saved,
-  plate,
+  numbers,
 }: {
   form: SetupForm;
   set: (p: Partial<SetupForm>) => void;
   shown: ReturnType<typeof checkSetup>;
   saved: SavedRemote;
-  plate: () => string;
+  /** Its two plates' numbers: counted by the form, which stands them among its own. */
+  numbers: [string, string];
 }) {
   const keeps = keepsSavedPassword(form, saved.remote, saved.passwordSaved);
   return (
     <>
-      <Panel number={plate()} className="setup-plate plate-open">
+      <Panel number={numbers[0]} className="setup-plate plate-open">
         <RemoteWarning />
         <div className="plate-fields">
           <Field id="remote-host" label={tr("app.the_node_s_address")} hint={tr("app.an_ip_address_or_host_name")} error={shown.remoteHost}>
@@ -693,7 +698,7 @@ function RemoteFields({
         </div>
         {plainHttpOverNetwork(form.remoteHost) && <PlainHttpWarning host={form.remoteHost.trim()} />}
       </Panel>
-      <Panel number={plate()} className="setup-plate">
+      <Panel number={numbers[1]} className="setup-plate">
         <Choices legend={tr("app.how_the_wallet_signs_in_to")}>
           <label className="choice">
             <input type="radio" name="remote-auth" checked={form.remoteAuth === "password"} onChange={() => set({ remoteAuth: "password" })} />

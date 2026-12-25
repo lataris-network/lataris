@@ -107,6 +107,32 @@ describe("every screen in every language", () => {
   }
 });
 
+describe("the plates of the settings", () => {
+  // The number is drawn over the plate (app.css), so what the plate opens on must be one of the things that leave it room:
+  // a number over a tick box takes the clicks meant for the box.
+  const OPENS: [RegExp, string][] = [
+    [/^<fieldset><legend>/, ""],
+    [/^<div class="field[ "]/, " plate-lead"],
+    [/^<label class="check[ "]/, " plate-check"],
+    [/^<div class="notice[ "]|^<section /, " plate-open"],
+  ];
+  const forms: Record<string, Status> = { firstRun, base, remote, cold, watchOnly, tor: throughTor("connected"), remoteThroughTor };
+  for (const [name, status] of Object.entries(forms)) {
+    it(`leave room for their number (${name})`, () => {
+      const html = render("en", () => <Setup status={status} onDone={noop} onCancel={noop} />);
+      const plates = [...html.matchAll(/<div class="panel setup-plate([^"]*)"><span class="box-number"[^>]*>(\d+)<\/span>/g)];
+      expect(plates.length).toBeGreaterThan(3);
+      expect(plates.map((p) => Number(p[2]))).toEqual(plates.map((_, i) => i + 1));
+      for (const p of plates) {
+        const first = html.slice(p.index + p[0].length);
+        const kind = OPENS.find(([opens]) => opens.test(first));
+        expect(kind, `plate ${p[2]} opens on ${first.slice(0, 60)}`).toBeDefined();
+        expect(p[1], `plate ${p[2]} opens on ${first.slice(0, 60)}`).toBe(kind?.[1]);
+      }
+    });
+  }
+});
+
 describe("Tor on the screens", () => {
   const screen = (make: () => ReactElement) => render("en", make);
   const settings = (status: Status) => screen(() => <Setup status={status} onDone={noop} onCancel={noop} />);
