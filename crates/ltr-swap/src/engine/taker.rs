@@ -4,6 +4,7 @@ use ltr_crypto::mldsa::{PublicKey, Signature, verify};
 
 use crate::btc::build::funding;
 use crate::btc::fees::{FeeRate, ladder};
+use crate::btc::quorum::Trace;
 use crate::btc::script::p2wpkh;
 use crate::btc::tx::OutPoint;
 use crate::chain::ChainId;
@@ -14,11 +15,44 @@ use crate::lataris::{LeafSpendPlan, TREE_SIGNING_CONTEXT, sign_tree};
 use crate::memo::{MemoFields, random_nonce, seal};
 use crate::protocol::{AbortRequest, AcceptRequest, MakerApi};
 use crate::record::{LockOutPoint, Payout, RawTx, Role, State, SwapRecord};
+use crate::store::SwapStore;
 use crate::terms::{Direction, Quote, Signed, TakerExpectation, Terms, check_terms_for_taker};
 use crate::timeouts::{Refusal, Window, confirmations, i1, i3, refund_open};
 
-/// How many indices `fresh_index` tries before giving up.
+/// An index found unused, for one swap ([`Engine::taker_index`]).
+#[derive(Debug)]
+pub struct SwapIndex(pub(crate) u32);
+
+/// How many indices [`take_index`] tries before giving up.
 const FRESH_INDEX_TRIES: u32 = 20;
+
+/// Take the first index from `counter` on that is `free`. It counts as used from here on, and so do those
+/// passed over; if none is found, none does: what a source said of them is asked again next time.
+pub(crate) fn take_index(
+    counter: &dyn SwapStore,
+    mut free: impl FnMut(u32) -> Result<bool>,
+) -> Result<SwapIndex> {
+    let mut n = counter.index()?;
+    for _ in 0..FRESH_INDEX_TRIES {
+        if !free(n)? {
+            n = n
+                .checked_add(1)
+                .ok_or_else(|| SwapError::overflow("index"))?;
+            continue;
+        }
+        if let Some(passed) = n.checked_sub(1) {
+            counter.bump_index_past(passed)?;
+        }
+        // Each index is given out once: another start may have come first.
+        if counter.next_index()? == n {
+            return Ok(SwapIndex(n));
+        }
+        n = counter.index()?;
+    }
+    Err(SwapError::Key("no unused swap index in 20 tries".into()))
+}
+/// How many indices with a transaction its own source cannot give `fresh_index` passes over.
+const UNSERVED_SKIPS: u32 = 3;
 /// Fee target (blocks) of the funding transaction: the maker needs it K deep before `lock_by`
 /// ([`crate::timeouts::LOCK_WAIT_MULTIPLE`] counts on it being mined about a block after it is sent).
 const FUND_TARGET: u16 = 2;
@@ -38,6 +72,19 @@ impl Engine {
         quote: &Signed,
         maker_url: Option<String>,
     ) -> Result<[u8; 16]> {
+        let index = self.taker_index(maker_pk, quote)?;
+        self.taker_accept_at(index, maker, maker_pk, quote, maker_url)
+    }
+
+    /// The first part of [`Self::taker_accept`]: check `quote` and find an index never used. This
+    /// asks the chains, which may take minutes when a server is slow; nothing of a swap is changed
+    /// yet, so other swaps can go on meanwhile. The counter hands out each index once.
+    pub fn taker_index(&self, maker_pk: &PublicKey, quote: &Signed) -> Result<SwapIndex> {
+        self.checked_quote(maker_pk, quote)?;
+        self.fresh_index()
+    }
+
+    fn checked_quote(&self, maker_pk: &PublicKey, quote: &Signed) -> Result<Quote> {
         self.new_swaps_open()?;
         if !quote.verify(maker_pk, &self.genesis) {
             return Err(SwapError::Refused(
@@ -52,7 +99,21 @@ impl Engine {
             return Err(SwapError::Refused("the quote has expired".into()));
         }
         self.trees_active()?;
-        let n = self.fresh_index()?;
+        Ok(q)
+    }
+
+    /// The second part of [`Self::taker_accept`]: ask the maker and store the swap at `index`.
+    #[allow(clippy::needless_pass_by_value)] // one index, one swap
+    pub fn taker_accept_at(
+        &self,
+        index: SwapIndex,
+        maker: &dyn MakerApi,
+        maker_pk: &PublicKey,
+        quote: &Signed,
+        maker_url: Option<String>,
+    ) -> Result<[u8; 16]> {
+        let SwapIndex(n) = index;
+        let q = self.checked_quote(maker_pk, quote)?;
         let h = self.keys.hash_lock(n)?;
         let ltr_pk = self.keys.lataris_key(n)?.public_key();
         let btc_key = self.keys.htlc_key(n)?;
@@ -116,6 +177,8 @@ impl Engine {
             version: 0,
             ltr_fees: crate::lataris::bump::LtrFees::default(),
             sweeps: Vec::new(),
+            confirmed_amount: None,
+            watch: None,
         };
         rec.sibling = Some(terms.lataris_tree(&*self.rules)?.taker_sibling().to_bytes());
         rec.note(self.clock.now(), "terms signed and both locks rebuilt");
@@ -128,18 +191,28 @@ impl Engine {
         Ok(rec.id)
     }
 
-    /// The next index whose hash lock has no trace on any chain (design §4.2).
-    fn fresh_index(&self) -> Result<u32> {
-        for _ in 0..FRESH_INDEX_TRIES {
-            let n = self.store.next_index()?;
+    /// The next index whose hash lock has no trace on any chain (design §4.2). Used once, `H_n`
+    /// may have its `x` in the open, so doubt counts as used here: a payment to the deposit
+    /// address proven in a block the sources do not share skips the index, and an address whose
+    /// history cannot be read refuses the swap for now. A transaction its own source cannot give
+    /// skips the index too, but only [`UNSERVED_SKIPS`] times: a source that lists one for every
+    /// address makes them up. One that a restore from the words could miss is refused.
+    fn fresh_index(&self) -> Result<SwapIndex> {
+        let mut unserved = 0u32;
+        take_index(&*self.store, |n| {
+            self.within_reach(n)?;
             let deposit = p2wpkh(self.keys.deposit_key(n)?.public());
-            if self.btc.script_history(&deposit)?.is_empty()
-                && !super::restore::index_used_on_lataris(self, n)?
-            {
-                return Ok(n);
-            }
-        }
-        Err(SwapError::Key("no unused swap index in 20 tries".into()))
+            let history = self.btc.script_history(&deposit)?;
+            let free = match self.btc.trace(&history, &deposit)? {
+                Trace::None => true,
+                Trace::Unserved => {
+                    unserved = unserved.saturating_add(1);
+                    unserved > UNSERVED_SKIPS
+                }
+                Trace::Disputed | Trace::Agreed => false,
+            };
+            Ok(free && !super::restore::index_used_on_lataris(self, n)?)
+        })
     }
 
     /// The Bitcoin address to send the deposit to (the taker sells BTC).
@@ -161,7 +234,7 @@ impl Engine {
             State::Locked => self.taker_wait_for_maker(rec, &terms),
             State::Claiming => self.claiming(rec, &terms),
             State::RefundPending | State::Refunding => watchdog::refund(self, rec, &terms),
-            State::Done | State::Refunded | State::Abandoned => Ok(()),
+            State::Done | State::Refunded | State::Abandoned | State::Watching => Ok(()),
         }
     }
 
@@ -421,6 +494,13 @@ impl Engine {
                 );
                 return Ok(());
             }
+        }
+        // The user, not the chains, knows whether that is the amount agreed on. I3 goes first:
+        // unconfirmed when its time passes, the swap refunds like any other left too late.
+        if rec.awaits_amount(terms) {
+            rec.attention
+                .push(super::restore::CONFIRM_AMOUNT.to_string());
+            return Ok(());
         }
         let x = self.keys.preimage(rec.n)?;
         let raw = match lock {

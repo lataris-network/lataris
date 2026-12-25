@@ -75,6 +75,7 @@ const MAX_UNLOCK_SECS: u64 = 100_000_000;
 pub const SWAP_METHODS: &[&str] = &[
     "addswapmaker",
     "cancelswap",
+    "confirmswap",
     "getswap",
     "getswapinfo",
     "getswapquotes",
@@ -99,6 +100,7 @@ pub const METHODS: &[&str] = &[
     "changepassword",
     "checkrecoverysheets",
     "combinepslt",
+    "confirmswap",
     "cpfp",
     "createbumppslt",
     "createcancelpslt",

@@ -39,6 +39,9 @@ pub const LOCK_GAS_TOKEN: u64 = 160_000;
 pub const CLAIM_GAS: u64 = 180_000;
 /// A refund, the push included.
 pub const REFUND_GAS: u64 = 160_000;
+/// A claim or refund that pays a plain address, as every swap's does (the gas report's median for a
+/// claim is 92,000): the least one is ever sent with.
+pub const PLAIN_PAY_GAS: u64 = 110_000;
 /// An ERC-20 `approve`.
 pub const APPROVE_GAS: u64 = 70_000;
 
@@ -116,6 +119,26 @@ pub mod u128_string {
         String::deserialize(d)?
             .parse()
             .map_err(serde::de::Error::custom)
+    }
+}
+
+/// Serde for an optional `u128` as a decimal string.
+pub mod opt_u128_string {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    /// As a decimal string, or null.
+    pub fn serialize<S: Serializer>(v: &Option<u128>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(v) => s.collect_str(v),
+            None => s.serialize_none(),
+        }
+    }
+
+    /// From a decimal string, or null.
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u128>, D::Error> {
+        Option::<String>::deserialize(d)?
+            .map(|v| v.parse().map_err(serde::de::Error::custom))
+            .transpose()
     }
 }
 

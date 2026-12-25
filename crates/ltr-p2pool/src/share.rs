@@ -10,8 +10,7 @@ use ltr_primitives::{BlockHeader, Decode, DecodeError, Encode, OutputLock, Reade
 use crate::ShareId;
 use crate::hash;
 use crate::params::{
-    LOCK_VERSIONS, MAX_BRANCH, MAX_SHARE_MESSAGE, MAX_TXS, MAX_UNCLES, MAX_WITNESS_ITEM,
-    MIN_WITNESS_ITEM,
+    LOCK_VERSIONS, MAX_BRANCH, MAX_SHARE_MESSAGE, MAX_UNCLES, MAX_WITNESS_ITEM, MIN_WITNESS_ITEM,
 };
 
 /// The witness item's first bytes: `"LTRP"` and the version 1 (§5.2).
@@ -109,12 +108,15 @@ pub struct ShareData {
     pub coinbase_value: u64,
     /// The share target, compact.
     pub share_bits: u32,
+    /// The time of the chain's first share, which §5.3's schedule counts from: the parent's, or for the first share its
+    /// own header's. So a chain whose beginning nobody keeps can still be checked.
+    pub anchor_time: u64,
 }
 
 impl ShareData {
-    /// The encoding's length: 88 bytes and 32 for each uncle.
+    /// The encoding's length: 96 bytes and 32 for each uncle.
     pub fn encoded_len(&self) -> usize {
-        88 + 32 * self.uncles.len()
+        96 + 32 * self.uncles.len()
     }
 }
 
@@ -130,6 +132,7 @@ impl Encode for ShareData {
         self.payout.encode_to(out);
         out.extend_from_slice(&self.coinbase_value.to_le_bytes());
         out.extend_from_slice(&self.share_bits.to_le_bytes());
+        out.extend_from_slice(&self.anchor_time.to_le_bytes());
     }
 }
 
@@ -164,17 +167,9 @@ impl Decode for ShareData {
             payout,
             coinbase_value,
             share_bits: r.u32()?,
+            anchor_time: r.u64()?,
         })
     }
-}
-
-/// A share's form: pruned, or full with the wtxids of the block's other transactions (§5.1).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Form {
-    /// Header, data, witness item and branches only.
-    Pruned,
-    /// Also the wtxids of the block's other transactions, in block order.
-    Full(Vec<Hash256>),
 }
 
 /// A share as sent (§5.1).
@@ -190,8 +185,6 @@ pub struct Share {
     pub txid_branch: Vec<Hash256>,
     /// The coinbase wtxid's merkle path to `witness_root`, leaf end first.
     pub wtxid_branch: Vec<Hash256>,
-    /// Pruned or full.
-    pub form: Form,
 }
 
 impl Share {
@@ -210,16 +203,6 @@ impl Encode for Share {
             write_compact_size(out, branch.len() as u64);
             for h in branch {
                 out.extend_from_slice(h.as_bytes());
-            }
-        }
-        match &self.form {
-            Form::Pruned => out.push(0),
-            Form::Full(wtxids) => {
-                out.push(1);
-                write_compact_size(out, wtxids.len() as u64);
-                for h in wtxids {
-                    out.extend_from_slice(h.as_bytes());
-                }
             }
         }
     }
@@ -249,18 +232,12 @@ impl Decode for Share {
         if txid_branch.len() != wtxid_branch.len() {
             return Err(DecodeError::Invalid("branches of different lengths"));
         }
-        let form = match r.u8()? {
-            0 => Form::Pruned,
-            1 => Form::Full(hashes(r, "wtxids", MAX_TXS - 1)?),
-            _ => return Err(DecodeError::Invalid("form")),
-        };
         Ok(Self {
             header,
             data,
             cb_witness,
             txid_branch,
             wtxid_branch,
-            form,
         })
     }
 }

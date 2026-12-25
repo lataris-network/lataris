@@ -22,9 +22,10 @@ pub mod restore;
 pub mod sweep;
 pub mod taker;
 pub mod watchdog;
+pub mod watching;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -318,6 +319,13 @@ impl Engine {
         if rec.state.is_final() {
             return Ok(rec.state);
         }
+        if rec
+            .watch
+            .as_ref()
+            .is_some_and(|w| w.rests(self.clock.now()))
+        {
+            return Ok(rec.state);
+        }
         let before = rec.clone();
         rec.attention.clear();
         let r = match rec.role {
@@ -325,17 +333,10 @@ impl Engine {
             Role::Maker => self.maker_step(&mut rec),
         };
         if let Err(e) = r {
-            match e {
-                // A source that fails or disagrees, or a refused broadcast, is not the end:
-                // the record says so and the next step tries again.
-                SwapError::Source { .. }
-                | SwapError::Disagree(_)
-                | SwapError::Http(_)
-                | SwapError::Refused(_) => {
-                    rec.attention.push(e.to_string());
-                }
-                other => return Err(other),
+            if !is_passing(&e) {
+                return Err(e);
             }
+            rec.attention.push(e.to_string());
         }
         if rec != before {
             self.save(&mut rec)?;
@@ -775,6 +776,18 @@ impl Engine {
         rec.state = state;
         rec.note(self.clock.now(), format!("{state:?}: {why}"));
     }
+}
+
+/// A source that fails or disagrees, or a refused broadcast, is not the end of a step: the record says
+/// so and the next step tries again.
+pub(crate) const fn is_passing(e: &SwapError) -> bool {
+    matches!(
+        e,
+        SwapError::Source { .. }
+            | SwapError::Disagree(_)
+            | SwapError::Http(_)
+            | SwapError::Refused(_)
+    )
 }
 
 /// `fund_by` and `lock_by` of a swap accepted at `now` under `schedule` by a maker giving at

@@ -1397,7 +1397,13 @@ pub(crate) mod tests {
             Ok(ltr_wallet::genesis_hash(Network::Regtest))
         }
         fn header(&self, _: &ltr_primitives::BlockHash) -> Result<crate::node::HeaderInfo, String> {
-            Err("no headers here".into())
+            Ok(crate::node::HeaderInfo {
+                height: 0,
+                time: ltr_consensus::params(Network::Regtest).genesis.header.time,
+                chainwork: ltr_consensus::pow::U256::from(1_u64),
+                active: true,
+                prev: None,
+            })
         }
         fn follow_events(&self, _: &mut dyn FnMut(&str) -> bool) -> Result<(), String> {
             Err("no event stream".into())
@@ -1930,6 +1936,8 @@ pub(crate) mod tests {
             version: 0,
             ltr_fees: ltr_swap::lataris::bump::LtrFees::default(),
             sweeps: Vec::new(),
+            confirmed_amount: None,
+            watch: None,
         }
     }
 
@@ -2077,17 +2085,13 @@ pub(crate) mod tests {
         assert_eq!(pairs(&svc)[1]["reason"], "no_ethereum_deployment");
 
         // The local network's deployment, but its operators do not answer.
-        let anvil = ltr_wallet_api::swap::EthDeployment::from_json(
-            r#"{"chain_id":31337,"contract":"0x5FbDB2315678afecb367f032d93F642f64180aa3","code_hash":"0x1111111111111111111111111111111111111111111111111111111111111111"}"#,
-        )
-        .unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let svc = service(&tmp.path().join("w"));
         svc.attach_swaps(SwapConfig {
             bitcoin,
             ethereum: ltr_wallet_api::swap::EthereumSources {
                 rpc,
-                deployment: Some(anvil),
+                deployment: Some(anvil()),
             },
             ..SwapConfig::none()
         });
@@ -2128,12 +2132,8 @@ pub(crate) mod tests {
         (url, taken)
     }
 
-    /// A service over a new wallet, synced to the memory node's chain, with swaps over two counting
-    /// Esplora servers. Returns it with the two counts.
-    fn swap_service_over_counting_esplora(
-        dir: &Path,
-        restored: bool,
-    ) -> (Arc<Service>, [Arc<std::sync::atomic::AtomicUsize>; 2]) {
+    /// A service over a new wallet, or one `restored` from its words, synced to the memory node's chain.
+    fn synced_service(dir: &Path, restored: bool) -> Arc<Service> {
         let options = WalletOptions {
             kdf: KdfParams::INSECURE_TEST,
             lookahead: 25,
@@ -2164,6 +2164,15 @@ pub(crate) mod tests {
             .unwrap(),
         );
         svc.sync_once().unwrap().unwrap();
+        svc
+    }
+
+    /// [`synced_service`] with swaps over two counting Esplora servers, and the two counts.
+    fn swap_service_over_counting_esplora(
+        dir: &Path,
+        restored: bool,
+    ) -> (Arc<Service>, [Arc<std::sync::atomic::AtomicUsize>; 2]) {
+        let svc = synced_service(dir, restored);
         let (a, hits_a) = counting_esplora();
         let (b, hits_b) = counting_esplora();
         assert!(svc.attach_swaps(SwapConfig {
@@ -2210,6 +2219,138 @@ pub(crate) mod tests {
         assert!(hits(&counts) > 0, "the restored wallet looked");
     }
 
+    /// A deployment on the local network.
+    fn anvil() -> ltr_wallet_api::swap::EthDeployment {
+        ltr_wallet_api::swap::EthDeployment::from_json(
+            r#"{"chain_id":31337,"contract":"0x5FbDB2315678afecb367f032d93F642f64180aa3","code_hash":"0x1111111111111111111111111111111111111111111111111111111111111111"}"#,
+        )
+        .unwrap()
+    }
+
+    /// An Esplora server that drops every request (0), lists one made-up transaction for every address that
+    /// it cannot give (1), or knows none (2), and counts the requests.
+    fn moody_esplora(mood: Arc<AtomicU64>) -> (String, Arc<AtomicU64>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let taken = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&taken);
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                count.fetch_add(1, Ordering::SeqCst);
+                let mood = mood.load(Ordering::SeqCst);
+                if mood == 0 {
+                    continue;
+                }
+                let mut head = [0u8; 2_048];
+                let n = std::io::Read::read(&mut s, &mut head).unwrap_or(0);
+                let asked = String::from_utf8_lossy(&head[..n]).into_owned();
+                let (status, body) = if asked.starts_with("GET /tx/") {
+                    ("404 Not Found", String::new())
+                } else if mood == 1 && asked.contains("/txs ") {
+                    let id = "ab".repeat(32);
+                    ("200 OK", format!("[{{\"txid\":\"{id}\"}}]"))
+                } else {
+                    ("200 OK", "[]".to_owned())
+                };
+                let len = body.len();
+                let _ = std::io::Write::write_all(
+                    &mut s,
+                    format!("HTTP/1.1 {status}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}")
+                        .as_bytes(),
+                );
+            }
+        });
+        (url, taken)
+    }
+
+    #[test]
+    fn a_restore_that_did_not_finish_is_told_and_made_again() {
+        // covers: docs/SWAPS.md (a restored wallet finds the swaps of the device it replaces): until one search
+        // of its words is complete it says so, and it searches again, less and less often
+        use ltr_swap::clock::ManualClock;
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = synced_service(&tmp.path().join("w"), true);
+        let (moods, clock) = (
+            [Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0))],
+            Arc::new(ManualClock::new(1_000)),
+        );
+        let servers = moods.clone().map(moody_esplora);
+        let config = SwapConfig {
+            bitcoin: ltr_wallet_api::swap::BitcoinSources::Esplora(
+                servers.iter().map(|(url, _)| url.clone()).collect(),
+            ),
+            ..SwapConfig::none()
+        };
+        let host: Weak<dyn Host> = Arc::downgrade(&svc) as Weak<Service>;
+        let rt = SwapRuntime::new(host, Network::Regtest, config).with_clock(clock.clone());
+        assert!(svc.swaps.set(Arc::new(rt)).is_ok());
+        let info =
+            || methods::call(&svc, "getswapinfo", &json!([])).unwrap()["restore_note"].clone();
+        // How many requests one step makes, `secs` later.
+        let step = |secs| {
+            let taken = || {
+                servers
+                    .iter()
+                    .map(|(_, n)| n.load(Ordering::SeqCst))
+                    .sum::<u64>()
+            };
+            let before = taken();
+            clock.advance(secs);
+            svc.swaps().unwrap().tick().unwrap();
+            taken() - before
+        };
+        assert!(info().as_str().unwrap().contains("has not finished"));
+        methods::call(&svc, "unlock", &json!([PW, 600])).unwrap();
+        assert!(step(0) > 0);
+        assert_eq!(step(59), 0, "not at every step");
+        assert!(step(1) > 0);
+        assert!(info().as_str().unwrap().contains("has not finished"));
+        // They answer; one lists something that no server has.
+        moods[0].store(2, Ordering::SeqCst);
+        moods[1].store(1, Ordering::SeqCst);
+        assert_eq!(step(119), 0, "twice as long");
+        assert!(step(1) > 0);
+        let said = info().as_str().unwrap().to_owned();
+        assert!(
+            said.contains("no server gave") && said.contains(&servers[1].0),
+            "{said}"
+        );
+        assert_eq!(step(239), 0);
+        moods[1].store(2, Ordering::SeqCst);
+        assert!(step(1) > 0);
+        assert_eq!(info(), Value::Null);
+        assert_eq!(step(1_000_000), 0, "done");
+    }
+
+    #[test]
+    fn a_restore_says_that_the_ethereum_servers_do_not_answer() {
+        // covers: docs/WALLET.md (`restoreswaps`, `getswapinfo`): what was not looked for is said, also after the
+        // user's own search, which counts for the Bitcoin pairs as the wallet's would
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = synced_service(&tmp.path().join("w"), true);
+        let mood = Arc::new(AtomicU64::new(2));
+        let servers = [mood.clone(), mood].map(|m| moody_esplora(m).0);
+        assert!(svc.attach_swaps(SwapConfig {
+            bitcoin: ltr_wallet_api::swap::BitcoinSources::Esplora(servers.to_vec()),
+            ethereum: ltr_wallet_api::swap::EthereumSources {
+                rpc: vec!["http://127.0.0.1:9".into(), "http://127.0.0.1:10".into()],
+                deployment: Some(anvil()),
+            },
+            ..SwapConfig::none()
+        }));
+        let note = || {
+            let info = methods::call(&svc, "getswapinfo", &json!([])).unwrap();
+            info["restore_note"].as_str().unwrap().to_owned()
+        };
+        assert!(note().contains("Bitcoin swaps") && note().contains("Ethereum swaps"));
+        methods::call(&svc, "unlock", &json!([PW, 600])).unwrap();
+        let r = methods::call(&svc, "restoreswaps", &json!([])).unwrap();
+        let said = r["note"].as_str().unwrap();
+        assert!(said.contains("Ethereum servers do not answer"), "{said}");
+        assert!(!note().contains("Bitcoin swaps"), "{}", note());
+        assert!(note().contains("Ethereum swaps"));
+    }
+
     #[test]
     fn looking_for_swaps_in_the_words_is_an_explicit_request() {
         // covers: security review D, L4 ("Look for swaps in the recovery words" still reads the chains)
@@ -2218,6 +2359,67 @@ pub(crate) mod tests {
         methods::call(&svc, "unlock", &json!([PW, 600])).unwrap();
         let _ = methods::call(&svc, "restoreswaps", &json!([]));
         assert!(hits(&counts) > 0, "the request reached the servers");
+    }
+
+    #[test]
+    fn two_addresses_of_one_server_start_no_swap() {
+        // covers: docs/SWAPS.md "Chain access" (the servers must be different ones); what is open goes on
+        use ltr_swap::terms::{Direction, Quote, Signed};
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(&tmp.path().join("w"));
+        svc.attach_swaps(SwapConfig {
+            bitcoin: ltr_wallet_api::swap::BitcoinSources::Esplora(vec![
+                "http://127.0.0.1:9".into(),
+                "http://localhost:9/api".into(),
+            ]),
+            ethereum: ltr_wallet_api::swap::EthereumSources {
+                rpc: vec![
+                    "http://127.0.0.1:10/a".into(),
+                    "http://127.0.0.1:10/b".into(),
+                ],
+                ..Default::default()
+            },
+            ..SwapConfig::none()
+        });
+        methods::call(&svc, "unlock", &json!([PW, 60])).unwrap();
+        for (direction, kind) in [
+            ("sell_btc_for_ltr", "Bitcoin"),
+            ("sell_eth_for_ltr", "Ethereum"),
+        ] {
+            let e = methods::call(&svc, "getswapquotes", &json!([direction, "1"])).unwrap_err();
+            assert!(
+                e.message.contains(&format!("the same {kind} server")),
+                "{}",
+                e.message
+            );
+        }
+        let rt = svc.swaps().unwrap();
+        let tip = ltr_swap::chain::ChainTip {
+            height: 1,
+            hash: [0; 32],
+            time: 0,
+            mtp: 0,
+        };
+        let quote = Quote {
+            quote_id: [1; 16],
+            networks: rt.networks(),
+            direction: Direction::SellBtcForLtr,
+            amount_c1: 100_000,
+            amount_c2: 100_000_000,
+            expires: u64::MAX,
+            lataris_tip: tip,
+            bitcoin_tip: tip,
+        };
+        let signed = Signed {
+            bytes: quote.encode(),
+            signature: vec![],
+        };
+        let e = rt
+            .start(&signed, "http://127.0.0.1:11", None, None)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("the same Bitcoin server"), "{e}");
+        methods::call(&svc, "listswaps", &json!([])).unwrap();
     }
 
     #[test]
@@ -2274,6 +2476,117 @@ pub(crate) mod tests {
             }
         });
         (url, taken)
+    }
+
+    /// A server that answers every request with the JSON `body`.
+    fn canned_server(body: String) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut request = [0; 4096];
+                let _ = s.read(&mut request);
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        url
+    }
+
+    /// Wait until `taken` counts a connection, then check that a call that changes a swap is answered at
+    /// once.
+    fn swaps_answer_while_asked(rt: &Arc<SwapRuntime>, taken: &std::sync::atomic::AtomicUsize) {
+        let waited = Instant::now();
+        while taken.load(Ordering::SeqCst) == 0 {
+            assert!(
+                waited.elapsed() < Duration::from_secs(20),
+                "the Bitcoin server was never asked"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (done, ended) = std::sync::mpsc::channel();
+        let other = Arc::clone(rt);
+        std::thread::spawn(move || {
+            let _ = done.send(other.refund_now(&"00".repeat(16)));
+        });
+        let r = ended
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the other swaps wait for the Bitcoin server");
+        assert!(r.unwrap_err().message.contains("no swap with this id"));
+    }
+
+    #[test]
+    fn a_silent_bitcoin_server_holds_up_no_open_swap_during_a_start_or_a_restore() {
+        // covers: docs/lips/draft-swaps.md, "Chain reading" (the index of a new swap is found, and a
+        // restore reads, without the lock that steps the open swaps)
+        use ltr_swap::protocol::InfoResponse;
+        use ltr_swap::terms::{Direction, Quote, Signed};
+        let tip = ltr_swap::chain::ChainTip {
+            height: 1,
+            hash: [0; 32],
+            time: 0,
+            mtp: 0,
+        };
+        for restore in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (svc, _) = swap_service_over_counting_esplora(&tmp.path().join("w"), false);
+            let networks = svc.swaps().unwrap().networks();
+            let key = ltr_swap::keys::SwapKeys::from_seed(&[22; 64], networks)
+                .unwrap()
+                .maker_identity()
+                .unwrap();
+            let maker = canned_server(
+                serde_json::to_string(&InfoResponse {
+                    api_version: 1,
+                    name: "m".into(),
+                    identity_pk: hex::encode(key.public_key().as_bytes()),
+                    networks,
+                    pairs: vec![],
+                    lataris_tip: tip,
+                    bitcoin_tip: tip,
+                    paused: false,
+                })
+                .unwrap(),
+            );
+            let (silent, taken) = silent_maker();
+            let (other, _) = silent_maker();
+            let host: Arc<dyn Host> = svc.clone();
+            let rt = Arc::new(SwapRuntime::new(
+                Arc::downgrade(&host),
+                Network::Regtest,
+                SwapConfig {
+                    bitcoin: ltr_wallet_api::swap::BitcoinSources::Esplora(vec![silent, other]),
+                    makers: vec![maker.clone()],
+                    ..SwapConfig::none()
+                },
+            ));
+            methods::call(&svc, "unlock", &json!([PW, 600])).unwrap();
+            let asking = Arc::clone(&rt);
+            std::thread::spawn(move || {
+                if restore {
+                    return asking.restore();
+                }
+                let quote = Quote {
+                    quote_id: [1; 16],
+                    networks,
+                    direction: Direction::SellBtcForLtr,
+                    amount_c1: 100_000,
+                    amount_c2: 100_000_000,
+                    expires: u64::MAX,
+                    lataris_tip: tip,
+                    bitcoin_tip: tip,
+                };
+                let genesis = *ltr_wallet::genesis_hash(Network::Regtest).as_bytes();
+                let signed = Signed::sign(&key, &genesis, quote.encode()).unwrap();
+                asking.start(&signed, &maker, None, None)
+            });
+            swaps_answer_while_asked(&rt, &taken);
+        }
     }
 
     #[test]

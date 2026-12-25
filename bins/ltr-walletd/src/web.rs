@@ -275,6 +275,7 @@ pub const WEB_METHODS: &[&str] = &[
     "checkrecoverysheets",
     "checkrecoverywords",
     "combinepslt",
+    "confirmswap",
     "createbumppslt",
     "createcancelpslt",
     "createcpfppslt",
@@ -357,6 +358,7 @@ pub const WEB_METHODS: &[&str] = &[
 /// addresses, and refuses a browser session while the wallet is locked).
 pub const WEB_SIGNING_METHODS: &[&str] = &[
     "cancelswap",
+    "confirmswap",
     "createvault",
     "exportmultisigkeys",
     "getvaultrecoverykey",

@@ -3,8 +3,10 @@
 //! - Bitcoin: BIP32 from the [WAL-1] seed, BIP84 account 7': deposit `m/84'/c'/7'/0/n` (P2WPKH),
 //!   HTLC key `m/84'/c'/7'/1/n`; `c` is 0 on main, 1 elsewhere.
 //! - Lataris leaves: `m/204'/coin'/4'/0'/n'` ([WAL-2]).
-//! - Secrets: `ξ = m/206'/coin'/n'/j'` ([WAL-2] style); `x = TaggedHash("LTR/swappre", ξ_2)`,
-//!   `k_memo = ξ_3`, `H = SHA256(x)`.
+//! - Secrets: `ξ = m/206'/coin'/n'/j'` ([WAL-2] style); `x = TaggedHash("LTR/swappre", ξ_2)` of a
+//!   Bitcoin pair, `ξ_4` in its place of an Ethereum pair, `k_memo = ξ_3`, `H = SHA256(x)`. Each
+//!   chain has secrets of its own, so an index both have used (a wallet restored from its words
+//!   starts new swaps before either restore has ended) never puts one `x` in two swaps.
 //! - A maker's identity key (signs quotes and terms): ML-DSA-65 from `ξ(m/207'/coin'/0')`.
 //!
 //! `n` is one counter for every chain. Nothing here is stored: everything is derived again. A
@@ -37,10 +39,13 @@ pub const MAKER_ID_PURPOSE: u32 = 207;
 pub const DEPOSIT_CHAIN: u32 = 0;
 /// The HTLC-key chain of account 7'.
 pub const HTLC_CHAIN: u32 = 1;
-/// `j` of the preimage's secret.
+/// `j` of the preimage's secret of a Bitcoin pair, and of the first Ethereum pairs' swaps on the test
+/// networks ([`SwapKeys::evm_hash_locks`]).
 pub const SECRET_PREIMAGE: u32 = 2;
 /// `j` of the memo key.
 pub const SECRET_MEMO: u32 = 3;
+/// `j` of the preimage's secret of an Ethereum pair.
+pub const SECRET_PREIMAGE_EVM: u32 = 4;
 
 /// A secp256k1 key with its compressed public key.
 #[derive(Clone)]
@@ -99,6 +104,8 @@ struct Retained {
     lataris: Zeroizing<[u8; 32]>,
     /// ξ of `m/206'/coin'/n'/2'` (the preimage's secret).
     preimage: Zeroizing<[u8; 32]>,
+    /// ξ of `m/206'/coin'/n'/4'`.
+    preimage_evm: Zeroizing<[u8; 32]>,
     /// The memo key.
     memo: Zeroizing<[u8; 32]>,
 }
@@ -164,6 +171,7 @@ impl SwapKeys {
                 htlc: self.htlc_key(n)?,
                 lataris: derive_xi(seed, &self.lataris_path(n)?.elements()),
                 preimage: self.secret(n, SECRET_PREIMAGE)?,
+                preimage_evm: self.secret(n, SECRET_PREIMAGE_EVM)?,
                 memo: self.secret(n, SECRET_MEMO)?,
             }),
         }
@@ -246,26 +254,59 @@ impl SwapKeys {
             )),
             Source::Retained(m) => {
                 let r = m.get(&n).ok_or_else(|| locked(n))?;
-                Ok(if j == SECRET_PREIMAGE {
-                    r.preimage.clone()
-                } else {
-                    r.memo.clone()
+                Ok(match j {
+                    SECRET_PREIMAGE => r.preimage.clone(),
+                    SECRET_PREIMAGE_EVM => r.preimage_evm.clone(),
+                    _ => r.memo.clone(),
                 })
             }
         }
     }
 
-    /// The preimage `x` of swap `n`.
-    pub fn preimage(&self, n: u32) -> Result<Zeroizing<[u8; 32]>> {
-        let xi = self.secret(n, SECRET_PREIMAGE)?;
+    fn x(&self, n: u32, j: u32) -> Result<Zeroizing<[u8; 32]>> {
+        let xi = self.secret(n, j)?;
         Ok(Zeroizing::new(
             tagged(SwapTag::SwapPre, xi.as_slice()).to_bytes(),
         ))
     }
 
-    /// The hash lock `H = SHA256(x)` of swap `n`.
+    /// The preimage `x` of swap `n` of a Bitcoin pair.
+    pub fn preimage(&self, n: u32) -> Result<Zeroizing<[u8; 32]>> {
+        self.x(n, SECRET_PREIMAGE)
+    }
+
+    /// The hash lock `H = SHA256(x)` of swap `n` of a Bitcoin pair.
     pub fn hash_lock(&self, n: u32) -> Result<[u8; 32]> {
         Ok(hash_lock_of(&*self.preimage(n)?))
+    }
+
+    /// The hash lock of a new swap `n` of an Ethereum pair.
+    pub fn evm_hash_lock(&self, n: u32) -> Result<[u8; 32]> {
+        Ok(hash_lock_of(&*self.x(n, SECRET_PREIMAGE_EVM)?))
+    }
+
+    /// The hash locks an Ethereum pair's swap `n` can have: [`Self::evm_hash_lock`]'s and, outside
+    /// main (where none was made that way), the one of the first such swaps, whose secret was the
+    /// Bitcoin pairs'.
+    pub fn evm_hash_locks(&self, n: u32) -> Result<Vec<[u8; 32]>> {
+        let mut all = vec![self.evm_hash_lock(n)?];
+        if self.networks.lataris != ltr_primitives::Network::Main {
+            all.push(self.hash_lock(n)?);
+        }
+        Ok(all)
+    }
+
+    /// The preimage of `hash_lock`, an Ethereum pair's swap `n`.
+    pub fn evm_preimage(&self, n: u32, hash_lock: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
+        for j in [SECRET_PREIMAGE_EVM, SECRET_PREIMAGE] {
+            let x = self.x(n, j)?;
+            if hash_lock_of(&x) == *hash_lock {
+                return Ok(x);
+            }
+        }
+        Err(SwapError::Key(format!(
+            "the hash lock of this swap is not one of index {n}"
+        )))
     }
 
     /// The memo key of swap `n`.
@@ -407,6 +448,15 @@ mod tests {
             );
             assert_eq!(*kept.preimage(n).unwrap(), *keys.preimage(n).unwrap());
             assert_eq!(kept.hash_lock(n).unwrap(), keys.hash_lock(n).unwrap());
+            let evm = keys.evm_hash_locks(n).unwrap();
+            assert_eq!(kept.evm_hash_locks(n).unwrap(), evm);
+            assert_eq!(evm.len(), 2);
+            assert_ne!(evm[0], evm[1]);
+            for h in &evm {
+                let x = kept.evm_preimage(n, h).unwrap();
+                assert_eq!(sha256(x.as_slice()).to_bytes(), *h);
+            }
+            assert!(kept.evm_preimage(n, &[0; 32]).is_err());
             assert_eq!(*kept.memo_key(n).unwrap(), *keys.memo_key(n).unwrap());
         }
         // Any other index needs the words (an unlock).

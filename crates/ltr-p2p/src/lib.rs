@@ -3,7 +3,8 @@
 //!
 //! The service (and the modules only it uses) needs the node: it is behind the `node` feature,
 //! on by default. Without it the crate is the protocol alone (wire format, transport, identity,
-//! address manager, seeds, SOCKS5), for a light client that keeps no chain of its own.
+//! address manager, seeds, SOCKS5, proof-of-work budgets and inbound eviction), for a light client
+//! that keeps no chain of its own and for the pool's share network (`ltr-p2pool`).
 //!
 //! Sockets are driven by tokio; all protocol state lives on one message-handler thread
 //! ([`handler`]), which calls the node directly. Control requests from RPC run on that thread
@@ -18,7 +19,6 @@ pub mod asmap;
 pub mod authbudget;
 pub mod banlist;
 pub mod cmpct;
-#[cfg(feature = "node")]
 pub mod evict;
 #[cfg(feature = "node")]
 mod handler;
@@ -31,7 +31,6 @@ pub mod orphans;
 pub mod overlay;
 #[cfg(feature = "node")]
 mod peer;
-#[cfg(feature = "node")]
 pub mod powbudget;
 #[cfg(feature = "node")]
 pub mod presync;

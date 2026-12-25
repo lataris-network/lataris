@@ -166,6 +166,10 @@ impl Engine {
             t2,
             now,
         } = prepared;
+        // Once more: the chain reads of the preparation may have taken longer than the quote lasts.
+        if self.clock.now() > q.expires {
+            return Err(SwapError::Refused("the quote has expired".into()));
+        }
         if (self.paused)() {
             return Err(SwapError::Refused("paused".into()));
         }
@@ -226,6 +230,8 @@ impl Engine {
             version: 0,
             ltr_fees: crate::lataris::bump::LtrFees::default(),
             sweeps: Vec::new(),
+            confirmed_amount: None,
+            watch: None,
         };
         rec.note(now, "terms signed");
         // Created once: of two acceptances of one quote racing, only one stores its terms.
@@ -246,7 +252,11 @@ impl Engine {
             .ok_or_else(|| SwapError::Store("no such swap".into()))?;
         Ok(StatusResponse {
             swap_id: hex::encode(rec.id),
-            state: rec.state,
+            // For the taker a swap that is only watched is one this maker locks nothing for.
+            state: match rec.state {
+                State::Watching => State::Abandoned,
+                state => state,
+            },
             lock_txid: rec
                 .own_lock
                 .as_ref()
@@ -257,8 +267,8 @@ impl Engine {
     }
 
     /// Co-sign the joint leaf so the taker gets its LTR back early. Only while this maker has
-    /// not locked; the swap is marked abandoned (stored) before the signature leaves, so the
-    /// maker never locks afterwards. Refused at once while a step holds the swap: a step that
+    /// not locked, by its record and by the chain; the swap is marked as only watched (stored) before
+    /// the signature leaves, so the maker never locks afterwards. Refused at once while a step holds the swap: a step that
     /// is funding the maker's lock finishes first, and the abort then finds it locked.
     pub fn maker_cosign_abort(&self, req: &AbortRequest) -> Result<AbortResponse> {
         let id = decode_array::<16>(&req.swap_id, "swap id")?;
@@ -274,7 +284,11 @@ impl Engine {
                 "no joint leaf to sign for this swap".into(),
             ));
         }
-        if !matches!(rec.state, State::Accepted | State::Abandoned) || rec.own_lock.is_some() {
+        if !matches!(
+            rec.state,
+            State::Accepted | State::Abandoned | State::Watching
+        ) || rec.own_lock.is_some()
+        {
             return Err(SwapError::Refused(
                 "this maker has locked: no early abort".into(),
             ));
@@ -292,14 +306,16 @@ impl Engine {
                 "not the joint leaf of this swap's lock".into(),
             ));
         }
+        // A lock this record does not know (an older copy of it) would leave the taker with both.
+        if self.own_address_used(&rec, &terms)? {
+            return Err(SwapError::Refused(
+                "coins were paid to this maker's lock: no early abort".into(),
+            ));
+        }
         // Never trust the message sent: rebuild it.
         let prepared = self.ltr.prepare_leaf_spend(plan)?;
-        if rec.state != State::Abandoned {
-            self.set_state(
-                &mut rec,
-                State::Abandoned,
-                "co-signed an early abort: never locking",
-            );
+        if rec.state == State::Accepted {
+            self.start_watching(&mut rec, "co-signed an early abort: never locking");
         }
         // Stored (compare and swap) before the signature leaves.
         self.save(&mut rec)?;
@@ -311,6 +327,9 @@ impl Engine {
 
     pub(crate) fn maker_step(&self, rec: &mut SwapRecord) -> Result<()> {
         let terms = rec.terms()?;
+        if rec.watch.is_some() && !rec.state.is_final() {
+            return self.maker_watch(rec, &terms);
+        }
         match rec.state {
             State::Accepted => self.maker_wait_for_taker(rec, &terms),
             State::Locked => self.maker_wait_for_preimage(rec, &terms),
@@ -324,13 +343,13 @@ impl Engine {
                 }
                 watchdog::refund(self, rec, &terms)
             }
-            State::Done | State::Refunded | State::Abandoned => Ok(()),
+            State::Done | State::Refunded | State::Abandoned | State::Watching => Ok(()),
         }
     }
 
     fn maker_wait_for_taker(&self, rec: &mut SwapRecord, terms: &Terms) -> Result<()> {
         if self.clock.now() > terms.lock_by {
-            self.set_state(rec, State::Abandoned, "lock_by passed: not locking");
+            self.maker_ends(rec, terms, "lock_by passed: not locking");
             return Ok(());
         }
         let c1 = terms.direction.c1();
@@ -339,9 +358,9 @@ impl Engine {
         if self.clock.now() > terms.fund_by.saturating_add(super::FUND_GRACE)
             && !self.taker_lock_seen(terms)?
         {
-            self.set_state(
+            self.maker_ends(
                 rec,
-                State::Abandoned,
+                terms,
                 "fund_by passed and no lock of the taker is visible: not locking",
             );
             return Ok(());
@@ -354,9 +373,9 @@ impl Engine {
         rec.other_outpoint = Some(lock);
         let _ = conf;
         if (self.paused)() {
-            self.set_state(
+            self.maker_ends(
                 rec,
-                State::Abandoned,
+                terms,
                 "paused: not locking (the taker refunds at T1 or aborts early)",
             );
             return Ok(());
@@ -369,13 +388,17 @@ impl Engine {
                 return Ok(());
             }
             Err(r) => {
-                self.set_state(
-                    rec,
-                    State::Abandoned,
-                    &format!("I2 refused ({r}): not locking"),
-                );
+                self.maker_ends(rec, terms, &format!("I2 refused ({r}): not locking"));
                 return Ok(());
             }
+        }
+        // Never a second lock: this record may be an older copy, put back after the first was sent.
+        if self.own_address_used(rec, terms)? {
+            self.start_watching(
+                rec,
+                "coins this record does not explain were paid to the address of the lock: not locking",
+            );
+            return Ok(());
         }
         // Nothing moved the swap on since this step read it (an abort co-signed, another
         // process): read it again just before funding.
@@ -435,7 +458,7 @@ impl Engine {
 
     /// Whether any source shows the taker's lock on C1 (the agreed amount), confirmed or in its
     /// mempool; an error when the sources cannot be read.
-    fn taker_lock_seen(&self, terms: &Terms) -> Result<bool> {
+    pub(crate) fn taker_lock_seen(&self, terms: &Terms) -> Result<bool> {
         match terms.direction.c1() {
             ChainId::Bitcoin => self
                 .btc
@@ -483,7 +506,12 @@ impl Engine {
     }
 
     /// Claim the taker's lock with `x`, at once (I4: Bitcoin at the 1-block estimate × 1.5).
-    fn maker_claim_c1(&self, rec: &mut SwapRecord, terms: &Terms, x: [u8; 32]) -> Result<()> {
+    pub(crate) fn maker_claim_c1(
+        &self,
+        rec: &mut SwapRecord,
+        terms: &Terms,
+        x: [u8; 32],
+    ) -> Result<()> {
         rec.preimage = Some(x);
         let c1 = terms.direction.c1();
         let found = match rec.other_outpoint {

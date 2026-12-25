@@ -54,14 +54,35 @@ pub fn header_time(header: &[u8; 80]) -> u32 {
     field4(header, 68)
 }
 
-fn parent(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
+fn node(a: &[u8; 32], b: &[u8; 32]) -> [u8; 64] {
     let mut cat = [0u8; 64];
     cat[..32].copy_from_slice(a);
     cat[32..].copy_from_slice(b);
-    sha256d(&cat).to_bytes()
+    cat
 }
 
-/// Whether `proof` takes `txid` to `root`.
+fn parent(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
+    sha256d(&node(a, b)).to_bytes()
+}
+
+/// Whether the 64 bytes of an inner node read as a transaction of one input and one output, the
+/// only shape a 64-byte transaction (without its witness) has. The tree does not mark its leaves:
+/// such a transaction in a block is also the node above two "hashes" its author chose, and the
+/// second can be the id of a transaction that is in no block. A real inner node has this shape
+/// about once in a thousand million.
+fn reads_as_transaction(node: &[u8; 64]) -> bool {
+    let byte = |at: usize| node.get(at).copied();
+    // Version 4, input count 1, outpoint 36, script length 1, script, sequence 4, output count 1,
+    // value 8, script length 1, script, lock time 4: the two scripts share the 4 bytes left.
+    let Some(input_script) = byte(41).filter(|s| *s <= 4) else {
+        return false;
+    };
+    let s = usize::from(input_script);
+    byte(4) == Some(1) && byte(46 + s) == Some(1) && byte(55 + s) == Some(4 - input_script)
+}
+
+/// Whether `proof` takes `txid` to `root`, through no node that could be a transaction itself
+/// ([`reads_as_transaction`]).
 pub fn verify_merkle(txid: &[u8; 32], proof: &MerkleProof, root: &[u8; 32]) -> bool {
     if proof.merkle.len() > 32
         || (proof.merkle.len() < 32 && u64::from(proof.pos) >> proof.merkle.len() != 0)
@@ -71,11 +92,15 @@ pub fn verify_merkle(txid: &[u8; 32], proof: &MerkleProof, root: &[u8; 32]) -> b
     let mut h = *txid;
     let mut pos = proof.pos;
     for s in &proof.merkle {
-        h = if pos & 1 == 0 {
-            parent(&h, s)
+        let above = if pos & 1 == 0 {
+            node(&h, s)
         } else {
-            parent(s, &h)
+            node(s, &h)
         };
+        if reads_as_transaction(&above) {
+            return false;
+        }
+        h = sha256d(&above).to_bytes();
         pos >>= 1;
     }
     &h == root
@@ -216,6 +241,40 @@ pub(crate) mod tests {
             assert!(!verify_merkle(txid, &wrong, &root));
         }
         assert_eq!(header_time(&header), 1_293_623_863);
+    }
+
+    /// A 64-byte transaction reads as the inner node above two hashes: its last 32 bytes could be
+    /// the id of a transaction that is in no block, one level below the real leaves.
+    #[test]
+    fn a_leaf_below_a_transaction_is_not_in_the_block() {
+        let made_up = [0xAB; 32];
+        // version, one input (36 bytes of outpoint, no script, sequence), one output of 8 + 1 + 4
+        // bytes, lock time: 64 bytes whose second half is the made-up id.
+        for script_len in 0..=4usize {
+            let mut tx = [0x11u8; 64];
+            tx[32..].copy_from_slice(&made_up);
+            tx[4] = 1;
+            tx[41] = u8::try_from(script_len).unwrap();
+            tx[46 + script_len] = 1;
+            tx[55 + script_len] = u8::try_from(4 - script_len).unwrap();
+            let left: [u8; 32] = tx[..32].try_into().unwrap();
+            let leaf: [u8; 32] = tx[32..].try_into().unwrap();
+            let real = sha256d(&tx).to_bytes();
+            let txids = [[7u8; 32], real];
+            let root = parent(&txids[0], &real);
+            let honest = MerkleProof {
+                block_height: 1,
+                pos: 1,
+                merkle: vec![txids[0]],
+            };
+            assert!(verify_merkle(&real, &honest, &root), "the transaction is");
+            let below = MerkleProof {
+                block_height: 1,
+                pos: 3,
+                merkle: vec![left, txids[0]],
+            };
+            assert!(!verify_merkle(&leaf, &below, &root), "script {script_len}");
+        }
     }
 
     #[test]

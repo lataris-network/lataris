@@ -112,6 +112,8 @@ impl BitcoindRpc {
 
 /// Blocks back from the tip that a script's history is looked for in.
 pub const HISTORY_WINDOW: u64 = 4_032;
+/// How much younger than its own time a block may be, seconds.
+const BLOCK_TIME_SLACK: u64 = 7_200;
 
 /// The transactions of a serialized block.
 fn block_txs(bytes: &[u8]) -> Result<Vec<Tx>> {
@@ -325,6 +327,22 @@ impl BitcoinSource for BitcoindRpc {
         Ok(out)
     }
 
+    fn history_since(&self, time: u64) -> Result<bool> {
+        let from = self.tip()?.height.saturating_sub(HISTORY_WINDOW);
+        if from == 0 {
+            return Ok(true);
+        }
+        let first = self.call(
+            "getblockheader",
+            json!([txid_to_hex(&self.block_hash(from)?), true]),
+        )?;
+        // A block may be younger than its own time says.
+        Ok(self
+            .u64_field(&first, "time")?
+            .saturating_add(BLOCK_TIME_SLACK)
+            < time)
+    }
+
     fn outspend(&self, outpoint: &OutPoint) -> Result<Option<[u8; 32]>> {
         let op = json!([[{"txid": outpoint.txid_hex(), "vout": outpoint.vout}]]);
         if let Ok(v) = self.call("gettxspendingprevout", op)
@@ -458,6 +476,35 @@ mod tests {
             None,
         );
         assert_eq!(r.tip().unwrap().height, 150);
+    }
+
+    /// Only the newest blocks are read: "never paid" holds for what is younger than the oldest of them.
+    #[test]
+    fn the_history_goes_back_to_the_oldest_block_read() {
+        const T: u64 = 1_800_000_300;
+        let (http, r) = rpc();
+        http.on_rpc("getbestblockhash", &format!("\"{HASH}\""), None);
+        http.on_rpc("getblockhash", &format!("\"{HASH}\""), None);
+        let at = |height: u64| {
+            http.on_rpc(
+                "getblockchaininfo",
+                &format!(r#"{{"chain":"regtest","blocks":{height}}}"#),
+                None,
+            );
+            http.on_rpc(
+                "getblockheader",
+                &format!(
+                    r#"{{"hash":"{HASH}","height":{height},"time":{T},"mediantime":1800000000}}"#
+                ),
+                None,
+            );
+        };
+        at(HISTORY_WINDOW);
+        assert!(r.history_since(0).unwrap(), "the whole chain is read");
+        at(HISTORY_WINDOW + 1);
+        assert!(r.history_since(T + BLOCK_TIME_SLACK + 1).unwrap());
+        assert!(!r.history_since(T + BLOCK_TIME_SLACK).unwrap());
+        assert!(!r.history_since(T).unwrap());
     }
 
     #[test]

@@ -49,14 +49,28 @@ and `T = T1`.
 - Bitcoin: BIP32 with HMAC key `"Bitcoin seed"`, BIP84 account 7': deposit `m/84'/c'/7'/0/n` (P2WPKH),
   HTLC key `m/84'/c'/7'/1/n`; `c` = 0 on main, 1 on every test network.
 - Lataris leaf key: `m/204'/coin'/4'/0'/n'` ([WAL-2]).
-- Secrets: `ξ_j = m/206'/coin'/n'/j'` ([WAL-2] derivation); `x = TaggedHash("LTR/swappre", ξ_2)`,
-  `k_memo = ξ_3`. `x` is never a key-generation seed.
+- Secrets: `ξ_j = m/206'/coin'/n'/j'` ([WAL-2] derivation); `x = TaggedHash("LTR/swappre", ξ_2)` for a Bitcoin
+  pair and `TaggedHash("LTR/swappre", ξ_4)` for an Ethereum pair, `k_memo = ξ_3`. `x` is never a key-generation
+  seed. (The first Ethereum-pair swaps, on test networks only, used `ξ_2`: a restore there tries both.)
 - A maker's identity key: ML-DSA-65 from `ξ(m/207'/coin'/0')`.
-- `n` is one counter for both chains. Before using `n` the wallet checks that its deposit address has no
-  history and no memo of its own rebuilds a lock with `H_n`.
+- `n` is one counter for both chains, and a start reads only its own chain. A wallet restored from its words can
+  so use an `n` on Bitcoin that it used on Ethereum before, or the reverse; as each chain has its own `ξ_j`, the
+  two swaps still have different secrets, whether a restore has ended or not. Before using `n` the wallet checks
+  that its deposit address has no history and no memo of its own rebuilds a lock with `H_n`. A transaction counts
+  as history when two sources list it, or when the one that lists it proves it: it pays the address and has a
+  Merkle proof to a header. If the sources do not share the proof's block, `n` is passed over too. What proves
+  nothing does not keep `n` from use for ever ("Chain reading": three indices are passed over).
 
 The engine never spends a deposit address that has no swap record or decryptable memo. A restore counts only
-indices that are funded or named by a memo toward the gap limit, and stops after 20 in a row with neither.
+indices that are funded or named by a memo toward the gap limit, and stops after 100 in a row with neither. A
+transaction only one source lists, without a proof to a block the sources share, is read (its memo may be the
+wallet's) but does not hold the gap open. So that a restore gets to every swap, a wallet leaves at most 50 indices in
+a row without a trace on the chain of the swap it starts: those of starts that failed or were never paid, those
+passed over, and those the other chain's swaps took. A start further on is refused. It names the wallet's own swap
+address at the last index in reach: once that has received a payment, of any amount, the count begins again there.
+The coins stay at that address, whose key comes from the words. A restore of a wallet without swaps asks each
+Bitcoin server for 100 address histories, and each Ethereum operator for the nonce and balance of 100 addresses; the
+contract's logs are searched only for an address that sent something, or an index a Lataris memo names.
 
 ### The memo (78 bytes)
 ```
@@ -73,12 +87,21 @@ taker_btc_pk}`, `GET /v1/swap/{id}`, `POST /v1/abort {swap_id, prepared}`. A quo
 (type byte `T`) have a canonical binary encoding (version 1, fixed-width little-endian fields, keys raw, the
 Bitcoin script length-prefixed by one byte) and are signed with ML-DSA-65 over
 `TaggedHash("LTR/swapterms", genesis ‖ bytes)`, context `"LATARIS/swap/v1"`, where `genesis` is the Lataris
-network's genesis hash. A quote is valid 60 seconds. Terms carry the swap id, both networks, the direction,
+network's genesis hash. A quote is valid 60 seconds, which the maker checks when it is accepted and again just before it signs the terms. Terms carry the swap id, both networks, the direction,
 both amounts, `H`, `T1`, `T2`, `fund_by`, `lock_by`, the confirmations each side waits for, all four keys, the
 Lataris root and the Bitcoin `script_pubkey`. The taker rebuilds both locks before storing the terms.
 
 The maker co-signs the joint leaf (`/v1/abort`) only while it has not locked, and stores that it never will
 before the signature leaves.
+
+A maker's record that names no lock proves nothing: the records may be an older copy. So a maker locks only if its
+lock's address was never paid (on Ethereum: no operator knows the lock's id), and co-signs the joint leaf only then. It ends
+a swap without a lock of its own at once only if the taker's lock was never paid either. Otherwise it goes on
+reading both locks without locking: it claims C1 with an `x` shown at its own lock, takes back after T2 what is unspent
+there, and ends once C1 is claimed, or after T1 when C1 is settled and nothing of its own is left. It funds its lock only
+after the taker's, so a swap whose C1 was never paid holds nothing of the maker's. A source that fails, disagrees or
+does not look back far enough is never read as "never paid"; a node of the maker's own that is still catching up must be
+left to finish first (docs/MAKER.md, "Keys and backups"). To the taker such a swap is `abandoned`.
 
 ### Timeouts
 `T_c = MTP_c(tip) + D_c` for chain c, taken by the maker at acceptance from its view of each chain. A refund on
@@ -115,7 +138,10 @@ open" the lesser.
 Bitcoin through the user's own `bitcoind`, or at least two independent Esplora operators. A lock is a fact
 when two sources show the same outpoint, amount and script, each with a Merkle proof to a header whose hash
 meets its own `bits`, no easier than the network's work floor; tips may differ by at most 2 blocks and
-30 minutes. Its confirmations count only through linked headers: from the proof's block up to K blocks (or
+30 minutes. A confirmed lock is also a fact on one source's proof when two sources show the proof's block, and
+each block counted above it, at the same heights (Security considerations, "Chain reading"). A branch through a
+node that reads as a 64-byte transaction is no proof: a transaction made that way could stand in a block for the
+branch to one that is in none. Its confirmations count only through linked headers: from the proof's block up to K blocks (or
 the source's tip), each header naming the one below and meeting its own `bits` and the floor. The floor on
 main is a target 16 times easier than block 840,000's (2024-04-20, difficulty about 86.39 × 10¹²), so a fake
 confirmation costs a sixteenth of a real block of that time (about 2.3 × 10²² hashes) instead of the 2³² hashes
@@ -128,6 +154,8 @@ header chain proves only that the servers linked K headers at minimum work: trus
 user's own `bitcoind` validates every header itself, and it must answer for the swap's network before
 anything is read from it. Blocks are read from it raw (`getblock <hash> 0`) and decoded by the wallet: a block
 weighs at most 4,000,000 units, so it is at most 4 MB, 8 MB as hex, and answers of up to 16 MiB are read.
+A tip's time and median time past are computed from its last 11 headers, checked the same way, and the sources
+must have the same block two under the lowest tip.
 A preimage proves itself (`SHA256(x) = H`): one source showing it is enough to claim, whatever spend of the
 lock the other sources show.
 
@@ -146,7 +174,8 @@ For each `n`: decrypt every memo of the wallet's Lataris transactions and of the
 address `n`; a memo counts if the taker's leaf and `sibling` rebuild a tree output of that transaction, or the
 HTLC built from `H_n`, `T1` and `maker_btc_pk` is a P2WSH output of it. The restored swap continues from what
 the chains show: claimed, refunded, or still open (a maker lock not seen at restore is not looked for, so
-that swap refunds at T1).
+that swap refunds at T1). The memo does not hold the agreed amounts, so a taker's restored swap reveals `x` only
+for an amount the user confirmed (Security considerations, "Chain reading").
 
 ## Ethereum revision: LTR ↔ ETH, USDC, USDT
 Everything above applies, with Ethereum in place of Bitcoin, except as follows.
@@ -200,15 +229,23 @@ confirmation counts, both Lataris keys, both Ethereum addresses, the Lataris roo
 claim's gas (estimate × 3) when it buys ETH or a token; the amount and the gas of approval, lock and refund
 (× 3) when it sells them.
 
-**Chain access.** At least two independent JSON-RPC operators. Every operator must be on the chain and
-serve the pinned code. A lock is a fact when two operators show the identical `Locked` event, its id
-rebuilds from its fields and memo, its block is canonical on both and they agree on its status; decisions
-read at the decisive height with the same block hash on every operator; tips differ by at most 2 blocks and
-30 minutes. Every claim is simulated on every operator first. One operator showing `x` in a `Claimed` event
-with `sha256(x) = H`, up to its own latest block, is enough to claim, whatever the others answer about the
-lock's status or their tips. The maker, whose `x` is already public, sends its claim at the fixed claim gas
-(180,000) when an operator's simulation fails or says it reverts; the taker never sends a claim the operators
-did not all simulate, since even a failed one would publish `x`.
+**Chain access.** At least two independent JSON-RPC operators. Every operator must be on the chain and serve
+the pinned code. A lock is a fact when two operators show the identical `Locked` event, its id rebuilds from
+its fields and memo, its block is canonical on both and they agree on its status; decisions read at the
+decisive height with the same block hash on every operator; tips differ by at most 2 blocks and 30 minutes.
+A claim that would show `x` for the first time is simulated on every operator first. One operator showing
+`x` in a `Claimed` event with `sha256(x) = H`, up to its own latest block, is enough to claim, whatever the
+others answer about the lock's status or their tips. The taker never sends its first claim while fewer than
+two operators answer or one of them does not simulate it, since even a failed claim would publish `x`; it
+carries at least the fixed claim gas (180,000) while the address pays that. Once `x` is public (the maker's
+claim always, the taker's after its first) the claim waits for no agreement: each operator that answers is
+sent a version built from its own answers, and so is the refund of an open lock past its time (Security
+considerations, "Chain reading"). A refund seen before the claim was mined ends the claim only in the decisive
+block; until then a reorganisation can open the lock again. Only the status all
+operators show ends the swap. Once the maker took the LTR with `x`, the taker claims the Ethereum lock until that shows
+it claimed or refunded in the decisive block, also after T1: an operator that is down or says otherwise ends nothing.
+A wallet restored from its words does the same, in both directions: if the maker already used `x`, it claims the maker's
+lock if that is still open, without asking for the amount, and on Ethereum also when only one operator shows it.
 
 **Restore.** For each `n`: the wallet's Lataris carriers of version `0x02` whose taker refund leaf and
 sibling rebuild a tree output (the taker sold LTR; the maker's lock is then the one of `H_n` paying swap
@@ -260,26 +297,108 @@ every failure case, and end to end against `bitcoind` 32.1 regtest and `latarisd
   apps with its screen; (3) the share of honest swaps that end in a refund measured below 1 % with main's timings
   (simulated today: under 1 % per check); (4) for the Ethereum pairs, a pinned main `SwapLock` deployment;
   (5) the chain-reading conditions below.
-- **Chain reading, also before main.** Each holds today only as a liveness limit or a trust in the user's servers,
-  and each has a known fix:
-  - One hostile Esplora of two stops every lock read: a source caught with a bad proof or another transaction
-    makes the whole read "sources disagree", so the taker refunds at T1 (no loss). Fix: leave that source out of
-    that read and decide on the others when enough remain.
-  - The median time past is the one each Esplora's JSON reports, and tips are compared on height and time only:
-    one source reporting a low median delays the taker's refund (the maker, on its own `bitcoind`, is not
-    affected). Fix: compute the median from the last 11 headers (already fetched for the header chain), or bound
-    its spread between sources as heights and times are.
-  - A restored taker no longer knows the agreed amounts (the memo carries T1, T2, the sibling and the maker's key,
-    not the amounts), so it reveals `x` for any counterparty lock above a small floor (33,000 sats; 600,000 LTR
-    base units; 0.01 ETH; 10 USDC or USDT): a maker could lock that floor instead of the agreed amount. Fix: show
-    the amount found and claim only once the user confirms it, or carry the amounts in a new memo version.
-  - The script history is the union of every source's list: one source listing made-up txids keeps a restore's
-    gap open and makes the next index refused. Fix: count only txids that enough sources list, or that prove
-    themselves (a Merkle proof to a header of the agreed chain).
-  - Ethereum reads other than `x`: the fees, the nonce and the balance the maker's claim is built from still need
-    two answers, so with exactly two operators one that is down stops the claim; and the balance is the lowest
-    answer, so one answering 0 makes the claim look unpayable. Fix: build the claim from the operators that answer
-    (the higher fee, each one's nonce), and send it through each operator in turn.
+- **Chain reading, also before main.** Each point was a liveness limit or a trust in the user's servers. All are
+  closed; each says how it works now and what stays refused:
+  - *Closed:* one hostile Esplora of two no longer stops a lock read. A source caught with a bad proof or another
+    transaction is left out of that read, and the others decide as before when at least two are left. With one left,
+    or when the other source hides the lock, calls it unconfirmed or counts fewer blocks above it than it serves
+    itself, a confirmed lock counts on that one source's proof, because the proof
+    needs no trust in it: the transaction has the id asked for and pays the exact script and amount, its Merkle branch
+    ends in a header with work above the floor, and two sources show that block, and each block counted above it, at
+    the same heights. If one of those two is honest the blocks are the chain's and the lock is in them, whoever gave
+    the proof; two sightings rest on the same assumption, so nothing is trusted that was not before. A source lying
+    alone can neither make a lock nor add a confirmation to one. Still refused with two sources: a lock only one of
+    them shows unconfirmed; any lock while they show different blocks (one of them follows another chain and nothing
+    in the read says which; headers at the floor cost a sixteenth of real ones, so their work alone does not
+    decide); blocks one of them does not serve, which are not counted; and tips outside the spread (leaving one out could hide that T2 is near). A swap stopped that way
+    refunds at T1.
+  - *Closed:* the median time past is computed, not read from an Esplora's JSON. Each source's tip must be the end of
+    11 headers, each with the hash the one above names and with work above the floor; their timestamps give the
+    tip's time and the median. The block two under the lowest tip must be the same for every source, so a source's own
+    headers can only be the ones above it (at most four, each at the cost of its work), too few to carry the median
+    out of the times of the real blocks around it. A source without such headers is left out of the read, and at
+    least two must be left; with two, one that serves none still stops the swap's Bitcoin reads as one that is down
+    does (a third operator removes that).
+  - *Closed:* a restored taker does not know the agreed amounts (the memo carries T1, T2, the sibling and the maker's
+    key, not the amounts; its format is unchanged), so it no longer decides on them. It shows the amount found in the
+    maker's lock and reveals `x` only once the user confirmed that amount, whatever the direction (`confirmswap`; the
+    record holds the amount, not a yes, so another lock or another amount asks again). The small floor (33,000 sats;
+    600,000 LTR base units; 0.01 ETH; 10 USDC or USDT) still applies: a lock under it is never claimed. The deadline
+    still rules: without a confirmation in time (I3: less than R left before T2) `x` is never revealed and the taker's
+    own lock comes back at T1. A swap whose `x` is on a chain already asks nothing: waiting would hide nothing any
+    more. The user has to remember the amount or have it written down; a user who confirms less than was agreed gets
+    what was confirmed.
+  - *Closed:* the script history is still every source's list, but a transaction in it counts as a trace of the
+    address only when two sources list it or when it proves itself: it has the id listed, pays the address, and has a
+    Merkle proof to a header two sources show. A made-up id, a real transaction that has nothing to do with the
+    address, or an unconfirmed one that a single source shows neither holds a restore's gap open nor refuses the next
+    index. Hiding does no more than before: a restore reads every transaction any source lists, and a memo that opens
+    and rebuilds its lock counts whoever listed it; an index is taken as unused only when at least two sources
+    answered, and a proof in a block they do not share counts as used. An index whose `H_n` was ever shown on Bitcoin
+    has such a proof, because a lock only spends a confirmed deposit. What a long list costs is bounded: of each
+    source's list a start looks at the eight oldest transactions (an honest list, however long, begins with a payment
+    to the address, so one whose eight oldest prove none is made up and frees the index), for at most 30 seconds; a
+    source that needs longer is read as one that is down, and so is one that does not finish its list in that time.
+    A transaction its own source cannot give, while it answers as it should for one that does not
+    exist, proves nothing: a start passes over three such indices, in case an honest source failed for a moment,
+    and takes the next. A source that fails for that question too is down or turns the wallet away, and the start
+    is refused for now: with two sources, one that does not answer always stops a new swap.
+    The index is found before the lock that steps the open swaps is taken, and a restore does not hold that lock, so
+    both can run beside the open swaps. A swap that starts meanwhile is stored before its lock is sent, and a restore
+    that finds a lock looks for its record again then: such a swap keeps its one record. A restore reads each list
+    from the oldest, for up to 30 seconds per address, and gives up on a source after 200 transactions, or 10 minutes, that
+    have nothing to do with the address asked for. It may then not find a swap that only that source shows, or, at an
+    address someone flooded with payments before the swap, one that comes later than was read; it names the source
+    (`note` in `restoreswaps`, shown in the app). The search a restored wallet makes by itself is made again if it
+    failed or left something out: after a minute, then after twice as long each time, at most 6 hours. Until one was
+    complete for each chain that is set up, `getswapinfo` says so (`restore_note`), and the app shows it beside the
+    swaps. On Ethereum the same holds when a single operator shows a lock that only this wallet can have made: it is not
+    rebuilt on that one word, the note names the operator, and the search is made again. (A maker's lock that only one
+    operator shows is not reported: anyone could make that up. The swap is found by the wallet's own lock.) Still possible: on Ethereum one operator naming a used nonce for every swap address can refuse new indices
+    (nothing is locked or lost).
+  - *Closed:* a claim whose `x` is public needs no two operators to answer, or to agree, and neither does the refund
+    of the own lock once it is open. The contract lets anyone send either and pays the lock's recipient, or its owner;
+    so a maker sends them from **one address per operator**, `m/44'/60'/7'/1/o` with `o` the first 31 bits of
+    `keccak256` of the operator's host name (stable over restarts, the order of the settings and a restore from the
+    words), apart from the inventory address that locks. An operator is given only what is signed for its own address,
+    built on its own answers and the wallet's records. What is guaranteed, and what the tests state: *with at least one
+    operator that is honest, reachable and quick enough, and gas at its address, each claim and refund of the maker is
+    mined through it, whatever the other operators answer, collect or broadcast, for any number of swaps, after any
+    history, also with lost records.* What the others can still do is take time, within these limits. Slow answers: an
+    honest operator that answers within a second is held up by minutes at most, one that takes 3 seconds by up to
+    an hour with 24 other swaps open. Gas: its address is filled ahead for four swaps; if more is needed at once, a
+    transfer from the inventory address can be delayed by about 10 minutes, and it needs ETH to be there and
+    `gas_top_up_per_day` not to be used up. Not guaranteed: a claim through an operator that takes more than 20 seconds
+    for each answer (fewer with many swaps open: 12 seconds are too slow with 24), or while no honest one is reachable; it goes out when that is over, and has until T1 for it.
+    An operator that lies can spend the gas at its own address, which is bounded per day (docs/MAKER.md), and nothing
+    else. Whether an operator's address needs gas is decided by that operator's own answers, so another one can neither
+    hold a transfer back nor bring one about; one that an open claim or refund needs goes before the maker's locks. A maker asks its operators in turn, for one swap after another; so that slow answers do not hold up a round,
+    one that took 2 minutes within 10 beyond a second per answer is read as one that is down until the 10 are over.
+    Only the waiting of these rounds counts, not that of quotes and orders. When it is asked again, the round starts with
+    the swap at which it was left out, so an honest operator that is slow gets to every swap, a few in each 10 minutes
+    (docs/MAKER.md has the numbers). With several honest ones the call of each can reach a block: the first does the
+    job, the others revert and cost their gas (about 30,000 each).
+    One transaction can still stand before a claim at the honest operator's own address: one of the wallet's own that
+    its lost records no longer explain. The claim goes behind it, and takes its nonce if it is not mined in 10 minutes.
+    A version the operator refused to take does not wait anywhere: it holds no nonce, and is offered again only when there
+    is no other.
+    The base fee an operator names sets only the fee cap, at most 1,000 gwei; the chain charges its real one. The tip
+    is really paid: it starts at 5 gwei at most, rises by a quarter per replacement (every 36 seconds of the device's
+    clock) and never passes 100 gwei or, for ETH, a tenth of the amount at the claim's gas limit of 180,000. Under
+    0.0054 ETH a tenth is less than 3 gwei; there the bound is 3 gwei (0.00054 ETH).
+    Where an address does not pay the full gas limit at the current fees, the call goes out with 110,000, enough for a
+    payment to a plain address, never with what one operator estimates.
+    A taker has one address per swap, which all operators share, and needs no more: whatever one of them spreads is a
+    claim of that same lock, so whichever version is mined does the job. The claimed coins lie at that address, so an
+    operator that keeps saying the nonce was used gets the claim at 3 nonces at most, each of which can cost the gas
+    of a call that reverts (all three together about 4 % of a swap of 0.01 ETH). An honest operator needs one, or two if a
+    call of its own was mined and reverted.
+    While the wallet is locked after a restart, the versions made before are sent again as they are, if the records
+    are not sealed with an encrypted database; a higher fee needs the wallet unlocked. The refund goes to every
+    operator that itself shows the lock open and a block at or past T, once the device's clock is there too, before
+    anything is asked of two: one that is down, or says the lock was claimed, holds up no refund. Still asked of two
+    operators: the taker's first claim, which shows `x`, every lock, and how a swap ended. With exactly two, one that
+    is down delays those until it answers.
 - A deposit the taker sells is used only once confirmed: a lock and its pre-signed refunds never spend a coin that
   can still be replaced or renamed. BTC left at a deposit address (late, short, change, a refund) is moved by the
   wallet only with its swap record (`sweepswapdeposit`).

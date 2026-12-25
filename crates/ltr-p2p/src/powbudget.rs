@@ -141,6 +141,33 @@ impl PowBudget {
         }
     }
 
+    /// Whether [`Self::take`] would give `n` hashes now; nothing is taken. For work that comes before the hash and is
+    /// not worth doing if the hash cannot follow.
+    pub fn would_take(
+        &mut self,
+        group: &[u8],
+        inbound: bool,
+        tip: bool,
+        n: u64,
+        now: Instant,
+    ) -> bool {
+        if n == 0 {
+            return true;
+        }
+        let limits = self.limits;
+        let (free, owes) = match self.groups.get_mut(&(group.to_vec(), inbound)) {
+            Some(b) => (b.has(n, now), b.in_debt(now)),
+            None if inbound => (n <= limits.inbound_burst, false),
+            None => (n <= limits.sync_burst, false),
+        };
+        let global = if inbound {
+            &mut self.global_inbound
+        } else {
+            &mut self.global
+        };
+        tip && !owes && !global.in_debt(now) && self.tip.has(n, now) || free && global.has(n, now)
+    }
+
     /// Charge a peer in `group` for `misses` reference-path hashes its message made this node compute: each costs
     /// [`REFERENCE_EXTRA`] hashes more than was taken before the check. Charged to the group and to the global ceiling
     /// of its direction even when they hold less, as a debt: they give nothing more until it is paid off. Never a
@@ -309,6 +336,29 @@ mod tests {
             !b.take(&[1], false, true, 1, now),
             "the lane has its own limit too"
         );
+    }
+
+    #[test]
+    fn asking_first_gives_the_answer_that_taking_gives_and_takes_nothing() {
+        // covers: [P2P-30]
+        let start = Instant::now();
+        let mut b = PowBudget::new(small(), start);
+        let mut rng = crate::util::Rng::from_seed(1);
+        let (mut yes, mut no) = (0, 0);
+        for i in 0..5_000u64 {
+            let now = start + Duration::from_millis(i * 20);
+            let group = [u8::try_from(rng.below(6)).unwrap_or(0)];
+            let (inbound, tip) = (rng.below(2) == 0, rng.below(3) == 0);
+            let n = rng.next_u64() % 12;
+            let said = b.would_take(&group, inbound, tip, n, now);
+            assert_eq!(said, b.would_take(&group, inbound, tip, n, now));
+            assert_eq!(said, b.take(&group, inbound, tip, n, now), "step {i}");
+            *(if said { &mut yes } else { &mut no }) += 1;
+            if rng.below(40) == 0 {
+                b.charge_misses(&group, inbound, 1, now);
+            }
+        }
+        assert!(yes > 500 && no > 500, "{yes} given, {no} refused");
     }
 
     #[test]

@@ -17,7 +17,7 @@ use ltr_p2pool::share::decode_message;
 use ltr_p2pool::split::{
     SplitInput, Window, draw, k_eff, order_key, pot_order, share_credits, split, split_with_points,
 };
-use ltr_p2pool::{Form, PayoutLock, Share, ShareData};
+use ltr_p2pool::{PayoutLock, Share, ShareData};
 use ltr_primitives::{BlockHash, BlockHeader, DecodeError, Encode};
 use proptest::prelude::*;
 
@@ -273,7 +273,7 @@ fn k_eff_on_either_side_of_each_threshold() {
     assert_eq!(k_eff(64, 1, 1_000, 1_000), 16);
 }
 
-fn largest_share(form: Form) -> Share {
+fn largest_share() -> Share {
     Share {
         header: BlockHeader {
             version: 1,
@@ -291,35 +291,29 @@ fn largest_share(form: Form) -> Share {
             payout: lock(1),
             coinbase_value: u64::MAX,
             share_bits: 0,
+            anchor_time: u64::MAX,
         },
         cb_witness: vec![0; 100],
         txid_branch: vec![Hash256::ZERO; 12],
         wtxid_branch: vec![Hash256::ZERO; 12],
-        form,
     }
 }
 
 #[test]
 fn share_sizes_and_the_message_bound() {
-    let pruned = largest_share(Form::Pruned).encode();
-    assert_eq!(pruned.len(), 1_208);
-    let full = largest_share(Form::Full(vec![Hash256::ZERO; MAX_TXS - 1])).encode();
-    assert_eq!(full.len(), 132_251);
-    assert_eq!(decode_message(&pruned).unwrap().encode(), pruned);
-    assert_eq!(decode_message(&full).unwrap().encode(), full);
-    assert_eq!(largest_share(Form::Pruned).data.encoded_len(), 216);
-    // 4,096 wtxids is one too many.
-    assert!(
-        decode_message(&largest_share(Form::Full(vec![Hash256::ZERO; MAX_TXS])).encode()).is_err()
-    );
-    // Over 143,360 bytes: refused before decoding, whatever the bytes.
+    let share = largest_share();
+    let bytes = share.encode();
+    assert_eq!((bytes.len(), MAX_SHARE_MESSAGE), (1_215, 1_215));
+    assert_eq!(decode_message(&bytes).unwrap(), share);
+    assert_eq!(share.data.encoded_len(), 224);
+    // Over 1,215 bytes: refused before decoding, whatever the bytes.
     let over = vec![0u8; MAX_SHARE_MESSAGE + 1];
     assert_eq!(
         decode_message(&over),
         Err(DecodeError::OverCap {
             what: "share message",
-            len: 143_361,
-            cap: 143_360
+            len: 1_216,
+            cap: 1_215
         })
     );
     // At the bound the bytes are decoded (and these are not a share).

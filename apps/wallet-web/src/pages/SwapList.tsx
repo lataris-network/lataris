@@ -98,16 +98,25 @@ function SwapTable({ rows }: { rows: SwapStatus[] }) {
 }
 
 /** Find swaps again from the recovery words (a restored wallet, another device): it reads both chains. */
-function RestoreSwaps() {
+export function RestoreSwaps() {
   const wallet = useLoaded();
   const client = useQueryClient();
+  const note = useSwapInfo().data?.restore_note;
   const restore = useMutation({
     mutationFn: swaps.restore,
-    onSuccess: () => void client.invalidateQueries({ queryKey: ["swaps"] }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["swaps"] });
+      void client.invalidateQueries({ queryKey: ["swapinfo"] });
+    },
   });
   return (
     <div className="restore-swaps">
       <p className="hint">{t("swap.a_swap_from_before_a_restore_is_found_again")}</p>
+      {note && !restore.isSuccess && (
+        <p className="attention-detail" role="status">
+          {note}
+        </p>
+      )}
       {wallet?.locked ? (
         <UnlockLink from="/swaps" className="button button-quiet">
           {t("swap.unlock_to_look_for_swaps")}
@@ -144,6 +153,7 @@ function RestoreResult({ r }: { r: Restored }) {
       <p role="status">
         {r.restored === 0 ? t("swap.no_swaps_found") : t("swap.found_swaps", { count: r.restored })}
       </p>
+      {r.note !== undefined && <p className="attention-detail">{r.note}</p>}
       {r.deposits.length > 0 && (
         <>
           <Ledger

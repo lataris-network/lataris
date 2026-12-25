@@ -40,12 +40,62 @@ pub enum State {
     /// Nothing was locked and nothing will be (`fund_by` passed, a check failed, the maker
     /// declined before locking, an abort was signed).
     Abandoned,
+    /// The maker locks nothing (any more), but coins were paid to one of the swap's locks: it watches
+    /// them until the taker's lock is settled ([`Watch`]).
+    Watching,
 }
 
 impl State {
     /// No further step changes anything.
     pub const fn is_final(self) -> bool {
         matches!(self, Self::Done | Self::Refunded | Self::Abandoned)
+    }
+}
+
+/// An output found at the address of a maker's lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Found {
+    /// The output.
+    pub lock: LockOutPoint,
+    /// What it holds.
+    pub value: u64,
+}
+
+/// What a maker keeps of a swap whose record names no lock of its own, while one may exist all the same:
+/// an older copy of the records was put back, or somebody paid the lock's address.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Watch {
+    /// The addresses are looked at again at this device's time.
+    pub next: u64,
+    /// An unspent output as large as the maker's lock is at its address (on Ethereum: the contract
+    /// shows that lock open). Only then coins of the maker may be in the swap.
+    pub at_risk: bool,
+    /// Something is claimed, refunded or at risk: every step goes on with it.
+    pub busy: bool,
+    /// What the last look found at the address of the maker's lock.
+    pub found: Vec<Found>,
+    /// The output whose refund was sent last.
+    pub refunding: Option<LockOutPoint>,
+}
+
+impl Watch {
+    /// Nothing to do at `now`.
+    pub const fn rests(&self, now: u64) -> bool {
+        !self.busy && now < self.next
+    }
+}
+
+/// The state a maker's limits count a swap in: one that is only watched holds nothing of the maker
+/// unless coins of it may be at risk there; then it counts like a locked one. One that claims the taker's
+/// lock counts as that.
+pub(crate) const fn counted_state(state: State, watch: Option<&Watch>) -> State {
+    match watch {
+        Some(w) if !state.is_final() => match state {
+            _ if w.at_risk => State::Locked,
+            State::Claiming => State::Claiming,
+            _ => State::Abandoned,
+        },
+        _ => state,
     }
 }
 
@@ -188,12 +238,36 @@ pub struct SwapRecord {
     /// each stored before it is sent, oldest first ([`crate::engine::Engine::sweep_deposit`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sweeps: Vec<RawTx>,
+    /// The amount of the maker's lock the user confirmed, for a swap rebuilt from the words
+    /// ([`crate::engine::Engine::confirm_restored`]): neither they nor the chains hold the
+    /// agreed amount.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_amount: Option<u64>,
+    /// Set while (and after) this maker's swap is only watched ([`State::Watching`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<Watch>,
 }
 
 impl SwapRecord {
     /// The decoded terms.
     pub fn terms(&self) -> Result<Terms> {
         Terms::decode(&self.terms.bytes)
+    }
+
+    /// Whether the claim of this swap, rebuilt from the words, waits for the user to confirm the
+    /// amount found in the maker's lock (`terms.amount_c2`; one under the restore minimum is
+    /// never claimed, so there is nothing to confirm).
+    pub fn awaits_amount(&self, terms: &Terms) -> bool {
+        self.restored
+            && self.role == Role::Taker
+            && self.state == State::Locked
+            && terms.amount_c2 >= crate::engine::restore::min_restored_lock(terms.direction.c2())
+            && self.confirmed_amount != Some(terms.amount_c2)
+    }
+
+    /// The state a maker's limits count this swap in.
+    pub const fn counted_state(&self) -> State {
+        counted_state(self.state, self.watch.as_ref())
     }
 
     /// Append to the history.

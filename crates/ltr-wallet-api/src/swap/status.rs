@@ -130,7 +130,9 @@ pub fn fees_json(fees: &LtrFees) -> Value {
 /// A short code for an engine note (the screens show their own words for it).
 pub fn attention_code(note: &str) -> &'static str {
     let n = note.to_lowercase();
-    if n.contains("at the cap") {
+    if n.contains("confirm the amount") {
+        "confirm_amount"
+    } else if n.contains("at the cap") {
         "fee_capped"
     } else if n.contains("disagree") {
         "sources_disagree"
@@ -158,7 +160,7 @@ pub fn attention_code(note: &str) -> &'static str {
 /// The step under way (1 this wallet's lock, 2 the maker's, 3 the claim).
 pub const fn step_of(state: State) -> u8 {
     match state {
-        State::Accepted | State::Abandoned => 1,
+        State::Accepted | State::Abandoned | State::Watching => 1,
         State::Locked | State::RefundPending | State::Refunding | State::Refunded => 2,
         State::Claiming | State::Done => 3,
     }
@@ -187,6 +189,7 @@ pub fn next_of(rec: &SwapRecord, terms: &Terms, facts: &ChainFacts, keys: bool) 
         },
         State::Locked => match facts.maker_lock {
             None => "wait_maker_lock",
+            Some(_) if keys && rec.awaits_amount(terms) => "confirm_amount",
             Some(c) if c < needed_c2(terms) => "wait_confirmations",
             Some(_) if !keys => "unlock",
             Some(_) => "claim",
@@ -194,7 +197,7 @@ pub fn next_of(rec: &SwapRecord, terms: &Terms, facts: &ChainFacts, keys: bool) 
         State::Claiming => "wait_claim",
         State::RefundPending => "wait_refund_time",
         State::Refunding => "wait_refund",
-        State::Done | State::Refunded | State::Abandoned => "none",
+        State::Done | State::Refunded | State::Abandoned | State::Watching => "none",
     }
 }
 
@@ -323,6 +326,7 @@ pub fn status_json(rec: &SwapRecord, facts: &ChainFacts, ctx: &StatusContext) ->
             "source": maker_source,
         },
         "restored": rec.restored,
+        "can_confirm": rec.awaits_amount(&terms),
         "created": rec.log.first().map(|l| l.time),
         "pay_asset": asset(c1),
         "get_asset": asset(c2),
@@ -383,6 +387,11 @@ mod tests {
             (
                 "the wallet is locked: unlock it to derive the keys",
                 "unlock_needed",
+            ),
+            (
+                "the recovery words do not hold the amount this swap agreed on: confirm the amount \
+                 found in the maker's lock to claim it",
+                "confirm_amount",
             ),
             ("something else", "other"),
         ] {
@@ -455,6 +464,8 @@ mod tests {
             version: 0,
             ltr_fees: LtrFees::default(),
             sweeps: Vec::new(),
+            confirmed_amount: None,
+            watch: None,
         }
     }
 
@@ -478,6 +489,42 @@ mod tests {
         assert_eq!(v["deposit_left"]["sweepable_units"], 30_000);
         assert_eq!(v["deposit_left"]["held"], "unconfirmed");
         assert_eq!(v["can_sweep"], true);
+    }
+
+    /// A restored swap whose maker lock is there asks for its amount until it is confirmed; one
+    /// under the restore minimum has nothing to confirm.
+    #[test]
+    fn a_restored_swap_asks_for_its_amount() {
+        let ctx = StatusContext {
+            keys_in_memory: true,
+            ..StatusContext::default()
+        };
+        let facts = ChainFacts {
+            maker_lock: Some(0),
+            ..ChainFacts::default()
+        };
+        let mut rec = record(Direction::SellBtcForLtr, State::Locked);
+        assert_eq!(status_json(&rec, &facts, &ctx)["can_confirm"], false);
+        rec.restored = true;
+        let v = status_json(&rec, &facts, &ctx);
+        assert_eq!(v["can_confirm"], true);
+        assert_eq!(v["next"], "confirm_amount");
+        assert_eq!(v["get"], "410.00000000");
+        assert_eq!(
+            status_json(&rec, &ChainFacts::default(), &ctx)["next"],
+            "wait_maker_lock"
+        );
+        rec.confirmed_amount = Some(1);
+        assert_eq!(status_json(&rec, &facts, &ctx)["can_confirm"], true);
+        rec.confirmed_amount = Some(41_000_000_000);
+        let v = status_json(&rec, &facts, &ctx);
+        assert_eq!(v["can_confirm"], false);
+        assert_eq!(v["next"], "wait_confirmations");
+        rec.confirmed_amount = None;
+        let mut small = terms(Direction::SellBtcForLtr);
+        small.amount_c2 = 599_999;
+        rec.terms.bytes = small.encode();
+        assert_eq!(status_json(&rec, &facts, &ctx)["can_confirm"], false);
     }
 
     #[test]

@@ -193,6 +193,10 @@ impl EvmEngine {
             from_block,
             now,
         } = prepared;
+        // Once more: the chain reads of the preparation may have taken longer than the quote lasts.
+        if self.clock.now() > q.expires {
+            return Err(SwapError::Refused("the quote has expired".into()));
+        }
         if (self.paused)() {
             return Err(SwapError::Refused("paused".into()));
         }
@@ -257,6 +261,8 @@ impl EvmEngine {
             swept: false,
             eth_from_block: Some(from_block),
             owed_checked: false,
+            confirmed_amount: None,
+            watch: None,
         };
         rec.note(now, "terms signed");
         self.create(&rec, "the quote was already accepted")?;
@@ -272,59 +278,61 @@ impl EvmEngine {
         };
         Ok(EvmStatusResponse {
             swap_id: hex::encode(rec.id),
-            state: rec.state,
+            // For the taker a swap that is only watched is one this maker locks nothing for.
+            state: match rec.state {
+                State::Watching => State::Abandoned,
+                state => state,
+            },
             lock_tx,
         })
     }
 
     pub(crate) fn maker_step(&self, rec: &mut EvmSwapRecord) -> Result<()> {
         let terms = rec.terms()?;
+        if rec.watch.is_some() && !rec.state.is_final() {
+            return self.maker_watch(rec, &terms);
+        }
         match rec.state {
             State::Accepted => self.maker_wait_for_taker(rec, &terms),
             State::Locked => self.maker_wait_for_preimage(rec, &terms),
             State::Claiming => self.claiming(rec, &terms),
             State::RefundPending | State::Refunding => {
                 // The taker may still claim C2 before the refund confirms: read x, claim C1.
-                if let Some(x) = self.maker_find_preimage(rec, &terms)? {
-                    return self.maker_claim_c1(rec, &terms, x);
+                match self.maker_find_preimage(rec, &terms) {
+                    Ok(Some(x)) => self.maker_claim_c1(rec, &terms, x),
+                    Ok(None) => self.refund(rec, &terms),
+                    Err(e) => {
+                        // Operators that differ on the own Ethereum lock do not hold its refund: the
+                        // contract refuses it once the lock is claimed.
+                        if let Some(p) = rec.eth_lock
+                            && terms.pair.direction == EvmDirection::SellLtr
+                        {
+                            self.refund_when_due(rec, &p, terms.t2);
+                        }
+                        Err(e)
+                    }
                 }
-                self.refund(rec, &terms)
             }
-            State::Done | State::Refunded | State::Abandoned => Ok(()),
+            State::Done | State::Refunded | State::Abandoned | State::Watching => Ok(()),
         }
     }
 
     fn maker_wait_for_taker(&self, rec: &mut EvmSwapRecord, terms: &EvmTerms) -> Result<()> {
         if self.clock.now() > terms.lock_by {
-            self.set_state(rec, State::Abandoned, "lock_by passed: not locking");
+            self.maker_ends(rec, terms, "lock_by passed: not locking");
             return Ok(());
         }
         // Unpaid: nothing of the taker's lock anywhere, mempool included, after fund_by and its
         // grace. A source that cannot be read stops this step instead (an error, not "nothing").
-        if self.clock.now() > terms.fund_by.saturating_add(crate::engine::FUND_GRACE) {
-            let seen = match terms.pair.direction {
-                EvmDirection::SellLtr => {
-                    let amount = terms.ltr_amount()?;
-                    self.ltr
-                        .find_tree_outputs(&terms.lataris_root)?
-                        .iter()
-                        .any(|o| o.value == amount)
-                }
-                EvmDirection::BuyLtr => self.eth.taker_trace(
-                    &terms.hash_lock,
-                    terms.amount_c1,
-                    &terms.taker_eth,
-                    self.search_from(rec),
-                )?,
-            };
-            if !seen {
-                self.set_state(
-                    rec,
-                    State::Abandoned,
-                    "fund_by passed and no lock of the taker is visible: not locking",
-                );
-                return Ok(());
-            }
+        if self.clock.now() > terms.fund_by.saturating_add(crate::engine::FUND_GRACE)
+            && !self.taker_paid(rec, terms)?
+        {
+            self.maker_ends(
+                rec,
+                terms,
+                "fund_by passed and no lock of the taker is visible: not locking",
+            );
+            return Ok(());
         }
         let k = u64::from(terms.confirmations_c1);
         match terms.pair.direction {
@@ -350,11 +358,7 @@ impl EvmEngine {
             }
         }
         if (self.paused)() {
-            self.set_state(
-                rec,
-                State::Abandoned,
-                "paused: not locking (the taker refunds at T1)",
-            );
+            self.maker_ends(rec, terms, "paused: not locking (the taker refunds at T1)");
             return Ok(());
         }
         match i2(&window(terms), &self.views(terms)?) {
@@ -364,13 +368,17 @@ impl EvmEngine {
                 return Ok(());
             }
             Err(r) => {
-                self.set_state(
-                    rec,
-                    State::Abandoned,
-                    &format!("I2 refused ({r}): not locking"),
-                );
+                self.maker_ends(rec, terms, &format!("I2 refused ({r}): not locking"));
                 return Ok(());
             }
+        }
+        // Never a second lock: this record may be an older copy, put back after the first was sent.
+        if self.own_lock_used(terms)? {
+            self.start_watching(
+                rec,
+                "this maker's lock was paid before, which this record does not explain: not locking",
+            );
+            return Ok(());
         }
         match terms.pair.direction {
             EvmDirection::SellLtr => self.send_lock(rec, terms, &[]),
@@ -406,12 +414,11 @@ impl EvmEngine {
                 if let Some(x) = self.eth_preimage_seen(rec, terms) {
                     return self.maker_claim_c1(rec, terms, x);
                 }
+                self.refund_when_due(rec, &p, terms.t2);
                 match self.status_of(&p)? {
                     Status::None => return self.own_lock_not_mined(rec, terms),
-                    Status::Refunded => {
-                        self.set_state(rec, State::Refunded, "the Ethereum lock was refunded");
-                        return Ok(());
-                    }
+                    // Final only in the decisive block, like every refund.
+                    Status::Refunded => return self.refund(rec, terms),
                     Status::Claimed | Status::Locked => {}
                 }
                 if let Some(x) = self.maker_find_preimage(rec, terms)? {

@@ -48,6 +48,11 @@ pub trait BitcoinSource: Send + Sync {
     fn script_utxos(&self, script_pubkey: &[u8]) -> Result<Vec<ScriptUtxo>>;
     /// Every transaction touching `script_pubkey`, with the mempool's.
     fn script_history(&self, script_pubkey: &[u8]) -> Result<Vec<[u8; 32]>>;
+    /// Whether [`Self::script_history`] goes back to `time`: always, unless the source reads only
+    /// the newest blocks.
+    fn history_since(&self, _time: u64) -> Result<bool> {
+        Ok(true)
+    }
     /// The transaction spending `outpoint`, in the mempool or on chain.
     fn outspend(&self, outpoint: &OutPoint) -> Result<Option<[u8; 32]>>;
     /// Send a transaction; one the source already has is not an error.

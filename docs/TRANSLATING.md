@@ -917,6 +917,19 @@ test); `wallets.qr.li2`, `security.limits.signin` and `developers.sdks.ts` say w
 language the words for "the web wallet that your own `ltr-walletd` serves" are those of
 `wallets.shared.where`, and the "Choose coins" and "Move a payment" names stay as the wallet shows them.
 
+### Wallet: confirming a restored swap's amount (2026-12-25)
+
+Ten `swap.*` texts, in all 13 languages: the next step and the notice of a swap found through the recovery words,
+and the panel that shows the amount found in the maker's lock and asks the user to confirm it. Translated literally
+by Claude with each catalogue's existing words for swap, maker, claim, recovery words and wallet, and read back
+against the English. No second model and no native speaker has read them.
+
+A second reading by Claude changed two: the result after confirming says "by itself" in every language, not "now", with each
+catalogue's own words for it, because the wallet may still wait for confirmations; and the Russian question.
+
+For native review: these ten texts in the 12 languages, the particle after the amount in Korean (`swap.confirm_body`)
+and the question "{amount} mi?" in Turkish first.
+
 ### A savings key that is not protected yet, before signing (2026-12-25)
 
 Four new texts in all 13 languages, `signer.savings_open` to `signer.savings_open_unchecked_later`: an output pays a

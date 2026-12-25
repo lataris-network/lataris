@@ -1,6 +1,6 @@
 //! Restore from the recovery words alone (design §4.4).
 //!
-//! Scan `n` until 20 consecutive indices show no trace (no funded deposit address and no swap
+//! Scan `n` until [`GAP`] consecutive indices show no trace (no funded deposit address and no swap
 //! memo that rebuilds a lock):
 //! 1. Lataris: the wallet's transactions with a 78-byte carrier starting `0x01`; for each `n`
 //!    derive `H_n` and `k_memo`, decrypt, and accept only if the taker's leaf with the memo's
@@ -16,6 +16,7 @@
 
 use ltr_crypto::hash::Hash256;
 
+use crate::btc::quorum::{RestoreReads, ScriptHistory, Trace};
 use crate::btc::script::{HtlcParams, htlc, memo_from_script, p2wpkh, p2wsh};
 use crate::chain::ChainId;
 use crate::engine::Engine;
@@ -27,8 +28,46 @@ use crate::record::{LockOutPoint, Payout, Role, State, SwapRecord};
 use crate::terms::{Direction, Signed, Terms};
 use crate::timeouts::confirmations;
 
-/// Default gap: stop after this many consecutive unused indices.
-pub const GAP: u32 = 20;
+/// Default gap: stop after this many consecutive indices without a trace.
+pub const GAP: u32 = 100;
+/// The most indices in a row a wallet leaves without a trace on the chain of the swap it starts: those of
+/// starts that failed, those passed over, and those the other chain's swaps took. Half of [`GAP`], so that a lock
+/// that never confirms, which leaves none either, still loses no later swap.
+const MAX_RUN: u32 = GAP / 2;
+
+/// The index a restore would have to find something at before it gets as far as `n` for sure: none if a
+/// swap of `used` (the indices whose lock was sent) or a trace on the chain, `traced`, is near enough.
+pub(crate) fn out_of_reach(
+    n: u32,
+    used: impl Iterator<Item = u32>,
+    traced: impl Fn(u32) -> Result<bool>,
+) -> Result<Option<u32>> {
+    let mut last = used.filter(|u| *u < n).max();
+    loop {
+        let end = last.map_or(MAX_RUN.saturating_sub(1), |l| l.saturating_add(MAX_RUN));
+        if n <= end {
+            return Ok(None);
+        }
+        if !traced(end)? {
+            return Ok(Some(end));
+        }
+        last = Some(end);
+    }
+}
+
+/// Whether a swap of `role` in `state` sent a lock (which leaves a trace once it is mined).
+pub(crate) const fn leaves_a_trace(role: Role, state: State) -> bool {
+    matches!(role, Role::Taker) && !matches!(state, State::Accepted | State::Abandoned)
+}
+
+/// Why no swap starts at an index a restore could miss.
+pub(crate) fn beyond_reach(coin: &str, address: &str) -> crate::error::SwapError {
+    crate::error::SwapError::Refused(format!(
+        "this wallet's last {MAX_RUN} swap numbers were never paid on this chain, and a restore from the \
+         recovery words could miss a swap started now. Send a small amount of {coin} to this wallet's own \
+         swap address {address} and start again once it has confirmed (the amount stays there)"
+    ))
+}
 
 /// The least a maker's lock found by a restore must hold before the restored swap claims it,
 /// revealing x: 100 times the chain's dust limit (Bitcoin P2WSH 330 sats; a Lataris tree output
@@ -43,6 +82,11 @@ pub const fn min_restored_lock(chain: ChainId) -> u64 {
         ChainId::Ethereum => u64::MAX,
     }
 }
+
+/// What a restored swap says while its claim waits for the user.
+pub(crate) const CONFIRM_AMOUNT: &str = "the recovery words do not hold the amount this swap \
+    agreed on: confirm the amount found in the maker's lock to claim it; without that nothing is \
+    revealed and the refund opens at T1";
 
 /// Funds at a deposit address.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +108,9 @@ pub struct RestoreReport {
     pub restored: Vec<[u8; 16]>,
     /// Deposit addresses holding coins.
     pub deposits: Vec<DepositFunds>,
+    /// The servers that listed more for the wallet's addresses than was read, or transactions that
+    /// no server gave: a swap that only they show may be missing.
+    pub incomplete: Vec<String>,
 }
 
 /// Whether swap index `n` has a Lataris memo that rebuilds one of its lock outputs.
@@ -102,16 +149,27 @@ fn lataris_match(engine: &Engine, n: u32, c: &CarrierTx) -> Result<Option<Latari
 
 impl Engine {
     /// Rebuild every swap of this wallet from the chains, scanning indices until `gap`
-    /// consecutive ones show nothing. Records that exist are left as they are.
+    /// consecutive ones show nothing. Records that exist are left as they are, also one another
+    /// thread stores meanwhile (a record is created once): swaps can be stepped and started during
+    /// a restore. What one server makes this read is bounded ([`BtcQuorum::history_txs`]);
+    /// the report names a server of which something was left out.
+    ///
+    /// [`BtcQuorum::history_txs`]: crate::btc::quorum::BtcQuorum::history_txs
     pub fn restore(&self, gap: u32) -> Result<RestoreReport> {
+        self.restore_with(gap, &mut || {})
+    }
+
+    /// [`Self::restore`], calling `between` after each index: a thread that also steps the open
+    /// swaps does so there.
+    pub fn restore_with(&self, gap: u32, between: &mut dyn FnMut()) -> Result<RestoreReport> {
         let mut report = RestoreReport::default();
         let carriers = self.ltr.carriers()?;
-        let known: Vec<SwapRecord> = self.store.list()?;
         let mut misses = 0u32;
         let mut n = 0u32;
         let mut highest: Option<u32> = None;
+        let mut reads = RestoreReads::default();
         while misses < gap {
-            let mut referenced = known.iter().any(|r| r.n == n && r.role == Role::Taker);
+            let mut referenced = self.recorded(n)?;
             for c in &carriers {
                 if let Some((f, op, value, root)) = lataris_match(self, n, c)? {
                     referenced = true;
@@ -122,7 +180,6 @@ impl Engine {
                         LockOutPoint::Lataris { outpoint: op },
                         value,
                         root,
-                        &known,
                     )? {
                         report.restored.push(id);
                     }
@@ -130,11 +187,8 @@ impl Engine {
             }
             let key = self.keys.deposit_key(n)?;
             let deposit = p2wpkh(key.public());
-            let history = self.btc.script_history(&deposit)?;
-            for txid in &history {
-                let Some(tx) = self.btc.tx(txid)? else {
-                    continue;
-                };
+            let mut history = self.btc.script_history(&deposit)?;
+            for (txid, tx) in &self.btc.history_txs(&mut history, &deposit, &mut reads) {
                 for out in &tx.outputs {
                     let Some(memo) = memo_from_script(&out.script_pubkey) else {
                         continue;
@@ -168,18 +222,12 @@ impl Engine {
                         LockOutPoint::Bitcoin { outpoint },
                         value,
                         [0; 32],
-                        &known,
                     )? {
                         report.restored.push(id);
                     }
                 }
             }
-            let utxos = self.btc.script_utxos(&deposit)?;
-            let value: u64 = utxos
-                .iter()
-                .filter(|u| u.height.is_some())
-                .map(|u| u.value)
-                .fold(0, u64::saturating_add);
+            let value = self.held_at(&deposit, &history)?;
             if value > 0 {
                 report.deposits.push(DepositFunds {
                     n,
@@ -188,7 +236,7 @@ impl Engine {
                     attached: referenced,
                 });
             }
-            if referenced || !history.is_empty() {
+            if referenced || value > 0 || self.agreed_history(&history, &deposit) {
                 misses = 0;
                 highest = Some(n);
             } else {
@@ -197,11 +245,90 @@ impl Engine {
             n = n
                 .checked_add(1)
                 .ok_or_else(|| crate::error::SwapError::overflow("index"))?;
+            between();
         }
         if let Some(h) = highest {
             self.store.bump_index_past(h)?;
         }
+        report.incomplete = self.btc.unread(&reads);
         Ok(report)
+    }
+
+    /// Whether this wallet has a swap of index `n`. Read again at each use: a swap that starts while a restore
+    /// runs is stored before its lock is sent, so whoever finds the lock finds the record.
+    fn recorded(&self, n: u32) -> Result<bool> {
+        let mut records = self.store.list()?.into_iter();
+        Ok(records.any(|r| r.n == n && r.role == Role::Taker))
+    }
+
+    /// Refuses index `n` if a restore from the words could stop before it ([`GAP`]).
+    pub(crate) fn within_reach(&self, n: u32) -> Result<()> {
+        let records = self.store.list()?;
+        let used = records.iter().filter(|r| leaves_a_trace(r.role, r.state));
+        let deposit = |m| Ok(p2wpkh(self.keys.deposit_key(m)?.public()));
+        let traced = |m| {
+            let script = deposit(m)?;
+            Ok(self.agreed_history(&self.btc.script_history(&script)?, &script))
+        };
+        match out_of_reach(n, used.map(|r| r.n), traced)? {
+            None => Ok(()),
+            Some(m) => {
+                let address =
+                    crate::btc::address::from_script(&deposit(m)?, self.networks.bitcoin)?;
+                Err(beyond_reach("Bitcoin", &address))
+            }
+        }
+    }
+
+    /// The confirmed coins at `deposit`; asked for only if a server lists anything for it.
+    fn held_at(&self, deposit: &[u8], history: &ScriptHistory) -> Result<u64> {
+        if self.btc.never_listed(history) {
+            return Ok(0);
+        }
+        let utxos = self.btc.script_utxos(deposit)?;
+        let confirmed = utxos.iter().filter(|u| u.height.is_some());
+        Ok(confirmed.map(|u| u.value).fold(0, u64::saturating_add))
+    }
+
+    /// Whether what the sources list for a deposit address keeps a restore's scan going: only what
+    /// they agree on, since one source listing transactions for every address must not keep it
+    /// open for ever. (A swap funded from the address counts whoever lists it, by its memo.)
+    fn agreed_history(&self, history: &ScriptHistory, deposit: &[u8]) -> bool {
+        self.btc.trace(history, deposit).ok() == Some(Trace::Agreed)
+    }
+
+    /// The user says that `amount`, what restored swap `id` found in the maker's lock, is what the
+    /// swap agreed on: its next step may claim that lock, revealing `x`. Refused for any other
+    /// amount than the one found (the user confirms what they saw), for one under
+    /// [`min_restored_lock`], and once the swap no longer waits for a claim. A lock of another
+    /// amount is never claimed on this word: the engine looks only for `amount`.
+    pub fn confirm_restored(&self, id: &[u8; 16], amount: u64) -> Result<()> {
+        let lock = self.swap_lock(id);
+        let _held = Self::hold(&lock);
+        let mut rec = self
+            .store
+            .get(id)?
+            .ok_or_else(|| crate::error::SwapError::Store("no such swap".into()))?;
+        let terms = rec.terms()?;
+        if rec.restored && rec.confirmed_amount == Some(amount) {
+            return Ok(());
+        }
+        if !rec.awaits_amount(&terms) {
+            return Err(crate::error::SwapError::Refused(
+                "this swap does not wait for its amount to be confirmed".into(),
+            ));
+        }
+        if amount != terms.amount_c2 {
+            return Err(crate::error::SwapError::Refused(
+                "this is not the amount found in the maker's lock: look at the swap again".into(),
+            ));
+        }
+        rec.confirmed_amount = Some(amount);
+        rec.note(
+            self.clock.now(),
+            "the amount of the maker's lock was confirmed",
+        );
+        self.save(&mut rec)
     }
 
     /// The value of the maker's lock a restored swap may claim: the largest lock on `c2` paying
@@ -224,9 +351,8 @@ impl Engine {
         own: LockOutPoint,
         value: u64,
         ltr_root: [u8; 32],
-        known: &[SwapRecord],
     ) -> Result<Option<[u8; 16]>> {
-        if known.iter().any(|r| r.n == n && r.role == Role::Taker) {
+        if self.recorded(n)? {
             return Ok(None);
         }
         let h = self.keys.hash_lock(n)?;
@@ -291,7 +417,7 @@ impl Engine {
             btc_script_pubkey,
         };
         terms.amount_c2 = self.restored_amount(&terms, c2)?;
-        let deposit = self.keys.deposit_key(n)?;
+        let to = p2wpkh(self.keys.deposit_key(n)?.public());
         let mut rec = SwapRecord {
             id,
             role: Role::Taker,
@@ -312,7 +438,7 @@ impl Engine {
             bumped_at: None,
             preimage: None,
             payout: Payout {
-                btc_script: p2wpkh(deposit.public()),
+                btc_script: to,
                 ltr_address: self.ltr.payout_address()?,
             },
             memo_nonce: [0; 4],
@@ -324,13 +450,14 @@ impl Engine {
             version: 0,
             ltr_fees: crate::lataris::bump::LtrFees::default(),
             sweeps: Vec::new(),
+            confirmed_amount: None,
+            watch: None,
         };
         rec.note(self.clock.now(), "restored from the recovery words");
         match self.store.put(&rec) {
             // A record of this swap exists: it is left as it is.
-            Err(crate::error::SwapError::Stale(_)) => return Ok(None),
-            r => r?,
+            Err(crate::error::SwapError::Stale(_)) => Ok(None),
+            r => r.map(|()| Some(id)),
         }
-        Ok(Some(id))
     }
 }

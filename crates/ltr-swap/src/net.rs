@@ -138,10 +138,95 @@ pub mod serde_network {
     }
 }
 
+/// Refuses a list of servers in which two addresses name one server, which would then confirm what it
+/// says itself: the same host after normalising (letter case, a final dot, user name, port and path set
+/// aside; on this computer the port counts, since several servers may run there). Two names of one
+/// operator cannot be told apart by this. The reason names the host alone: the rest of an address may hold
+/// a key.
+pub fn distinct_servers(kind: &str, urls: &[String]) -> Result<()> {
+    let mut seen: Vec<String> = Vec::new();
+    for url in urls {
+        let host = server_of(url);
+        if seen.contains(&host) {
+            return Err(SwapError::Config(format!(
+                "two of the addresses are the same {kind} server ({host}): swaps need servers of \
+                 independent operators, so that one can be checked against the other"
+            )));
+        }
+        seen.push(host);
+    }
+    Ok(())
+}
+
+/// The server `url` names, normalised for [`distinct_servers`]: its host, without what may hold a key.
+pub(crate) fn server_of(url: &str) -> String {
+    let lower = url.trim().to_ascii_lowercase();
+    let (scheme, rest) = lower.split_once("://").unwrap_or(("https", &lower));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let place = authority.rsplit('@').next().unwrap_or(authority);
+    // `[v6]:port`, `name:port`, or no port.
+    let (host, port) = match place.rsplit_once(':') {
+        Some((h, p)) if !p.contains(']') => (h, p),
+        _ => (place, ""),
+    };
+    let host = host.trim_end_matches('.');
+    let local = host == "localhost" || host == "[::1]" || host.starts_with("127.");
+    if !local {
+        return host.to_owned();
+    }
+    let port = match (port, scheme) {
+        ("", "http") => "80",
+        ("", _) => "443",
+        (p, _) => p,
+    };
+    format!("this computer:{port}")
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn two_addresses_of_one_server_are_refused() {
+        let check = |a: &str, b: &str| {
+            distinct_servers(
+                "Esplora",
+                &[a.to_owned(), "https://c.example".into(), b.to_owned()],
+            )
+        };
+        for (a, b) in [
+            ("https://a.example/api", "https://a.example/api"),
+            ("https://a.example/api", "https://A.Example./signet/api"),
+            (
+                "https://a.example/v2/key1",
+                "https://user:pw@a.example:443/v2/key2",
+            ),
+            ("https://a.example:8443", "http://a.example"),
+            (
+                "https://[2001:db8::1]:3000/api",
+                "https://[2001:DB8::1]/api",
+            ),
+            ("http://127.0.0.1:3000", "http://localhost:3000/api"),
+            ("http://127.0.0.1", "http://[::1]:80"),
+        ] {
+            let e = check(a, b).unwrap_err().to_string();
+            assert!(e.contains("same Esplora server"), "{e}");
+            // Its host alone: the rest of an address may hold a key.
+            assert!(e.contains(&server_of(a)), "{e}");
+            for secret in ["key1", "key2", "pw", "/api"] {
+                assert!(!e.contains(secret), "{e}");
+            }
+        }
+        for (a, b) in [
+            ("https://a.example/api", "https://b.example/api"),
+            ("https://a.example", "https://x.a.example"),
+            ("http://127.0.0.1:3000", "http://127.0.0.1:3001"),
+            ("https://[2001:db8::1]", "https://[2001:db8::2]"),
+        ] {
+            assert!(check(a, b).is_ok(), "{a} {b}");
+        }
+    }
 
     const REGTEST: SwapNetworks = SwapNetworks {
         lataris: Network::Regtest,

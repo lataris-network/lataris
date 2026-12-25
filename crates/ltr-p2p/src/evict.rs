@@ -6,7 +6,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use crate::io::PeerId;
+use crate::util::PeerId;
 
 /// Protected by keyed group hash.
 pub const PROTECT_BY_GROUP: usize = 4;

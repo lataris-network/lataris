@@ -19,6 +19,7 @@ def load(name, path):
 
 
 sim = load("p2pool_sim", HERE / "sim.py")
+experiments = load("p2pool_experiments", HERE / "experiments.py")
 
 
 class Asert(unittest.TestCase):
@@ -314,6 +315,40 @@ class EngineChecks(unittest.TestCase):
         e = sim.Engine(p, [sim.NodeSpec("solo", "desktop", 5_000.0, 0.0, 0.0)], 1, warm=0.0, end=40_000.0).run()
         tip = e.best_tip()
         self.assertAlmostEqual(tip.time / tip.height, 65_536 / 5_000, delta=0.7)
+
+
+class ForkStart(unittest.TestCase):
+    """The comparison of design §5.5, in the terms of the `forkstart` experiment."""
+
+    N = experiments.FS_N
+
+    def chain(self, rate, begin, end, to):
+        """Sums of a chain that makes `rate` at each main height but from `begin` to `end`."""
+        out = [0.0]
+        for h in range(1, to + 1):
+            out.append(out[-1] + (0.0 if begin < h <= end else rate))
+        return out
+
+    def test_a_steady_chain_is_worth_its_rate_and_one_that_has_begun_half_of_it_at_most(self):
+        n = self.N
+        c = self.chain(1.0, 0, 0, 6 * n)
+        self.assertAlmostEqual(experiments.fs_shown(c, 6 * n), 1.0)
+        self.assertAlmostEqual(experiments.fs_shown(c, n // 2), 0.5)
+
+    def test_a_node_that_ran_through_a_pause_remembers_what_a_joining_one_does_not_see(self):
+        n = self.N
+        c = self.chain(1.0, 5 * n, 7 * n, 7 * n)
+        self.assertEqual(experiments.fs_shown(c, 7 * n), 0.0)
+        # A window of full work that ended two windows ago, spread over the three since it began.
+        self.assertAlmostEqual(experiments.fs_own(c, 7 * n, 0), 1 / 3)
+        # What it needs falls as the pause goes on and never to nothing.
+        d = self.chain(1.0, 5 * n, 9 * n, 9 * n)
+        self.assertAlmostEqual(experiments.fs_own(d, 9 * n, 0), 1 / 5)
+
+    def test_the_rule_as_built_leads_no_node_round(self):
+        got = experiments.fs_circles(7, 3_000)
+        self.assertEqual(got["built"], 0)
+        self.assertGreater(got["older"], 0)
 
 
 if __name__ == "__main__":

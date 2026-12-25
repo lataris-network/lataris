@@ -31,6 +31,7 @@ scripts/heavy.sh python3 -I scripts/p2pool_sim/experiments.py selfish --runs 8 -
 | `parentgrind` | The lever left with the parent's window: choosing the parent (tip, an older ancestor, a tip of equal work); pot ordered by lock encoding or by seed; a constructed layout aligned with the points' spacing | linear | 4 per row | ~3 min |
 | `withholding` | Discarding shares that are main blocks: in a closed pool and by infiltration | steady state + Monte Carlo | 8 | seconds |
 | `asert` | The share target after the pool's hash rate ×10, ×0.1, ×2, ×0.5; arrival rates against the verification budgets | engine | 3 per scenario | ~1 min |
+| `forkstart` | Which of two chains without a common share in store a node follows (design §5.5): the rate a private chain needs after pauses of 6 to 48 hours, by where the comparison starts; two parts of a pool that meet again; circles among three chains | work by main height | 6 per pause | ~1 min |
 
 The base seed is 20261220 unless `--seed` is given; each run's seed is derived from it and the run's
 coordinates, so a single row can be reproduced alone.

@@ -17,9 +17,9 @@ use ltr_consensus::testkit::SeedSensitivePow;
 use ltr_crypto::Hash256;
 use ltr_p2pool::chain::{Arrival, arrival_policy};
 use ltr_p2pool::split::{SplitInput, Window, split_with_points};
-use ltr_p2pool::{Form, Invalid, Rejection, Wait};
+use ltr_p2pool::{Invalid, Rejection, Wait};
 use ltr_primitives::{OutPoint, SEQUENCE_FINAL, Transaction, TxIn, TxOut, Witness};
-use support::{H, MAIN_BITS, Main, NOW, T0, easy, lock, main_id, mine, mine_with, pruned};
+use support::{H, MAIN_BITS, Main, NOW, T0, easy, lock, main_id, mine, mine_with};
 
 fn invalid(r: Result<ltr_p2pool::Accepted, Rejection>) -> Invalid {
     match r {
@@ -379,7 +379,7 @@ fn a_chain_two_windows_old_is_accepted_in_a_sync() {
     for i in 0..n {
         let main_h = u32::try_from(1 + i / 6).unwrap();
         let tpl = miner.template(p, main_h, lock(u16::try_from(i % 7).unwrap()), T0 + 10 * i);
-        let s = pruned(miner.make(&tpl));
+        let s = miner.make(&tpl);
         p = miner.add(s.clone()).unwrap().id;
         shares.push(s);
     }
@@ -496,13 +496,8 @@ fn the_rebuilt_coinbase_folds_to_both_roots_for_blocks_of_1_2_3_5_and_4096_trans
             ltr_p2pool::coinbase::fold(&cb.wtxid().0, &s.wtxid_branch),
             block.compute_witness_root().unwrap()
         );
-        // Both forms are accepted; a pruned copy of an accepted share is a duplicate.
-        let id = s.id();
-        assert!(h.add(s.clone()).is_ok(), "full, n = {n}");
-        assert_eq!(h.add(pruned(s.clone())), Err(Rejection::Duplicate));
-        let mut other = H::new(easy(4_320));
-        other.add(h.chain.share(&s1).unwrap().clone()).unwrap();
-        assert_eq!(other.add(pruned(s)).unwrap().id, id, "pruned, n = {n}");
+        assert!(h.add(s.clone()).is_ok(), "n = {n}");
+        assert_eq!(h.add(s), Err(Rejection::Duplicate));
     }
 }
 
@@ -536,11 +531,12 @@ fn mutated_branches_or_share_data_are_refused_without_marking_the_id() {
     let mut bad_value = good.clone();
     bad_value.data.coinbase_value += 1;
     assert_eq!(invalid(h.add(bad_value)), Invalid::WitnessItem);
-    let mut bad_full = good.clone();
-    if let Form::Full(w) = &mut bad_full.form {
-        w.pop();
-    }
-    assert_eq!(invalid(h.add(bad_full)), Invalid::FullForm);
+    let mut bad_anchor = good.clone();
+    bad_anchor.data.anchor_time += 1;
+    assert!(matches!(
+        invalid(h.add(bad_anchor)),
+        Invalid::AnchorTime { .. }
+    ));
     let mut bad_height = good.clone();
     bad_height.data.height = 3;
     assert_eq!(invalid(h.add(bad_height)), Invalid::Height);

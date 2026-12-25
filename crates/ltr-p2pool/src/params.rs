@@ -13,8 +13,9 @@ pub const FLOOR_BITS: u32 = 0x1F00_FFFF;
 pub const MAX_TXS: usize = 4_096;
 /// Longest merkle branch: `ceil(log2 4,096)` (§5.1).
 pub const MAX_BRANCH: usize = 12;
-/// A share message longer than this is refused before it is decoded: 140 KiB (§5.1).
-pub const MAX_SHARE_MESSAGE: usize = 143_360;
+/// The largest share, with four uncles, a witness item of 100 bytes and branches of 12 (§5.1). A longer message is refused
+/// before it is decoded.
+pub const MAX_SHARE_MESSAGE: usize = 1_215;
 /// Most uncles a share names (§5.1).
 pub const MAX_UNCLES: usize = 4;
 /// The coinbase witness item's shortest length: tag, version and commitment (§5.2).

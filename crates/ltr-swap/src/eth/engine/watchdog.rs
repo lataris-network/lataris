@@ -4,7 +4,8 @@
 //!   is still canonical; one whose nonce another transaction took is dropped (the step decides
 //!   again from the contract's state); one still pending is sent again, and replaced at
 //!   1.25× its fees (at least the current ones, at most [`MAX_FEE_CAP`]) after
-//!   [`BUMP_AFTER_BLOCKS`] blocks.
+//!   [`BUMP_AFTER_BLOCKS`] blocks. A claim whose x is public and an open refund are sent and
+//!   replaced through each operator alone instead ([`super::claim`]).
 //! - Refunds: once the own lock's chain time (the lesser source's) passes T, the refund is sent:
 //!   on Lataris the own leaf at `lock_time = T`; on Ethereum `refund(…)`, which anyone may send
 //!   and which pays the lock's `refundTo`.
@@ -13,12 +14,13 @@ use crate::chain::ChainId;
 use crate::error::{Result, SwapError};
 use crate::eth::ZERO_ADDRESS;
 use crate::eth::contract::{
-    Status, erc20_balance_data, erc20_transfer_data, owed_data, refund_data, withdraw_data,
+    LockParams, Status, erc20_balance_data, erc20_transfer_data, owed_data, withdraw_data,
 };
 use crate::eth::engine::{
     BUMP_AFTER_BLOCKS, DONE_CONFIRMATIONS, EvmEngine, MAX_FEE_CAP, WITHDRAW_RETRY_BLOCKS, gas_cap,
     urgent, wei,
 };
+use crate::eth::keys::EthKey;
 use crate::eth::quorum::Fees;
 use crate::eth::record::{EthTx, EthTxKind, EvmSwapRecord};
 use crate::eth::terms::{EvmDirection, EvmTerms};
@@ -45,12 +47,18 @@ pub(crate) enum Progress {
 }
 
 /// `old × 1.25 + 1`, at least `now`.
-fn raised(old: u128, now: u128) -> u128 {
+pub(crate) fn raised(old: u128, now: u128) -> u128 {
     old.saturating_mul(5)
         .checked_div(4)
         .unwrap_or(old)
         .saturating_add(1)
         .max(now)
+}
+
+/// Whether the x of `rec`'s Ethereum claim is public: a maker only knows it because the taker
+/// showed it; a taker's own is once its first claim was sent.
+pub(crate) fn claim_is_public(rec: &EvmSwapRecord) -> bool {
+    rec.role == Role::Maker || rec.latest_tx(EthTxKind::Claim).is_some()
 }
 
 impl EvmEngine {
@@ -90,11 +98,12 @@ impl EvmEngine {
             }
         };
         let height = self.eth.tip_view().map(|v| v.height_max);
-        // The sender's transactions of this swap still pending, latest of each nonce.
+        // The sender's transactions of this swap still pending up to this one, latest of each
+        // nonce (a later one, such as a claim built on one operator's nonce, is not in its way).
         let mut pending: Vec<EthTx> = Vec::new();
         for t in rec.eth_txs.iter().rev() {
             if t.from == last.from
-                && t.nonce >= mined
+                && (mined..=last.nonce).contains(&t.nonce)
                 && !pending.iter().any(|p| p.nonce == t.nonce)
             {
                 pending.push(t.clone());
@@ -104,7 +113,7 @@ impl EvmEngine {
         if let Ok(height) = height
             && let Some(head) = pending.first().cloned()
             && height >= head.sent_height.saturating_add(BUMP_AFTER_BLOCKS)
-            && let Some(bumped) = self.bumped(rec, &head, height)?
+            && let Some(bumped) = self.bumped(self.eth_key(rec), &head, height)?
         {
             rec.eth_txs.push(bumped.clone());
             rec.note(
@@ -129,7 +138,12 @@ impl EvmEngine {
     /// rises past what the address (the least balance any operator reports) can pay with the
     /// transaction's gas limit and value: a replacement honest nodes refuse would only show what
     /// it carries (review E, H2).
-    fn bumped(&self, rec: &EvmSwapRecord, old: &EthTx, height: u64) -> Result<Option<EthTx>> {
+    pub(crate) fn bumped(
+        &self,
+        key: Result<EthKey>,
+        old: &EthTx,
+        height: u64,
+    ) -> Result<Option<EthTx>> {
         let now = if urgent(old.kind) {
             self.eth.urgent_fees()?
         } else {
@@ -146,7 +160,7 @@ impl EvmEngine {
             return Ok(None);
         }
         let priority = raised(old.priority, now.priority).min(max_fee);
-        let key = self.eth_key(rec)?;
+        let key = key?;
         if key.address() != old.from {
             return Err(SwapError::Store("a transaction of another key".into()));
         }
@@ -163,59 +177,41 @@ impl EvmEngine {
         )?))
     }
 
-    /// Wait for this wallet's claim to confirm; build it again if it was dropped or reverted
-    /// while the lock is still there.
+    fn taker_x(&self, rec: &EvmSwapRecord, terms: &EvmTerms) -> Result<[u8; 32]> {
+        let x = self.keys.evm_preimage(rec.n, &terms.hash_lock)?;
+        Ok(*x)
+    }
+
+    /// Wait for this wallet's claim to confirm; send it again, replace it, or build it again if it
+    /// was dropped or reverted, while the lock is still there.
     pub(crate) fn claiming(&self, rec: &mut EvmSwapRecord, terms: &EvmTerms) -> Result<()> {
         let claim_on_eth = matches!(
             (rec.role, terms.pair.direction),
             (Role::Taker, EvmDirection::SellLtr) | (Role::Maker, EvmDirection::BuyLtr)
         );
         if !claim_on_eth {
-            let Some(raw) = rec.ltr_claim.clone() else {
-                return Err(SwapError::Store("claiming without a claim".into()));
-            };
-            // Final at the Lataris K (any version of it): a reorganisation of fewer blocks could
-            // take the claim back and let the counterparty's refund win; until then it is sent
-            // again.
-            let k = u64::from(self.ltr_confirmations()).max(DONE_CONFIRMATIONS);
-            if self.ltr_versions_confirmed(rec, LtrTxKind::Claim)? >= k {
-                self.set_state(rec, State::Done, "claim confirmed");
-                return Ok(());
-            }
-            let conf = self.resend_ltr(rec, &raw)?;
-            if conf.is_some_and(|c| u64::from(c) >= k) {
-                self.set_state(rec, State::Done, "claim confirmed");
-            } else if let Some(op) = rec.ltr_outpoint
-                && let Some(spend) = self.ltr.find_spend(&op)?
-                && spend.txid != raw.txid
-                && !rec.ltr_fees.is_ours(&spend.txid)
-            {
-                if rec.role == Role::Taker {
-                    // The maker refunded its LTR first: the taker's own lock (ETH or a token)
-                    // comes back at T1 (review E, H2: never left without its refund).
-                    self.set_state(
-                        rec,
-                        State::RefundPending,
-                        "the maker's lock was refunded before the claim: refund at T1",
-                    );
-                    return self.refund(rec, terms);
-                }
-                rec.attention.push(
-                    "the lock was spent by another transaction (a refund won the race)".into(),
-                );
-            } else {
-                let x = match rec.role {
-                    Role::Taker => self.keys.preimage(rec.n).ok().map(|x| *x),
-                    Role::Maker => rec.preimage,
-                };
-                self.ltr_fee_step(rec, LtrTxKind::Claim, &raw, x)?;
-            }
-            return Ok(());
+            return self.claiming_ltr(rec, terms);
         }
         let Some(p) = rec.eth_lock else {
             return Err(SwapError::Store("claiming without an Ethereum lock".into()));
         };
-        let progress = self.track(rec, EthTxKind::Claim)?;
+        // A taker's x is not in memory after a restart until the wallet is unlocked.
+        let x = match rec.role {
+            Role::Taker => self.taker_x(rec, terms),
+            Role::Maker => Ok(rec
+                .preimage
+                .ok_or_else(|| SwapError::Store("claiming without x".into()))?),
+        };
+        // Sent before any reading the operators must agree on: one of them down or lying does not
+        // hold it. What ends the swap is still the status all of them show.
+        // (A wallet restored from its words does not know its claim; the maker's shows x as well.)
+        let public = claim_is_public(rec) || self.ltr_taken(rec).unwrap_or(false);
+        if public {
+            match &x {
+                Ok(x) => self.claim_openly(rec, &p, x)?,
+                Err(_) => self.resend_openly(rec, EthTxKind::Claim, &self.id_of(&p)),
+            }
+        }
         match self.status_of(&p)? {
             Status::Claimed => {
                 // Whoever sent it, a claim pays the lock's recipient; done once it is claimed at
@@ -236,11 +232,18 @@ impl EvmEngine {
                 self.refund(rec, terms)
             }
             Status::Refunded => {
-                self.set_state(
-                    rec,
-                    State::Abandoned,
-                    "the lock was refunded before the claim was mined",
-                );
+                // Final only in the decisive block: until then a reorganisation can open the lock again.
+                if self.eth.decisive_status(&self.id_of(&p))? == Status::Refunded {
+                    self.set_state(
+                        rec,
+                        State::Abandoned,
+                        "the lock was refunded before the claim was mined",
+                    );
+                } else {
+                    rec.attention.push(
+                        "the lock was refunded before the claim was mined, not final yet".into(),
+                    );
+                }
                 Ok(())
             }
             Status::None => {
@@ -251,6 +254,10 @@ impl EvmEngine {
                 if rec.role == Role::Taker
                     && refund_open(terms.t1, &self.view(ChainId::Lataris)?) =>
             {
+                if self.ltr_taken(rec)? {
+                    // There is nothing to refund any more: only this claim is left.
+                    return Ok(());
+                }
                 // T1 came with the claim still unmined: the taker's LTR refund goes out (the claim
                 // stays sent and may still be mined first).
                 self.set_state(
@@ -260,19 +267,110 @@ impl EvmEngine {
                 );
                 self.refund(rec, terms)
             }
-            Status::Locked => match progress {
-                Progress::Pending | Progress::Mined { success: true, .. } => Ok(()),
-                Progress::Nothing | Progress::Dropped | Progress::Mined { success: false, .. } => {
-                    let x = match rec.role {
-                        Role::Taker => *self.keys.preimage(rec.n)?,
-                        Role::Maker => rec
-                            .preimage
-                            .ok_or_else(|| SwapError::Store("claiming without x".into()))?,
-                    };
-                    self.send_claim(rec, &p, &x)
-                }
-            },
+            Status::Locked if public => Ok(()),
+            Status::Locked => self.send_claim(rec, &p, &x?),
         }
+    }
+
+    /// The part of [`Self::claiming`] for a claim on Lataris.
+    fn claiming_ltr(&self, rec: &mut EvmSwapRecord, terms: &EvmTerms) -> Result<()> {
+        let Some(raw) = rec.ltr_claim.clone() else {
+            return Err(SwapError::Store("claiming without a claim".into()));
+        };
+        // Final at the Lataris K (any version of it): a reorganisation of fewer blocks could
+        // take the claim back and let the counterparty's refund win; until then it is sent
+        // again.
+        let k = u64::from(self.ltr_confirmations()).max(DONE_CONFIRMATIONS);
+        if self.ltr_versions_confirmed(rec, LtrTxKind::Claim)? >= k {
+            self.set_state(rec, State::Done, "claim confirmed");
+            return Ok(());
+        }
+        let conf = self.resend_ltr(rec, &raw)?;
+        if conf.is_some_and(|c| u64::from(c) >= k) {
+            self.set_state(rec, State::Done, "claim confirmed");
+        } else if let Some(op) = rec.ltr_outpoint
+            && let Some(spend) = self.ltr.find_spend(&op)?
+            && spend.txid != raw.txid
+            && !rec.ltr_fees.is_ours(&spend.txid)
+        {
+            if rec.role == Role::Taker {
+                // The maker refunded its LTR first: the taker's own lock (ETH or a token)
+                // comes back at T1: it is never left without its refund.
+                self.set_state(
+                    rec,
+                    State::RefundPending,
+                    "the maker's lock was refunded before the claim: refund at T1",
+                );
+                return self.refund(rec, terms);
+            }
+            rec.attention
+                .push("the lock was spent by another transaction (a refund won the race)".into());
+        } else {
+            let x = match rec.role {
+                Role::Taker => self.taker_x(rec, terms).ok(),
+                Role::Maker => rec.preimage,
+            };
+            self.ltr_fee_step(rec, LtrTxKind::Claim, &raw, x)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the maker took the LTR this wallet locked with x, which is public by that.
+    fn ltr_taken(&self, rec: &EvmSwapRecord) -> Result<bool> {
+        let Some(op) = rec.ltr_outpoint else {
+            return Ok(false);
+        };
+        let spend = self.ltr.find_spend(&op)?;
+        Ok(spend.is_some_and(|s| s.preimage.is_some()))
+    }
+
+    /// The maker took the LTR with x: what is left is its Ethereum lock. The swap goes on claiming that
+    /// ([`Self::claiming`], from the next step on), and ends here only if the operators agree that it is
+    /// claimed or refunded for good: one that is down or says otherwise ends nothing.
+    pub(crate) fn after_ltr_taken(&self, rec: &mut EvmSwapRecord, terms: &EvmTerms) -> Result<()> {
+        if rec.eth_lock.is_none() {
+            // A wallet restored without it knows neither the lock nor its amount. x is public, so a claim risks
+            // its gas only: what one operator shows is enough where no two agree.
+            let want = terms.eth_lock(&[]);
+            let from = self.search_from(rec);
+            let (agreed, others) = self.eth.locks_and_others(&want.hash_lock, from)?;
+            let ours = |p: &LockParams| {
+                let amount = want.amount;
+                LockParams { amount, ..*p } == want
+            };
+            let agreed = agreed.into_iter().map(|f| f.event.params).filter(ours);
+            let others = others.into_iter().map(|(_, e)| e.params).filter(ours);
+            rec.eth_lock = agreed
+                .max_by_key(|p| p.amount)
+                .or_else(|| others.max_by_key(|p| p.amount));
+        }
+        let closed = |s| matches!(s, Status::Claimed | Status::Refunded);
+        let over = match &rec.eth_lock {
+            None => true,
+            Some(p) => match self.status_of(p) {
+                Ok(s) if closed(s) => {
+                    if !closed(self.eth.decisive_status(&self.id_of(p))?) {
+                        return Ok(());
+                    }
+                    true
+                }
+                _ => false,
+            },
+        };
+        if over {
+            self.set_state(
+                rec,
+                State::Done,
+                "the maker claimed the LTR with x: the swap completed",
+            );
+        } else {
+            self.set_state(
+                rec,
+                State::Claiming,
+                "the LTR were claimed: claiming the ETH",
+            );
+        }
+        Ok(())
     }
 
     /// Advance a swap in `RefundPending` or `Refunding`.
@@ -328,26 +426,7 @@ impl EvmEngine {
                 // The maker's LTR were claimed with x: it claims the taker's lock with it, never
                 // ends the swap there (review E, H1).
                 (Role::Maker, Some(x)) => return self.maker_claim_c1(rec, terms, x),
-                (Role::Taker, Some(_))
-                    if terms.pair.direction == EvmDirection::SellLtr
-                        && rec.eth_lock.is_some_and(|p| {
-                            self.status_of(&p).is_ok_and(|s| s == Status::Locked)
-                        }) =>
-                {
-                    // x is public (the taker's claim was sent) and the maker took the LTR; the
-                    // maker's ETH lock is still open: keep claiming it.
-                    self.set_state(
-                        rec,
-                        State::Claiming,
-                        "the LTR were claimed: claiming the ETH",
-                    );
-                    return self.claiming(rec, terms);
-                }
-                (Role::Taker, Some(_)) => self.set_state(
-                    rec,
-                    State::Done,
-                    "the counterparty claimed this lock with x",
-                ),
+                (Role::Taker, Some(_)) => return self.after_ltr_taken(rec, terms),
                 (_, None) => rec.attention.push("the lock is already spent".into()),
             }
             return Ok(());
@@ -372,11 +451,23 @@ impl EvmEngine {
         self.send_ltr(rec, &raw, "refund")
     }
 
+    /// Once this device's clock is at `t`: send the refund of the own lock `p` through each operator that
+    /// shows it open, before any reading they must agree on, so that one that is down or says the
+    /// lock is gone does not hold it. What ends the swap is still the status all of them show.
+    pub(crate) fn refund_when_due(&self, rec: &mut EvmSwapRecord, p: &LockParams, t: u64) {
+        if self.clock.now() >= t
+            && let Err(e) = self.refund_openly(rec, p, t)
+        {
+            rec.attention.push(format!("refund not sent yet: {e}"));
+        }
+    }
+
     fn refund_eth(&self, rec: &mut EvmSwapRecord, terms: &EvmTerms, t: u64) -> Result<()> {
         let Some(p) = rec.eth_lock else {
             self.set_state(rec, State::Abandoned, "nothing was locked");
             return Ok(());
         };
+        self.refund_when_due(rec, &p, t);
         match self.status_of(&p)? {
             Status::Refunded => {
                 // Final only once the refund is in the decisive block (finalized on main): until
@@ -384,6 +475,8 @@ impl EvmEngine {
                 // the next step reads as `Claimed` and answers with x.
                 if self.eth.decisive_status(&self.id_of(&p))? == Status::Refunded {
                     self.set_state(rec, State::Refunded, "refund confirmed");
+                } else if rec.state != State::Refunding {
+                    self.set_state(rec, State::Refunding, "refund mined, not final yet");
                 }
                 return Ok(());
             }
@@ -418,24 +511,14 @@ impl EvmEngine {
         if !refund_open(t, &self.view(ChainId::Ethereum)?) {
             return Ok(());
         }
-        match self.track(rec, EthTxKind::Refund)? {
-            Progress::Pending | Progress::Mined { success: true, .. } => Ok(()),
-            Progress::Nothing | Progress::Dropped | Progress::Mined { success: false, .. } => {
-                let key = self.eth_key(rec)?;
-                let contract = self.deployment().contract;
-                let data = refund_data(&p);
-                let gas = self.gas_limit(
-                    gas_cap(EthTxKind::Refund, false),
-                    &key.address(),
-                    &contract,
-                    0,
-                    &data,
-                )?;
-                let txs = self.build_eth(&key, &[(EthTxKind::Refund, contract, 0, data, gas)])?;
-                self.set_state(rec, State::Refunding, "refund open: refund sent");
-                self.send_eth(rec, &txs, "refund")
-            }
+        if self.clock.now() < t {
+            // This device's clock is behind the chain.
+            self.refund_openly(rec, &p, t)?;
         }
+        if rec.state != State::Refunding && rec.latest_tx(EthTxKind::Refund).is_some() {
+            self.set_state(rec, State::Refunding, "refund open: refund sent");
+        }
+        Ok(())
     }
 
     /// Send what an ended taker's swap address holds to the user's own Ethereum address

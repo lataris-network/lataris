@@ -8,7 +8,7 @@ use crate::eth::terms::EvmTerms;
 use crate::eth::{Address, address_hex, opt_address_hex};
 use crate::lataris::bump::LtrFees;
 use crate::lataris::{LtrOutPoint, RawLtrTx};
-use crate::record::{LogEntry, Role, State};
+use crate::record::{LogEntry, Role, State, Watch, counted_state};
 use crate::terms::{Signed, hex_bytes};
 
 /// What an Ethereum transaction does.
@@ -28,6 +28,9 @@ pub enum EthTxKind {
     /// What the swap left at its address (claimed coins, a refund, unspent gas), sent on to the
     /// user's own Ethereum address.
     Sweep,
+    /// Gas a maker moves between its inventory address and an operator's (`engine::gas`; not part of
+    /// a swap).
+    Gas,
 }
 
 /// An Ethereum transaction this wallet built, as broadcast.
@@ -65,6 +68,17 @@ pub struct EthTx {
     pub data: Vec<u8>,
     /// Ethereum height when it was last sent or replaced.
     pub sent_height: u64,
+    /// This device's time when it was signed (0: signed before it was kept).
+    #[serde(default)]
+    pub sent_at: u64,
+    /// The one operator it was built for, from that operator's answers (a claim whose x is public, a
+    /// refund: `engine::claim`); none when enough operators agreed on them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built_from: Option<String>,
+    /// The operator it was last sent through refused it (`engine::claim`): it waits nowhere, and holds
+    /// its nonce for nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
 }
 
 /// Everything the engine keeps about one Ethereum-pair swap.
@@ -140,12 +154,35 @@ pub struct EvmSwapRecord {
     /// rebroadcast, replacement and child ([`crate::lataris::bump`]).
     #[serde(default)]
     pub ltr_fees: LtrFees,
+    /// The amount of the maker's lock the user confirmed, for a swap rebuilt from the words
+    /// ([`crate::eth::engine::EvmEngine::confirm_restored`]): neither they nor the chains hold
+    /// the agreed amount.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::eth::contract::opt_u128_string"
+    )]
+    pub confirmed_amount: Option<u128>,
+    /// Set while (and after) this maker's swap is only watched ([`State::Watching`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<Watch>,
 }
 
 impl EvmSwapRecord {
     /// The decoded terms.
     pub fn terms(&self) -> Result<EvmTerms> {
         EvmTerms::decode(&self.terms.bytes)
+    }
+
+    /// Whether the claim of this swap, rebuilt from the words, waits for the user to confirm the
+    /// amount found in the maker's lock (`terms.amount_c2`; one under the restore minimum is
+    /// never claimed, so there is nothing to confirm).
+    pub fn awaits_amount(&self, terms: &EvmTerms) -> bool {
+        self.restored
+            && self.role == Role::Taker
+            && self.state == State::Locked
+            && terms.amount_c2 >= crate::eth::engine::restore::least_restored(terms.pair)
+            && self.confirmed_amount != Some(terms.amount_c2)
     }
 
     /// The last transaction of `kind`.
@@ -180,6 +217,11 @@ impl EvmSwapRecord {
     /// Whether an ended swap still has something for the engine to do (withdraw, send on).
     pub fn needs_settling(&self) -> bool {
         self.needs_withdraw() || self.needs_sweep()
+    }
+
+    /// The state a maker's limits count this swap in.
+    pub const fn counted_state(&self) -> State {
+        counted_state(self.state, self.watch.as_ref())
     }
 
     /// Append to the history.

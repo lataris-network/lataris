@@ -5,6 +5,8 @@
 //! ltr-maker init     --config maker.toml [--words-file F]   make the maker's own seed (sealed, mode 0600)
 //! ltr-maker identity --config maker.toml   the identity key hash for the maker list
 //! ltr-maker eth-address --config maker.toml   the Ethereum inventory address (fund it)
+//! ltr-maker eth-gas  --config maker.toml [--return]   where the gas of claims and refunds lies
+//! ltr-maker swaps    --config maker.toml   the open swaps with their state and notes
 //! ltr-maker run      --config maker.toml   serve quotes and run swaps
 //! ltr-maker pause    --config maker.toml   kill switch on: no quotes, no new locks
 //! ltr-maker resume   --config maker.toml   kill switch off
@@ -18,17 +20,20 @@ use std::sync::{Arc, Mutex};
 use clap::{Parser, Subcommand};
 use ltr_maker::config::{Config, EXAMPLE, EXAMPLE_EVM};
 use ltr_maker::funder::BitcoindFunder;
+use ltr_maker::gas::{Gas, eth};
 use ltr_maker::guard::{demo_guard, demo_guard_evm, pause, paused, resume};
 use ltr_maker::risk::RateLimiter;
 use ltr_maker::server::{App, serve, spawn_evm_stepper, spawn_stepper};
-use ltr_maker::store::{ClientBook, RedbStore};
+use ltr_maker::store::{ClientBook, RedbStore, read_swaps};
+use ltr_maker::swaps::open_swaps;
 use ltr_primitives::Network;
 use ltr_swap::btc::quorum::BtcQuorum;
 use ltr_swap::btc::rpc::BitcoindRpc;
 use ltr_swap::clock::SystemClock;
 use ltr_swap::engine::{Engine, EngineParts};
 use ltr_swap::eth::engine::{EvmEngine, EvmEngineParts};
-use ltr_swap::eth::keys::{EthKeys, MAKER_WALLET_INDEX, to_checksum};
+use ltr_swap::eth::keys::{EthKeys, MAKER_WALLET_INDEX, operator_index, to_checksum};
+use ltr_swap::eth::patience::Patient;
 use ltr_swap::eth::quorum::EthQuorum;
 use ltr_swap::eth::rpc::{EthRpc, EthSource};
 use ltr_swap::http::{JsonRpc, RpcAuth, UreqHttp};
@@ -70,6 +75,23 @@ enum Cmd {
     },
     /// Print the Ethereum inventory address (`m/44'/60'/7'/0/0` of the maker's seed).
     EthAddress {
+        /// The configuration file.
+        #[arg(long)]
+        config: PathBuf,
+    },
+    /// Print each operator's address, which claims and refunds go out from, with the ETH it holds
+    /// (while the service is stopped).
+    EthGas {
+        /// The configuration file.
+        #[arg(long)]
+        config: PathBuf,
+        /// Send what they hold back to the inventory address (only while no swap is open).
+        #[arg(long = "return")]
+        back: bool,
+    },
+    /// Print the open swaps with their state and notes, changing nothing (while the service is
+    /// stopped).
+    Swaps {
         /// The configuration file.
         #[arg(long)]
         config: PathBuf,
@@ -164,7 +186,28 @@ fn init(c: &Config, words_file: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
+/// The maker's Lataris wallet in its node: its seed's first receive key
+/// ([WAL-2] m/204'/coin'/0'/0'/0').
+fn lataris(c: &Config) -> Result<Arc<NodeLataris>> {
+    let network = c.networks()?.lataris;
+    let wallet_key = ltr_wallet::derive::derive_key(
+        &*keys_seed(c)?,
+        &ltr_wallet::KeyPath::new(network, ltr_wallet::KeyChain::Receive, 0),
+    );
+    let auth = match &c.latarisd.cookie {
+        Some(p) => RpcAuth::Cookie(p.clone()),
+        None => RpcAuth::Fixed(c.latarisd.credentials()?),
+    };
+    let rpc = JsonRpc::with_auth("latarisd", &c.latarisd.url, auth, UreqHttp::new(true));
+    Ok(Arc::new(NodeLataris::new(rpc, network, wallet_key, 2)))
+}
+
 fn run(c: Config) -> Result<()> {
+    if let Err(e) = c.independent_ethereum() {
+        tracing::error!(
+            "no Ethereum pair is quoted, accepted or locked until ethereum.rpc is changed: {e}"
+        );
+    }
     let networks = c.networks()?;
     let keys = keys(&c)?;
     let http = UreqHttp::new(true);
@@ -181,23 +224,13 @@ fn run(c: Config) -> Result<()> {
             networks.bitcoin
         )));
     }
-    // The maker's Lataris wallet: its seed's first receive key ([WAL-2] m/204'/coin'/0'/0'/0').
-    let wallet_key = ltr_wallet::derive::derive_key(
-        &*keys_seed(&c)?,
-        &ltr_wallet::KeyPath::new(networks.lataris, ltr_wallet::KeyChain::Receive, 0),
-    );
-    let auth = match &c.latarisd.cookie {
-        Some(p) => RpcAuth::Cookie(p.clone()),
-        None => RpcAuth::Fixed(c.latarisd.credentials()?),
-    };
-    let rpc = JsonRpc::with_auth("latarisd", &c.latarisd.url, auth, http);
-    let ltr = Arc::new(NodeLataris::new(rpc, networks.lataris, wallet_key, 2));
+    let ltr = lataris(&c)?;
     if c.demo {
         demo_guard(&ltr.genesis(), &chain)?;
     }
     std::fs::create_dir_all(&c.data_dir).map_err(|e| SwapError::Config(e.to_string()))?;
     let store = Arc::new(RedbStore::open(&c.data_dir.join("swaps.redb"))?);
-    let store_for_evm = store.clone();
+    let (store_for_evm, gas_book) = (store.clone(), store.clone());
     let clients: Arc<dyn ClientBook> = store.clone();
     let ltr_for_evm: Arc<dyn LatarisChain> = ltr.clone();
     let kill = c.kill_switch.clone();
@@ -219,13 +252,16 @@ fn run(c: Config) -> Result<()> {
     let engine = Arc::new(engine);
     let _stepper = spawn_stepper(engine.clone(), c.step_secs);
     let evm = evm_engine(&c, ltr_for_evm, store_for_evm)?;
+    let gas = evm_gas(&c, gas_book);
     let _evm_stepper = evm
         .as_ref()
-        .map(|e| spawn_evm_stepper(e.clone(), c.step_secs));
+        .zip(gas.as_ref())
+        .map(|(e, g)| spawn_evm_stepper(e.clone(), g.clone(), c.step_secs));
     let listen = c.listen;
     let app = Arc::new(App {
         engine,
         evm,
+        gas,
         config: c,
         limiter: Mutex::new(RateLimiter::default()),
         clock: Arc::new(SystemClock),
@@ -241,6 +277,56 @@ fn run(c: Config) -> Result<()> {
             .await
             .map_err(|e| SwapError::Config(e.to_string()))
     })
+}
+
+/// The gas of the Ethereum pairs' claims and refunds, when `[ethereum]` is configured.
+fn evm_gas(c: &Config, book: Arc<RedbStore>) -> Option<Gas> {
+    c.ethereum.as_ref().map(|e| Gas {
+        plan: e.gas_plan(),
+        book,
+        reserve: c.evm_risk.eth_gas_reserve,
+    })
+}
+
+/// `eth-gas`: where the gas of claims and refunds lies, and (`back`) its way back.
+fn eth_gas(c: &Config, back: bool) -> Result<()> {
+    let store = Arc::new(RedbStore::open(&c.data_dir.join("swaps.redb"))?);
+    let (Some(evm), Some(gas)) = (
+        evm_engine(c, lataris(c)?, store.clone())?,
+        evm_gas(c, store),
+    ) else {
+        return Err(SwapError::Config("no [ethereum] section".into()));
+    };
+    let eth_keys = EthKeys::from_seed(&*keys_seed(c)?)?;
+    for operator in gas.operators(&evm)? {
+        let address = eth_keys.operator_key(&operator)?.address();
+        println!(
+            "{operator}  m/44'/60'/7'/1/{}  {}  {} ETH",
+            operator_index(&operator),
+            to_checksum(&address),
+            eth(evm.eth().balance(&address)?)
+        );
+        if back {
+            match evm.gas_back(&operator)? {
+                Some(hash) => println!("  sent back in 0x{}", hex::encode(hash)),
+                None => println!("  nothing worth sending back"),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `swaps`: the open swaps, as the service left them.
+fn swaps(c: &Config) -> Result<()> {
+    let (btc, evm) = read_swaps(&c.data_dir.join("swaps.redb"))?;
+    let lines = open_swaps(&btc, &evm);
+    if lines.is_empty() {
+        println!("no swap is open");
+    }
+    for line in lines {
+        println!("{line}");
+    }
+    Ok(())
 }
 
 /// The engine of Ethereum pairs, when `[ethereum]` is configured: the maker's own node alone, or
@@ -265,12 +351,13 @@ fn evm_engine(
             Arc::new(EthRpc::new(&format!("ethereum {i}"), url, http.clone())) as Arc<dyn EthSource>
         })
         .collect();
-    let quorum = match sources.as_slice() {
-        [one] => EthQuorum::own_node(one.clone(), deployment),
-        _ => EthQuorum::new(sources, deployment)?,
+    let quorum = if let [one] = sources.as_slice() {
+        EthQuorum::own_node(one.clone(), deployment)
+    } else {
+        let patient = |s| Arc::new(Patient::new(s)) as Arc<dyn EthSource>;
+        EthQuorum::new(sources.into_iter().map(patient).collect(), deployment)?
     }
     .with_from_block(e.from_block);
-    let kill = c.kill_switch.clone();
     let engine = EvmEngine::new(EvmEngineParts {
         keys: keys(c)?,
         eth_keys: EthKeys::from_seed(&*keys_seed(c)?)?,
@@ -281,7 +368,7 @@ fn evm_engine(
         rules: Arc::new(NodeTreeRules),
         clock: Arc::new(SystemClock),
     })?
-    .with_pause(Arc::new(move || paused(&kill)))
+    .with_pause(Arc::new(c.evm_paused()))
     .with_deadlines(c.risk.deadlines().0, c.risk.deadlines().1);
     Ok(Some(Arc::new(engine)))
 }
@@ -314,6 +401,8 @@ fn main() -> ExitCode {
             println!("{}", to_checksum(&k.address()));
             Ok(())
         }),
+        Cmd::EthGas { config, back } => load(&config).and_then(|c| eth_gas(&c, back)),
+        Cmd::Swaps { config } => load(&config).and_then(|c| swaps(&c)),
         Cmd::Init { config, words_file } => {
             load(&config).and_then(|c| init(&c, words_file.as_deref()))
         }

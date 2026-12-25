@@ -4,6 +4,9 @@ use std::collections::{HashSet, VecDeque};
 use std::hash::Hash;
 use std::time::Instant;
 
+/// A peer identifier, unique for the life of the process.
+pub type PeerId = u64;
+
 /// 32 random bytes from the operating system (zeros only if the OS has no randomness at all,
 /// which `getrandom` treats as an error we cannot recover from anyway).
 pub fn os_random() -> [u8; 32] {

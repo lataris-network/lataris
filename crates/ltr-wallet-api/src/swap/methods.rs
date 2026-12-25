@@ -72,6 +72,14 @@ pub fn call_as(rt: &SwapRuntime, method: &str, params: &Value, own: Option<&Unlo
         "getswap" => rt.swap(p.str(0, "id")?),
         "listswaps" => rt.list().map_err(|e| rpc_err(&e)),
         "cancelswap" => rt.cancel_as(p.str(0, "id")?, own),
+        "confirmswap" => {
+            let amount = match p.get(1, "amount") {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Number(n)) => n.to_string(),
+                _ => return Err(RpcError::params("amount must be given as decimal text")),
+            };
+            rt.confirm_as(p.str(0, "id")?, &amount, own)
+        }
         "refundswap" => rt.refund_now(p.str(0, "id")?),
         "withdrawswap" => rt.withdraw_now(p.str(0, "id")?),
         "sweepswapdeposit" => {

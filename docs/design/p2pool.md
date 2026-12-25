@@ -1,6 +1,7 @@
 # Design: a mining pool with no operator (P2Pool style)
 
-Status: **design proposal; Stage 1 (the core library, no network) built.** Nothing in this document is a rule
+Status: **design proposal; Stage 1 (the core library) and Stage 2 (the share network, a library no program uses yet)
+built.** Nothing in this document is a rule
 of Lataris until the owner approves an activation height; for this design that is the start (genesis) of the main
 share chain. It proposes **no consensus change** (§12). Stage 0 of the build plan, a simulation of the share
 chain, is done: its results and the changes they led to are in §18. A second pass over Stage 0 corrected the model
@@ -116,32 +117,34 @@ ShareData =
   ‖ payout: OutputLock           version 0x01, 0x02 or 0x05, program of exactly 32 bytes (34 bytes encoded)
   ‖ coinbase_value: u64          what the coinbase pays in total, in units: at least 1
   ‖ share_bits: u32              the share target, compact form ([POW-1]), as §5.3 computes it
+  ‖ anchor_time: u64             the parent's anchor_time; for the first share, its own header's time
 
 Share (wire) =
     header: 120 bytes            a Lataris header (SPEC §6)
-  ‖ data: ShareData              88 + 32 × (number of uncles) bytes: at most 216
+  ‖ data: ShareData              96 + 32 × (number of uncles) bytes: at most 224
   ‖ cb_witness: Bytes            the coinbase's witness item, 37 to 100 bytes (§5.2)
   ‖ txid_branch: Vec<Hash256>    the coinbase txid's merkle path to merkle_root, leaf end first
   ‖ wtxid_branch: Vec<Hash256>   the coinbase wtxid's merkle path to witness_root, leaf end first
-  ‖ form: u8                     0 pruned, 1 full
-  ‖ wtxids: Vec<Hash256>         full form only: the wtxids of the block's other transactions, in block order
 ```
 
-A pruned share ends with its `form` byte: it has no `wtxids` field, not even an empty count (the sizes below
-count it so). *(Made exact by Stage 1, §18.11.)*
+- **`anchor_time`** *(Stage 2, §18.12)* is the time of the chain's first share, which §5.3's schedule counts from. Every
+  share repeats it, so that a node can check the targets of a chain whose beginning nobody keeps any more (§5.5). A share
+  with another value than its parent's is invalid. It is not a cumulative-work field: a share cannot prove work that is
+  no longer there, so none claims any.
 
 - **The block a share describes** has `n` ≤ 4,096 transactions, the coinbase first (a template with more is
   trimmed, §6.3). Both branches have the same length, `ceil(log2 n)` hashes (0 for a coinbase alone, at most 12):
   under [HASH-4], where an odd last element is carried up unchanged, the first leaf has a sibling at every level.
-  A root is the fold `h ← TaggedHash("LTR/merkle", h ‖ sibling)` from the leaf. In the full form `wtxids` has
-  exactly `n − 1` entries, and the merkle root of the coinbase wtxid followed by them equals `witness_root`.
-  Decoding checks only that the branches are equally long and at most 12; that their length is `ceil(log2 n)` is
-  checked in validation (§7.1, step 6) and only for the full form, the one that gives `n`. *(Stage 1, §18.11.)*
+  A root is the fold `h ← TaggedHash("LTR/merkle", h ‖ sibling)` from the leaf. Decoding checks that the branches are
+  equally long and at most 12. The share does not say `n`, so nothing checks their length against it; the block does,
+  when the share is one (§7.3).
 - **Share id** = the header's block id, `SHA256d(header)` ([HASH-3]). When the share is a block, both ids agree.
 - **Chain id** = `TaggedHash("LTR/p2pchain", network genesis block id ‖ the parameter encoding of §17)`. Two share
   chains (main and a later "mini") never accept each other's shares.
-- **Size:** at most 1,208 bytes pruned and 132,251 bytes full (4,096 transactions). A share message over
-  140 KiB (143,360 bytes) is refused before it is decoded.
+- **Size:** at most 1,215 bytes. A longer share message is refused before it is decoded.
+- **There is no second form.** Until Stage 2 a share could also carry the ids of its block's other transactions, up to
+  132,251 bytes. They cannot be checked before the block is there, and then say nothing new; dropped before any public
+  share chain existed (§18.12).
 
 ### 5.2 The commitment in the coinbase (proposed)
 
@@ -215,8 +218,32 @@ uncles names the 4 oldest (lowest height, then lowest id); that choice is not ch
 
 The cumulative work of the genesis is 0; that of a share is its parent's, plus its own weight, plus the full
 weight of every uncle it names (not reduced by the penalty). The best share is the valid share with the most
-cumulative work; among equals, the one received first. Miners mine on the best share. A reorganisation deeper
-than the stored window (two windows, §10) makes a node sync the share chain again.
+cumulative work; among equals, the one received first. Miners mine on the best share.
+
+**Two chains without a common share in store.** Cumulative work can be compared only above a share both chains have,
+and nobody keeps more than three windows (§10). A node that joins, or whose chain parts from a peer's further down,
+compares what each chain is *worth now*:
+
+- `N` is the number of main blocks in which a window of shares comes: the window times the interval, divided by main's
+  spacing, 720 on main and 1,440 on the testnet. `T` is the height of the node's main tip.
+- `S(n)` is the work of the chain's shares, and of the uncles they name, whose main parent is one of the last `n` blocks
+  of the node's **active** main chain, each share once at its full weight. Only shares of the last two windows that the
+  node has checked in full (§8.6) are in it. No header can be hashed before the main block it names exists, so nobody
+  can make work for a time that is over, or for a main chain that is not the node's.
+- A chain is worth `v = max(2 × S(N), S(2N))`: its work a main block over one window or over two, whichever is more.
+- **Its own chain is also worth what the node saw of it.** For each stretch of `N` main blocks that ended `N` or more
+  ago, with work `W` and first height `a`: `W × 2N / (T + 1 − a)`, its work divided by the windows since it began. The
+  node keeps these as sums over `N / 12` main blocks for 100 windows, 1,200 numbers in 77 KB, however long a pause of the
+  pool lasts, and stores them beside its shares.
+- The node goes over to the other chain only if that chain's `v` is **more** than its own chain's worth. Among equals it
+  stays; a node whose own chain is still empty takes any. When it goes over, it forgets the sums of the old chain.
+- A node that finds the main tip more than `2N` above the last height it followed **was away**: it forgets its sums and
+  compares like one that joins. That height is its own record; nothing a peer says enters into it. If the pool's chain
+  still reaches its best share, there is nothing to compare: the pool's chain is the longer one of the same chain.
+- While its main tip is more than an hour old, a node decides nothing.
+
+A node's `v` rises with every change, so no set of chains can lead it round in a circle. Which starts of the comparison
+were tried, and what each costs an attacker, is in §18.13; what remains is in §15.
 
 ### 5.6 Time rules (proposed)
 
@@ -238,19 +265,23 @@ far-future timestamps the swap draft describes.
 is the height the share has as a block. The share is valid only if:
 
 1. the main parent is a header the verifier has, on any branch of its main header tree, with valid proof of
-   work (one it lacks is fetched from its Lataris node or peers, and the share waits, §7.1);
+   work (one it lacks is fetched from its Lataris node or, if that does not have it, from the peer that sent the
+   share, and the share waits, §7.1);
 2. `header.bits` is the value [DIFF-1] gives the main parent's child ([BLK-6]), and the proof of work is checked
    under the key [POW-2] gives that child;
 3. for `h ≥ 2`, `mh(S) ≥ mh(P) − 10`, so a chain of shares cannot walk its main parents back.
 
-These checks depend only on the share chain and the main header tree, so every node that has both reaches the
-same verdict, during sync as at the tip. In addition, as a **policy** applied only to a share as it arrives, a node
-relays a share and mines on it only if its main parent's height is at least the node's best main header height
-minus 10; a share that fails only this is kept, not marked invalid, and counts as any other once others build on
-it. A share on a main parent that is no longer the tip is still a valid share: the work was done. After a new
-main block, miners switch parents at once (as the operator pool's `clean` jobs do). A miner that keeps mining on
-an older main parent makes blocks the main chain will not take, which has the effect of discarding them (§18.5);
-the share chain shows it.
+These checks depend only on the share chain and the main header tree, so every node that has both reaches the same
+verdict, during sync as at the tip. In addition, as a **policy** applied only to a share as it arrives, a node
+relays a share and mines on it only if its main parent's height is at least the node's best main header height minus
+10; a share that fails only this is kept, not marked invalid, and counts as any other once others build on it. Until
+then it stands back in the choice of §5.5: its parent is the candidate, not the share. The policy is applied once,
+when the share arrives, and the answer is kept with the share. Applied anew at every main block, it would take the
+best share away from every miner after ten main blocks without a share, and from some of them whenever a share names
+a main parent just ten back. A share on a main parent that is no longer the tip is still a valid share: the work was
+done. After a new main block, miners switch parents at once (as the operator pool's `clean` jobs do). A miner that
+keeps mining on an older main parent makes blocks the main chain will not take, which has the effect of discarding
+them (§18.5); the share chain shows it.
 
 ## 6. Payouts in the coinbase
 
@@ -422,7 +453,7 @@ only the shares it mined on the other (§15).
 
 Cheap checks first; the RandomX hash only when everything else holds.
 
-1. Size cap (a share message is at most 143,360 bytes), decoding exactly ([SER-5]) with the ranges of §5.1.
+1. Size cap (a share message is at most 1,215 bytes), decoding exactly ([SER-5]) with the ranges of §5.1.
 2. Not already known (by id); not known invalid.
 3. Chain id (the parent is the chain id exactly when `height` is 1); parent known, and the main parent and
    uncles known (otherwise fetch them; at most 64 shares wait as orphans, each at most 20 minutes); `height` is
@@ -430,7 +461,8 @@ Cheap checks first; the RandomX hash only when everything else holds.
 4. `share_bits` as §5.3 computes it; time rules (§5.6); main parent, `bits` and `mh` (§5.7).
 5. Uncles (§5.4).
 6. The coinbase rebuilt from the parent's window (§6.2, kept incrementally, and the pot's seed order computed
-   once per parent: under a millisecond) and checked against the header with both branches and `cb_witness`
+   once per parent: with 4,320 different locks in the window about 2 ms on a desktop for the first share on a
+   parent and 0.03 ms for every other, §18.12) and checked against the header with both branches and `cb_witness`
    (§5.2).
 7. **Within budget** (§7.2), RandomX-LTR of the header under the key [POW-2] gives the main parent's child is
    at most the share target.
@@ -482,6 +514,36 @@ make, and 15 ms (desktop) to tens of ms (phone) to reject, so step 7 is metered 
 | all outbound | 60 × cores, at least 200 (desktop); 15 (phone) | 8,800 |
 | tip lane (outbound peers only) | 2 hashes/s | 20 |
 
+*Made exact by Stage 2:* the table counts hashes of the fast path. A share whose proof of work fails is hashed once
+more by the reference path before anybody is blamed ([P2P-30]), which costs about eleven of them, so a forged share
+is charged 12 and may overdraw its buckets, which then give nothing until that is paid off. One network group that
+sends only forged shares therefore gets two of them hashed at once and one every 12 seconds after that. The tip lane
+also closes while the group, or the ceiling of its direction, is in debt.
+
+*The budget is asked before step 6 too* (a second pass over Stage 2's engine). Step 6 sorts the pot once per parent,
+up to about 4 ms on an old parent (§18.12). Asked only before the hash, an empty budget would have set such a share
+aside with no score after that work, and 64 inbound peers with five shares a second each could have kept more than
+one core busy at no cost. Now a share whose parent is known, and which no budget would let through to the hash, is set
+aside before step 6.
+
+*Miners that can only connect out* (a third pass). To every node but their own they are inbound peers, and with the
+table alone they would compete for four hashes a second with whoever sends most. Two rules decide who gets the next one:
+
+- **Earned hashes.** A share whose proof of work holds earns the host that brought it (an IPv4 address or an IPv6 /64)
+  four hashes, 20 at most, for a day. Its next shares use those first; they count against the outbound ceiling, not
+  against the inbound one. The first forged share from that host takes all of them away.
+- **Turns.** Otherwise a hash goes to the network group that was served longest ago, and to a group that sent a forged
+  share within ten minutes only when no other waits. What waits stays where it is, up to 16 shares a peer, instead of
+  being dropped and asked for again.
+
+A flood by newcomers gets no hash more than before. What it can still do: make an honest newcomer's first share wait
+for the groups that connected before it and have not been served yet, each for one forged share, or three seconds; if
+such groups held all 63 other places, that would be about three minutes. Within one group there are no turns, so hostile
+peers in the miner's own group (an IPv4 /16) are worse for it: with five of them its first share took 38 seconds, with
+twenty 218, and those after it 0.2 seconds or less. Sixty groups of one took 152 seconds, and 180 when each cut peer came
+back from a new group; eight groups of twelve 4.5. A miner that can choose connects out to nodes of several groups, and
+one of them is enough.
+
 **The honest path.** Honest shares reach a node from its outbound peers, which the node chose, through their
 groups' outbound buckets and the outbound ceiling. Inbound peers can spend neither. An outbound peer can spend
 them only with valid shares, which cost real work at the share target, or with one forged share, after which it
@@ -500,8 +562,19 @@ of one core from inbound peers.
 A share that meets the main target is accepted into the share chain **only together with its full block**. A
 node that receives such a share without its transactions asks the sender for the block (`getfullblock`) and
 accepts the share only once it has it, then relays block and share together and submits the block to Lataris
-(`submitblock` on a desktop, a P2P `block` message on a phone, as `ltr-light-miner` already does). A node with a
-full node also checks the block (the node's answer); one the node refuses as invalid makes the share invalid.
+(`submitblock` on a desktop, a P2P `block` message on a phone, as `ltr-light-miner` already does). A miner's own
+block is handed in before its share is checked: the share may still wait for an uncle, the block may not.
+
+**The share is judged by the block alone.** Its header and both roots must be the share's, and it must keep every
+main rule that the block and its header's ancestors decide: [BLK-2] to [BLK-5], [BLK-9], the coinbase's height
+([TX-7]) and the rules of a transaction by itself. Every node finds the same answer there, phones included, at any
+time; a block that breaks one of these rules makes the share invalid for everybody. What the node's own main chain
+answers when the block is handed in decides nothing: it depends on the tip that node has at that moment (refused
+on one node, stored on another), and two honest nodes would keep two share chains for good. So a block whose
+transactions spend what does not exist, are not signed, or pay their miner too much still gives its share the
+weight of any other share, and no more. That gains its miner nothing: the same hash on a sound block would have
+earned the same weight and a coinbase besides. It costs the pool one block, as the withholding described below
+does, and it shows: each node counts the blocks its main chain refuses.
 
 This stops a miner from being credited for a share while it keeps the block, because the share *is* the block,
 and a share that meets the main target gets no weight until the block is public. It does not stop the classic
@@ -513,8 +586,8 @@ The rule also does not work the other way round: a miner can publish a main bloc
 commitment and keep the share itself private (§18.3). A node counts, as a metric and a warning of §9, every main
 block whose coinbase witness item begins with `"LTRP" ‖ 0x01` and whose share it has not received within 60
 seconds of the block: such blocks mark a private branch (or a share chain the node does not follow, since the
-commitment does not show its chain id). Phones cannot check a block's transactions; they rely on the main chain
-(the block appears there or it does not) and on full-node peers (§6.6).
+commitment does not show its chain id). Phones cannot check what a block's transactions spend; they rely on the
+main chain (the block appears there or it does not) and on full-node peers (§6.6).
 
 ## 8. The network
 
@@ -526,6 +599,21 @@ first four bytes of the chain id as its magic, so a share-chain node and a Latar
 its address manager ([P2P-9]) and anchors ([P2P-15]), its PoW budgets ([P2P-30]) and its token buckets. Only v2
 is spoken; there is no v1 fallback.
 
+*Made exact by Stage 2 (§18.12).* `ltr-p2p` holds two kinds of code: pieces with no knowledge of blocks (transport,
+address manager, ban list, anchors, budgets, buckets, eviction, wire types), and the node's connection loop and
+handler, which are written in terms of blocks, headers, transactions and the node's events. Three ways to share it
+were weighed:
+
+| Option | For | Against |
+|---|---|---|
+| **Use the pieces, write a small connection of the share network's own** (chosen) | No line that `latarisd` runs changes; the share network's connection speaks v2 only and is short | Two connection loops to keep in step with [P2P-11]'s limits |
+| Make the node's connection loop generic over the messages | One loop | A large change to code that is live on main, for a library no program uses yet |
+| Copy what is needed | Independent | Two copies of a transport and an address manager, where a fix can miss one |
+
+The chosen one changes `ltr-p2p` only in what it lets others use: `powbudget` and `evict` are compiled without the
+`node` feature too, and the `PeerId` type moved to `util`. `ltr-p2pool` depends on `ltr-p2p` without that feature,
+so it does not depend on `ltr-node` or `ltr-chain`.
+
 ### 8.2 Messages (proposed)
 
 `version`/`verack`, `ping`/`pong`, `getaddr`/`addr` as in SPEC §7, and:
@@ -534,11 +622,62 @@ is spoken; there is no v1 fallback.
 |---|---|
 | `shareinv` | up to 256 share ids |
 | `getshares` | a locator (as [P2P-4]) and a stop id; answered with up to 500 shares |
-| `share` | a share, full or pruned (a flag in `version` says which the peer wants) |
+| `shares` | the ids of the shares that answer a `getshares`, up to 500, in the order they follow |
+| `share` | a share |
 | `getfullblock`, `fullblock` | a share id; the share and its whole Lataris block |
+| `getmainhdrs`, `mainhdrs` | a main block's id and a number; its header and its nearest ancestors' |
+| `getmainblock`, `mainblock` | a main block's id; the block |
 
 New shares are pushed to peers that want them (they are small); a peer that has the share already ignores it
 after step 2 of §7.1.
+
+*Made exact by Stage 2* (`net/message.rs`, `testdata/p2pool/messages.json`). A payload is decoded exactly ([SER-5]):
+nothing may be left over, and a count is checked against its cap before anything is read.
+
+| Command | Payload | Largest payload (bytes) |
+|---|---|---|
+| `version` | [P2P-2]'s, with `protocol` = 1; `services` = 0; `start_height`: the best share's height; `relay`: push new shares to me | 1,024 |
+| `verack`, `getaddr` | empty | 0 |
+| `ping`, `pong` | `nonce` u64 | 8 |
+| `addr` | [P2P-8]'s, up to 1,000 | 34,003 |
+| `shareinv` | `vec<id>`, up to 256 | 8,195 |
+| `getshares` | `locator: vec<id>`, up to 101, newest first and ending with the chain id, then `stop: id` | 3,265 |
+| `shares` | `vec<id>`, up to 500 | 16,003 |
+| `share` | the share (§5.1) | 1,215 |
+| `getfullblock` | `id` | 32 |
+| `fullblock` | the share, then the block | 1,215 and a block message of [P2P-1] |
+| `getmainhdrs` | `last: id`, then `most` u8, 1 to 32 | 33 |
+| `mainhdrs` | `last: id`, as asked, then a byte: 1 and `vec<header>`, up to 32 of 120 bytes, each the parent of the next, the last one `last`, or none: the peer does not have it; 0 and nothing: it cannot tell now | 3,874 |
+| `getmainblock` | `id` | 32 |
+| `mainblock` | the block | a block message of [P2P-1] |
+
+- **`shares` is new.** Without it the asker could not tell an answer that has ended from one that has stalled, or a
+  share that answers it from one that is pushed. It comes before the shares it names; an empty one means "nothing to
+  send". Each share is then a `share` message of its own, so the largest message stays the size of one share.
+- **`stop` may be on any branch.** The answer is the chain that ends in `stop`, from the last share of it that the
+  locator names, oldest first and each share after its uncles, so that the receiver never has to wait for one of
+  them. The chain id, or a share the answerer does not have, stands for
+  the answerer's best share: the asker then learns of a chain it may not know.
+- **Main headers travel here too.** A Lataris node hands out the headers of its active chain only, so a node whose
+  Lataris node never saw a block that lost its race could not get that header anywhere, and would stop for good at
+  the first share that names it. It asks the peer that has the share: first for the one header, then, if its
+  Lataris node does not have the parent either, for 32 more at a time and 129 at most. What comes back is checked as
+  any main header ([BLK-6], [BLK-7], [BLK-8], [POW-1]), its proofs of work within the sender's budget (§7.2); what
+  each header asks of its child is computed from the branch and the Lataris node's own headers below it. A header
+  that is wrong, or not the one the answer names, costs its sender the connection. An answer names its question, because a
+  peer can be asked for several headers at once: one that comes after the node has stopped waiting is ignored, one that
+  was never asked for scores 20. A peer that does not have the header is not asked again in this search; one that cannot
+  tell now is asked again after 2 seconds. A header that nobody can give is left alone for a minute, and twice as long
+  after each further time, up to 16; until then an answer that needs it is not asked for again from the peers that were
+  asked. A peer that was not is asked at once.
+- **The parent of a share's block.** A Lataris node cannot take a block whose parent it lacks. The node fetches the
+  parent from a peer that has the share, at most six in a row, and hands them in from the oldest on. The share does
+  not wait for that (§7.3). Only a main block that a share names, or the parent of one just given, is handed out.
+- **An answer of 496 shares or more is not the end:** a share and its uncles are never split between two answers, so
+  a full one can end up to four short of 500.
+- **A locator that has only the chain id in common** with a chain whose beginning is no longer kept is answered from the
+  lowest share that every peer keeps, three windows and five shares below the end (§10), without uncles that hang
+  still lower.
 
 ### 8.3 Discovery (proposed)
 
@@ -561,6 +700,35 @@ The share-chain node serves the Lataris pool protocol v2 (`docs/POOL.md`) on the
 unchanged. Each connection's `authorize` address becomes the payout lock of the shares it finds; its jobs carry
 the share target, plus easier local pseudo-shares for the hash-rate display only (never broadcast).
 
+### 8.6 Joining, and loading another chain (proposed)
+
+A peer is *apart* when its answer begins with a share whose parent this node does not have, or can no longer check. Its
+chain is then loaded beside the node's own, into a store of its own, and takes the own chain's place only if it is worth
+more (§5.5). One chain is loaded at a time; a chain of a peer the node chose itself takes the place of one of an inbound
+peer.
+
+1. **Shares.** `getshares` with the chain id alone brings three windows and five shares, uncles included; at most twice as
+   many shares as that and 1,024 more are taken. Of each, everything that costs no hash and needs no window is checked:
+   the commitment, `anchor_time`, the share target, the times, the main parent and its depth, the uncles.
+2. **What it claims** is compared (§5.5). A chain that would not win even if all of it were true is left without a hash.
+3. **Every proof of work**, one hash at a time between the node's other work, in an order the peer cannot foresee. With a
+   part `f` of the shares forged, the first is met after `1 / f` hashes on average, and the peer is discouraged.
+4. **The blocks** of its shares that are main blocks and not on the node's active main chain, from the node's own
+   Lataris node or from the peer (§7.3).
+5. **The coinbases** of the two newer windows. For the oldest one they cannot be rebuilt, since the window before it is
+   gone; its shares are there to rebuild those after them, count for nothing in the comparison, and are why three windows
+   are kept and not two.
+6. The comparison again; then the chain is the node's.
+
+A peer has 60 seconds for each answer, after which it is disconnected without a score, and 10 minutes for all. A chain
+that came too slowly or was not worth more is loaded again after 10 minutes, then 20, up to about 10 hours. For inbound
+peers' chains the node spends a tenth of its time at most, and an inbound peer that is apart has five minutes to come
+over by itself.
+
+After joining, or after it was away, a node does not mine (`mine_on` answers nothing) before peers of three network groups
+that it chose itself have shown their chains, or two minutes have passed with none of them still being asked, or half an
+hour in any case: the first chain it was shown need not be the pool's.
+
 ## 9. Attacks and what the design does
 
 | Attack | What the design does | What remains |
@@ -568,7 +736,8 @@ the share target, plus easier local pseudo-shares for the hash-rate display only
 | **Block withholding** (submit shares, hide blocks) | A share is a block when it meets the main target, and it gets weight only with its full block public (§7.3), so no share is credited while its block is kept | A miner can discard its shares that meet the main target and publish the rest. That only loses inside the pool; with part of its hash rate mining outside, it gains about 2 % at 30 % of the network and 7 % at 50 %, once main's difficulty has adjusted (§18.5). The share chain can show a lock that finds far fewer blocks than its shares predict, not prevent it |
 | **Share withholding / selfish share mining** | Uncles pay orphaned honest shares 80 %, and their work counts in the fork choice, so the honest chain that names them outweighs a private one | Modelled (§18.3): the strongest strategy found (stubborn mining, Nayak et al.) gains from between 20 and 25 % of the pool's hash rate: about 2 % at 25 %, 9 % at 30 %, 21 % at 40 % and 32 % at 50 %. Eyal and Sirer's strategy gains nothing at 30 %. No variant of the fork choice tested lowers the strongest gain at every size |
 | **Sybil** (many identities) | Payouts follow work, never identities; peer slots are limited per network group, with anchors | Eclipse, next row |
-| **Eclipse** (feed a miner a private share chain, so its blocks pay the attacker's window) | Outbound peers in distinct groups ([P2P-9]), anchors, optional pinned peers ([P2P-16] style); the app warns when the share chain's apparent hash rate falls far below its recent level or when peers disagree | An attacker who controls every peer of a node and mines at the share target can do this until the user notices |
+| **Eclipse** (feed a miner a private share chain, so its blocks pay the attacker's window) | Outbound peers in distinct groups ([P2P-9]), anchors, optional pinned peers ([P2P-16] style); three groups heard before a node that joined mines (§8.6); a node that knows the pool's chain leaves it only for one that is worth more (§5.5); main blocks with the pool's mark that are missing in the node's chain are counted, and the app warns when that happens, when the share chain's apparent hash rate falls far below its recent level or when peers disagree | An attacker who controls every peer of a node that joins and mines at the share target can do this until the user notices |
+| **A private chain, shown when the pool has paused or to nodes that join** | Work counts only at the main block it was made on, and a node remembers what its own chain was worth (§5.5) | A node that ran through a pause of 12, 24 or 48 hours is taken over by a chain made all the time with half, a third or a fifth of the pool's rate; one that joins after a pause of two windows by any chain (§18.13, §15) |
 | **Time-warp on the share chain** | ASERT is absolutely scheduled; timestamps are bounded by the median of 11 below and the clock + 60 s above, so a warp gains at most a factor of 2^(60/1,800) in difficulty | None found |
 | **Invalid-share flood** | Cheap checks first, RandomX budgeted per group and globally, a score of 100 for a bad proof of work (§7) | A flood spread over many network groups slows catching up, within the global ceilings |
 | **A majority miner joins** | It is paid its share of the work, like everyone; small miners keep their expected income with far less variance. Each miner still picks its own transactions | With more than half of the share chain's work it can orphan others' shares and take the window (§15) |
@@ -581,11 +750,33 @@ the share target, plus easier local pseudo-shares for the hash-rate display only
 | | Laptop or desktop (with its node) | Phone (light client) |
 |---|---|---|
 | Main chain | its full node | headers, as the Lataris Miner already keeps them (`docs/LIGHT.md`) |
-| Share chain kept | two windows, about 10,000 shares with uncles: up to about 50 MB with transaction lists, about 4 MB pruned | two windows, pruned: about 4–10 MB |
-| First sync | about 4,320–5,000 shares, 2–20 MB | the same, pruned: about 2–5 MB |
-| Verifying the first sync | about 5,000 × 14.7 ms = 74 s on one thread in light mode, about 8 s in fast mode (1.6 ms a hash), split over threads | about 2–4 minutes on one thread (**unknown**: to be measured on phones) |
-| Ongoing | about 10,000 shares a day: 4–50 MB a day received, verification about 0.2 % of a core | 4–10 MB a day pruned; a "Wi-Fi only" setting |
+| Share chain kept | three windows and five shares, 12,965 and their uncles (about 13,000–13,500 at the uncle rates of §18.1): 5–16 MB on disk (400 to 1,215 bytes a share); what the own chain was worth: 77 KB (§5.5) | the same |
+| First sync | the same shares: 5–16 MB, and up to 500 shares that show that the two chains do not meet | the same |
+| Verifying the first sync | about 13,000 × 14.7 ms = 191 s on one thread in light mode, about 21 s in fast mode (1.6 ms a hash) | about 5–11 minutes on one thread (**unknown**: to be measured on phones) |
+| Ongoing | about 10,000 shares a day: 4–12 MB a day received, and the pool's main blocks that the node's own Lataris node does not have yet; verification about 0.2 % of a core | the same; a "Wi-Fi only" setting |
 | Memory | RandomX as for mining (the dataset can verify too) | the 256 MiB cache the light client already shares |
+
+**What peers can make a node keep** (Stage 2). Five things grow with what a peer sends or does not read. Each has a limit,
+the first two in bytes as they travel:
+
+- What has arrived and is not handled: 1 MiB from an inbound peer, 8 MiB from an outbound one (§18.12).
+- What waits to be sent: 4 MiB and one message to a peer, 96 MiB to all. Past the first limit the peer is cut, past the
+  second the one with the most is. An honest peer whose line stands still is therefore cut when 4.4 MiB wait for it, six
+  blocks of the largest size, and 62 peers that ask for blocks and read nothing have 46 MiB kept for them until they are
+  cut. A block that goes to many peers is one copy. An answer goes on only while less than 256 KiB wait, a block that a
+  peer asked for included.
+- Shares that wait for something else: 64, without their blocks, which are fetched when the share can be checked. The
+  same holds for an answer that waits as a whole: it gives up its places in the first limit and its blocks with them. A
+  block read into its parts can take ten times the memory of its bytes, so the blocks peers ask for are read from the
+  node's main chain one at a time.
+- A chain that is loaded beside the own one (§8.6): one at a time, 26,954 shares at most, 33 MB of the largest ones.
+- Main headers that came from peers: 4,096, 492 KB, on disk as well (§18.12).
+
+Measured (`tests/net_tcp.rs`, release build; the largest block of the main network's rules, 770,300 bytes, in the shape
+that takes the most memory): 64 inbound peers that send all the node takes bring its process from 8 to 59 MiB; when 64
+shares with such blocks wait, it is at 24 MiB; with 64 peers that read nothing while the pool finds twelve such blocks
+in a row, at 79 MiB at most (up to 95 MiB when a block is counted once for each peer), and by the eleventh block they
+have all been cut. What the system keeps for the sockets is not in these figures.
 
 Every node verifies every share's proof of work, phones included: a phone fed unchecked shares would mine
 blocks that pay whoever forged them. The share chain is kept on disk, so a restart verifies only what is new.
@@ -662,7 +853,7 @@ Each stage ends with what it proves; a stage does not start until the one before
 |---|---|---|
 | 0. Simulator | A discrete-event model of the share chain: latency, uncles, ASERT, PPLNS and lottery, selfish share mining, uncle choice against the lottery, budgets (`scripts/p2pool_sim/`) | The interval, window, `K`, uncle depth and penalty hold up; the gain of selfish share mining and of uncle grinding is small, or the parameters change here. **Done: §18** (`K` and the lottery's inputs changed) |
 | 1. Core library | `ltr-p2pool` without network: encodings, validation, ASERT share target, split and lottery, coinbase builder, template trimming; vectors and an independent Python reference (as `scripts/vectors/`) | The checklist of §18.10: exact sums on generated windows; at most `K_eff + 1` (65) outputs; a 65-output block built from a share chain is accepted as the tip by a regtest node and checked under main's parameters: **no consensus change**. **Done: §18.11** (`crates/ltr-p2pool`, `scripts/vectors/p2pool_ref.py`) |
-| 2. Network | Transport and address manager reuse, messages, sync, relay, budgets, full-block rule; multi-node tests with latency and hostile peers | Nodes converge; withheld main-target shares get no weight; an invalid-share flood stays within budget while honest shares still arrive |
+| 2. Network | Transport and address manager reuse, messages, sync, relay, budgets, full-block rule; multi-node tests with latency and hostile peers | Nodes converge; withheld main-target shares get no weight; an invalid-share flood stays within budget while honest shares still arrive: from outbound peers within half a second, from inbound miners the node knows too, and the first one of a miner it does not know within the turns of §7.2. **Done: §18.12** |
 | 3. Desktop and testnet | `ltr-miner --p2pool`, the local endpoint, metrics; the testnet share chain | Real uncle rates and verification times match the simulator; payouts arrive and mature on a public chain |
 | 4. Phones and apps | `ltr-light-miner` p2pool mode, the desktop and Android screens, translations | First-sync time, battery and data use on real phones (the unknowns of §10) |
 | 5. Main | The main share chain's genesis and seeds, after the owner's approval | — |
@@ -685,6 +876,14 @@ Each stage ends with what it proves; a stage does not start until the one before
 - **Privacy.** Payout addresses and their work are public in the share chain and in every pool block. Miners
   should mine to an address used for nothing else.
 - **Phones trust full-node peers** for the validity of a block's transactions (§7.3).
+- **A pause of the pool helps a private chain.** Nodes that ran through it ask for a good part of the pool's rate; nodes
+  that join after a pause of a window or more, or were away for more than two windows, see less of what was there, and
+  after two windows without shares they take any chain (§18.13). If the pool's own nodes are all off for more than two
+  windows and somebody has begun another chain meanwhile, they go over to that one. In the first day of a chain, while its
+  first share is still kept, cumulative work alone decides, as in any chain.
+- **A pool that falls into two parts and shrinks at the same time** comes together slowly: each part remembers a rate
+  that neither has any more. Two halves of a pool with 80 % of its old rate need some 20 minutes, with 40 % most of a day,
+  with 20 % three to four days (§18.13).
 - **Liveness needs participants**: seed nodes to find peers, and enough miners for the share chain to be worth
   attacking less than it is worth using.
 
@@ -713,6 +912,10 @@ Each stage ends with what it proves; a stage does not start until the one before
    similar miners that found every block would need 44 % of block space to spend its payouts; `K_eff` now falls
    with the pool's share of the blocks, which bounds that at about 11.5 % at any share. The thresholds are to be
    checked against real payout spending once a pool finds a large share of main's blocks.
+9. How a new node starts from peers that have dropped the beginning of the chain, and how two chains without a common
+   share in store are compared. **Answered by Stage 2** (§5.5, §8.6, §18.13): the share data names the time of the chain's
+   first share (`anchor_time`, §5.1), a node loads three windows and checks two of them in full, and chains are compared
+   by their work at the main blocks it was made on.
 
 ## 17. Parameters (all proposed)
 
@@ -1130,8 +1333,8 @@ Corrected or made exact by the second pass:
     ceiling is applied after the floor (the testnet's main target can be easier than the floor).
 17. **Encodings and limits** (§5.1, §5.2, §17). Ranges for every field (uncles in ascending order, a 34-byte
     lock, `coinbase_value` at least 1, 0 to 63 bytes of extranonce); branches of `ceil(log2 n)` hashes, at most
-    12, under [HASH-4] (the text said up to 17); a cap of 4,096 transactions; a `form` byte for the full and the
-    pruned share; the 43-byte parameter encoding, without the ports.
+    12, under [HASH-4] (the text said up to 17); a cap of 4,096 transactions; a `form` byte for a full and a
+    pruned share (dropped by Stage 2, §5.1); the 43-byte parameter encoding, without the ports.
 18. **Arithmetic** (§6.2). Exact integers (384 bits suffice), thresholds by multiplication, rounding down, locks
     compared by their encoding's bytes, the genesis' child paid alone, zero amounts making no output.
 19. **Uncles, fork choice, time, checks** (§5.4–5.6, §7.1). Which ancestors can have named an uncle; uncles'
@@ -1160,8 +1363,8 @@ independent Python reference (as `scripts/vectors/`):
 1. **Encodings.** ShareData and Share round-trip. Each out-of-range field is a decode error on its own: version
    other than 1, 5 uncles, uncles not strictly ascending, a lock version other than 0x01, 0x02, 0x05, a program
    not 32 bytes, `coinbase_value` 0, a witness item shorter than 37 or longer than 100 bytes, a branch longer than
-   12, branches of different lengths, `form` other than 0 or 1, trailing bytes. A 143,361-byte message is refused
-   before decoding; the largest full share is 132,251 bytes and the largest pruned one 1,208.
+   12, branches of different lengths, trailing bytes. A 1,216-byte message is refused before decoding; the largest
+   share is 1,215 bytes.
 2. **Identifiers.** The 43-byte parameter encodings of §17 for main (with a test `genesis_bits`) and the testnet,
    their chain ids, `c` and the witness item, as vectors.
 3. **Share target.** Equal to `consensus_ref.asert` with the share chain's parameters on generated chains, and:
@@ -1211,7 +1414,7 @@ no crate of Lataris. Its four tags are computed with [HASH-1]'s construction ins
 
 | Point | Tests (`crates/ltr-p2pool/tests/`) |
 |---|---|
-| 1. Encodings | `vectors.rs` (5 round trips; 21 refused encodings, each with one defect), `split.rs` `share_sizes_and_the_message_bound` (1,208 and 132,251 bytes; 143,361 refused before decoding) |
+| 1. Encodings | `vectors.rs` (5 round trips; 20 refused encodings, each with one defect), `split.rs` `share_sizes_and_the_message_bound` (1,215 bytes; 1,216 refused before decoding) |
 | 2. Identifiers | `vectors.rs` `identifiers_…` (43-byte encodings, chain ids, `c`, witness items for main with a test `genesis_bits` and the testnet) |
 | 3. Share target | `vectors.rs` `share_targets_…` (six generated chains of 200 shares and ASERT's edges: 1 when it rounds to 0, the floor, the ceiling also where main's target is easier than the floor), `chain.rs` `the_first_share_takes_genesis_bits_…` (65,537 at the floor) |
 | 4. Uncles and fork choice | `chain.rs`: each of the five rules refused alone, credits at the naming share's position, cumulative work with uncles' full work, ties to the first received |
@@ -1220,7 +1423,7 @@ no crate of Lataris. Its four tags are computed with [HASH-1]'s construction ins
 | 7. Split | `split.rs` (a property test over generated windows: weights up to 2^200, uncles, `V` from 1 to 2^63, the finder direct, in the pot or absent; exactly `K_eff + 1` outputs for 400 equal locks; the pot floor; the genesis' child) and the reference's 35 splits |
 | 8. Lottery | `split.rs` (every offset of five small windows: each lock's mean within one unit, the points sum to `P_pot`, each at least `floor(P_pot / k)`; the seed order), `chain.rs` `nothing_the_miner_chooses_…` |
 | 9. `K_eff` | `split.rs` `k_eff_on_either_side_…` and the reference's 39 cases |
-| 10. Coinbase | `chain.rs`: blocks of 1, 2, 3, 5 and 4,096 transactions, full and pruned; `lock_time = mh(S)`; 431 and 11,183 WU |
+| 10. Coinbase | `chain.rs`: blocks of 1, 2, 3, 5 and 4,096 transactions; `lock_time = mh(S)`; 431 and 11,183 WU |
 | 11. Trimming | `split.rs`, and the reference's 8 templates (the count byte at 253 transactions, the 4,096 cap) |
 | 12. No consensus change | `regtest.rs`: 100 shares on a regtest node, then a share that is a block with 65 outputs, connected as the tip by the node's chainstate (`Chainstate::process_block`, which `submitblock` runs); the same block passes `check_block` and `check_block_contextual` under main's parameters with main's `bits` (proof of work and difficulty aside), weighs under 800,000 WU, and its finder's output is refused one block before maturity and spent at maturity |
 
@@ -1232,8 +1435,8 @@ every offset of twelve small windows. The two agreed on every vector at the firs
 **Rules Stage 1 made exact**, each written where it belongs, with its test:
 
 1. The ceiling applies at every height, the first share's included (§5.3). `rules.rs` `rule_1_…`
-2. A pruned share ends with its `form` byte; the branch length is checked against `n` in validation and only for
-   the full form (§5.1). `rules.rs` `rule_2_…`
+2. A share ends with its branches, and nothing in it says how many transactions its block has (§5.1; Stage 1 had a second
+   form that did). `rules.rs` `rule_2_…`
 3. Within §7.1's step 4 the header's own checks against the main parent come first, and the clock limit is
    checked after step 5 (§7.1). `rules.rs` `rules_3_and_4_…`: a share with every defect at once, taken away one
    by one, fails each check in its turn.
@@ -1258,9 +1461,241 @@ two shares of equal work is best depends on it (§5.5).
 
 **What Stage 2 needs that is not here:** the messages and the transport; the orphan pool (64 shares, 20 minutes)
 and the fetching of missing parents, uncles and main parents; the budgets of §7.2 around step 7; the full-block
-rule of §7.3 (Stage 1 accepts a share that is a block in either form and only marks it as a block); pruning the
-store to two windows and resyncing after a deeper reorganisation (§5.5, §10); persistence on disk; a `MainView` over
+rule of §7.3 (Stage 1 accepts a share that is a block and only marks it as one); pruning the
+store and resyncing after a deeper reorganisation (§5.5, §10); persistence on disk; a `MainView` over
 a node's RPC and over the light client's header chain. Also the cost of step 6 of §7.1, which comes before the
 budgets: the library computes the pot's seed order for every share, not once per parent, which takes 1.8 ms on a
 desktop when the window holds 4,320 different locks (0.04 ms with 100), and the 256 windows it keeps take about
 165 MB then, too much for a phone.
+
+### 18.12 What Stage 2 builds and proves
+
+Status: **built, tested, not deployed.** The share network of §7, §8 and §10 as a library; no program uses it
+yet.
+
+**The cost of step 6 of §7.1** (the last paragraph of §18.11). What a parent fixes for all its children, the direct set
+and the lock each lottery point falls on, is now computed once per parent and kept for the last 64 parents (at most
+`2 × K_eff` locks each); the store keeps 4 computed windows instead of 256 and adds any other up again from its
+shares. Every result is the same: the vectors and the tests of arrival order are unchanged. Measured with 4,320
+different locks in the window (`tests/cost.rs`, release build, one desktop core, a node that only receives):
+
+| | Stage 1 | Stage 2 |
+|---|---|---|
+| Resident memory of the process with one full window (4,320 shares and a sibling of each) | 185 MiB | 27 MiB |
+| `accept`, the first share on a parent | 1.98 ms | 1.97 ms |
+| `accept`, any other share on that parent (a late uncle, a forged share, a share asked for again) | 1.83 ms | 0.03 ms |
+| The window of a parent far from any kept one | 2.2 ms | 2.2 ms |
+
+The first share on a parent still pays for sorting the pot once: the order depends on the parent's id. A peer that
+sends shares on many different old parents makes the node pay for a window and a sort each time, about 4 ms, less than
+the hash that follows, and only while its budget would pay for that hash (§7.2).
+
+**The main chain** (step 2). The share chain asks two questions of a main chain: "what is this block's place"
+(`MainView`, Stage 1) and what a node can do (`MainChain`: the tip, a block, a template, taking a block). `RpcMain`
+answers both over a node's RPC and is a module of its own, so that a light client can answer them in Stage 4. A node
+is asked about a block by hash, never by height alone, and an answer put together from several calls is thrown away
+if the active chain changed between them: a wrong key would make a valid share look like a failed proof of work.
+A block the node *cannot judge yet* (its time is ahead of the node's clock, or its proof of work could not be
+checked) is not a refused block.
+
+**The connection** (step 3). The v2 transport of `ltr-p2p` with the chain id's first four bytes as magic. Its limits
+follow [P2P-11] in kind, not in every number:
+
+- Ten seconds for the key exchange; at most 32 connections are in it at once, four of them from one host (an IPv4
+  address or an IPv6 /64). When all places are taken, the next connection is accepted all the same and one of the others
+  ends: any one of those of the host with the most, in the network group with the most. An honest one is therefore never
+  chosen while a group has two or more. The table shows how many honest setups of 0.1 and 0.4 s succeed while hosts
+  of as many groups open connections and say nothing (a model of 400 setups each):
+
+  | Hosts, connections a second together | Refuse the new one | End the oldest | End any of the host with the most |
+  |---|---|---|---|
+  | 8, 400 | 0 % / 0 % | 25 % / 0 % | 100 % / 100 % |
+  | 32, 100 | 0 % / 0 % | 100 % / 9 % | 93 % / 81 % |
+  | 32, 400 | 0 % / 0 % | 9 % / 0 % | 81 % / 55 % |
+  | 500, 100 | 0 % / 0 % | 100 % / 9 % | 74 % / 30 % |
+  | 500, 400 | 0 % / 0 % | 9 % / 0 % | 30 % / 0 % |
+- A packet that has begun must move every 60 seconds. Its size is checked before its body is read; the body is read when
+  the peer has room for it, and memory is set aside as it arrives. An outbound peer has room for 8 MiB not handled yet,
+  an inbound one for 1 MiB, a sixty-fourth of what all of them may have, so that none can use up another's.
+- A peer's messages, pushed shares included, count against 100 a second (2,000 at once); beyond that the connection
+  ends, without a score. The shares of an answer do not count: their number was agreed on. Five pushed shares a second
+  (100 at once) are looked at, and the rest are only noted as something the peer has.
+- **Answers to all peers together** take at most 1 MiB a second (16 MiB at once). The next message goes to the host that
+  was given the fewest bytes, and among its connections to the one that was; a host that comes new, or comes back, begins
+  where the one served last stood. A block is read for a peer only when the one before it has been counted. New shares
+  and blocks go out at once and count towards the limit, not towards the turns.
+- A packet damaged on the way ends the connection and nothing else, as at a Lataris node. A packet that arrives whole
+  and cannot be decoded scores 100 ([P2P-10]).
+
+**The messages** (step 4). §8.2 as it now stands; 66 vectors, of which the refusals are the larger part, are written
+by the Python reference and read by the Rust code, and the other way round.
+
+**Sync and relay** (step 5; `net/engine.rs`). The rules live in a state machine without sockets and without a clock: it
+is told what happened and when, and says what to do. `net/driver.rs` gives it both.
+
+- **Asking.** A peer that has shown a share this node lacks is asked for the chain that ends in it. One request a
+  peer at a time; the same share, or one that another peer's answer will bring anyway, is asked of a second peer
+  after 10 seconds. An outbound peer does not wait for what an inbound one says it will send. More than 100 shares
+  behind, a node asks one peer at a time, an outbound one if it has one: the budget of an inbound peer is one hash a
+  second. A peer that has sent nothing for three seconds keeps nobody from being asked, for shares or for a whole chain;
+  it may still answer, and is cut after 30. Seven silent peers that claim a height, and an honest one known 15 seconds
+  later, therefore hold a node that joins up for 8 seconds and not for three minutes. Finding the honest one stays: when 40
+  such addresses are in the book beside one honest one, they take all eight outbound places until they are cut, and it
+  took 274 seconds.
+- **Waiting.** A share that lacks its parent, an uncle, its main parent or enough time waits: at most 64 in all and
+  16 from one peer, 20 minutes each. When all places are taken, the peer with the most gives one up, an inbound one
+  first. Only its header makes a share's id, so a copy with anything else changed has the same one. While both wait
+  they are told apart by comparing them whole, so the copy does not keep the good one out; it takes a place like any
+  other share. A ban drops what the banned peer left waiting, so 16 forged shares on a parent that comes later cost
+  one hash, not 16.
+- **Main parents.** Looking one up takes several calls to the node, and a made-up one costs nothing. Found blocks have a
+  line to the node of their own and wait for no question. Peers' questions for main headers take 32 calls at most; they
+  wait in the same turns as other answers and one is put to the node at a time. At most eight lookups for inbound peers' shares are under way at once; an outbound
+  peer's share is looked up at once. What the node does not have, the peer is asked for (§8.2; `net/engine/branches.rs`),
+  at most 16 blocks at a time; an answer that needs one waits where it is. An inbound host has two of these places, and an
+  outbound peer's question takes an inbound one's when there is no other. One peer has half a minute to give the headers
+  of a branch, and a search goes on for three minutes at most before it rests.
+- **Passing on.** A share that is new (its time at most two minutes old) and passes §5.7's policy is pushed to every
+  peer that lacks it. An older one came out of a sync: its peers hear of the last one, once, when the sync is done.
+- **Mining.** The share to mine on is the best one (`Engine::mine_on`); for a while after joining there is none (§8.6). A share that arrived with a main parent too old
+  for §5.7's policy makes its parent the candidate, not itself, until another is built on it.
+- **An answer over many main blocks.** While a share of an answer is held for its block (below), the rest of the answer
+  waits where it is: it is neither dropped nor asked for again. When an answer has ended and the peer's chain is still
+  higher than this node's, it is asked for the rest, whether it has shown a share since or not. A peer that claims a
+  height and has nothing behind it is asked for it once.
+- **Giving up.** A peer that is asked and sends nothing for 30 seconds, or whose answers bring nothing three times in a
+  row, is disconnected without a score. A `shares` nobody asked for scores 20, a message out of order in the
+  handshake 10; what cannot be decoded and an invalid share score 100. The descendants of an invalid share score
+  nothing.
+
+**The full-block rule** (step 7). A share that is a main block is *held*: it has no weight, no share on it is
+accepted and nobody hears of it. The node looks for the block at its own Lataris node, where it may be public
+already, and asks the sender for it if it is not there; it does so again every 10 seconds, asking another peer each
+time. At most 64 shares are held. Once the block is here and passes §7.3's checks, the share counts and the block is
+handed in. If the node cannot judge the block yet, or cannot be asked, it is handed in again every 10 seconds for 20
+minutes.
+
+**The store** (step 8; `disk.rs`). One file: a record for each share, in the order of arrival, with a check over its
+content and its place. A record holds what was derived from the share too (cumulative work, credits), since what it was
+derived from may have been dropped. Main headers that came from peers have a file of their own beside it, 4,096 at most
+(492 KB): the node's own Lataris node may never have them, and without them it could neither serve nor load again the
+shares that name them. They are checked again after a start, proof of work included, before they are used or given away.
+Shares more than three windows and five heights below the best one are dropped
+every minute, on every branch. Opening the file computes no hash. New
+shares are written and flushed every second; the file is written anew beside the old one, flushed and renamed, when
+more than half of it is no longer needed. After a failed write the chain goes on in memory, the failure is reported,
+and the whole file is written anew a minute later. A share whose parent's window is no longer complete is *too old*:
+not checked, not invalid, no score.
+
+**What was proved, and where** (`crates/ltr-p2pool/tests`). `net_sync.rs` and `net_hostile.rs` run whole networks in one
+thread on a virtual clock, with 20 to 200 ms (in one test 50 to 1,500 ms) between nodes and 5 % loss; `net_tcp.rs`
+runs the driver on loopback sockets, `main_rpc.rs` two share nodes beside two real nodes.
+
+| Point | Test |
+|---|---|
+| Nodes converge | `net_sync.rs`: seven nodes that each know one other end on one chain with every share, and a share beside it is named as an uncle wherever §5.4 allows it (below); a node 1,300 shares behind catches up and receives fewer than 1,400, three that join at once and serve each other at most 2,600 each; one that was cut off comes back |
+| Catching up over many main blocks fetches each share once | `net_sync.rs`: a chain of 901 shares, one in six a main block, growing meanwhile; ten blocks that only the peer has; a peer that shows nothing, and one that claims a height it does not have |
+| A withheld main-target share has no weight until its block is public | `net_hostile.rs`: the share is held and passed on to nobody; when the block appears in the main chain, it counts at every node. A wrong block costs its sender the connection and the share nothing |
+| A main block that lost its race stops nobody | `net_main.rs`: nodes that never saw it, one that joins later through a node that learned of it from a peer, a branch of forty, a share's block on two lost ones; wrong headers of five kinds, a branch without a beginning. Headers from peers outlast a restart, and a changed one in the file is found. `main_rpc.rs`: a branch of 45 headers, across key changes and the end of the launch period, worked out as the node that has it does |
+| What one node's main chain says changes no share chain | `net_main.rs`: nodes whose main chains refuse, store and take one block keep one share chain; a block that breaks a rule of its own makes its share invalid everywhere; a miner's own block is handed in before its share is checked; a pause of the pool and a share late for some nodes only |
+| A flood of forged shares stays within the budget while honest shares from outbound peers arrive | `net_hostile.rs`: 300 inbound addresses in 300 groups, 60 addresses in one group, 40 hostile outbound peers beside one honest; shares from the honest outbound peer arrive within 0.5 s of virtual time throughout |
+| Inbound miners get their shares in during such a flood | `net_hostile.rs`: 96 addresses in eight groups that push without end; the first share of a miner nobody knows waits four seconds at most, later ones half a second; a miner in a group that sent a forged share waits for one of each other group that did |
+| Damaged copies, stale main parents, orphan floods, silent peers, an eclipse by inbound peers | `net_hostile.rs`, `net_sync.rs`, one test each |
+| What peers can make a node send, keep and read is bounded | `net_limits.rs`, `net_tcp.rs`, `messages.rs`: pushed shares and pings beyond the message limit; questions for shares and for blocks at a limited rate; one peer, and forty, that read nothing; blocks and lists of transactions that are not kept, in an answer that waits either; six peers that ask for everything without end; six silent connections from one host; five peers that begin a message of the largest size and stop; a damaged packet |
+| What one peer takes is not missing to another | `net_shared.rs`: twenty peers that name made-up main blocks beside a share on a real one that was lost; a block that a silent peer had named for minutes; two questions to one peer at once; ten hosts, and thirty connections of one, that ask for large blocks without end beside a node that joins; seven outbound peers that claim a height and are silent. `net_tcp.rs`: 32 silent connections from eight hosts; a found block while a question about headers hangs |
+| What a hostile peer can make a node do for nothing is bounded | `net_hostile.rs`: a hundred forged shares on a hundred old parents make it sort five at most; four hundred made-up main parents, eight lookups at once |
+| Main blocks whose share never came are counted | `net_hostile.rs` |
+| Blocks travel with their shares and every node hands them in | `main_rpc.rs`: two Lataris nodes that do not know each other follow one chain through the share network alone |
+| A crash, a damaged byte or a full disk leaves a store that opens, with the weights it had | `disk.rs`: the file cut at every byte of its head and its end and at many between; a changed byte at every 13th place; a disk that fills up at every 61st byte |
+| Three windows give the results of the whole chain | `disk.rs`: payouts, `K_eff`, share target and best share, after every 15 shares |
+
+**A share no uncle rule reaches.** When a side branch grows to two shares, the second one's parent is not an ancestor
+of the best chain, so rule 3 of §5.4 keeps it from being named, and its work is neither counted nor paid. In 285 runs
+of the convergence test (up to 1.5 s a hop, 5 % loss) this met 4 of about 34,500 shares. The rule is unchanged.
+
+**Joining, and which of two chains to follow** (§5.5, §8.6; `fork.rs`, `chain/join.rs`, `net/engine/joining.rs`). The
+tests of `net_fork.rs` run on a chain with a window of 36 shares, twelve main blocks:
+
+| Case | What the test shows |
+|---|---|
+| A pause of one and a half windows, a private chain with a third of the pool's rate | Running nodes stay: at the end of the pause, after each of the next four shares, and a window later. Nothing of the private chain is hashed |
+| A chain with three times the work | The node goes over once, and hashes each share it keeps once. Its file then holds the new chain alone, and it can serve it to the next node |
+| Joining after a pause of one window, the private chain shown first or second | The node ends on the pool's chain and does not leave it |
+| A node away for two main blocks less than two windows, and for five windows | It goes on with its own chain, which the pool's extends; it goes over |
+| A restart in the middle of a pause | The node still knows what its chain was worth and stays. The same through the program's own files in `net_tcp.rs` |
+| Two parts of a pool, 1 : 1 and 2 : 1, that did not see each other for five windows | One chain again; no node changes more than twice |
+| Two chains of equal worth | Each node keeps its own; one share more decides for both |
+| A main tip that is hours old; work on main blocks that are not on the active main chain | Nothing is decided; it counts for nothing |
+| All but the newest shares forged; the pool's own headers with other share data; a main block whose block nobody gives | A few hashes and the peer is discouraged; found by the coinbases, the peer is discouraged; not taken, no score |
+| A peer that gives its chain by drops; one that offers the same poor chain every second | Cut after a minute, and the next peer is asked; loaded three times in 39 minutes |
+| Joining a pool that has rested for more than two windows | Its chain is taken, though nothing of it counts any more: an empty chain gives way to any |
+| Which nodes may mine | A joined node only after three groups or two quiet minutes; the first node of a pool after two minutes |
+
+### 18.13 Which of two chains without a common share in store
+
+The question of §5.5 for a chain that starts deeper than the store: `experiments.py forkstart`, in which a chain is its
+work at each main height and a window is 720 main blocks. The pool runs for five windows, stops, and starts again with the
+rate it had. A private chain was made all the time at a steady rate. The table gives the part of the pool's rate it needs
+to take a node over (mean of six runs).
+
+| Pause | Where the comparison starts | At its end | After the pool's next share | 1 h later | 6 h later | Lowest of the next 24 h |
+|---|---|---|---|---|---|---|
+| 6 h | the last window alone (the first proposal) | 50 % | 50 % | 50 % | 51 % | 49 % |
+| 6 h | from a window below the older best share | 67 % | 50 % | 50 % | 51 % | 49 % |
+| 6 h | **as built: a node that ran through it** | 75 % | 75 % | 76 % | 76 % | 75 % |
+| 6 h | **as built: a node that joins or was away** | 75 % | 75 % | 76 % | 76 % | 75 % |
+| 12 h | the last window alone (the first proposal) | 0 | 0 | 8.5 % | 51 % | 0 |
+| 12 h | from a window below the older best share | 50 % | 0 | 8.5 % | 51 % | 1.4 % |
+| 12 h | **as built: a node that ran through it** | 50 % | 50 % | 50 % | 51 % | 50 % |
+| 12 h | **as built: a node that joins or was away** | 50 % | 50 % | 50 % | 51 % | 50 % |
+| 18 h | the last window alone (the first proposal) | 0 | 0 | 8.4 % | 49 % | 0 |
+| 18 h | from a window below the older best share | 40 % | 0 | 8.4 % | 49 % | 1.4 % |
+| 18 h | **as built: a node that ran through it** | 40 % | 40 % | 39 % | 49 % | 35 % |
+| 18 h | **as built: a node that joins or was away** | 25 % | 25 % | 25 % | 49 % | 25 % |
+| 24 h | the last window alone (the first proposal) | 0 | 0 | 8.4 % | 50 % | 0 |
+| 24 h | from a window below the older best share | 33 % | 0 | 8.4 % | 50 % | 1.4 % |
+| 24 h | **as built: a node that ran through it** | 33 % | 33 % | 32 % | 50 % | 30 % |
+| 24 h | **as built: a node that joins or was away** | 0 | 0 | 8.4 % | 50 % | 0 |
+| 48 h | the last window alone (the first proposal) | 0 | 0 | 8.3 % | 50 % | 0 |
+| 48 h | from a window below the older best share | 20 % | 0 | 8.3 % | 50 % | 1.4 % |
+| 48 h | **as built: a node that ran through it** | 20 % | 20 % | 20 % | 50 % | 19 % |
+| 48 h | **as built: a node that joins or was away** | 0 | 0 | 8.3 % | 50 % | 0 |
+
+- **The last window alone** gives the node to any private chain at the end of a pause of a window.
+- **A start that depends on the older of the two best shares** repairs that only until the pool finds its next share: the
+  older best share is then as new as the other, and the comparison is the first one again. It also depends on the pair, and
+  three chains can then lead a node round without end: 808 of 200,000 random sets of three do.
+- **As built,** a chain is worth one number at a main height, whatever it is compared with, and a node changes only to a
+  strictly higher one, so it cannot come back: 0 of the 200,000 sets. What a running node remembers of its
+  chain is what a pause cannot take away. A stretch of the past counts by the time since it began, so a pool that has gone
+  for good gives way in the end.
+
+*What an attacker can choose.* An old main parent, instead of the newest one, moves a share's work back: a chain with
+40 % of the pool's rate is worth 0.40 of the pool's at the newest main block, 0.20 at one 720 blocks old and nothing at
+one 1,440 blocks old. A time set back within the rules changes the share target and with it the work claimed, not what a
+hash is worth on average.
+
+*A pool that never stops.* The most a private chain beside it was worth at any time in 60 days, the pool's chain = 1, by
+its part of the whole rate: 5 %: 0.06, 10 %: 0.12, 20 %: 0.26, 30 %: 0.45, 40 %: 0.71, 45 %: 0.86, 50 %: 1.06. With 45 %
+or less it took no node over.
+
+*Two parts of a pool* that did not see each other for 26 hours, by what is left of the rate they had together (60 runs):
+
+| Parts | Rate left | One chain again after (median) | Worst | Changes of one node, at most |
+|---|---|---|---|---|
+| 50 : 50 | 100 % | 0.2 h | 0.3 h | 2 |
+| 55 : 45 | 100 % | 0.2 h | 0.2 h | 1 |
+| 70 : 30 | 100 % | 0.2 h | 0.2 h | 1 |
+| 50 : 50 | 80 % | 0.2 h | 0.3 h | 2 |
+| 50 : 50 | 60 % | 1.4 h | 2.8 h | 2 |
+| 50 : 50 | 40 % | 21.2 h | 23.3 h | 2 |
+| 50 : 50 | 20 % | 80.2 h | 84.8 h | 2 |
+
+*A node that was away* for more than two windows remembers nothing and is a joining node; one that was away for less
+finds its best share in the pool's chain, and no comparison is made. Whether it was away is what the node itself wrote
+down: the last main height it followed.
+
+*Beside the question.* The share target is scheduled absolutely (§5.3), so after a pause the chain makes up the shares it
+missed at a very low weight. After 12 hours these are 4,320 shares, a whole window, worth about 8 % of one; within about an
+hour of the restart they have pushed the work from before the pause out of the payout window. It is not paid any further.
+Nothing here changes that.

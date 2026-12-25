@@ -6,6 +6,7 @@ import { usePageTitle } from "../layout";
 import { QrCode } from "../qr";
 import { errorText } from "./common";
 import { BrowserOnly, CoinAmount, Num, Rate, SwapsUnavailable, UnlockLink } from "./Swap";
+import { ConfirmAmount } from "./SwapConfirm";
 import { SweepDeposit } from "./SwapSweep";
 import {
   type Asset,
@@ -220,7 +221,8 @@ function SwapRun({ s, readAt }: { s: SwapStatus; readAt: number }) {
               </div>
             )}
           </dl>
-          {!finished && <p className="hint">{t("swap.you_can_close_this_page")}</p>}
+          {!finished && !s.can_confirm && <p className="hint">{t("swap.you_can_close_this_page")}</p>}
+          <ConfirmAmount key={s.id} s={s} />
           <SwapActions s={s} />
           <SweepDeposit s={s} />
         </aside>
@@ -602,6 +604,8 @@ function TrackStep({ n, kind, phase, s, left }: { n: number; kind: StepKind; pha
             <LegMeta leg={leg} />
           ) : phase === "now" ? (
             <p className="track-meta">{next}</p>
+          ) : s.can_confirm ? (
+            <p className="track-meta">{t("swap.next_confirm_the_amount")}</p>
           ) : (
             phase === "next" && (
               <p className="track-meta">

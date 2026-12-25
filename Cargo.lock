@@ -2290,11 +2290,16 @@ dependencies = [
  "ltr-chain",
  "ltr-consensus",
  "ltr-crypto",
+ "ltr-json",
+ "ltr-node",
+ "ltr-p2p",
  "ltr-primitives",
+ "ltr-rpc",
  "proptest",
  "serde_json",
  "tempfile",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]

@@ -313,6 +313,7 @@ fn next_of(rec: &EvmSwapRecord, terms: &EvmTerms, facts: &EvmFacts, keys: bool) 
         },
         State::Locked => match &facts.maker_lock {
             None => "wait_maker_lock",
+            Some(_) if keys && rec.awaits_amount(terms) => "confirm_amount",
             Some((c, _)) if *c < needed_c2(terms) => "wait_confirmations",
             Some(_) if !keys => "unlock",
             Some(_) => "claim",
@@ -320,7 +321,7 @@ fn next_of(rec: &EvmSwapRecord, terms: &EvmTerms, facts: &EvmFacts, keys: bool) 
         State::Claiming => "wait_claim",
         State::RefundPending => "wait_refund_time",
         State::Refunding => "wait_refund",
-        State::Done | State::Refunded | State::Abandoned => {
+        State::Done | State::Refunded | State::Abandoned | State::Watching => {
             if rec.needs_withdraw() {
                 "withdraw"
             } else if rec.needs_sweep() {
@@ -451,6 +452,7 @@ pub fn evm_status_json(rec: &EvmSwapRecord, facts: &EvmFacts, ctx: &EvmContext) 
             "source": maker_source,
         },
         "restored": rec.restored,
+        "can_confirm": rec.awaits_amount(&terms),
         "created": rec.log.first().map(|l| l.time),
         "pay_asset": match pair.direction {
             EvmDirection::SellLtr => "LTR",
@@ -752,8 +754,10 @@ impl SwapRuntime {
         let client = EvmMakerClient::new(&maker.url, http);
         let info = client.info()?;
         let pk = evm_identity(&maker, &info.identity_pk).map_err(SwapError::Refused)?;
+        // The index first: finding one asks the chains, and the open swaps are due meanwhile.
+        let index = evm.taker_index(&pk, quote)?;
         let stepping = self.step_guard();
-        let id = evm.taker_accept(&client, &pk, quote, Some(maker.url.clone()))?;
+        let id = evm.taker_accept_at(index, &client, &pk, quote, Some(maker.url.clone()))?;
         let store = evm.store();
         let mut rec = store
             .get(&id)?
@@ -836,6 +840,30 @@ impl SwapRuntime {
         rec.version = rec.version.saturating_add(1);
         evm.store().put(&rec).map_err(|e| rpc_err(&e))?;
         Ok(json!({ "state": State::Abandoned }))
+    }
+
+    /// `confirmswap` of an Ethereum-pair swap: `amount` in whole units of what it gets, as
+    /// `getswap` gives it.
+    pub(super) fn evm_confirm(
+        evm: &EvmEngine,
+        id: &[u8; 16],
+        amount: &str,
+    ) -> std::result::Result<(), RpcError> {
+        let rec = evm
+            .store()
+            .get(id)
+            .map_err(|e| rpc_err(&e))?
+            .ok_or_else(|| {
+                RpcError::params("no swap with this id").with_reason("swap_not_found")
+            })?;
+        let pair = rec.terms().map_err(|e| rpc_err(&e))?.pair;
+        let decimals = match pair.direction {
+            EvmDirection::SellLtr => u32::from(pair.asset.decimals()),
+            EvmDirection::BuyLtr => 8,
+        };
+        let amount = parse_decimal(amount, decimals)
+            .ok_or_else(|| RpcError::params("amount must be the swap's get, as decimal text"))?;
+        evm.confirm_restored(id, amount).map_err(|e| rpc_err(&e))
     }
 
     /// `withdrawswap` of an Ethereum-pair swap: withdraw what the contract owes for it now (the
@@ -1130,6 +1158,8 @@ mod tests {
             swept: false,
             eth_from_block: None,
             owed_checked: false,
+            confirmed_amount: None,
+            watch: None,
         }
     }
 

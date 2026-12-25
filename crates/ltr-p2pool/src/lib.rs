@@ -1,5 +1,5 @@
-//! The share chain of a mining pool with no operator, as `docs/design/p2pool.md` proposes it: Stage 1 of its
-//! build plan (§14), the core library without any network.
+//! The share chain of a mining pool with no operator, as `docs/design/p2pool.md` proposes it: Stages 1 and 2 of its
+//! build plan (§14), the chain itself and the network that passes its shares on. No program uses either yet.
 //!
 //! - [`params`]: the share chain's parameters, their 43-byte encoding and the chain id (§17, §5.1).
 //! - [`share`]: `ShareData` and `Share`, their exact encodings and limits, the commitment and the coinbase
@@ -10,21 +10,32 @@
 //! - [`coinbase`]: the coinbase a share pays, merkle branches and template trimming (§5.2, §6.2, §6.3).
 //! - [`chain`]: a store of shares that validates each one against its parent, its uncles and its main parent
 //!   (§5.4–§5.7, §7.1), with the fork choice.
+//! - [`fork`]: which of two share chains a node follows when they part below what it keeps (§5.5).
+//! - [`disk`]: the share chain's file (§10).
+//! - [`main_chain`]: what a share-chain node asks of the main chain; [`main_rpc`]: a full node's answers over its RPC.
+//! - [`net`]: the share network (§7, §8): messages, connections, sync, relay and budgets.
 //!
 //! The design is a proposal, not a rule of Lataris: nothing here changes what a Lataris node accepts. A block a
 //! share describes is an ordinary block (§12).
 
 pub mod chain;
 pub mod coinbase;
+pub mod disk;
+pub mod fork;
 mod hash;
+pub mod main_chain;
+pub mod main_rpc;
+pub mod net;
 pub mod params;
 pub mod share;
 pub mod split;
 pub mod target;
 
-pub use chain::{Accepted, Invalid, MainParent, MainView, Rejection, ShareChain, Wait};
+pub use chain::{
+    Accepted, Checked, Invalid, MainParent, MainView, Proved, Rejection, ShareChain, Wait,
+};
 pub use params::ChainParams;
-pub use share::{Form, PayoutLock, Share, ShareData};
+pub use share::{PayoutLock, Share, ShareData};
 
 /// A share's id (its header's block id) or the chain id, which stands for the genesis (§5.1).
 pub type ShareId = ltr_crypto::Hash256;

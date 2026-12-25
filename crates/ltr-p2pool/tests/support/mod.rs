@@ -17,8 +17,7 @@ use ltr_consensus::testkit::Sha256dPow;
 use ltr_crypto::sha256;
 use ltr_p2pool::chain::Template;
 use ltr_p2pool::{
-    Accepted, ChainParams, Form, MainParent, MainView, PayoutLock, Rejection, Share, ShareChain,
-    ShareId,
+    Accepted, ChainParams, MainParent, MainView, PayoutLock, Rejection, Share, ShareChain, ShareId,
 };
 use ltr_primitives::BlockHash;
 
@@ -86,17 +85,20 @@ pub fn mine(share: &mut Share) {
     }
 }
 
+/// Search nonces until the share is a main block.
+pub fn mine_block(share: &mut Share) {
+    let target = target_from_compact(share.header.bits).unwrap();
+    while !hash_meets_target(&share.id(), target) {
+        share.header.nonce += 1;
+    }
+}
+
 /// Search nonces with a given engine and key.
 pub fn mine_with(share: &mut Share, pow: &dyn PowHasher, seed: &BlockHash) {
     let target = target_from_compact(share.data.share_bits).unwrap();
     while !hash_meets_target(&pow.hash(seed, &share.header.to_bytes()).unwrap(), target) {
         share.header.nonce += 1;
     }
-}
-
-pub fn pruned(mut s: Share) -> Share {
-    s.form = Form::Pruned;
-    s
 }
 
 pub struct H {
@@ -147,7 +149,7 @@ impl H {
         }
     }
 
-    /// Build and mine a share (full form).
+    /// Build and mine a share.
     pub fn make(&mut self, t: &Template) -> Share {
         let (mut s, _) = self.chain.build(t).expect("build");
         mine(&mut s);

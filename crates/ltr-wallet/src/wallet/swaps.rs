@@ -180,6 +180,11 @@ impl Wallet {
         }
     }
 
+    /// The next unused swap index, not counted as used.
+    pub const fn swap_index(&self) -> u32 {
+        self.swap_next
+    }
+
     /// The next unused swap index `n`, counted as used (durably) when this returns.
     pub fn next_swap_index(&mut self) -> Result<u32> {
         let n = self.swap_next;

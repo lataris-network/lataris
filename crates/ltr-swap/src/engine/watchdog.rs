@@ -20,7 +20,7 @@ use crate::terms::Terms;
 use crate::timeouts::refund_open;
 
 /// Fee target (blocks) of a refund signed at the time.
-const REFUND_TARGET: u16 = 2;
+pub(crate) const REFUND_TARGET: u16 = 2;
 
 /// The chain, refund time and value of this wallet's own lock.
 fn own_leg(rec: &SwapRecord, terms: &Terms) -> (ChainId, u64, u64) {
@@ -161,7 +161,7 @@ fn send_refund(
 
 /// Bump a Bitcoin refund that stayed unconfirmed: RBF at twice the fee up to the cap, then one
 /// CPFP child from its output.
-fn bump(
+pub(crate) fn bump(
     engine: &Engine,
     rec: &mut SwapRecord,
     terms: &Terms,
@@ -215,7 +215,7 @@ fn bump(
 
 /// A refund of the Bitcoin lock at `outpoint` signed now at `rate`, its fee between the minimum
 /// relay fee and the cap.
-fn btc_refund_at(
+pub(crate) fn btc_refund_at(
     engine: &Engine,
     rec: &SwapRecord,
     terms: &Terms,

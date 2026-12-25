@@ -294,6 +294,7 @@ fn world() -> World {
     let app = Arc::new(App {
         engine: maker.clone(),
         evm: None,
+        gas: None,
         config,
         limiter: Mutex::new(RateLimiter::default()),
         clients: Arc::new(ltr_maker::store::MemClients::default()),

@@ -1,7 +1,8 @@
 """The Stage 0 experiments of docs/design/p2pool.md. Each writes results/<name>.md and results/<name>.json.
 
   python3 -I scripts/p2pool_sim/experiments.py <name> [--runs N] [--seed S]
-  names: latency, kwindow, selfish, stubborn, forkrule, grinding, parentgrind, withholding, asert, all
+  names: latency, kwindow, selfish, stubborn, forkrule, grinding, parentgrind, withholding, asert,
+         forkstart, all
 
 Every number is from a model, not from a network: see the README for what the model leaves out.
 """
@@ -12,7 +13,7 @@ import math
 import pathlib
 import random
 import time
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import deque
 from itertools import combinations
 
@@ -1067,9 +1068,207 @@ def overflow_count(e):
     return e.uncle_overflow
 
 
+# ============================================================================================ forkstart
+
+FS_N = 720                                        # main blocks of 60 s in which a window of shares comes
+FS_PAUSES = (6, 12, 18, 24, 48)
+FS_RULES = (("window", "the last window alone"), ("older", "from a window below the older best share"),
+            ("built", "**as built, a running node**"), ("joins", "**as built, a joining node**"))
+
+
+class ByMain:
+    """Shares in order: the main height each was made at and its work, 1 a main block at the pool's rate."""
+
+    def __init__(self, shares):
+        self.h, self.c = [h for h, _ in shares], [0.0]
+        for _, w in shares:
+            self.c.append(self.c[-1] + w)
+
+    def work(self, a, b):
+        return self.c[bisect_left(self.h, b)] - self.c[bisect_left(self.h, max(a, 0))]
+
+
+def fs_pool(seed, begin, end, stop):
+    """The pool's chain, share by share, with the schedule of design §5.3; it does nothing from `begin` to `end`
+    (main heights) and makes up for that in light shares, at least 1/30 of a normal one."""
+    r, t, h, out = random.Random(seed), 0.0, 0, []
+    while True:
+        d = max(1 / 30, 2.0 ** min(40.0, (10 * h - t) / 1800)) if h else 1.0
+        dt = r.expovariate(1.0) * d * 10
+        if t < begin * 60 <= t + dt:
+            dt = (end - begin) * 60 + dt
+        t += dt
+        if t >= stop * 60:
+            return ByMain(out)
+        h += 1
+        out.append((t / 60, d / 6))
+
+
+def fs_needed(rule, pool, tip):
+    """The rate a private chain needs all the time, in parts of the pool's, to take a node over at this main height."""
+    n = FS_N
+    best = pool.h[bisect_left(pool.h, tip) - 1]
+    if rule == "window":
+        return pool.work(tip - n, tip) / n
+    if rule == "older":
+        return pool.work(best - n, tip) / (tip - best + n)
+    own = max(pool.work(tip - n, tip) / n, pool.work(tip - 2 * n, tip) / (2 * n))
+    if rule == "built":
+        for e in range(int(tip) - n, max(n, int(tip) - 100 * n), -60):
+            own = max(own, pool.work(e - n, e) / (tip - e + n))
+    return own
+
+
+def fs_poisson(r, lam):
+    limit, k, p = math.exp(-lam), 0, 1.0
+    while True:
+        p *= r.random()
+        if p < limit:
+            return k
+        k += 1
+
+
+def fs_shown(c, t):
+    """What a chain with work sums `c` by main height shows at height t."""
+    top, at = c[min(t, len(c) - 1)], lambda h: c[max(0, min(h, len(c) - 1))]
+    return max((top - at(t - 2 * FS_N)) / (2 * FS_N), (top - at(t - FS_N)) / FS_N)
+
+
+def fs_own(c, t, since):
+    v, at = fs_shown(c, t), lambda h: c[max(0, min(h, len(c) - 1))]
+    for e in range(t - FS_N, since + FS_N - 1, -60):
+        v = max(v, (at(e) - at(e - FS_N)) / (t - e + FS_N))
+    return v
+
+
+def fs_halves(seed, part, left, nodes=20):
+    """A pool falls into two parts for 26 hours, then they see each other: hours until all follow one chain, and the
+    most changes of one node. `left`: the part of its rate that is left."""
+    r = random.Random(seed)
+    both = [0.0]
+    for _ in range(4 * FS_N):
+        both.append(both[-1] + fs_poisson(r, 6) / 6)
+    chains = (both, list(both))
+    side = [0 if i < nodes * part else 1 for i in range(nodes)]
+    since, went = [0] * nodes, [0] * nodes
+    looks = [r.randrange(10) for _ in range(nodes)]
+    t, meet = 4 * FS_N, 6 * FS_N + 120
+    while t < meet + 28 * FS_N:
+        for k in (0, 1):
+            x = side.count(k) / nodes * left
+            chains[k].append(chains[k][-1] + (fs_poisson(r, 6) * x / 6 if x else 0.0))
+        t += 1
+        if t < meet:
+            continue
+        if len(set(side)) == 1:
+            break
+        for i in range(nodes):
+            if t % 10 == looks[i] and fs_shown(chains[1 - side[i]], t - 2) > fs_own(chains[side[i]], t, since[i]):
+                side[i], since[i], went[i] = 1 - side[i], t - 2 * FS_N, went[i] + 1
+    return (t - meet) / 60, max(went)
+
+
+def fs_live(seed, part, days):
+    """The most a private chain with `part` of the whole rate shows in so many days, the pool's own chain = 1."""
+    r = random.Random(seed)
+    pool, private, best = [0.0], [0.0], 0.0
+    for t in range(1, 4 * FS_N + days * 1440):
+        pool.append(pool[-1] + fs_poisson(r, 6) * (1 - part) / 6)
+        private.append(private[-1] + fs_poisson(r, 6) * part / 6)
+        if t > 4 * FS_N and t % 10 == 0:
+            best = max(best, fs_shown(private, t) / fs_own(pool, t, 0))
+    return best
+
+
+def fs_circles(seed, sets):
+    """Among random sets of three chains (work of ten stretches of 288 main blocks), those that lead a node round."""
+    r, tip, found = random.Random(seed), 2880, dict(older=0, built=0)
+    for _ in range(sets):
+        chains = []
+        for _ in range(3):
+            stop = r.choice((10, 10, 9, 8, 7, 6))
+            w = [r.random() / 288 if i < stop else 0.0 for i in range(10)]
+            c = [0.0]
+            for x in w:
+                c.append(c[-1] + x * 288)
+            chains.append((c, stop * 288))
+        at = lambda c, h: c[max(0, h) // 288] + (c[min(10, max(0, h) // 288 + 1)] - c[max(0, h) // 288]) * (max(0, h) % 288) / 288
+
+        def older(x, y):
+            start = min(chains[x][1], chains[y][1]) - FS_N
+            return chains[y][0][10] - at(chains[y][0], start) > chains[x][0][10] - at(chains[x][0], start)
+
+        def shown(c):
+            return max((c[10] - at(c, tip - k * FS_N)) / k for k in (1, 2))
+
+        def built(x, y):
+            c = chains[x][0]
+            past = [(at(c, e) - at(c, e - FS_N)) * FS_N / (tip - e + FS_N) for e in range(FS_N, tip - FS_N + 1, 60)]
+            return shown(chains[y][0]) > max([shown(c)] + past)
+
+        for a, b, c in ((0, 1, 2), (0, 2, 1)):
+            for name, over in (("older", older), ("built", built)):
+                found[name] += over(a, b) and over(b, c) and over(c, a)
+    return found
+
+
+def exp_forkstart(runs, seed):
+    """Which of two chains without a common share in store a node follows (design §5.5), by the start of the comparison."""
+    t0 = time.time()
+    after = (("at its end", 0), ("next share", None), ("+1 h", 60), ("+6 h", 360), ("lowest of 24 h", -1))
+    rows, data = [], dict(pauses=[], halves=[], live=[])
+    for hours in FS_PAUSES:
+        begin, end = 5 * FS_N, 5 * FS_N + hours * 60
+        pools = [fs_pool(run_seed(seed, "forkstart", hours, r), begin, end, end + 2 * FS_N) for r in range(runs)]
+        for rule, label in FS_RULES:
+            out = []
+            for _, d in after:
+                v = []
+                for p in pools:
+                    if d is None:
+                        v.append(fs_needed(rule, p, p.h[bisect_left(p.h, end)] + .01))
+                    elif d >= 0:
+                        v.append(fs_needed(rule, p, end + d))
+                    else:
+                        v.append(min(fs_needed(rule, p, end + x + .01) for x in range(0, 2 * FS_N - 1, 10)))
+                out.append(sum(v) / len(v))
+            data["pauses"].append(dict(hours=hours, rule=rule, needed=out))
+            rows.append([f"{hours} h", label] + [f"{100 * x:.1f} %" for x in out])
+    halves = []
+    for part, left in ((.5, 1), (.55, 1), (.7, 1), (.5, .8), (.5, .6), (.5, .4), (.5, .2)):
+        got = [fs_halves(run_seed(seed, "halves", r), part, left) for r in range(10 * runs)]
+        h = sorted(x for x, _ in got)
+        most = max(w for _, w in got)
+        data["halves"].append(dict(part=part, left=left, median=h[len(h) // 2], worst=h[-1], changes=most))
+        halves.append([f"{100 * part:.0f} / {100 - 100 * part:.0f}", f"{100 * left:.0f} %", f"{h[len(h) // 2]:.1f} h",
+                       f"{h[-1]:.1f} h", most])
+    live = []
+    for part in (.05, .1, .2, .3, .4, .45, .5):
+        x = fs_live(run_seed(seed, "live", part), part, 60)
+        data["live"].append(dict(part=part, most=x))
+        live.append([f"{100 * part:.0f} %", f"{x:.2f}"])
+    sets = 200_000
+    circles = fs_circles(run_seed(seed, "circles"), sets)
+    data["circles"] = dict(sets=sets, **circles)
+    md = ["## Two chains without a common share in store", "",
+          f"Work by the main block it was made on; a window is {FS_N} main blocks. The pool runs for five windows, stops, "
+          "and starts again with the rate it had; a private chain was made all the time. The part of the pool's rate it "
+          f"needs to take a node over, mean of {runs} runs, base seed {seed}:", "",
+          table(["pause", "comparison"] + [a for a, _ in after], rows), "",
+          f"Two parts of a pool that did not see each other for 26 hours meet again ({10 * runs} runs):", "",
+          table(["parts", "of the rate before", "one chain after (median)", "worst", "changes of one node, at most"], halves),
+          "", "A private chain beside a pool that never stops, for 60 days: the most it is worth at any time, the pool's "
+          "chain = 1.", "", table(["part of the whole rate", "most"], live), "",
+          f"Three chains of random pasts, {sets:,} sets: a comparison from a window below the older best share leads a node "
+          f"round in a circle in {circles['older']} of them, the one built in {circles['built']}.", "",
+          f"({time.time() - t0:.0f} s)"]
+    write("forkstart", "\n".join(md), data)
+
+
 EXPERIMENTS = {"latency": (exp_latency, 4), "kwindow": (exp_kwindow, 5), "selfish": (exp_selfish, 8),
                "stubborn": (exp_stubborn, 8), "forkrule": (exp_forkrule, 6), "grinding": (exp_grinding, 4),
-               "parentgrind": (exp_parentgrind, 4), "withholding": (exp_withholding, 8), "asert": (exp_asert, 3)}
+               "parentgrind": (exp_parentgrind, 4), "withholding": (exp_withholding, 8), "asert": (exp_asert, 3),
+               "forkstart": (exp_forkstart, 6)}
 
 
 def main():

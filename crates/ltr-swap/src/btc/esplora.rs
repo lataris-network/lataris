@@ -1,9 +1,11 @@
 //! An Esplora REST client (Blockstream's and mempool.space's API).
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::btc::fees::FeeRate;
 use crate::btc::proof::MerkleProof;
+use crate::btc::quorum::LIST_TIME;
 use crate::btc::source::{BitcoinSource, ScriptUtxo, TxStatus};
 use crate::btc::tx::{OutPoint, Tx, txid_from_hex, txid_to_hex};
 use crate::chain::ChainTip;
@@ -17,6 +19,8 @@ pub struct Esplora {
     base: String,
     network: BtcNetwork,
     http: Arc<dyn Http>,
+    /// How long the pages of one address's history may take ([`LIST_TIME`], except in tests).
+    list_time: Duration,
 }
 
 impl Esplora {
@@ -28,6 +32,7 @@ impl Esplora {
             base,
             network,
             http,
+            list_time: LIST_TIME,
         }
     }
 }
@@ -223,6 +228,7 @@ impl BitcoinSource for Esplora {
     }
 
     fn script_history(&self, script_pubkey: &[u8]) -> Result<Vec<[u8; 32]>> {
+        let started = Instant::now();
         let addr = self.address(script_pubkey)?;
         let first: Vec<TxidJson> = self.json(&self.get_ok(&format!("/address/{addr}/txs"))?)?;
         let mut out: Vec<[u8; 32]> = Vec::new();
@@ -239,6 +245,9 @@ impl BitcoinSource for Esplora {
         let mut pages = 0;
         while confirmed == PAGE && pages < MAX_PAGES {
             let Some(after) = last.take() else { break };
+            if started.elapsed() >= self.list_time {
+                return Err(self.err("an address's history takes too long to read"));
+            }
             let page: Vec<TxidJson> =
                 self.json(&self.get_ok(&format!("/address/{addr}/txs/chain/{after}"))?)?;
             confirmed = page.len();
@@ -492,5 +501,21 @@ mod tests {
             "sendrawtransaction RPC error: bad-txns",
         );
         assert!(e.broadcast(&sample_tx()).is_err());
+    }
+
+    /// A server that always has one more full page is given up after the time a list may take.
+    #[test]
+    fn a_history_without_an_end_is_given_up() {
+        let (http, mut e) = client();
+        let script = sample_tx().outputs[0].script_pubkey.clone();
+        let addr = e.address(&script).unwrap();
+        let one = format!(r#"{{"txid":"{HASH}","status":{{"confirmed":true}}}}"#);
+        let page = format!("[{}]", vec![one; PAGE].join(","));
+        http.on("GET", &format!("{B}/address/{addr}/txs"), 200, &page);
+        let next = format!("{B}/address/{addr}/txs/chain/{HASH}");
+        http.on("GET", &next, 200, &page);
+        assert!(e.script_history(&script).is_ok(), "in time");
+        e.list_time = Duration::ZERO;
+        assert!(e.script_history(&script).is_err());
     }
 }

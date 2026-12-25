@@ -21,7 +21,7 @@ testnet (docs/DESKTOP.md, "Swaps").
 ## Pieces
 | Where | What |
 |---|---|
-| `crates/ltr-swap/src/keys.rs`, `bip32.rs` | Swap keys from the 24 words: Bitcoin BIP84 account 7', Lataris `m/204'/coin'/4'/0'/n'`, secrets `m/206'/coin'/n'/j'` |
+| `crates/ltr-swap/src/keys.rs`, `bip32.rs` | Swap keys from the 24 words: Bitcoin BIP84 account 7', Lataris `m/204'/coin'/4'/0'/n'`, secrets `m/206'/coin'/n'/j'` (one `j` for Bitcoin pairs, another for Ethereum pairs, so that the same `n` on both never gives one `x`) |
 | `crates/ltr-swap/src/btc/` | Bitcoin: transactions, BIP143, low-S ECDSA (`k256`), the HTLC script, funding/claim/refund/CPFP, fee ladder, Esplora and `bitcoind` clients, the quorum and its proofs |
 | `crates/ltr-swap/src/lataris/` | Lataris: the three-leaf tree, the [`LatarisChain`] trait, `node.rs` (the index of tree outputs over a `LatarisNode`, funds from a `LatarisWallet`: the apps' wallet, or the maker kit's one key; leaf spends finished as PSLTs), `bump.rs` (fee bumping of the Lataris side, below), `sim.rs` (an in-memory double for unit tests, with a relay floor, a miners' floor, replacement by fee and a lock's child) |
 | `crates/ltr-swap/src/terms.rs`, `protocol.rs`, `client.rs` | Quotes and terms (canonical bytes, ML-DSA-65 signatures), the maker API, the HTTPS client |
@@ -37,7 +37,8 @@ testnet (docs/DESKTOP.md, "Swaps").
 
 ## A swap, step by step
 1. The app asks a maker for a quote (valid 60 s) and accepts it with `H` and its keys. The maker signs the
-   terms with `T1 = MTP1 + D1` and `T2 = MTP2 + D2`. The app rebuilds both locks from the terms and stores
+   terms with `T1 = MTP1 + D1` and `T2 = MTP2 + D2`, unless the quote ended while it read the chains: it looks
+   once more just before it signs, and nobody can have locked anything then. The app rebuilds both locks from the terms and stores
    them; nothing is locked yet.
 2. The taker funds C1 with the memo beside the lock (I1 first). Selling BTC, the user sends BTC to the swap's
    deposit address from any wallet; the app then moves it into the HTLC and pre-signs the refund ladder.
@@ -46,7 +47,8 @@ testnet (docs/DESKTOP.md, "Swaps").
 5. The maker reads `x` (mempool or chain) and claims C1.
 
 States (`record::State`): `accepted` → `locked` → `claiming` → `done`; `refund_pending` → `refunding` →
-`refunded`; `abandoned` when nothing was or will be locked. Every transaction is stored before it is sent and
+`refunded`; `abandoned` when nothing was or will be locked. A maker's swap can also be `watching`: the maker locks
+nothing for it (any more), but one of the two locks was paid, or that cannot be read. Every transaction is stored before it is sent and
 sent again after a restart, never rebuilt differently.
 
 ## Deadlines and timeouts
@@ -105,11 +107,12 @@ D2, R. The maker signs terms from it, the taker bounds them by it (`bounded`, `b
 | The taker never funds | 15 minutes after `fund_by` with no lock of the taker for the agreed amount visible on any source (mempool included), the maker drops the acceptance; a payment of another amount (dust) keeps nothing, a source that cannot be read drops nothing |
 | The taker is offline after the maker locks | Back before `T2 − R`: it claims. Later: it refunds at T1; the maker refunds at T2 |
 | The maker is offline after the reveal | It claims C1 when back, before T1 (else its loss) |
+| The maker's records are an older copy | It never locks at an address that was paid before, whoever paid. A swap that it will not lock ends at once only if neither lock was ever paid; else it is watched: C1 is claimed when `x` is shown, what is unspent at the maker's own lock comes back after T2, and the swap ends once C1 is claimed, or after T1 with nothing left. A source that fails or disagrees counts as neither. What this cannot see: docs/MAKER.md, "Keys and backups" |
 | A chain stalls or a tip is stale | I1–I3 refuse; nothing is revealed; a stalled chain opens no refund |
 | Sources disagree | No reveal, no lock; the swap shows "needs attention" |
 | A Bitcoin refund is stuck | RBF to twice the fee every 2 blocks up to 20 % of the value, then a CPFP child; a locked wallet sends the top pre-signed rung |
 | A Lataris lock, claim or refund is stuck | Sent again, then replaced at twice the fee (a lock: a fee-paying payment from its change) on a schedule set by the time left to its timeout; locked or not; every step is in the swap's record ("Fees of the Lataris side") |
-| The device is wiped | `Engine::restore` rebuilds every swap from the words and the chains |
+| The device is wiped | `Engine::restore` rebuilds every swap from the words and the chains. The words do not hold the agreed amounts: a swap still waiting for its claim shows the amount found in the maker's lock and claims it only once the user confirms it (`confirmswap`; `Engine::confirm_restored`). Not confirmed in time, `x` is never revealed and the own lock comes back at T1 |
 
 ## In the apps
 `ltr-walletd` (the desktop app's wallet service, and the Android app's in-process one) runs the taker's side
@@ -126,7 +129,8 @@ bounded by the relay floor and the wallet's cap (docs/LIGHT.md, "Fee rates"; doc
   the user opens the Swap screen to quote or start one, or when they ask `restoreswaps` ("Look for swaps in the
   recovery words"). An unlock of a wallet with no swap records asks none, so a testnet user who never swaps sends no
   seed-derived deposit script to mempool.space or Blockstream. The one scan by itself is for a wallet *restored from its
-  words* ([WAL-8]), once, after its first scan: the device it replaces may have had open swaps whose refunds only
+  words* ([WAL-8]), after its first scan, until it was complete once (after a failure again a minute later, then twice
+  as long each time, at most 6 hours): the device it replaces may have had open swaps whose refunds only
   this wallet can send, which is the safety the restore design needs; a wallet made here from new words has none.
 - The wallet funds its lock with a PSLT of its own (`Wallet::create_tree_funding_pslt`: the tree output and the
   memo), under the service's send lock, and records it as sent before the engine stores and broadcasts it.
@@ -142,11 +146,14 @@ bounded by the relay floor and the wallet's cap (docs/LIGHT.md, "Fee rates"; doc
   process that stops before then loses them; the chains keep what was sent, and the next unlock reads them
   again). Nothing new starts while locked. After a restart the records are sealed until the first unlock.
 - While unlocked the engine holds every swap key; locked, only those of open swaps (`SwapKeys::retain`), so
-  swaps finish while the wallet is locked; after a restart, none until the first unlock. A start or a quote
+  swaps finish while the wallet is locked; after a restart, no key until the first unlock: what was sent before
+  is sent again where the records can be read, and nothing new is signed. A start or a quote
   waiting on a maker gives up at the lock (`SwapRuntime::revoke_keys`), so the engine holding the seed never
   outlives it by more than a moment.
 - The swap screens (New swap, Your swaps, one swap) read `getswap`; the Swap tab shows where
-  `getswapinfo.available` (on every network).
+  `getswapinfo.available` (on every network). A swap found through the recovery words that waits for its amount (`can_confirm`) is marked
+  in Your swaps as needing attention, and its page shows the amount found in the maker's lock, claimed only once the
+  user confirms it there (`confirmswap`).
 - **Ethereum pairs** (ETH and USDC, desktop and Android): `--swap-eth-rpc` (two or more JSON-RPC operators) and
   `--swap-eth-deployment` (the pinned `SwapLock`: chain id, address, code hash, USDC, first block). The runtime builds
   the engine of Ethereum pairs once the operators answer (chain id and code hash checked) and tries again every
@@ -191,7 +198,8 @@ wallet can sign again until it has a confirmation (`crates/ltr-swap/src/lataris/
   details. A lock without change of the wallet's is only sent again.
 - **Locked wallet.** Claims and refunds are signed with the swap's own key, which the engine keeps for open swaps
   while the wallet is locked (`SwapKeys::retain`), so they are sent again and replaced then too. After a restart the
-  engine has no key until the first unlock; until then they are only sent again.
+  engine has no key until the first unlock; until then they are only sent again, and from an encrypted database not
+  even that.
 - **Record.** Each swap record holds `ltr_fees`: what is followed (its deadline, every version sent, the plan to sign
   it again, without the preimage) and every action, with the fee before and after and what the wallet's other coins
   paid. `getswap` lists them as `ltr_fees`; the swap screen shows them under "Fees raised" (in all thirteen
@@ -226,25 +234,54 @@ credited and withdrawn later, so a revealed `x` never strands a claim.
   while its gas would pass 10 % of the amount; nothing ends a swap on one operator's word (statuses identical on every
   answering operator, a nonce counts as used only when all show it, the next nonce is a median), and the tip must be
   one chain (the block two under the lowest tip identical everywhere, no tip older than it); a restore takes the
-  largest matching lock and never reveals `x` for less than 0.01 ETH, 10 USDC or 600,000 LTR units; nothing is quoted,
+  largest matching lock, never reveals `x` for less than 0.01 ETH, 10 USDC or 600,000 LTR units, and above that only
+  for the amount the user confirmed (`EvmEngine::confirm_restored`); nothing is quoted,
   accepted or locked on Lataris before policy trees are active; the kit rate-limits the `/v1/evm` routes per client
   and takes one acceptance at a time across both books.
 
 ## Chain access
 Bitcoin: the user's own `bitcoind` (`txindex=1`, `blockfilterindex=1`) alone, or at least two independent
-Esplora servers checked against each other (tips within 2 blocks and 30 minutes; locks by Merkle proof and
-header proof of work). Fee rates are the median of the servers' estimates: for funding the lower middle one of an
-even count, for a claim, a refund and their bumps the higher (`BtcQuorum::deadline_fee_estimate`), so with two
-servers one answering low cannot price a transaction with a deadline (review F, L3). Lataris: the local node.
+Esplora servers checked against each other (tips within 2 blocks and 30 minutes, the median time past computed
+from the last 11 headers, `BtcQuorum::tip_view`; locks by Merkle proof and header proof of work). A server
+caught with a bad proof or another transaction is left out of that read; a confirmed lock then still counts on
+one server's proof when two servers show the proof's block and each block counted above it, so one hostile
+server of two does not stop a swap by lying about a lock, hiding it or calling it unconfirmed. While the two show different blocks, or
+tips too far apart, nothing is decided and the swap refunds at T1 (`BtcQuorum::lock_facts`;
+docs/lips/draft-swaps.md, "Chain reading"). What one server lists for an address is read for at most 30 seconds, and
+a restore gives up on a server that lists what is not the wallet's, and says so. A listed transaction that the server
+itself cannot give stops no new swap; with two servers, one that does not answer at all stops every new one until it
+answers or is replaced in the settings. A swap is not started at an index a restore from the words might not get to
+(50 in a row without a payment; a restore looks 100 ahead): the message names the wallet's own swap address to pay a
+small amount to first. Fee rates are the median of the servers' estimates: for funding the
+lower middle one of an even count, for a claim, a refund and their bumps the higher
+(`BtcQuorum::deadline_fee_estimate`), so with two servers one answering low cannot price a transaction with a
+deadline (review F, L3). Lataris: the local node.
+
+Two addresses of one server (the same host name, whatever the port, path or user name) would confirm each other:
+with such a list, of Esplora or of Ethereum servers, the wallet service gives no quote and starts no swap, and names
+the server; open swaps go on. The maker kit does the same for its Ethereum pairs, with an error in its log at the
+start, and gives no lock either for a swap it accepted before (`ltr_swap::net::distinct_servers`, which prints the
+host only: the rest of an address may hold a key). Two names of one operator are not recognised: choosing independent
+operators stays with the user.
 
 Ethereum: at least two independent JSON-RPC operators. Every operator must be on the deployment's chain and
-serve exactly the pinned runtime code. A lock counts when two operators show the identical `Locked` event,
-its id rebuilds from its fields, its block is canonical on both and they agree on its status; decisions
-read at the `finalized` block on main, 6 blocks deep on Sepolia (2 on a local chain), with the same block
-hash on every operator. Tips may differ by at most 2 blocks and 30 minutes. Every claim is simulated on
-every operator first. A transaction whose block is reorganised away is sent again; one whose nonce was
-taken is built again from the contract's state (the contract makes lock, claim and refund idempotent); one
-pending for 3 blocks is replaced at 1.25× its fees.
+serve exactly the pinned runtime code. A lock counts when two operators show the identical `Locked` event, its
+id rebuilds from its fields, its block is canonical on both and they agree on its status; decisions read at the
+`finalized` block on main, 6 blocks deep on Sepolia (2 on a local chain), with the same block hash on every
+operator. Tips may differ by at most 2 blocks and 30 minutes. The taker's first claim, which shows `x`, is
+simulated on every operator first. A transaction whose block is reorganised away is sent again; one whose nonce
+was taken is built again from the contract's state (the contract makes lock, claim and refund idempotent); one
+pending for 3 blocks is replaced at 1.25× its fees. Once `x` is public a claim asks for no agreement: each
+operator that answers gets a version built from its own nonce, fees and balance, replaced every 36 seconds
+(`crates/ltr-swap/src/eth/engine/claim.rs`), so one operator that is down or lies stops neither the maker's
+claim nor the replacement of the taker's. The refund of a lock past its time is sent the same way, through each
+operator that itself shows the lock open and a block at or past T. A maker
+sends both from one address per operator, so nothing an operator collected or broadcasts can stand in the line of
+another one's; each address is kept in gas from the inventory address (docs/MAKER.md, "Gas for claims and
+refunds"), and no Ethereum pair is quoted while the gas is not there. A taker has one address per swap
+(docs/lips/draft-swaps.md, "Chain reading", also for what is left). After a restart with the wallet
+locked, a claim or refund sent before is sent again as it is until it is mined; raising its fee needs an unlock. (In
+an encrypted database the records themselves are sealed then, so nothing is sent before the first unlock.)
 
 ## Tests
 ```

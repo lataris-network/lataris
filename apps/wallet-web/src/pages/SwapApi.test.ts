@@ -6,7 +6,9 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, Code } from "../api";
 import { en } from "../i18n/en";
+import { SessionProvider } from "../session";
 import { SwapCard } from "./SwapCard";
+import { RestoreSwaps } from "./SwapList";
 import {
   type AttentionCode,
   attentionText,
@@ -369,6 +371,20 @@ describe("the browser wallet", () => {
     // Where the service runs no swaps (or has not answered), the app shows no card.
     expect(render(false)).toBe("");
     expect(render()).toBe("");
+  });
+});
+
+describe("a wallet restored from its words", () => {
+  it("says beside its swaps that they were not all looked for yet", () => {
+    const render = (restore_note: string | null) => {
+      const client = new QueryClient();
+      client.setQueryData(["swapinfo"], { available: true, network: "regtest", pairs: [], restore_note });
+      return renderToStaticMarkup(
+        createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, createElement(SessionProvider, null, createElement(RestoreSwaps)))),
+      );
+    };
+    expect(render("one may be missing here")).toContain("one may be missing here");
+    expect(render(null)).not.toContain("attention-detail");
   });
 });
 

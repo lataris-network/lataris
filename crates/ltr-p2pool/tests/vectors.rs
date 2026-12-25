@@ -60,6 +60,7 @@ fn data(v: &Value) -> ShareData {
         payout: lock(&v["payout"]),
         coinbase_value: u(&v["coinbase_value"]),
         share_bits: u32_(&v["share_bits"]),
+        anchor_time: u(&v["anchor_time"]),
     }
 }
 

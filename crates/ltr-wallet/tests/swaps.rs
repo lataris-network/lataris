@@ -102,6 +102,11 @@ fn swap_counter_never_repeats() {
         assert_eq!(w.next_swap_index().unwrap(), 1);
     }
     let mut w = Wallet::open(&path, Network::Regtest, opts(false)).unwrap();
+    assert_eq!(
+        (w.swap_index(), w.swap_index()),
+        (2, 2),
+        "reading uses none"
+    );
     assert_eq!(w.next_swap_index().unwrap(), 2, "survives a reopen");
     w.bump_swap_index_past(10).unwrap();
     assert_eq!(w.next_swap_index().unwrap(), 11);

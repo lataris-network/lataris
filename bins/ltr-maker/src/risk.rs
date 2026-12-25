@@ -119,7 +119,10 @@ pub fn check_new_swap(
     now: u64,
 ) -> Result<()> {
     let mine: Vec<&SwapRecord> = records.iter().filter(|r| r.role == Role::Maker).collect();
-    let open = mine.iter().filter(|r| !r.state.is_final()).count();
+    let open = mine
+        .iter()
+        .filter(|r| !r.counted_state().is_final())
+        .count();
     if open >= risk.max_concurrent {
         return Err(SwapError::Refused("busy: too many swaps open".into()));
     }
@@ -146,13 +149,10 @@ pub fn check_new_swap(
         if c != chain {
             continue;
         }
-        if matches!(
-            r.state,
-            State::Accepted | State::Locked | State::RefundPending | State::Refunding
-        ) {
+        if locked_state(r.counted_state()) {
             locked = locked.saturating_add(amount);
         }
-        if now.saturating_sub(created) < DAY && r.state != State::Abandoned {
+        if now.saturating_sub(created) < DAY && r.counted_state() != State::Abandoned {
             today = today.saturating_add(amount);
         }
     }
@@ -189,8 +189,8 @@ pub fn check_shared_with_evm(
         .iter()
         .filter(|r| r.role == Role::Maker)
         .collect();
-    let open = btc.iter().filter(|r| !r.state.is_final()).count()
-        + evm.iter().filter(|r| !r.state.is_final()).count();
+    let open = btc.iter().filter(|r| !r.counted_state().is_final()).count()
+        + evm.iter().filter(|r| !r.counted_state().is_final()).count();
     if open >= risk.max_concurrent {
         return Err(SwapError::Refused("busy: too many swaps open".into()));
     }
@@ -217,14 +217,14 @@ pub fn check_shared_with_evm(
     };
     for r in &btc {
         if let Some((ChainId::Lataris, amount, created)) = given(r) {
-            add(u128::from(amount), r.state, created);
+            add(u128::from(amount), r.counted_state(), created);
         }
     }
     for r in &evm {
         if let Some((p, amount, created)) = evm_given(r)
             && p.direction == EvmDirection::BuyLtr
         {
-            add(amount, r.state, created);
+            add(amount, r.counted_state(), created);
         }
     }
     if locked > u128::from(risk.max_locked_ltr) {
@@ -368,8 +368,8 @@ pub fn check_new_evm_swap(
         .iter()
         .filter(|r| r.role == Role::Maker)
         .collect();
-    let open = btc.iter().filter(|r| !r.state.is_final()).count()
-        + evm.iter().filter(|r| !r.state.is_final()).count();
+    let open = btc.iter().filter(|r| !r.counted_state().is_final()).count()
+        + evm.iter().filter(|r| !r.counted_state().is_final()).count();
     if open >= risk.max_concurrent {
         return Err(SwapError::Refused("busy: too many swaps open".into()));
     }
@@ -395,14 +395,14 @@ pub fn check_new_evm_swap(
         EvmDirection::BuyLtr => {
             for r in &btc {
                 if let Some((ChainId::Lataris, amount, created)) = given(r) {
-                    add(u128::from(amount), r.state, created);
+                    add(u128::from(amount), r.counted_state(), created);
                 }
             }
             for r in &evm {
                 if let Some((p, amount, created)) = evm_given(r)
                     && p.direction == EvmDirection::BuyLtr
                 {
-                    add(amount, r.state, created);
+                    add(amount, r.counted_state(), created);
                 }
             }
             (
@@ -416,7 +416,7 @@ pub fn check_new_evm_swap(
                 if let Some((p, amount, created)) = evm_given(r)
                     && p == pair
                 {
-                    add(amount, r.state, created);
+                    add(amount, r.counted_state(), created);
                 }
             }
             match pair.asset {
@@ -444,6 +444,8 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
     use std::net::Ipv4Addr;
+
+    use ltr_swap::eth::engine::gas::{GasLine, GasPlan};
 
     fn risk() -> RiskConfig {
         RiskConfig {
@@ -614,6 +616,42 @@ mod tests {
             check_shared_with_evm(&r, &[], &done, Direction::SellBtcForLtr, 1_001, 0).is_err(),
             "the maker gives LTR: max_locked_ltr"
         );
+    }
+
+    /// A swap that is only watched takes no place: payments to its lock's address cost a taker next to
+    /// nothing. It counts like a locked one while coins of the maker may be at risk in it.
+    #[test]
+    fn watched_swaps_count_only_with_coins_at_risk() {
+        let watched = |id: u8, state: &str, at_risk: bool| -> EvmSwapRecord {
+            serde_json::from_str(&format!(
+                r#"{{"id":[{id},1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"role":"maker","n":0,"terms":{{"bytes":"01","signature":"02"}},"maker_pk":"03","state":"{state}","ltr_lock":null,"ltr_outpoint":null,"ltr_claim":null,"ltr_refund":null,"eth_memo":"","eth_lock":null,"eth_txs":[],"preimage":null,"payout_ltr":"x","payout_eth":"0x0000000000000000000000000000000000000001","memo_nonce":[0,0,0,0],"maker_url":null,"sibling":null,"restored":false,"attention":[],"log":[],"watch":{{"next":0,"at_risk":{at_risk},"busy":false,"found":[],"refunding":null}}}}"#
+            ))
+            .unwrap()
+        };
+        let (r, e) = (risk(), evm_risk());
+        let pair = EvmPair {
+            asset: Asset::Eth,
+            direction: EvmDirection::BuyLtr,
+        };
+        let new = |book: &[EvmSwapRecord]| {
+            let evm = check_new_evm_swap(&r, &e, &[], book, pair, 1_000, 0).is_ok();
+            let btc = check_shared_with_evm(&r, &[], book, Direction::SellBtcForLtr, 1_000, 0);
+            assert_eq!(evm, btc.is_ok());
+            evm
+        };
+        let many: Vec<_> = (0..200).map(|i| watched(i, "watching", false)).collect();
+        assert!(new(&many), "200 swaps with nothing at risk stop no quote");
+        let plan = GasPlan::new(1_000_000_000, 0);
+        let line = GasLine {
+            operator: "a".into(),
+            address: [0; 20],
+            least: plan.per_swap,
+        };
+        assert!(plan.enough(&[line], &many), "nor do they need gas");
+        let three: Vec<_> = (0..3).map(|i| watched(i, "watching", true)).collect();
+        assert!(!new(&three), "coins at risk: three are open");
+        let three: Vec<_> = (0..3).map(|i| watched(i, "claiming", false)).collect();
+        assert!(!new(&three), "claims are work to finish");
     }
 
     /// Review E, L4: what accepted swaps still have to lock counts against the inventory, so

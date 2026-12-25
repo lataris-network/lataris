@@ -208,6 +208,7 @@ fn world() -> World {
     let app = Arc::new(App {
         engine: maker.clone(),
         evm: None,
+        gas: None,
         config,
         limiter: Mutex::new(RateLimiter::default()),
         clients: Arc::new(ltr_maker::store::MemClients::default()),
@@ -481,11 +482,12 @@ fn forced_refund_sell_btc_with_fee_bumps() {
         w.btc_balance(&rec.payout.btc_script) > 100_000,
         "the deposit is back, less fees"
     );
-    assert_eq!(
-        w.maker_step(&id),
-        State::Abandoned,
-        "the maker, back late, never locks"
-    );
+    // The maker, back late, never locks. The taker did pay, so it looks on until that is settled for good.
+    // On regtest one block is enough for that.
+    assert_eq!(w.maker_step(&id), State::Watching);
+    assert_eq!(w.maker_step(&id), State::Abandoned);
+    let rec = w.maker.store().get(&id).unwrap().unwrap();
+    assert!(rec.own_lock.is_none(), "nothing was ever locked");
 }
 
 #[test]
@@ -651,6 +653,10 @@ fn wipe_and_restore_finishes() {
     let report = fresh.restore(ltr_swap::engine::restore::GAP).unwrap();
     assert_eq!(report.restored.len(), 1, "{report:?}");
     let rid = report.restored[0];
+    // The words do not hold the agreed amount: nothing is claimed until it is confirmed.
+    assert_eq!(fresh.step(&rid).unwrap(), State::Locked);
+    let found = fresh.store().get(&rid).unwrap().unwrap().terms().unwrap();
+    fresh.confirm_restored(&rid, found.amount_c2).unwrap();
     assert_eq!(fresh.step(&rid).unwrap(), State::Claiming);
     assert_eq!(w.maker_step(&id), State::Claiming);
     w.mine_ltr(1);

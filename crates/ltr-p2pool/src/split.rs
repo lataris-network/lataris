@@ -172,62 +172,117 @@ pub fn split(input: &SplitInput<'_>) -> Result<Outputs, SplitError> {
 
 /// [`split`], and the lock each lottery point fell on, in point order (empty when there was no draw).
 pub fn split_with_points(input: &SplitInput<'_>) -> Result<(Outputs, Vec<PayoutLock>), SplitError> {
-    if input.value == 0 {
-        return Err(SplitError::Zero("coinbase value"));
-    }
-    if input.finder_weight.is_zero() {
-        return Err(SplitError::Zero("finder weight"));
-    }
-    if input.k_eff == 0 {
-        return Err(SplitError::Zero("K_eff"));
-    }
-    // Step 0: the genesis' child.
-    let Some(window) = input.window else {
-        return Ok((vec![(input.finder, input.value)], Vec::new()));
+    let draw = match input.window {
+        Some(window) => {
+            if input.k_eff == 0 {
+                return Err(SplitError::Zero("K_eff"));
+            }
+            Some(Draw::new(input.chain_id, input.parent, window, input.k_eff))
+        }
+        None => None,
     };
-    let v = U512::from(input.value);
-    let keff = U512::from(input.k_eff);
-    // Step 1.
-    let w_par = window.total();
-    let w_all = w_par.saturating_add(widen(input.finder_weight));
-    // Step 2: the finder.
-    let mut amt: BTreeMap<PayoutLock, u64> = BTreeMap::new();
-    amt.insert(
+    split_from(
+        draw.as_ref(),
         input.finder,
-        to_u64(mul_div(v, widen(input.finder_weight), w_all)),
-    );
-    // Step 3: the direct set; step 4: the pot.
-    let mut pot: Vec<(PayoutLock, U512)> = Vec::new();
-    for (lock, w) in window.credits() {
-        if w.saturating_mul(keff) >= w_par {
-            let a = to_u64(mul_div(v, *w, w_all));
-            let e = amt.entry(*lock).or_insert(0);
-            *e = e.saturating_add(a);
+        input.finder_weight,
+        input.value,
+        input.pot_floor,
+    )
+}
+
+/// What a parent share fixes for every one of its children (§6.2, §6.4): the direct set and the lock each lottery
+/// point falls on. It is the whole cost of the split (the pot is sorted by a hash of every lock in it), so a store
+/// computes it once per parent; at most `2 × K_eff` locks, whatever the window holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Draw {
+    /// `W_par`.
+    total: U512,
+    /// Each lock of the direct set and its weight, in lock order.
+    direct: Vec<(PayoutLock, U512)>,
+    /// The lock point `j` falls on, for every point; empty when the pot is.
+    points: Vec<PayoutLock>,
+}
+
+impl Draw {
+    /// The draw of `parent`, whose window is `window`; `k_eff` is at least 1.
+    pub fn new(chain_id: &Hash256, parent: &ShareId, window: &Window, k_eff: u16) -> Self {
+        let keff = U512::from(k_eff);
+        // Step 1.
+        let w_par = window.total();
+        // Step 3: the direct set; step 4: the pot.
+        let mut direct = Vec::new();
+        let mut pot: Vec<(PayoutLock, U512)> = Vec::new();
+        for (lock, w) in window.credits() {
+            if w.saturating_mul(keff) >= w_par {
+                direct.push((*lock, *w));
+            } else {
+                pot.push((*lock, *w));
+            }
+        }
+        let w_p = pot
+            .iter()
+            .fold(U512::ZERO, |a, (_, w)| a.saturating_add(*w));
+        let points = if w_p.is_zero() {
+            Vec::new()
         } else {
-            pot.push((*lock, *w));
+            // §6.4: `k = ceil(W_p × K_eff / W_par)` points over the pot in seed order.
+            let num = w_p.saturating_mul(keff);
+            let k = num.saturating_add(w_par - U512::from(1u8)) / w_par; // W_par ≥ W_p > 0
+            let k = u64::try_from(k).unwrap_or(1).max(1); // 1 ≤ k ≤ K_eff
+            let seed = lottery_seed(chain_id, parent);
+            let u = widen(U256::from_be_bytes(*seed.as_bytes())) % w_p;
+            points(&pot_order(&seed, &pot), k, u)
+        };
+        Self {
+            total: w_par,
+            direct,
+            points,
         }
     }
+}
+
+/// The split of `value` for a share paying `finder` with weight `finder_weight` (§6.2), from its parent's `draw`
+/// (`None` when the parent is the genesis), and the lock each lottery point fell on.
+pub fn split_from(
+    draw: Option<&Draw>,
+    finder: PayoutLock,
+    finder_weight: U256,
+    value: u64,
+    pot_floor: u64,
+) -> Result<(Outputs, Vec<PayoutLock>), SplitError> {
+    if value == 0 {
+        return Err(SplitError::Zero("coinbase value"));
+    }
+    if finder_weight.is_zero() {
+        return Err(SplitError::Zero("finder weight"));
+    }
+    // Step 0: the genesis' child.
+    let Some(draw) = draw else {
+        return Ok((vec![(finder, value)], Vec::new()));
+    };
+    let v = U512::from(value);
+    let w_all = draw.total.saturating_add(widen(finder_weight));
+    // Step 2: the finder.
+    let mut amt: BTreeMap<PayoutLock, u64> = BTreeMap::new();
+    amt.insert(finder, to_u64(mul_div(v, widen(finder_weight), w_all)));
+    // Step 3: the direct set.
+    for (lock, w) in &draw.direct {
+        let a = to_u64(mul_div(v, *w, w_all));
+        let e = amt.entry(*lock).or_insert(0);
+        *e = e.saturating_add(a);
+    }
+    // Step 4: the pot's amount.
     let paid = amt.values().fold(0u64, |a, x| a.saturating_add(*x));
-    let p_pot = input.value.saturating_sub(paid);
-    let w_p = pot
-        .iter()
-        .fold(U512::ZERO, |a, (_, w)| a.saturating_add(*w));
+    let p_pot = value.saturating_sub(paid);
     // Step 5.
     let mut points = Vec::new();
-    if w_p.is_zero() || p_pot < input.pot_floor {
-        let e = amt.entry(input.finder).or_insert(0);
+    if draw.points.is_empty() || p_pot < pot_floor {
+        let e = amt.entry(finder).or_insert(0);
         *e = e.saturating_add(p_pot);
     } else {
-        // §6.4: `k = ceil(W_p × K_eff / W_par)` points over the pot in seed order.
-        let num = w_p.saturating_mul(keff);
-        let k = num.saturating_add(w_par - U512::from(1u8)) / w_par; // W_par ≥ W_p > 0
-        let k = u64::try_from(k).unwrap_or(1).max(1); // 1 ≤ k ≤ K_eff
-        let seed = lottery_seed(input.chain_id, input.parent);
-        let u = widen(U256::from_be_bytes(*seed.as_bytes())) % w_p;
-        let ordered = pot_order(&seed, &pot);
-        for (lock, pay) in draw(&ordered, k, p_pot, u) {
-            points.push(lock);
-            let e = amt.entry(lock).or_insert(0);
+        points.clone_from(&draw.points);
+        for (lock, pay) in points.iter().zip(point_amounts(points.len() as u64, p_pot)) {
+            let e = amt.entry(*lock).or_insert(0);
             *e = e.saturating_add(pay);
         }
     }
@@ -247,10 +302,10 @@ pub fn pot_order(seed: &Hash256, pot: &[(PayoutLock, U512)]) -> Vec<(PayoutLock,
     keyed.into_iter().map(|(_, l, w)| (l, w)).collect()
 }
 
-/// The `k` points of §6.4 over `ordered` (the pot in its order, lock `i` covering `[C_i, C_i + w_i)`) with offset
-/// `u < W_p`: point `j` falls at `floor((j × W_p + u) / k)` and pays `floor(P_pot (j + 1) / k) − floor(P_pot j / k)`.
-/// Returns each point's lock and amount, in point order; nothing for `k = 0` or an empty pot.
-pub fn draw(ordered: &[(PayoutLock, U512)], k: u64, p_pot: u64, u: U512) -> Vec<(PayoutLock, u64)> {
+/// The locks the `k` points of §6.4 fall on, over `ordered` (the pot in its order, lock `i` covering
+/// `[C_i, C_i + w_i)`) with offset `u < W_p`: point `j` falls at `floor((j × W_p + u) / k)`. In point order; nothing
+/// for `k = 0` or an empty pot.
+fn points(ordered: &[(PayoutLock, U512)], k: u64, u: U512) -> Vec<PayoutLock> {
     let w_p = ordered
         .iter()
         .fold(U512::ZERO, |a, (_, w)| a.saturating_add(*w));
@@ -262,8 +317,6 @@ pub fn draw(ordered: &[(PayoutLock, U512)], k: u64, p_pot: u64, u: U512) -> Vec<
     let mut i = 0usize;
     let mut start = U512::ZERO;
     let k_wide = U512::from(k);
-    let p = u128::from(p_pot);
-    let kk = u128::from(k);
     for j in 0..k {
         let pos = (U512::from(j).saturating_mul(w_p).saturating_add(u)) / k_wide;
         while let Some((_, w)) = ordered.get(i) {
@@ -273,13 +326,30 @@ pub fn draw(ordered: &[(PayoutLock, U512)], k: u64, p_pot: u64, u: U512) -> Vec<
             start = start.saturating_add(*w);
             i += 1;
         }
-        let jj = u128::from(j);
-        let pay = (p * (jj + 1) / kk) - (p * jj / kk);
         if let Some((lock, _)) = ordered.get(i) {
-            out.push((*lock, u64::try_from(pay).unwrap_or(u64::MAX)));
+            out.push(*lock);
         }
     }
     out
+}
+
+/// What each of `k` points pays, in point order: `floor(P_pot (j + 1) / k) − floor(P_pot j / k)` (§6.4).
+fn point_amounts(k: u64, p_pot: u64) -> impl Iterator<Item = u64> {
+    let p = u128::from(p_pot);
+    let kk = u128::from(k.max(1));
+    (0..u128::from(k)).map(move |j| {
+        let pay = (p * (j + 1) / kk) - (p * j / kk);
+        u64::try_from(pay).unwrap_or(u64::MAX)
+    })
+}
+
+/// The `k` points of §6.4 with offset `u < W_p`: each point's lock and amount, in point order; nothing for `k = 0` or
+/// an empty pot.
+pub fn draw(ordered: &[(PayoutLock, U512)], k: u64, p_pot: u64, u: U512) -> Vec<(PayoutLock, u64)> {
+    points(ordered, k, u)
+        .into_iter()
+        .zip(point_amounts(k, p_pot))
+        .collect()
 }
 
 #[cfg(test)]

@@ -5,17 +5,23 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use ltr_swap::eth::engine::gas::{GasBook, TopUp};
 use ltr_swap::eth::record::EvmSwapRecord;
 use ltr_swap::eth::store::{EvmSwapStore, check_newer_evm};
 use ltr_swap::record::SwapRecord;
 use ltr_swap::store::{SwapStore, check_newer};
 use ltr_swap::{Result, SwapError};
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::backends::InMemoryBackend;
+use redb::{
+    Database, DatabaseError, ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTable,
+    StorageBackend, TableDefinition, TableError,
+};
 
 const SWAPS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("swaps");
 const EVM_SWAPS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("evm_swaps");
 const META: TableDefinition<'_, &str, u32> = TableDefinition::new("meta");
 const CLIENTS: TableDefinition<'_, &[u8], &str> = TableDefinition::new("clients");
+const TOP_UPS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("gas_top_ups");
 const COUNTER: &str = "counter";
 
 /// Records in a redb database.
@@ -27,6 +33,58 @@ fn err(e: impl std::fmt::Display) -> SwapError {
     SwapError::Store(e.to_string())
 }
 
+/// The rows of `table` in `tx`; none if it was never made.
+fn rows<T: serde::de::DeserializeOwned>(
+    tx: &ReadTransaction,
+    table: TableDefinition<'_, &[u8], &[u8]>,
+) -> Result<Vec<T>> {
+    let t = match tx.open_table(table) {
+        Ok(t) => t,
+        Err(TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+        Err(e) => return Err(err(e)),
+    };
+    let mut out = Vec::new();
+    for row in t.iter().map_err(err)? {
+        let (_, v) = row.map_err(err)?;
+        out.push(serde_json::from_slice(v.value()).map_err(err)?);
+    }
+    Ok(out)
+}
+
+/// Every swap in the database at `path`, read without writing to it. Refused while the service runs.
+pub fn read_swaps(path: &Path) -> Result<(Vec<SwapRecord>, Vec<EvmSwapRecord>)> {
+    let file = path.display();
+    if !path.exists() {
+        return Err(SwapError::Store(format!(
+            "{file} does not exist: the service has not run with this configuration yet"
+        )));
+    }
+    let all = |tx: &ReadTransaction| Ok((rows(tx, SWAPS)?, rows(tx, EVM_SWAPS)?));
+    match ReadOnlyDatabase::open(path) {
+        Ok(db) => all(&db.begin_read().map_err(err)?),
+        Err(DatabaseError::DatabaseAlreadyOpen) => Err(SwapError::Store(format!(
+            "{file} is in use: stop the service, then run this again"
+        ))),
+        // A service that is stopped leaves the file as after a crash; its next start puts that in
+        // order. Here a copy in memory is.
+        Err(DatabaseError::RepairAborted) => {
+            let db = in_memory(path)?;
+            all(&db.begin_read().map_err(err)?)
+        }
+        Err(e) => Err(err(e)),
+    }
+}
+
+/// The database at `path`, copied into memory and opened there.
+fn in_memory(path: &Path) -> Result<Database> {
+    let bytes = std::fs::read(path).map_err(err)?;
+    let copy = InMemoryBackend::new();
+    copy.set_len(u64::try_from(bytes.len()).map_err(err)?)
+        .map_err(err)?;
+    copy.write(0, &bytes).map_err(err)?;
+    Database::builder().create_with_backend(copy).map_err(err)
+}
+
 impl RedbStore {
     /// Open (creating) the database at `path`.
     pub fn open(path: &Path) -> Result<Self> {
@@ -36,6 +94,7 @@ impl RedbStore {
         tx.open_table(EVM_SWAPS).map_err(err)?;
         tx.open_table(META).map_err(err)?;
         tx.open_table(CLIENTS).map_err(err)?;
+        tx.open_table(TOP_UPS).map_err(err)?;
         tx.commit().map_err(err)?;
         Ok(Self { db })
     }
@@ -55,6 +114,12 @@ impl RedbStore {
 }
 
 impl SwapStore for RedbStore {
+    fn index(&self) -> Result<u32> {
+        let tx = self.db.begin_read().map_err(err)?;
+        let t = tx.open_table(META).map_err(err)?;
+        Ok(t.get(COUNTER).map_err(err)?.map_or(0, |v| v.value()))
+    }
+
     fn next_index(&self) -> Result<u32> {
         self.set_counter(|n| {
             Ok((
@@ -193,6 +258,31 @@ impl ClientBook for RedbStore {
     }
 }
 
+impl GasBook for RedbStore {
+    fn put_top_up(&self, t: &TopUp) -> Result<()> {
+        let mut key = t.at.to_be_bytes().to_vec();
+        key.extend_from_slice(&t.address);
+        let bytes = serde_json::to_vec(t).map_err(err)?;
+        let tx = self.db.begin_write().map_err(err)?;
+        tx.open_table(TOP_UPS)
+            .map_err(err)?
+            .insert(key.as_slice(), bytes.as_slice())
+            .map_err(err)?;
+        tx.commit().map_err(err)
+    }
+
+    fn top_ups(&self) -> Result<Vec<TopUp>> {
+        let tx = self.db.begin_read().map_err(err)?;
+        let t = tx.open_table(TOP_UPS).map_err(err)?;
+        let mut out = Vec::new();
+        for row in t.iter().map_err(err)? {
+            let (_, v) = row.map_err(err)?;
+            out.push(serde_json::from_slice(v.value()).map_err(err)?);
+        }
+        Ok(out)
+    }
+}
+
 /// A [`ClientBook`] in memory (tests).
 #[derive(Debug, Default)]
 pub struct MemClients(std::sync::Mutex<HashMap<[u8; 16], String>>);
@@ -230,6 +320,7 @@ mod tests {
             assert_eq!(s.next_index().unwrap(), 0);
             assert_eq!(s.next_index().unwrap(), 1);
             s.bump_index_past(9).unwrap();
+            assert_eq!(s.index().unwrap(), 10);
         }
         let s = RedbStore::open(&p).unwrap();
         assert_eq!(s.next_index().unwrap(), 10);
@@ -276,6 +367,60 @@ mod tests {
         assert_eq!(c[&[1; 16]], "192.0.2.1");
     }
 
+    #[test]
+    fn transfers_of_gas_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("swaps.redb");
+        let mut t: TopUp = serde_json::from_str(TOP_UP).unwrap();
+        {
+            let s = RedbStore::open(&p).unwrap();
+            s.put_top_up(&t).unwrap();
+            t.settled = true;
+            s.put_top_up(&t).unwrap();
+        }
+        let s = RedbStore::open(&p).unwrap();
+        assert_eq!(s.top_ups().unwrap(), [t.clone()], "its last version");
+        t.at += 1;
+        s.put_top_up(&t).unwrap();
+        assert_eq!(s.top_ups().unwrap().len(), 2);
+    }
+
+    /// `ltr-maker swaps` reads the file only while the service does not have it, and says so.
+    #[test]
+    fn the_swaps_are_read_while_the_service_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("swaps.redb");
+        let missing = read_swaps(&path).unwrap_err().to_string();
+        assert!(missing.contains("does not exist"), "{missing}");
+        assert!(!path.exists(), "reading makes no file");
+        let s = RedbStore::open(&path).unwrap();
+        let record: EvmSwapRecord = serde_json::from_str(EVM_RECORD).unwrap();
+        EvmSwapStore::put(&s, &record).unwrap();
+        let busy = read_swaps(&path).unwrap_err().to_string();
+        assert!(busy.contains("is in use: stop the service"), "{busy}");
+        // As a service leaves it that is stopped (its threads never close the file), and closed.
+        // Windows lets nobody copy the first while it is open.
+        let stopped = (!cfg!(windows)).then(|| {
+            let stopped = dir.path().join("stopped.redb");
+            std::fs::copy(&path, &stopped).unwrap();
+            assert!(matches!(
+                ReadOnlyDatabase::open(&stopped),
+                Err(DatabaseError::RepairAborted)
+            ));
+            stopped
+        });
+        drop(s);
+        for file in stopped.into_iter().chain([path]) {
+            let before = std::fs::read(&file).unwrap();
+            let (btc, evm) = read_swaps(&file).unwrap();
+            assert_eq!((btc.len(), evm.len()), (0, 1));
+            assert_eq!(evm[0], record);
+            assert_eq!(std::fs::read(&file).unwrap(), before, "not written to");
+        }
+    }
+
+    const TOP_UP: &str = r#"{"operator":"a.example","address":"0x0000000000000000000000000000000000000002","wei":"36000000000000000","at":1800000000,"tx":{"kind":"gas","raw":"02","hash":"0x1111111111111111111111111111111111111111111111111111111111111111","from":"0x0000000000000000000000000000000000000001","nonce":0,"max_fee":"1","priority":"1","gas_limit":21000,"to":"0x0000000000000000000000000000000000000002","value":"36000000000000000","data":"","sent_height":1},"settled":false}"#;
+
     const EVM_RECORD: &str = r#"{"id":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"role":"maker","n":0,"terms":{"bytes":"01","signature":"02"},"maker_pk":"03","state":"accepted","ltr_lock":null,"ltr_outpoint":null,"ltr_claim":null,"ltr_refund":null,"eth_memo":"","eth_lock":null,"eth_txs":[],"preimage":null,"payout_ltr":"x","payout_eth":"0x0000000000000000000000000000000000000001","memo_nonce":[0,0,0,0],"maker_url":null,"sibling":null,"restored":false,"attention":[],"log":[]}"#;
 
     #[test]
@@ -315,6 +460,8 @@ mod tests {
             version: 0,
             ltr_fees: ltr_swap::lataris::bump::LtrFees::default(),
             sweeps: Vec::new(),
+            confirmed_amount: None,
+            watch: None,
         };
         SwapStore::put(&s, &base).unwrap();
         assert!(SwapStore::put(&s, &base).is_err(), "created once");

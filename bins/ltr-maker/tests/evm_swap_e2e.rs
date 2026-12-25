@@ -25,6 +25,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ltr_functional_tests::Daemon;
 use ltr_maker::config::{Config, EXAMPLE, EXAMPLE_EVM};
+use ltr_maker::gas::Gas;
 use ltr_maker::risk::RateLimiter;
 use ltr_maker::server::{App, serve};
 use ltr_maker::store::RedbStore;
@@ -35,6 +36,7 @@ use ltr_swap::btc::source::BitcoinSource;
 use ltr_swap::clock::ManualClock;
 use ltr_swap::engine::{Engine, EngineParts};
 use ltr_swap::eth::contract::{LockParams, lock_data, lock_id, memo_hash};
+use ltr_swap::eth::engine::gas::MemGasBook;
 use ltr_swap::eth::engine::{EvmEngine, EvmEngineParts};
 use ltr_swap::eth::keys::EthKeys;
 use ltr_swap::eth::protocol::{EvmMakerApi, EvmMakerClient, EvmQuoteRequest};
@@ -165,6 +167,14 @@ fn world() -> World {
         .address();
     eth.set_balance(&maker_eth, 100_000_000_000_000_000_000);
     eth.mint(&usdc, &maker_eth, 1_000_000_000);
+    // Its claims and refunds go out from the address of its one operator.
+    let operator = EthRpc::new("anvil", &eth.url, UreqHttp::new(true));
+    let gas_at = EthKeys::from_seed(&MAKER_SEED)
+        .unwrap()
+        .operator_key(operator.operator())
+        .unwrap()
+        .address();
+    eth.set_balance(&gas_at, 1_000_000_000_000_000_000);
 
     // Lataris: the policy tree is active on regtest from genesis.
     let ltr = Daemon::start(&latarisd_bin(), &dir.path().join("ltr"), &[]);
@@ -224,6 +234,11 @@ fn world() -> World {
     let app = Arc::new(App {
         engine: Arc::new(btc_engine),
         evm: Some(maker.clone()),
+        gas: Some(Gas {
+            plan: config.ethereum.as_ref().unwrap().gas_plan(),
+            book: Arc::new(MemGasBook::default()),
+            reserve: config.evm_risk.eth_gas_reserve,
+        }),
         config,
         limiter: Mutex::new(RateLimiter::default()),
         clients: Arc::new(ltr_maker::store::MemClients::default()),
@@ -486,9 +501,9 @@ fn forced_refund_sell_eth() {
     w.fund_taker(&id);
     assert_eq!(w.taker_step(&id), State::Locked);
     w.eth.mine(1);
-    // The maker is paused: it never locks.
+    // The maker is paused: it never locks. The taker did pay, so it looks on until that is settled for good.
     std::fs::write(&w.kill, b"paused").unwrap();
-    assert_eq!(w.maker_step(&id), State::Abandoned);
+    assert_eq!(w.maker_step(&id), State::Watching);
     let me = w.taker.deposit_address(&id).unwrap();
     let before = w.eth.balance(&me);
     let t = w.terms(&id);
@@ -501,6 +516,11 @@ fn forced_refund_sell_eth() {
         back > WEI - 1_000_000_000_000_000 && back <= WEI,
         "refunded {back} wei"
     );
+    w.eth.mine(3);
+    assert_eq!(w.maker_step(&id), State::Abandoned);
+    let rec = w.maker.store().get(&id).unwrap().unwrap();
+    assert_eq!(rec.eth_txs, [], "nothing was ever sent");
+    assert!(rec.ltr_lock.is_none(), "nothing was ever locked");
 }
 
 #[test]
@@ -649,6 +669,11 @@ fn restore_with_bogus_memo_event() {
     let rid = report.restored[0];
     let rec = fresh.store().get(&rid).unwrap().unwrap();
     assert_eq!(rec.eth_lock.unwrap(), real, "the real lock, not the copy");
+    // The words do not hold the agreed amount: nothing is claimed until it is confirmed.
+    assert_eq!(fresh.step(&rid).unwrap(), State::Locked);
+    fresh
+        .confirm_restored(&rid, rec.terms().unwrap().amount_c2)
+        .unwrap();
     assert_eq!(
         fresh.step(&rid).unwrap(),
         State::Claiming,

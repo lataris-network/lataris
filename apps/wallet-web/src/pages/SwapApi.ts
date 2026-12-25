@@ -3,7 +3,7 @@
 // each state). Amounts come as decimal strings plus `<name>_units` integers; LTR and BTC both have 8
 // decimals, so the kit's amount helpers take either.
 
-import { amountParts, type AmountParts, formatCoins, formatNumber, NBSP } from "@ltr/ui-kit";
+import { amountParts, type AmountParts, digitGroups, formatCoins, formatNumber, fractionGroups, groupDigits, NBSP } from "@ltr/ui-kit";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, Code, rpc } from "../api";
 import { parseCoins } from "../amount";
@@ -61,6 +61,8 @@ export interface SwapInfo {
   btc_hrp: string;
   /** The Ethereum network of the Ethereum pairs ("sepolia", "anvil"). */
   ethereum_network?: string;
+  /** The search for the swaps of a wallet restored from its words is not complete: a swap may be missing (English). */
+  restore_note?: string | null;
 }
 
 /** One maker's signed quote (`getswapquotes`). */
@@ -119,6 +121,7 @@ export type Next =
   | "unlock"
   | "send_on"
   | "withdraw"
+  | "confirm_amount"
   | "none";
 export type AttentionCode =
   | "sources_disagree"
@@ -135,6 +138,7 @@ export type AttentionCode =
   | "lock_too_small"
   | "owed"
   | "fee_capped"
+  | "confirm_amount"
   | "other";
 
 /** What the wallet did to speed up one of the swap's Lataris transactions (`getswap`'s `ltr_fees`). */
@@ -213,6 +217,9 @@ export interface SwapStatus {
   attention: { code: AttentionCode; detail: string }[];
   can_cancel: boolean;
   can_refund_now: boolean;
+  /** A swap found through the recovery words: `get` is the amount in the maker's lock, claimed only once
+   * `confirmswap` confirms it. Absent from an older service. */
+  can_confirm?: boolean;
   keys_in_memory: boolean;
   /** Ethereum pairs: the swap's own address, where the claim pays and deposits go. */
   swap_address?: string | null;
@@ -258,6 +265,8 @@ export interface SweepResult {
 export interface Restored {
   restored: number;
   deposits: { address: string; value: string; value_units: number; attached: boolean }[];
+  /** What the search had to leave out, in English, when a Bitcoin server listed more than it reads. */
+  note?: string;
 }
 
 export const swaps = {
@@ -276,6 +285,8 @@ export const swaps = {
   cancel: (id: string) => rpc<{ state: SwapState }>("cancelswap", { id }),
   refund: (id: string) => rpc<{ state: SwapState }>("refundswap", { id }),
   withdraw: (id: string) => rpc<{ state: SwapState }>("withdrawswap", { id }),
+  /** The amount found in the maker's lock is the one agreed on. `amount`: `get` exactly as `getswap` gave it. */
+  confirm: (id: string, amount: string) => rpc<{ confirmed: string }>("confirmswap", { id, amount }),
   /** Move what the deposit address holds and the swap does not need to `btcAddress`; `feeRate` in sat/vB (default: the servers' estimate). */
   sweep: (id: string, btcAddress: string, feeRate?: number) =>
     rpc<SweepResult>("sweepswapdeposit", { id, btc_address: btcAddress, ...(feeRate === undefined ? {} : { fee_rate: feeRate }) }),
@@ -450,6 +461,20 @@ export function rateParts(units: number): AmountParts {
 export function groupedCoins(units: number): string {
   const p = amountParts(units, { decimals: "ledger" });
   return p.sign + p.whole.join(NBSP) + (p.fraction.length ? `.${p.fraction.join(NBSP)}` : "");
+}
+
+/** A decimal amount as the service wrote it, in the kit's figure groups, with every digit kept (ETH has more than
+ * the 8 decimals of `get_units`). Only trailing zeros are left out. */
+export function exactParts(amount: string): AmountParts {
+  const [whole = "0", rest = ""] = amount.split(".");
+  const fraction = rest.replace(/0+$/, "");
+  return { sign: "", whole: digitGroups(whole), fraction: fractionGroups(fraction), plain: whole + (fraction ? `.${fraction}` : "") };
+}
+
+/** The same as text with its coin, for a sentence or a button. */
+export function exactAmount(amount: string, asset: Asset): string {
+  const [whole = "0", fraction] = exactParts(amount).plain.split(".");
+  return `${groupDigits(whole)}${fraction ? `.${fraction}` : ""}${NBSP}${asset}`;
 }
 
 /** The best quotes first: the most you get after fees. A guard over the service's own order. */
@@ -715,8 +740,8 @@ export function bumpText(b: LtrBump): string {
 export type Lamp = { kind: "done" | "pending" | "failed"; tone: "ok" | "warn" | "danger" | "muted"; text: string };
 
 /** Where a swap stands, as a lamp and a word: "In progress · step 2 of 3", "Done", "Needs attention". */
-export function stateLamp(s: Pick<SwapStatus, "state" | "step" | "attention">): Lamp {
-  if (s.attention.length > 0 && s.state !== "done" && s.state !== "refunded") {
+export function stateLamp(s: Pick<SwapStatus, "state" | "step" | "attention" | "can_confirm">): Lamp {
+  if ((s.attention.length > 0 || s.can_confirm === true) && s.state !== "done" && s.state !== "refunded") {
     return { kind: "pending", tone: "warn", text: t("swap.needs_attention") };
   }
   switch (s.state) {
@@ -764,6 +789,8 @@ export function nextText(s: Pick<SwapStatus, "next" | "maker" | "direction">): s
       return t("swap.next_the_refund_gets_its_confirmations");
     case "unlock":
       return t("swap.unlock_the_wallet_to_continue_this_swap");
+    case "confirm_amount":
+      return t("swap.next_confirm_the_amount");
     case "none":
       return "";
   }
@@ -800,6 +827,8 @@ export function attentionText(code: AttentionCode, maker: string, evm = false): 
       return t("swap.attention_refund_stuck");
     case "unattached_funds":
       return t("swap.attention_unattached_funds");
+    case "confirm_amount":
+      return t("swap.attention_confirm_amount");
     case "other":
       return t("swap.attention_other");
   }

@@ -42,8 +42,7 @@ pub(crate) const fn recv_cost(size: usize) -> usize {
     }
 }
 
-/// A peer identifier, unique for the life of the process.
-pub type PeerId = u64;
+pub use crate::util::PeerId;
 
 /// What inbound peers may have received and not had processed ([P2P-11]). Each inbound connection
 /// is guaranteed a *floor* (the budget divided among every inbound connection the node accepts),

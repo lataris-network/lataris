@@ -113,6 +113,19 @@ impl CallRequest {
 pub trait EthSource: Send + Sync {
     /// A name for messages.
     fn name(&self) -> &str;
+    /// Who runs it: the same after a restart, wherever it stands in the settings.
+    fn operator(&self) -> &str {
+        self.name()
+    }
+    /// A round of a maker starts ([`crate::eth::patience`]): whether the source is asked again after it
+    /// was not for a while.
+    fn new_round(&self) -> bool {
+        false
+    }
+    /// Whether it is not asked for the rest of this round.
+    fn cut_off(&self) -> bool {
+        false
+    }
     /// `eth_chainId`.
     fn chain_id(&self) -> Result<u64>;
     /// `eth_getBlockByNumber` (`None`: no such block).
@@ -135,7 +148,8 @@ pub trait EthSource: Send + Sync {
     fn balance(&self, address: &Address) -> Result<u128>;
     /// `eth_getTransactionReceipt` (`None`: not mined, or unknown).
     fn receipt(&self, hash: &[u8; 32]) -> Result<Option<Receipt>>;
-    /// `eth_sendRawTransaction`; one the source already has is not an error.
+    /// `eth_sendRawTransaction`; one the source already has is not an error. [`SwapError::Refused`]
+    /// if the source answered that it does not take it, another error if it did not answer.
     fn send_raw(&self, raw: &[u8]) -> Result<[u8; 32]>;
     /// `eth_maxPriorityFeePerGas`.
     fn priority_fee(&self) -> Result<u128>;
@@ -146,9 +160,19 @@ pub fn quantity(v: u128) -> String {
     format!("{v:#x}")
 }
 
+/// Whether a node says by this error that it has the transaction already (each kind in its own words).
+fn has_it(message: &str) -> bool {
+    let words = message.to_ascii_lowercase().replace([' ', '_'], "");
+    ["alreadyknown", "knowntransaction", "alreadyimported"]
+        .iter()
+        .any(|w| words.contains(w))
+}
+
 /// One JSON-RPC operator over HTTPS (plain HTTP only to loopback, as [`Http`] allows).
 pub struct EthRpc {
     name: String,
+    /// The host of `url`.
+    operator: String,
     url: String,
     http: Arc<dyn Http>,
     next_id: AtomicU64,
@@ -159,6 +183,7 @@ impl EthRpc {
     pub fn new(name: &str, url: &str, http: Arc<dyn Http>) -> Self {
         Self {
             name: name.to_string(),
+            operator: crate::net::server_of(url),
             url: url.to_string(),
             http,
             next_id: AtomicU64::new(1),
@@ -263,6 +288,10 @@ fn is_revert(code: i64, msg: &str) -> bool {
 impl EthSource for EthRpc {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn operator(&self) -> &str {
+        &self.operator
     }
 
     fn chain_id(&self) -> Result<u64> {
@@ -380,10 +409,12 @@ impl EthSource for EthRpc {
             &json!([format!("0x{}", hex::encode(raw))]),
         )? {
             Ok(_) => Ok(hash),
-            Err((_, msg)) if msg.contains("already known") || msg.contains("known transaction") => {
-                Ok(hash)
-            }
-            Err((code, msg)) => Err(self.err(&format!("eth_sendRawTransaction: {code} {msg}"))),
+            Err((_, msg)) if has_it(&msg) => Ok(hash),
+            // It answered: the transaction is not in its mempool.
+            Err((code, msg)) => Err(SwapError::Refused(format!(
+                "{}: eth_sendRawTransaction: {code} {msg}",
+                self.name
+            ))),
         }
     }
 
@@ -496,12 +527,20 @@ mod tests {
         let r = rpc(&http);
         let raw = vec![2, 0xc0];
         assert_eq!(r.send_raw(&raw).unwrap(), keccak256(&raw));
+        for known in [
+            "AlreadyKnown",
+            "Known transaction",
+            "ALREADY_EXISTS: already known",
+        ] {
+            http.on_rpc("eth_sendRawTransaction", "", Some((-32000, known)));
+            assert!(r.send_raw(&raw).is_ok(), "{known}");
+        }
         http.on_rpc(
             "eth_sendRawTransaction",
             "",
             Some((-32000, "nonce too low")),
         );
-        assert!(r.send_raw(&raw).is_err());
+        assert!(matches!(r.send_raw(&raw), Err(SwapError::Refused(_))));
     }
 
     #[test]

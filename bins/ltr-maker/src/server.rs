@@ -26,6 +26,7 @@ use ltr_swap::terms::{Direction, Quote};
 use ltr_swap::{Result, SwapError};
 
 use crate::config::{Config, evm_pairs};
+use crate::gas::Gas;
 use crate::guard::paused;
 use crate::pricing::{EvmRate, RateSource, amount_c2, evm_amount_c2, evm_spread_bps, spread_bps};
 use crate::risk::{
@@ -33,6 +34,7 @@ use crate::risk::{
     check_shared_with_evm, client_key, evm_promised,
 };
 use crate::store::ClientBook;
+use crate::swaps::{Watched, watching_line};
 
 /// What the handlers share.
 pub struct App {
@@ -40,6 +42,8 @@ pub struct App {
     pub engine: Arc<Engine>,
     /// The engine of Ethereum pairs, when `[ethereum]` is configured.
     pub evm: Option<Arc<EvmEngine>>,
+    /// The gas of that engine's claims and refunds.
+    pub gas: Option<Gas>,
     /// The configuration.
     pub config: Config,
     /// Per-IP limits.
@@ -367,6 +371,12 @@ impl App {
             .ok_or_else(|| SwapError::Refused("this maker trades no Ethereum pairs".into()))
     }
 
+    fn gas(&self) -> Result<&Gas> {
+        self.gas
+            .as_ref()
+            .ok_or_else(|| SwapError::Refused("this maker trades no Ethereum pairs".into()))
+    }
+
     /// What the maker gives for `amount_c1` on an Ethereum pair, after limits and inventory.
     fn evm_price(&self, pair: EvmPair, amount_c1: u128) -> Result<u128> {
         let evm = self.evm()?;
@@ -399,11 +409,13 @@ impl App {
             c2,
             self.clock.now(),
         )?;
+        let gas = self.gas()?;
+        gas.check(&evm.gas_lines()?, &records)?;
         let (have_eth, have_token) = evm_balances(evm, pair)?;
         check_evm_inventory(
             have_eth,
             have_token,
-            self.config.evm_risk.eth_gas_reserve,
+            gas.reserve.saturating_add(gas.promised(self.clock.now())?),
             pair,
             c2,
             evm_promised(&records, pair.asset),
@@ -497,7 +509,7 @@ async fn evm_info(
             pairs,
             lataris_tip: tip(ChainId::Lataris)?,
             eth_tip: tip(ChainId::Ethereum)?,
-            paused: paused(&a.config.kill_switch),
+            paused: a.config.evm_paused()(),
         })
     })
     .await?;
@@ -538,6 +550,8 @@ async fn evm_accept(
         // balances (review E, L4).
         let prepared = evm.maker_prepare(&req)?;
         let (have_eth, have_token) = evm_balances(evm, q.pair)?;
+        let gas = a.gas()?;
+        let lines = evm.gas_lines()?;
         // One acceptance at a time, shared with the Bitcoin pairs: the limits read both books,
         // and two acceptances racing would both pass them.
         let _one = ACCEPTS
@@ -561,15 +575,18 @@ async fn evm_accept(
             q.amount_c2,
             a.clock.now(),
         )?;
+        let known = evm.store().get(&q.quote_id)?.is_some();
+        if !known {
+            gas.check(&lines, &records)?;
+        }
         check_evm_inventory(
             have_eth,
             have_token,
-            a.config.evm_risk.eth_gas_reserve,
+            gas.reserve.saturating_add(gas.promised(a.clock.now())?),
             q.pair,
             q.amount_c2,
             evm_promised(&records, q.pair.asset),
         )?;
-        let known = evm.store().get(&q.quote_id)?.is_some();
         a.noting_client(&q.quote_id, &client, known, || evm.maker_commit(prepared))
     })
     .await?;
@@ -595,24 +612,58 @@ async fn evm_status(
     Ok(Json(r))
 }
 
-/// Step every open Ethereum-pair swap every `secs` seconds, forever (a thread of its own).
-pub fn spawn_evm_stepper(engine: Arc<EvmEngine>, secs: u64) -> std::thread::JoinHandle<()> {
+/// Log a step of swap `id`: one that failed, and once a swap that goes into watching (`line`).
+fn log_step(
+    watched: &mut Watched,
+    id: [u8; 16],
+    r: Result<ltr_swap::record::State>,
+    line: impl FnOnce() -> Option<String>,
+) {
+    let swap = hex::encode(id);
+    match r {
+        Ok(state) => {
+            tracing::debug!(%swap, ?state, "stepped");
+            if watched.is_new(id, state) {
+                tracing::warn!(%swap, "{}", line().unwrap_or_else(|| "nothing is locked".into()));
+            }
+        }
+        Err(e) => tracing::warn!(%swap, error = %e, "step failed"),
+    }
+}
+
+/// How often the gas at the operators' addresses is looked at.
+const GAS_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Step every open Ethereum-pair swap every `secs` seconds, forever (a thread of its own), and
+/// after them, once a minute, the gas of their claims and refunds.
+pub fn spawn_evm_stepper(
+    engine: Arc<EvmEngine>,
+    gas: Gas,
+    secs: u64,
+) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
+        let mut looked: Option<std::time::Instant> = None;
+        let mut watched = Watched::default();
         loop {
             match engine.step_all() {
                 Ok(results) => {
                     for (id, r) in results {
-                        match r {
-                            Ok(state) => {
-                                tracing::debug!(swap = %hex::encode(id), ?state, "stepped");
-                            }
-                            Err(e) => {
-                                tracing::warn!(swap = %hex::encode(id), error = %e, "step failed");
-                            }
-                        }
+                        log_step(&mut watched, id, r, || {
+                            let rec = engine.store().get(&id).ok()??;
+                            Some(watching_line(
+                                rec.terms().ok()?.pair.direction.c2(),
+                                &rec.log,
+                            ))
+                        });
                     }
                 }
                 Err(e) => tracing::warn!(error = %e, "cannot list swaps"),
+            }
+            if looked.is_none_or(|t| t.elapsed() >= GAS_EVERY) {
+                looked = Some(std::time::Instant::now());
+                if let Err(e) = gas.step(&engine) {
+                    tracing::warn!(error = %e, "gas for claims and refunds");
+                }
             }
             std::thread::sleep(std::time::Duration::from_secs(secs));
         }
@@ -622,18 +673,15 @@ pub fn spawn_evm_stepper(engine: Arc<EvmEngine>, secs: u64) -> std::thread::Join
 /// Step every open swap every `secs` seconds, forever (a thread of its own).
 pub fn spawn_stepper(engine: Arc<Engine>, secs: u64) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
+        let mut watched = Watched::default();
         loop {
             match engine.step_all() {
                 Ok(results) => {
                     for (id, r) in results {
-                        match r {
-                            Ok(state) => {
-                                tracing::debug!(swap = %hex::encode(id), ?state, "stepped");
-                            }
-                            Err(e) => {
-                                tracing::warn!(swap = %hex::encode(id), error = %e, "step failed");
-                            }
-                        }
+                        log_step(&mut watched, id, r, || {
+                            let rec = engine.store().get(&id).ok()??;
+                            Some(watching_line(rec.terms().ok()?.direction.c2(), &rec.log))
+                        });
                     }
                 }
                 Err(e) => tracing::warn!(error = %e, "cannot list swaps"),

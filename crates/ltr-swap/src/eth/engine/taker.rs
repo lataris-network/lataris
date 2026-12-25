@@ -4,11 +4,14 @@
 use ltr_crypto::mldsa::PublicKey;
 
 use crate::chain::ChainId;
+use crate::engine::taker::{SwapIndex, take_index};
 use crate::error::{Result, SwapError};
 use crate::eth::contract::{
     APPROVE_GAS, CLAIM_GAS, LOCK_GAS_ETH, LOCK_GAS_TOKEN, REFUND_GAS, Status, claim_data,
     erc20_allowance_data, erc20_approve_data, erc20_balance_data, lock_data,
 };
+use crate::eth::engine::restore::waits_for_amount;
+use crate::eth::engine::watchdog::claim_is_public;
 use crate::eth::engine::{
     EvmEngine, GAS_SHOWN_FACTOR, GasNeed, gas_cap, gas_share_too_high, limit_from_estimate, wei,
 };
@@ -19,14 +22,12 @@ use crate::eth::terms::{
     EvmDirection, EvmQuote, EvmTakerExpectation, EvmTerms, check_evm_terms_for_taker,
 };
 use crate::eth::{Address, ZERO_ADDRESS};
+use crate::lataris::LtrOutPoint;
 use crate::lataris::bump::LtrTxKind;
 use crate::memo::random_nonce;
 use crate::record::{Role, State};
 use crate::terms::Signed;
 use crate::timeouts::{Refusal, Window, i1, i3, refund_open};
-
-/// How many indices `fresh_index` tries before giving up.
-const FRESH_INDEX_TRIES: u32 = 20;
 
 /// The window of `terms` (the Ethereum pairs' schedule).
 pub(crate) const fn window(terms: &EvmTerms) -> Window {
@@ -50,6 +51,17 @@ impl EvmEngine {
         quote: &Signed,
         maker_url: Option<String>,
     ) -> Result<[u8; 16]> {
+        let index = self.taker_index(maker_pk, quote)?;
+        self.taker_accept_at(index, maker, maker_pk, quote, maker_url)
+    }
+
+    /// The first part of [`Self::taker_accept`], as [`crate::engine::Engine::taker_index`].
+    pub fn taker_index(&self, maker_pk: &PublicKey, quote: &Signed) -> Result<SwapIndex> {
+        self.checked_quote(maker_pk, quote)?;
+        self.fresh_index()
+    }
+
+    fn checked_quote(&self, maker_pk: &PublicKey, quote: &Signed) -> Result<EvmQuote> {
         crate::engine::check_main_open(self.lataris)?;
         self.trees_active()?;
         if !quote.verify(maker_pk, &self.genesis) {
@@ -70,8 +82,33 @@ impl EvmEngine {
         if self.clock.now() > q.expires {
             return Err(SwapError::Refused("the quote has expired".into()));
         }
-        let n = self.fresh_index()?;
-        let h = self.keys.hash_lock(n)?;
+        Ok(q)
+    }
+
+    /// The second part of [`Self::taker_accept`]: ask the maker and store the swap at `index`.
+    #[allow(clippy::needless_pass_by_value)] // one index, one swap
+    pub fn taker_accept_at(
+        &self,
+        index: SwapIndex,
+        maker: &dyn EvmMakerApi,
+        maker_pk: &PublicKey,
+        quote: &Signed,
+        maker_url: Option<String>,
+    ) -> Result<[u8; 16]> {
+        let h = self.keys.evm_hash_lock(index.0)?;
+        self.accept_with(index.0, h, maker, maker_pk, quote, maker_url)
+    }
+
+    pub(super) fn accept_with(
+        &self,
+        n: u32,
+        h: [u8; 32],
+        maker: &dyn EvmMakerApi,
+        maker_pk: &PublicKey,
+        quote: &Signed,
+        maker_url: Option<String>,
+    ) -> Result<[u8; 16]> {
+        let q = self.checked_quote(maker_pk, quote)?;
         let ltr_pk = self.keys.lataris_key(n)?.public_key();
         let eth = self.eth_keys.key(n)?.address();
         let signed = maker.accept(&EvmAcceptRequest {
@@ -130,6 +167,8 @@ impl EvmEngine {
             swept: false,
             eth_from_block: None,
             owed_checked: false,
+            confirmed_amount: None,
+            watch: None,
         };
         rec.eth_from_block = Some(self.search_start()?);
         rec.note(self.clock.now(), "terms signed; the Lataris lock rebuilt");
@@ -137,15 +176,12 @@ impl EvmEngine {
         Ok(rec.id)
     }
 
-    /// The next index with no trace on Lataris or Ethereum (design §4.2).
-    fn fresh_index(&self) -> Result<u32> {
-        for _ in 0..FRESH_INDEX_TRIES {
-            let n = self.counter.next_index()?;
-            if !self.index_used(n)? {
-                return Ok(n);
-            }
-        }
-        Err(SwapError::Key("no unused swap index in 20 tries".into()))
+    /// The next index with no trace on Lataris or Ethereum (design §4.2), as for the Bitcoin pairs.
+    fn fresh_index(&self) -> Result<SwapIndex> {
+        take_index(&*self.counter, |n| {
+            self.within_reach(n)?;
+            Ok(!self.index_used(n)?)
+        })
     }
 
     /// The taker's swap address of `id` (deposits of ETH, tokens and gas go there).
@@ -217,7 +253,7 @@ impl EvmEngine {
             },
             State::Claiming => self.claiming(rec, &terms),
             State::RefundPending | State::Refunding => self.refund(rec, &terms),
-            State::Done | State::Refunded | State::Abandoned => Ok(()),
+            State::Done | State::Refunded | State::Abandoned | State::Watching => Ok(()),
         }
     }
 
@@ -407,14 +443,9 @@ impl EvmEngine {
             && !rec.ltr_fees.is_ours(&spend.txid)
         {
             if spend.preimage.is_some() {
-                self.set_state(
-                    rec,
-                    State::Done,
-                    "the maker claimed the LTR with x: the swap completed",
-                );
-            } else {
-                self.set_state(rec, State::Refunded, "the Lataris lock was refunded");
+                return self.after_ltr_taken(rec, terms);
             }
+            self.set_state(rec, State::Refunded, "the Lataris lock was refunded");
             return Ok(());
         }
         if refund_open(terms.t1, &self.view(ChainId::Lataris)?) {
@@ -484,7 +515,10 @@ impl EvmEngine {
                 .push("the lock found is too small to claim: refunding at T1 instead".into());
             return Ok(());
         }
-        let x = *self.keys.preimage(rec.n)?;
+        if waits_for_amount(rec, terms) {
+            return Ok(());
+        }
+        let x = *self.keys.evm_preimage(rec.n, &terms.hash_lock)?;
         self.send_claim(rec, &fact.event.params, &x)
     }
 
@@ -494,8 +528,19 @@ impl EvmEngine {
         let Some(p) = rec.eth_lock else {
             return Err(SwapError::Store("locked without an Ethereum lock".into()));
         };
+        self.refund_when_due(rec, &p, terms.t1);
         match self.status_of(&p)? {
             Status::Claimed => {
+                // x is public by that. A wallet restored from its words can meet it with the maker's lock
+                // still open: that is claimed now, and there is nothing left to wait for or to confirm.
+                let amount = terms.ltr_amount()?;
+                if amount >= crate::engine::restore::min_restored_lock(ChainId::Lataris)
+                    && let Some((op, _)) = self.ltr_lock(terms, amount)?
+                    && self.ltr.find_spend(&op)?.is_none()
+                {
+                    rec.ltr_outpoint = Some(op);
+                    return self.claim_ltr(rec, terms, op, amount);
+                }
                 self.set_state(
                     rec,
                     State::Done,
@@ -503,10 +548,8 @@ impl EvmEngine {
                 );
                 return Ok(());
             }
-            Status::Refunded => {
-                self.set_state(rec, State::Refunded, "the Ethereum lock was refunded");
-                return Ok(());
-            }
+            // Final only in the decisive block, like every refund.
+            Status::Refunded => return self.refund(rec, terms),
             Status::None => return self.own_lock_not_mined(rec, terms),
             Status::Locked => {}
         }
@@ -564,7 +607,21 @@ impl EvmEngine {
                 .push("the lock found is too small to claim: refunding at T1 instead".into());
             return Ok(());
         }
-        let x = *self.keys.preimage(rec.n)?;
+        if waits_for_amount(rec, terms) {
+            return Ok(());
+        }
+        self.claim_ltr(rec, terms, op, amount)
+    }
+
+    /// Claim the maker's LTR at `op` with x.
+    fn claim_ltr(
+        &self,
+        rec: &mut EvmSwapRecord,
+        terms: &EvmTerms,
+        op: LtrOutPoint,
+        amount: u64,
+    ) -> Result<()> {
+        let x = *self.keys.evm_preimage(rec.n, &terms.hash_lock)?;
         let leaf = self.taker_leaf(rec, terms)?;
         let (raw, plan) = self.ltr_leaf_spend(rec, op, amount, &leaf, Some(x), 0)?;
         // After T2 the maker's refund competes with it.
@@ -607,13 +664,26 @@ impl EvmEngine {
         }
     }
 
-    /// Claim the Ethereum lock `p` with `x`, simulated on every operator first.
+    /// Claim the Ethereum lock `p` with `x`. An x that is public already goes through each operator
+    /// that answers ([`Self::claim_openly`]). The taker's first claim makes it public, so it is
+    /// sent only once enough operators answered and every one of them simulated it, at fees and
+    /// from a balance they agree on.
     pub(crate) fn send_claim(
         &self,
         rec: &mut EvmSwapRecord,
         p: &crate::eth::contract::LockParams,
         x: &[u8; 32],
     ) -> Result<()> {
+        if claim_is_public(rec) {
+            if rec.state != State::Claiming {
+                self.set_state(
+                    rec,
+                    State::Claiming,
+                    "claiming the Ethereum lock with the revealed x",
+                );
+            }
+            return self.claim_openly(rec, p, x);
+        }
         let key = self.eth_key(rec)?;
         let contract = self.deployment().contract;
         let data = claim_data(p, x);
@@ -624,21 +694,13 @@ impl EvmEngine {
             value: 0,
             data: data.clone(),
         };
-        let gas = match self.eth.simulate(&req) {
-            Ok(est) => limit_from_estimate(est, cap)?,
-            // The maker claims with an x the taker already made public: one operator's failed or
-            // "would revert" simulation must not hold the claim until the taker's refund at T1.
-            // It is sent at the fixed claim gas; a claim the contract refuses costs only its gas.
-            // The taker never sends a claim the operators did not all simulate: that would
-            // publish x.
-            Err(e) if rec.role == Role::Maker => {
-                rec.attention.push(format!(
-                    "the claim's simulation failed ({e}): sent at {CLAIM_GAS} gas"
-                ));
-                CLAIM_GAS
-            }
-            Err(e) => return Err(e),
-        };
+        let estimated = limit_from_estimate(self.eth.simulate(&req)?, cap)?;
+        // One operator's low estimate must not send a claim that runs out of gas: it would show x
+        // and claim nothing. The full claim gas is what the address was funded for; only when fees
+        // rose so far that it no longer pays it, the estimate stands.
+        let full = estimated.max(CLAIM_GAS);
+        let pays = self.eth.balance(&key.address())? >= wei(full, self.eth.urgent_fees()?.max_fee);
+        let gas = if pays { full } else { estimated };
         let txs = self.build_eth(&key, &[(EthTxKind::Claim, contract, 0, data, gas)])?;
         self.set_state(
             rec,

@@ -24,6 +24,7 @@ pub mod engine;
 mod fake;
 pub mod keys;
 pub mod memo;
+pub mod patience;
 pub mod protocol;
 pub mod quorum;
 pub mod record;

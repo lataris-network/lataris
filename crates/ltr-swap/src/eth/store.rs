@@ -277,6 +277,9 @@ pub(crate) mod tests {
                 value: 0,
                 data: vec![1, 2, 3, 4],
                 sent_height: 9,
+                sent_at: 0,
+                built_from: None,
+                refused: false,
             }],
             preimage: None,
             payout_ltr: "tlt1x".into(),
@@ -293,6 +296,8 @@ pub(crate) mod tests {
             swept: false,
             eth_from_block: None,
             owed_checked: false,
+            confirmed_amount: None,
+            watch: None,
         }
     }
 

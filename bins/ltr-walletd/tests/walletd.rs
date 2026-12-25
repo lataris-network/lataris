@@ -2892,7 +2892,9 @@ mod webhooks {
         let after: Vec<&Hook> = hooks[tried..].iter().collect();
         verify(after[0], &secret);
         assert_eq!(after[0].body["id"], id, "the same event, after the restart");
-        assert!(after[0].attempt() > failed.len().try_into().unwrap());
+        // The count goes on. The last attempt seen before the stop may not have been counted yet: it
+        // is then made again under its number.
+        assert!(after[0].attempt() >= failed.len().try_into().unwrap());
         let paid = after.iter().find(|x| x.status() == &json!("paid")).unwrap();
         verify(paid, &secret);
         assert_ne!(

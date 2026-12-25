@@ -46,6 +46,7 @@ use std::path::PathBuf;
 
 use ltr_primitives::Network;
 use ltr_swap::eth::contract::u128_string;
+use ltr_swap::eth::engine::gas::GasPlan;
 use ltr_swap::eth::keys::parse_address;
 use ltr_swap::eth::terms::{EvmDirection, EvmPair};
 use ltr_swap::eth::{Asset, Deployment, EvmNetwork};
@@ -178,6 +179,32 @@ pub struct EthereumConfig {
     /// The deployment's block (logs are searched from it).
     #[serde(default)]
     pub from_block: u64,
+    /// The fee cap the gas at the operators' addresses is planned with, gwei
+    /// (`ltr_swap::eth::engine::gas`).
+    #[serde(default = "default_gas_fee_cap_gwei")]
+    pub gas_fee_cap_gwei: u64,
+    /// The most wei one operator's address is sent for gas in 24 hours.
+    #[serde(default = "default_gas_top_up_per_day", with = "u128_string")]
+    pub gas_top_up_per_day: u128,
+}
+
+const fn default_gas_fee_cap_gwei() -> u64 {
+    50
+}
+
+/// 0.1 ETH.
+const fn default_gas_top_up_per_day() -> u128 {
+    100_000_000_000_000_000
+}
+
+impl EthereumConfig {
+    /// What is kept at each operator's address.
+    pub fn gas_plan(&self) -> GasPlan {
+        GasPlan::new(
+            u128::from(self.gas_fee_cap_gwei).saturating_mul(1_000_000_000),
+            self.gas_top_up_per_day,
+        )
+    }
 }
 
 /// Limits of the Ethereum pairs (`[evm_risk]`), in base units as decimal strings; the counts
@@ -417,12 +444,41 @@ impl Config {
         self.evm_pair.get(&pair.key())
     }
 
+    /// Refuses new Ethereum-pair swaps while two addresses of `ethereum.rpc` name one server, which
+    /// would confirm what it says itself, or two servers whose gas would lie at one address. The open
+    /// ones go on with what is configured.
+    pub fn independent_ethereum(&self) -> Result<()> {
+        self.ethereum.as_ref().map_or(Ok(()), |e| {
+            ltr_swap::net::distinct_servers("Ethereum", &e.rpc)?;
+            ltr_swap::eth::keys::distinct_operator_addresses(&e.rpc)
+        })
+    }
+
+    /// Tells whether the Ethereum pairs are paused: no quote, no acceptance and no new lock, not even of a
+    /// swap accepted before; the locked ones go on. By the kill switch, or while the operators are
+    /// not independent ([`Self::independent_ethereum`]).
+    pub fn evm_paused(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+        let kill = self.kill_switch.clone();
+        let dependent = self.independent_ethereum().is_err();
+        move || dependent || crate::guard::paused(&kill)
+    }
+
     fn check(&self) -> Result<()> {
         let bad = |why: String| Err(SwapError::Config(why));
         self.networks()?;
         let deployment = self.deployment()?;
         if self.ethereum.as_ref().is_some_and(|e| e.rpc.is_empty()) {
             return bad("ethereum.rpc needs at least one URL".into());
+        }
+        if let Some(e) = &self.ethereum {
+            let plan = e.gas_plan();
+            if plan.per_swap == 0 || plan.per_day < plan.per_swap.saturating_mul(4) {
+                return bad(
+                    "ethereum: gas_top_up_per_day must cover the gas of four swaps at \
+                     gas_fee_cap_gwei (above 0)"
+                        .into(),
+                );
+            }
         }
         for (k, p) in &self.evm_pair {
             let Some(pair) = evm_pairs().into_iter().find(|x| x.key() == *k) else {
@@ -638,6 +694,8 @@ mod tests {
         let c = Config::from_toml(&with_evm()).unwrap();
         let e = c.ethereum.as_ref().unwrap();
         assert_eq!(e.chain_id, 31_337);
+        assert_eq!(e.gas_plan().per_swap, 9_000_000_000_000_000, "0.009 ETH");
+        assert_eq!(e.gas_plan().per_day, 100_000_000_000_000_000, "0.1 ETH");
         let d = c.deployment().unwrap().unwrap();
         assert_eq!(d.network, EvmNetwork::Anvil);
         assert_eq!(d.tokens.len(), 1);
@@ -678,6 +736,11 @@ mod tests {
             ),
             ("chain_id = 31337", "chain_id = 5"),
             ("chain_id = 31337", "chain_id = 11155111"),
+            ("chain_id = 31337", "chain_id = 31337\ngas_fee_cap_gwei = 0"),
+            (
+                "chain_id = 31337",
+                "chain_id = 31337\ngas_top_up_per_day = \"35999999999999999\"",
+            ),
             (
                 "max_locked_usdc = \"10000000000\"",
                 "max_locked_usdc = \"x\"",
@@ -693,6 +756,47 @@ mod tests {
         // An EVM pair without an [ethereum] section.
         let no_eth = with_evm().replace("[ethereum]", "[ethereum_off]");
         assert!(Config::from_toml(&no_eth).is_err());
+    }
+
+    /// The kit starts with two addresses of one Ethereum server, for the swaps that are open; new ones are
+    /// refused, and the reason names the host without the rest, which may hold a key.
+    #[test]
+    fn two_addresses_of_one_ethereum_server_open_no_swap() {
+        let twice = with_evm().replace(
+            "rpc = [\"http://127.0.0.1:8545\"]",
+            "rpc = [\"https://a.example/v2/key1\", \"https://A.example:443/v2/key2\"]",
+        );
+        let c = Config::from_toml(&twice).unwrap();
+        let e = c.independent_ethereum().unwrap_err().to_string();
+        assert!(e.contains("a.example") && !e.contains("key"), "{e}");
+        assert!(c.evm_paused()());
+        let mut c = Config::from_toml(&with_evm()).unwrap();
+        c.independent_ethereum().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        c.kill_switch = dir.path().join("PAUSED");
+        let paused = c.evm_paused();
+        assert!(!paused());
+        std::fs::write(&c.kill_switch, "").unwrap();
+        assert!(paused());
+    }
+
+    /// The address of an operator's gas comes from four bytes of its host's name: two hosts that give the same
+    /// one would share it. The pairs are paused then, and the reason names both.
+    #[test]
+    fn two_operators_with_one_gas_address_open_no_swap() {
+        let shared = with_evm().replace(
+            "rpc = [\"http://127.0.0.1:8545\"]",
+            "rpc = [\"https://k566.rpc.example/v2/key1\", \"https://k28595.rpc.example/key2\"]",
+        );
+        let c = Config::from_toml(&shared).unwrap();
+        let e = c.independent_ethereum().unwrap_err().to_string();
+        for part in ["k566.rpc.example", "k28595.rpc.example", "gas", "address"] {
+            assert!(e.contains(part), "{e}");
+        }
+        assert!(!e.contains("key"), "{e}");
+        assert!(c.evm_paused()());
+        let other = shared.replace("k28595", "k28596");
+        assert!(!Config::from_toml(&other).unwrap().evm_paused()());
     }
 
     #[test]

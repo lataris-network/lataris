@@ -32,10 +32,15 @@ pub(crate) struct FakeState {
     pub(crate) reverts: bool,
     pub(crate) gas: u64,
     pub(crate) priority: u128,
+    /// The nonce and balance of every address [`Self::nonces`] and [`Self::balances`] do not name.
     pub(crate) nonce: u64,
     pub(crate) balance: u128,
+    pub(crate) nonces: BTreeMap<Address, u64>,
+    pub(crate) balances: BTreeMap<Address, u128>,
     pub(crate) sent: Vec<Vec<u8>>,
     pub(crate) down: bool,
+    /// Every answer takes so many seconds of this clock.
+    pub(crate) slow: Option<(std::sync::Arc<crate::clock::ManualClock>, u64)>,
     /// `eth_getLogs` fails (a provider's range cap, a timeout), the rest answers.
     pub(crate) logs_fail: bool,
     /// `eth_getTransactionReceipt` fails, the rest answers.
@@ -44,6 +49,8 @@ pub(crate) struct FakeState {
     pub(crate) max_log_range: Option<u64>,
     /// What `owed(owner, token)` answers (a failed push credited it).
     pub(crate) owed: u128,
+    /// What `balanceOf(owner)` of a token answers.
+    pub(crate) token_balance: u128,
 }
 
 /// A scripted source.
@@ -61,6 +68,16 @@ pub(crate) fn block(n: u64, tag: u8, t0: u64) -> Block {
         hash,
         timestamp: t0 + 12 * n,
         base_fee: 1_000_000_000,
+    }
+}
+
+impl FakeState {
+    pub(crate) fn nonce_of(&self, a: &Address) -> u64 {
+        self.nonces.get(a).copied().unwrap_or(self.nonce)
+    }
+
+    pub(crate) fn balance_of(&self, a: &Address) -> u128 {
+        self.balances.get(a).copied().unwrap_or(self.balance)
     }
 }
 
@@ -89,6 +106,9 @@ impl FakeSource {
 
     fn up(&self) -> Result<std::sync::MutexGuard<'_, FakeState>> {
         let s = self.state.lock().unwrap();
+        if let Some((clock, secs)) = &s.slow {
+            clock.set(crate::clock::Clock::now(&**clock) + secs);
+        }
         if s.down {
             return Err(SwapError::Source {
                 source_name: self.name.clone(),
@@ -173,6 +193,12 @@ impl EthSource for FakeSource {
             w[16..].copy_from_slice(&s.owed.to_be_bytes());
             return Ok(Ok(w.to_vec()));
         }
+        // balanceOf(owner): the scripted balance.
+        if req.data.get(..4) == Some(&crate::eth::contract::erc20_balance_data(&[0; 20])[..4]) {
+            let mut w = [0u8; 32];
+            w[16..].copy_from_slice(&s.token_balance.to_be_bytes());
+            return Ok(Ok(w.to_vec()));
+        }
         // status(id): the scripted status, else None.
         if req.data.len() == 36 {
             let id: [u8; 32] = req.data[4..].try_into().unwrap();
@@ -201,12 +227,12 @@ impl EthSource for FakeSource {
         })
     }
 
-    fn nonce(&self, _address: &Address, _pending: bool) -> Result<u64> {
-        Ok(self.up()?.nonce)
+    fn nonce(&self, address: &Address, _pending: bool) -> Result<u64> {
+        Ok(self.up()?.nonce_of(address))
     }
 
-    fn balance(&self, _address: &Address) -> Result<u128> {
-        Ok(self.up()?.balance)
+    fn balance(&self, address: &Address) -> Result<u128> {
+        Ok(self.up()?.balance_of(address))
     }
 
     fn receipt(&self, hash: &[u8; 32]) -> Result<Option<Receipt>> {

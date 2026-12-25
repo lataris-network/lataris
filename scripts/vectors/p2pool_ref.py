@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Independent reference for the share chain of docs/design/p2pool.md (Stage 1, section 18.10).
+"""Independent reference for the share chain of docs/design/p2pool.md (Stage 1, section 18.10) and for the messages
+of its network (Stage 2, section 8.2; testdata/p2pool/messages.json, checked by tests/messages.rs).
 
 Written from the design document alone (sections 5, 6 and 17), not from the Rust code of crates/ltr-p2pool. The
 chain's primitives it needs come from the other references here: encodings and the merkle tree from spec_ref.py,
@@ -21,6 +22,7 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OUT = ROOT / "testdata" / "p2pool" / "p2pool.json"
+OUT_NET = ROOT / "testdata" / "p2pool" / "messages.json"
 
 
 def _load(name):
@@ -52,7 +54,7 @@ FLOOR_BITS = 0x1F00FFFF
 LOCK_VERSIONS = [0x01, 0x02, 0x05]
 MAX_TXS = 4_096
 MAX_BRANCH = 12
-MAX_MESSAGE = 143_360          # 140 KiB
+MAX_MESSAGE = 1_215            # the largest share
 MIN_ITEM, MAX_ITEM = 37, 100   # the coinbase witness item
 MAX_UNCLES = 4
 
@@ -95,7 +97,7 @@ def enc_lock(version, program):
 
 def enc_share_data(d):
     return (u8(d["version"]) + d["parent"] + u64(d["height"]) + compact(len(d["uncles"])) + b"".join(d["uncles"])
-            + d["payout"] + u64(d["coinbase_value"]) + u32(d["share_bits"]))
+            + d["payout"] + u64(d["coinbase_value"]) + u32(d["share_bits"]) + u64(d["anchor_time"]))
 
 
 def enc_header(h):
@@ -104,12 +106,9 @@ def enc_header(h):
 
 
 def enc_share(s):
-    out = (enc_header(s["header"]) + enc_share_data(s["data"]) + var_bytes(s["cb_witness"])
-           + compact(len(s["txid_branch"])) + b"".join(s["txid_branch"])
-           + compact(len(s["wtxid_branch"])) + b"".join(s["wtxid_branch"]) + u8(s["form"]))
-    if s["form"] == 1:
-        out += compact(len(s["wtxids"])) + b"".join(s["wtxids"])
-    return out
+    return (enc_header(s["header"]) + enc_share_data(s["data"]) + var_bytes(s["cb_witness"])
+            + compact(len(s["txid_branch"])) + b"".join(s["txid_branch"])
+            + compact(len(s["wtxid_branch"])) + b"".join(s["wtxid_branch"]))
 
 
 def commitment(cid, data_bytes):
@@ -171,6 +170,7 @@ def dec_share_data(r):
     if d["coinbase_value"] == 0:
         raise Bad("coinbase value")
     d["share_bits"] = r.int(4)
+    d["anchor_time"] = r.int(8)
     return d
 
 
@@ -196,14 +196,6 @@ def dec_share(b):
     if len(branches[0]) != len(branches[1]):
         raise Bad("branches differ")
     s["txid_branch"], s["wtxid_branch"] = branches
-    s["form"] = r.int(1)
-    if s["form"] not in (0, 1):
-        raise Bad("form")
-    if s["form"] == 1:
-        n = r.cs()
-        if n > MAX_TXS - 1:
-            raise Bad("wtxids")
-        s["wtxids"] = [r.take(32) for _ in range(n)]
     if r.i != len(b):
         raise Bad("trailing bytes")
     return s
@@ -401,21 +393,21 @@ def h32(x):
 def sample_data(g, uncles, cid_parent=None):
     us = sorted(g.bytes(32) for _ in range(uncles))
     return {"version": 1, "parent": cid_parent or g.bytes(32), "height": 1 + g.below(10 ** 6), "uncles": us,
-            "payout": g.lock(), "coinbase_value": 1 + g.below(2 ** 63), "share_bits": 0x1F00FFFF}
+            "payout": g.lock(), "coinbase_value": 1 + g.below(2 ** 63), "share_bits": 0x1F00FFFF,
+            "anchor_time": 1_797_300_000 + g.below(10 ** 6)}
 
 
-def sample_share(g, uncles, depth, form, n_wtxids=0, item_len=45):
+def sample_share(g, uncles, depth, item_len=45):
     return {"header": {"version": 1, "prev": g.bytes(32), "merkle_root": g.bytes(32), "witness_root": g.bytes(32),
                        "time": 1_797_300_000 + g.below(10 ** 6), "bits": 0x1E00FFFF, "nonce": g.below(2 ** 64)},
             "data": sample_data(g, uncles), "cb_witness": g.bytes(item_len),
-            "txid_branch": [g.bytes(32) for _ in range(depth)], "wtxid_branch": [g.bytes(32) for _ in range(depth)],
-            "form": form, "wtxids": [g.bytes(32) for _ in range(n_wtxids)] if form == 1 else []}
+            "txid_branch": [g.bytes(32) for _ in range(depth)], "wtxid_branch": [g.bytes(32) for _ in range(depth)]}
 
 
 def j_data(d):
     return {"version": d["version"], "parent": h32(d["parent"]), "height": d["height"],
             "uncles": [h32(u) for u in d["uncles"]], "payout": h32(d["payout"]),
-            "coinbase_value": d["coinbase_value"], "share_bits": d["share_bits"]}
+            "coinbase_value": d["coinbase_value"], "share_bits": d["share_bits"], "anchor_time": d["anchor_time"]}
 
 
 def vectors():
@@ -442,9 +434,8 @@ def vectors():
     # 1. Encodings: round trips (hex) and refusals.
     enc = []
     g = Gen("encodings")
-    for uncles, depth, form, nw, item in [(0, 0, 0, 0, 37), (4, 12, 0, 0, 100), (1, 1, 1, 1, 45),
-                                           (2, 3, 1, 4, 45), (3, 2, 1, 2, 63)]:
-        s = sample_share(g, uncles, depth, form, nw, item)
+    for uncles, depth, item in [(0, 0, 37), (4, 12, 100), (1, 1, 45), (2, 3, 45), (3, 2, 63)]:
+        s = sample_share(g, uncles, depth, item)
         b = enc_share(s)
         assert enc_share(dec_share(b)) == b
         enc.append({"hex": h32(b), "id": h32(spec.sha256(spec.sha256(b[:120]))), "data": j_data(s["data"]),
@@ -452,7 +443,7 @@ def vectors():
     out["encodings"] = enc
 
     bad = []
-    base = sample_share(Gen("bad"), 2, 2, 0)
+    base = sample_share(Gen("bad"), 2, 2)
 
     def refuse(name, mutate, raw=None):
         s = json.loads(json.dumps(base, default=lambda x: x.hex()))   # a deep copy, bytes as hex
@@ -481,7 +472,6 @@ def vectors():
     refuse("branches of 13", lambda s: (s.__setitem__("txid_branch", [bytes(32)] * 13),
                                         s.__setitem__("wtxid_branch", [bytes(32)] * 13)))
     refuse("branches of 2 and 3", lambda s: s.__setitem__("wtxid_branch", [bytes(32)] * 3))
-    refuse("form 2", lambda s: s.__setitem__("form", 2))
     refuse("trailing byte", lambda s: None, raw=lambda b: b + b"\x00")
     refuse("one byte short", lambda s: None, raw=lambda b: b[:-1])
     refuse("non-minimal uncle count", lambda s: None,
@@ -653,9 +643,160 @@ def _unhex(s):
     d = s["data"]
     d["parent"], d["payout"], d["uncles"] = b(d["parent"]), b(d["payout"]), [b(u) for u in d["uncles"]]
     s["cb_witness"] = b(s["cb_witness"])
-    for k in ("txid_branch", "wtxid_branch", "wtxids"):
+    for k in ("txid_branch", "wtxid_branch"):
         s[k] = [b(x) for x in s[k]]
     return s
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Section 8.2: the messages of the share network
+# ---------------------------------------------------------------------------------------------------------------
+
+MAX_SHAREINV, MAX_ANSWER, MAX_LOCATOR, MAX_MAIN_HEADERS = 256, 500, 101, 32
+
+
+def enc_ids(ids):
+    return compact(len(ids)) + b"".join(ids)
+
+
+def enc_block(header, txs):
+    return enc_header(header) + compact(len(txs)) + b"".join(spec.enc_wire(t) for t in txs)
+
+
+def dec_ids(r, cap):
+    n = r.cs()
+    if n > cap:
+        raise Bad("too many ids")
+    return [r.take(32) for _ in range(n)]
+
+
+def dec_message(command, b):
+    """Refuses a payload of ids that section 8.2 does not allow; share and block payloads are checked elsewhere."""
+    r = Rd(b)
+    if command == "shareinv":
+        dec_ids(r, MAX_SHAREINV)
+    elif command == "shares":
+        dec_ids(r, MAX_ANSWER)
+    elif command == "getshares":
+        dec_ids(r, MAX_LOCATOR)
+        r.take(32)
+    elif command in ("getfullblock", "getmainblock"):
+        r.take(32)
+    elif command == "getmainhdrs":
+        r.take(32)
+        if not 1 <= r.take(1)[0] <= MAX_MAIN_HEADERS:
+            raise Bad("number of headers")
+    elif command == "mainhdrs":
+        r.take(32)
+        there = r.take(1)[0]
+        if there > 1:
+            raise Bad("neither an answer nor none")
+        n = r.cs() if there else 0
+        if n > MAX_MAIN_HEADERS:
+            raise Bad("too many headers")
+        for _ in range(n):
+            r.take(120)
+    if r.i != len(b):
+        raise Bad("trailing bytes")
+
+
+def share_no(i):
+    """The i-th id of the lists below: SHA-256 of "id" and i."""
+    return hashlib.sha256(b"id" + u32(i)).digest()
+
+
+def messages():
+    out = {"_comment": "Generated by scripts/vectors/p2pool_ref.py from section 8.2 of docs/design/p2pool.md. An id "
+                       "list is given by its length: id i is SHA-256(\"id\" and i as u32)."}
+    lists = []
+
+    def add(command, n, stop=None):
+        ids = [share_no(i) for i in range(n)]
+        b = enc_ids(ids) + (stop or b"")
+        dec_message(command, b)
+        lists.append({"command": command, "ids": n, "stop": h32(stop) if stop else None, "len": len(b),
+                      "sha256": h32(hashlib.sha256(b).digest()), "hex": h32(b) if n < 4 else None})
+
+    for n in (0, 1, 3, 252, 253, MAX_SHAREINV):
+        add("shareinv", n)
+    for n in (0, 1, 3, 253, MAX_ANSWER):
+        add("shares", n)
+    for n in (0, 1, 3, MAX_LOCATOR):
+        add("getshares", n, bytes(32))
+        add("getshares", n, share_no(1_000))
+    out["lists"] = lists
+
+    whole = []
+    g = Gen("messages")
+    cid = chain_id(GENESIS["testnet"], PARAMS["testnet"])
+    for n_out in (1, 3):
+        s = sample_share(g, 1, 1)
+        txs = []
+        for i in range(2):
+            outs = [(g.lock(), 1 + g.below(10 ** 8)) for _ in range(n_out)]
+            txs.append(coinbase(outs, witness_item(cid, g.bytes(90), g.bytes(8)), 5 + i))
+        share, block = enc_share(s), enc_block(s["header"], txs)
+        whole.append({"id": h32(spec.sha256(spec.sha256(share[:120]))), "share": h32(share), "block": h32(block),
+                      "fullblock": h32(share + block)})
+    out["whole"] = whole
+
+    asks, answers = [], []
+    for most in (1, MAX_MAIN_HEADERS):
+        b = share_no(most) + bytes([most])
+        dec_message("getmainhdrs", b)
+        asks.append({"last": h32(share_no(most)), "most": most, "hex": h32(b)})
+    for n in (0, 1, 2, MAX_MAIN_HEADERS):
+        headers = [enc_header(sample_share(g, 0, 0)["header"]) for _ in range(n)]
+        ids = [spec.sha256(spec.sha256(h)) for h in headers]
+        last = ids[-1] if ids else share_no(0)
+        b = last + b"\x01" + compact(n) + b"".join(headers)
+        dec_message("mainhdrs", b)
+        answers.append({"last": h32(last), "ids": [h32(i) for i in ids], "hex": h32(b)})
+    b = share_no(1) + b"\x00"
+    dec_message("mainhdrs", b)
+    answers.append({"last": h32(share_no(1)), "ids": None, "hex": h32(b)})
+    out["getmainhdrs"], out["mainhdrs"] = asks, answers
+
+    refused = []
+
+    def refuse(command, name, b):
+        try:
+            dec_message(command, b)
+        except Bad:
+            refused.append({"command": command, "name": name, "hex": h32(b)})
+            return
+        raise AssertionError(f"{command}: {name} decoded")
+
+    for command, cap in [("shareinv", MAX_SHAREINV), ("shares", MAX_ANSWER), ("getshares", MAX_LOCATOR)]:
+        tail = bytes(32) if command == "getshares" else b""
+        refuse(command, "one id more than the cap", enc_ids([share_no(i) for i in range(cap + 1)]) + tail)
+        refuse(command, "a count over the cap and nothing else", compact(cap + 1))
+        refuse(command, "a count of 2^64 - 1", b"\xff" * 9)
+        refuse(command, "a count in more bytes than it needs", b"\xfd\x01\x00" + share_no(0) + tail)
+        refuse(command, "a byte too many", enc_ids([share_no(0)]) + tail + b"\x00")
+        refuse(command, "a byte too few", (enc_ids([share_no(0)]) + tail)[:-1])
+        refuse(command, "nothing at all", b"")
+    refuse("getshares", "no stop id", enc_ids([share_no(0)]))
+    refuse("getfullblock", "31 bytes", bytes(31))
+    refuse("getfullblock", "33 bytes", bytes(33))
+    refuse("getmainblock", "31 bytes", bytes(31))
+    refuse("getmainblock", "33 bytes", bytes(33))
+    refuse("getmainhdrs", "no headers", bytes(33))
+    refuse("getmainhdrs", "one header more than the cap", bytes(32) + bytes([MAX_MAIN_HEADERS + 1]))
+    refuse("getmainhdrs", "no number", bytes(32))
+    refuse("getmainhdrs", "a byte too many", bytes(32) + b"\x01\x00")
+    there = bytes(32) + b"\x01"
+    refuse("mainhdrs", "one header more than the cap",
+           there + compact(MAX_MAIN_HEADERS + 1) + bytes(120 * (MAX_MAIN_HEADERS + 1)))
+    refuse("mainhdrs", "a count over the cap and nothing else", there + compact(MAX_MAIN_HEADERS + 1))
+    refuse("mainhdrs", "a byte too many", there + compact(1) + bytes(121))
+    refuse("mainhdrs", "a byte too few", there + compact(1) + bytes(119))
+    refuse("mainhdrs", "not now, and yet a list", bytes(33) + compact(0))
+    refuse("mainhdrs", "neither an answer nor none", bytes(32) + b"\x02" + compact(0))
+    refuse("mainhdrs", "an answer without its list", there)
+    refuse("mainhdrs", "nothing at all", b"")
+    out["refused"] = refused
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -666,11 +807,10 @@ def self_test():
     # Sizes of section 5.1.
     g = Gen("sizes")
     assert len(encode_params(PARAMS["main"])) == 43
-    assert len(enc_share(sample_share(g, 4, 12, 0, 0, 100))) == 1_208
-    assert len(enc_share(sample_share(g, 4, 12, 1, 4_095, 100))) == 132_251
+    assert len(enc_share(sample_share(g, 4, 12, 100))) == MAX_MESSAGE == 1_215
     try:
         dec_share(bytes(MAX_MESSAGE + 1))
-        raise AssertionError("a 143,361-byte message decoded")
+        raise AssertionError("a 1,216-byte message decoded")
     except Bad as e:
         assert str(e) == "message too large"
     # The floor's work and the coinbase weights of section 6.3.
@@ -711,18 +851,22 @@ def self_test():
 
 
 def main():
-    data = vectors()
-    text = json.dumps(data, indent=1) + "\n"
+    files = [(OUT, vectors()), (OUT_NET, messages())]
     if "--check" in sys.argv[1:]:
         self_test()
-        if OUT.read_text() != text:
-            sys.exit(f"p2pool_ref.py: {OUT.relative_to(ROOT)} differs from what the reference computes")
-        print(f"p2pool_ref.py: {OUT.relative_to(ROOT)} matches ({sum(len(v) for v in data.values() if isinstance(v, list))} vectors)")
-        return
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(text)
-    self_test()
-    print("wrote", OUT.relative_to(ROOT))
+    for out, data in files:
+        text = json.dumps(data, indent=1) + "\n"
+        if "--check" not in sys.argv[1:]:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text)
+            print("wrote", out.relative_to(ROOT))
+            continue
+        if out.read_text() != text:
+            sys.exit(f"p2pool_ref.py: {out.relative_to(ROOT)} differs from what the reference computes")
+        count = sum(len(v) for v in data.values() if isinstance(v, list))
+        print(f"p2pool_ref.py: {out.relative_to(ROOT)} matches ({count} vectors)")
+    if "--check" not in sys.argv[1:]:
+        self_test()
 
 
 if __name__ == "__main__":

@@ -17,6 +17,8 @@ use crate::record::SwapRecord;
 
 /// Where swap records live.
 pub trait SwapStore: Send + Sync {
+    /// The next unused key index, not counted as used yet.
+    fn index(&self) -> Result<u32>;
     /// The next unused key index `n`, already counted as used when this returns.
     fn next_index(&self) -> Result<u32>;
     /// Make the counter at least `n + 1` (a restore found `n`).
@@ -106,6 +108,11 @@ pub fn check_newer(stored: Option<&SwapRecord>, new: &SwapRecord) -> Result<()> 
 }
 
 impl SwapStore for FileStore {
+    fn index(&self) -> Result<u32> {
+        let _g = self.guard()?;
+        self.read_counter()
+    }
+
     fn next_index(&self) -> Result<u32> {
         let _g = self.guard()?;
         let n = self.read_counter()?;
@@ -239,6 +246,10 @@ fn parse(id: &[u8; 16], bytes: &[u8]) -> Result<SwapRecord> {
 }
 
 impl SwapStore for WalletStore {
+    fn index(&self) -> Result<u32> {
+        Ok(self.wallet().swap_index())
+    }
+
     fn next_index(&self) -> Result<u32> {
         self.wallet().next_swap_index().map_err(wallet_err)
     }
@@ -312,6 +323,10 @@ impl MemStore {
 }
 
 impl SwapStore for MemStore {
+    fn index(&self) -> Result<u32> {
+        Ok(self.guard()?.0)
+    }
+
     fn next_index(&self) -> Result<u32> {
         let mut g = self.guard()?;
         let n = g.0;
@@ -386,6 +401,8 @@ pub(crate) mod tests {
             version: 0,
             ltr_fees: crate::lataris::bump::LtrFees::default(),
             sweeps: Vec::new(),
+            confirmed_amount: None,
+            watch: None,
         }
     }
 
@@ -417,6 +434,7 @@ pub(crate) mod tests {
         let s = FileStore::open(dir.path()).unwrap();
         assert_eq!(s.next_index().unwrap(), 2, "survives a reopen");
         s.bump_index_past(10).unwrap();
+        assert_eq!(s.index().unwrap(), 11);
         assert_eq!(s.next_index().unwrap(), 11);
         s.bump_index_past(3).unwrap();
         assert_eq!(s.next_index().unwrap(), 12, "never goes back");
@@ -467,6 +485,7 @@ pub(crate) mod tests {
         assert_eq!(s.get(&[1; 16]).unwrap(), Some(r));
         assert_eq!(s.list().unwrap().len(), 2);
         s.bump_index_past(7).unwrap();
+        assert_eq!(s.index().unwrap(), 8);
         assert_eq!(s.next_index().unwrap(), 8);
         // Locked, an encrypted database's rows are sealed: nothing reads, nothing writes.
         wallet.lock().unwrap().lock();

@@ -32,6 +32,16 @@ pub enum Lie {
     AlteredValues,
     /// It hides every script's history.
     Hide,
+    /// It lists no script's history, as an own node whose window has passed, but the unspent outputs.
+    OldHistory,
+    /// It lists this transaction for every script, on the chain's first 500 reads of a history.
+    History([u8; 32]),
+    /// It says every transaction is still in the mempool.
+    Unconfirmed,
+    /// Its Merkle proofs lead to no block.
+    BadProof,
+    /// It reports this median time past, whatever its headers say.
+    Mtp(u64),
     /// It gives this fee estimate, whatever the chain's.
     Fee(FeeRate),
     /// It says every output was spent by this transaction.
@@ -60,6 +70,7 @@ struct State {
     spacing: u64,
     fee_rate: FeeRate,
     faucet: u64,
+    history_reads: u32,
 }
 
 fn refuse<T>(why: &str) -> Result<T> {
@@ -341,6 +352,7 @@ impl SimBitcoin {
             spacing: 600,
             fee_rate: FeeRate(2_000),
             faucet: 0,
+            history_reads: 0,
         };
         s.mine_one()?;
         Ok(Self {
@@ -428,6 +440,11 @@ impl SimBitcoin {
         Ok(())
     }
 
+    /// How often a source was asked for a script's history.
+    pub fn history_reads(&self) -> Result<u32> {
+        Ok(self.lock()?.history_reads)
+    }
+
     /// Transactions waiting in the mempool.
     pub fn mempool(&self) -> Result<Vec<[u8; 32]>> {
         Ok(self.lock()?.mempool.clone())
@@ -476,7 +493,11 @@ impl BitcoinSource for SimSource {
 
     fn tip(&self) -> Result<ChainTip> {
         let behind = if let Lie::Behind(n) = self.lie { n } else { 0 };
-        self.chain.lock()?.tip(behind)
+        let tip = self.chain.lock()?.tip(behind)?;
+        Ok(match self.lie {
+            Lie::Mtp(mtp) => ChainTip { mtp, ..tip },
+            _ => tip,
+        })
     }
 
     fn block_hash(&self, height: u64) -> Result<[u8; 32]> {
@@ -515,14 +536,18 @@ impl BitcoinSource for SimSource {
 
     fn tx_status(&self, txid: &[u8; 32]) -> Result<Option<TxStatus>> {
         let s = self.chain.lock()?;
-        Ok(s.txs.get(txid).map(|(_, h)| TxStatus {
-            confirmed: h.is_some(),
-            block_height: *h,
-            block_hash: h
-                .and_then(|h| usize::try_from(h).ok())
-                .and_then(|i| s.blocks.get(i))
-                .map(|b| b.hash),
-        }))
+        let hidden = self.lie == Lie::Unconfirmed;
+        Ok(s.txs
+            .get(txid)
+            .map(|(_, h)| h.filter(|_| !hidden))
+            .map(|h| TxStatus {
+                confirmed: h.is_some(),
+                block_height: h,
+                block_hash: h
+                    .and_then(|h| usize::try_from(h).ok())
+                    .and_then(|i| s.blocks.get(i))
+                    .map(|b| b.hash),
+            }))
     }
 
     fn merkle_proof(&self, txid: &[u8; 32]) -> Result<Option<MerkleProof>> {
@@ -536,10 +561,15 @@ impl BitcoinSource for SimSource {
         let Some(pos) = b.txids.iter().position(|t| t == txid) else {
             return Ok(None);
         };
-        Ok(merkle_branch(&b.txids, pos).map(|merkle| MerkleProof {
-            block_height: *h,
-            pos: u32::try_from(pos).unwrap_or(u32::MAX),
-            merkle,
+        Ok(merkle_branch(&b.txids, pos).map(|mut merkle| {
+            if self.lie == Lie::BadProof {
+                merkle.push([0xEE; 32]);
+            }
+            MerkleProof {
+                block_height: *h,
+                pos: u32::try_from(pos).unwrap_or(u32::MAX),
+                merkle,
+            }
         }))
     }
 
@@ -565,10 +595,17 @@ impl BitcoinSource for SimSource {
             .collect())
     }
 
+    fn history_since(&self, _time: u64) -> Result<bool> {
+        Ok(self.lie != Lie::OldHistory)
+    }
+
     fn script_history(&self, script_pubkey: &[u8]) -> Result<Vec<[u8; 32]>> {
-        let s = self.chain.lock()?;
-        if self.lie == Lie::Hide {
-            return Ok(Vec::new());
+        let mut s = self.chain.lock()?;
+        s.history_reads = s.history_reads.saturating_add(1);
+        match self.lie {
+            Lie::Hide | Lie::OldHistory => return Ok(Vec::new()),
+            Lie::History(txid) if s.history_reads < 500 => return Ok(vec![txid]),
+            _ => {}
         }
         let mut out = Vec::new();
         for (txid, (tx, _)) in &s.txs {

@@ -79,7 +79,7 @@ pub fn lock_web_unlock(svc: &Service) -> bool {
 
 /// A browser session's call of `method`, one of [`crate::web::WEB_METHODS`] that has no
 /// handler of its own: signing (`signpslt`, `signmessage`, a `migrate` run) and the swap methods
-/// that use the wallet's keys (`startswap`, `restoreswaps`, `cancelswap`) need an unlock made by
+/// that use the wallet's keys (`startswap`, `restoreswaps`, `cancelswap`, `confirmswap`) need an unlock made by
 /// this same browser session (in the Android app, the page's session: its biometric unlock is
 /// made there too), checked by each method under the same wallet lock as its use of the keys
 /// (finding W-1: an unlock made in between is never used); and `getwalletinfo` shows the wallet

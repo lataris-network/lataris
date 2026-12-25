@@ -20,14 +20,14 @@ use ltr_consensus::{ConsensusError, params};
 use ltr_crypto::Hash256;
 use ltr_p2pool::chain::Template;
 use ltr_p2pool::coinbase::{block_weight, branch_len, build, fold, trim};
-use ltr_p2pool::params::MAX_TXS;
+use ltr_p2pool::params::{MAX_SHARE_MESSAGE, MAX_TXS};
 use ltr_p2pool::share::decode_message;
-use ltr_p2pool::{ChainParams, Form, Invalid, Rejection, Share, ShareId, Wait};
+use ltr_p2pool::{ChainParams, Invalid, Rejection, Share, ShareId, Wait};
 use ltr_primitives::{
     Amount, Block, Encode, Network, OutPoint, OutputLock, SEQUENCE_FINAL, Transaction, TxIn, TxOut,
     Txid, Witness,
 };
-use support::{H, MAIN_BITS, Main, NOW, T0, easy, lock, mine, pruned};
+use support::{H, MAIN_BITS, Main, NOW, T0, easy, lock, mine};
 
 fn refused(reason: Invalid, remembered: bool) -> Rejection {
     Rejection::Invalid { reason, remembered }
@@ -83,46 +83,64 @@ fn rule_1_the_first_share_too_carries_the_main_bits_when_they_are_easier() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Rule 2: a pruned share ends with its form byte; the branch length is checked against n only for the full form
+// Rule 2: a share ends with its branches; how long they are for the block's transactions, nothing in it says
 // ---------------------------------------------------------------------------------------------------------------
 
 #[test]
-fn rule_2_the_pruned_form_ends_at_its_byte_and_only_the_full_form_gives_the_branch_length() {
+fn rule_2_a_share_ends_with_its_branches_and_does_not_say_how_many_transactions_there_are() {
     let mut h = H::new(easy(4_320));
     let g = h.genesis();
-    let (full, block) = h
+    let (mut long, block) = h
         .chain
         .build(&h.template(g, 10, lock(1), T0))
         .expect("build");
-    assert_eq!(full.form, Form::Full(vec![]));
-    let bytes = pruned(full.clone()).encode();
-    assert_eq!(bytes.last(), Some(&0), "the form byte is the last");
-    assert_eq!(
-        full.encode().len(),
-        bytes.len() + 1,
-        "form 1 and a count of 0"
-    );
-    let with_count = [bytes.as_slice(), &[0]].concat();
+    let bytes = long.encode();
     assert!(decode_message(&bytes).is_ok());
     assert!(
-        decode_message(&with_count).is_err(),
-        "not even an empty count"
+        decode_message(&[bytes.as_slice(), &[0]].concat()).is_err(),
+        "not a byte more"
     );
 
-    // A header over branches of 12 hashes. The full form says the block has one transaction, whose branch has none.
+    // A header over branches of 12 hashes, for a block of one transaction, whose branch has none.
     let cb = &block.txs[0];
-    let mut long = full;
     long.txid_branch = vec![Hash256::from_bytes([1; 32]); 12];
     long.wtxid_branch = vec![Hash256::from_bytes([2; 32]); 12];
     long.header.merkle_root = fold(&cb.txid().0, &long.txid_branch);
     long.header.witness_root = fold(&cb.wtxid().0, &long.wtxid_branch);
     mine(&mut long);
-    assert!(decode_message(&long.encode()).is_ok(), "not a decode error");
-    assert_eq!(h.add(long.clone()), Err(refused(Invalid::FullForm, false)));
-    assert!(
-        h.add(pruned(long)).is_ok(),
-        "the pruned form does not say n"
-    );
+    assert!(h.add(long).is_ok());
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Every share carries the time its chain began (§5.1)
+// ---------------------------------------------------------------------------------------------------------------
+
+#[test]
+fn the_anchor_time_is_the_first_shares_time_in_every_share_after_it() {
+    let mut h = H::new(easy(4_320));
+    let g = h.genesis();
+    let refused_for = |h: &mut H, s: &Share, by: u64| {
+        let mut s = s.clone();
+        s.data.anchor_time += by;
+        // Committed to and mined with it: nothing but the rule itself can refuse it.
+        s.cb_witness = ltr_p2pool::share::witness_item(&g, &s.data, &[0; 8]).unwrap();
+        mine(&mut s);
+        h.add(s)
+    };
+    let first = h.make(&h.template(g, 10, lock(1), T0 + 7));
+    assert_eq!(first.data.anchor_time, T0 + 7);
+    let want = |by| Invalid::AnchorTime {
+        expected: T0 + 7,
+        found: T0 + 7 + by,
+    };
+    assert_eq!(refused_for(&mut h, &first, 1), Err(refused(want(1), false)));
+    let mut parent = h.add(first).unwrap().id;
+    for i in 2..5 {
+        let s = h.make(&h.template(parent, 10, lock(1), T0 + 10 * i));
+        assert_eq!(s.data.anchor_time, T0 + 7);
+        assert_eq!(refused_for(&mut h, &s, 3), Err(refused(want(3), false)));
+        parent = h.add(s).unwrap().id;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -130,17 +148,17 @@ fn rule_2_the_pruned_form_ends_at_its_byte_and_only_the_full_form_gives_the_bran
 // ---------------------------------------------------------------------------------------------------------------
 
 /// A share on `s2` (whose main parent is at height 100) with every defect from number `from` on, in the order the
-/// checks of §7.1 meet them. Number 6 is the clock, which is the caller's.
+/// checks of §7.1 meet them. Number 7 is the clock, which is the caller's.
 fn defects_from(h: &mut H, s1: ShareId, s2: ShareId, from: usize) -> Share {
     let mtp = T0 - 1_000;
     let time = match from {
         0..=1 => mtp,     // not after the main parent's median time past
-        2..=3 => mtp + 1, // after it, and before the share chain's median
+        2..=4 => mtp + 1, // after it, and before the share chain's median
         _ => T0 + 30,
     };
-    let main_h = if from <= 4 { 89 } else { 90 }; // mh 90 or 91 against the parent's 101
+    let main_h = if from <= 5 { 89 } else { 90 }; // mh 90 or 91 against the parent's 101
     let mut t = h.template(s2, main_h, lock(3), time);
-    if from <= 5 {
+    if from <= 6 {
         t.uncles = vec![s1]; // an ancestor
     }
     let (mut s, _) = h.chain.build(&t).unwrap();
@@ -148,19 +166,19 @@ fn defects_from(h: &mut H, s1: ShareId, s2: ShareId, from: usize) -> Share {
         s.header.bits = 0x1C00_FFFF;
     }
     if from <= 2 {
+        s.data.anchor_time += 1;
+    }
+    if from <= 3 {
         s.data.share_bits = MAIN_BITS;
     }
-    if from <= 7 {
+    if from <= 8 {
         s.cb_witness[36] ^= 1;
     }
-    if from <= 8 {
+    if from <= 9 {
         s.header.merkle_root = Hash256::ZERO;
     }
-    if from <= 9 {
-        s.header.witness_root = Hash256::ZERO;
-    }
     if from <= 10 {
-        s.form = Form::Full(vec![Hash256::ZERO]);
+        s.header.witness_root = Hash256::ZERO;
     }
     let target = target_from_compact(h.chain.params().genesis_bits).unwrap();
     while hash_meets_target(&s.id(), target) == (from <= 11) {
@@ -188,6 +206,13 @@ fn rules_3_and_4_the_order_of_the_checks_and_which_failures_are_remembered() {
             true,
         ),
         refused(Invalid::TimeBeforeMainMtp { time: mtp, mtp }, true),
+        refused(
+            Invalid::AnchorTime {
+                expected: T0 + 10,
+                found: T0 + 11,
+            },
+            false,
+        ),
         refused(
             Invalid::ShareBits {
                 expected: 0x207F_FFFF,
@@ -217,14 +242,13 @@ fn rules_3_and_4_the_order_of_the_checks_and_which_failures_are_remembered() {
         refused(Invalid::WitnessItem, false),
         refused(Invalid::MerkleRoot, false),
         refused(Invalid::WitnessRoot, false),
-        refused(Invalid::FullForm, false),
         refused(Invalid::Pow, true),
     ];
     for (from, want) in want.into_iter().enumerate() {
         let s = defects_from(&mut h, s1, s2, from);
         let id = s.id();
         // Up to the clock's own turn the clock stands at 0: a share both invalid and too new is invalid.
-        let now = if from <= 6 { 0 } else { NOW };
+        let now = if from <= 7 { 0 } else { NOW };
         let got = h.chain.accept(s, &h.main, &h.pow, now).unwrap_err();
         assert_eq!(got, want, "defects from {from} on");
         let remembered = matches!(
@@ -387,9 +411,9 @@ fn the_most_transactions_are_3068_on_main_by_weight_and_4096_where_blocks_are_he
         assert_eq!(block.txs[0].outputs.len(), 65);
         check_block(&block, limits).unwrap();
         assert_eq!((share.txid_branch.len(), branch_len(n)), (12, 12));
-        // The full share is as long as §5.1 says without uncles, decodes, and is accepted.
+        // The share is as long as §5.1 says without uncles, decodes, and is accepted.
         let bytes = share.encode();
-        assert_eq!(bytes.len(), 132_251 - 4 * 32 - (MAX_TXS - n) * 32);
+        assert_eq!(bytes.len(), MAX_SHARE_MESSAGE - 4 * 32);
         assert_eq!(decode_message(&bytes).unwrap(), share);
         assert!(h.add(share).is_ok(), "{network}");
     }

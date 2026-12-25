@@ -21,7 +21,7 @@ use ltr_consensus::testkit::Sha256dPow;
 use ltr_crypto::{Hash256, sha256};
 use ltr_p2pool::chain::{MAX_INVALID, Template};
 use ltr_p2pool::share::decode_message;
-use ltr_p2pool::{ChainParams, Form, Invalid, Rejection, Share, ShareChain, ShareId, Wait};
+use ltr_p2pool::{ChainParams, Invalid, Rejection, Share, ShareChain, ShareId, Wait};
 use ltr_primitives::{BlockHash, Encode, HEADER_SIZE};
 use proptest::prelude::*;
 use support::{H, Main, NOW, T0, lock, main_id, mine};
@@ -257,6 +257,7 @@ fn refused_shares_among_the_valid_ones_change_nothing_in_any_order() {
                     }
                     Err(Rejection::KnownInvalid) => assert!(!valid, "a valid id was marked"),
                     Err(Rejection::Duplicate | Rejection::Wait(_)) => {}
+                    Err(Rejection::TooOld) => panic!("nothing was dropped from this store"),
                 }
             }
             if b.chain.len() == stored {
@@ -385,13 +386,7 @@ fn damage(s: &Share, ids: &[ShareId], cid: ShareId, rng: &mut Rng) -> Share {
                 d.txid_branch = (0..len).map(|_| h256(rng)).collect();
                 d.wtxid_branch = (0..len).map(|_| h256(rng)).collect();
             }
-            _ => {
-                d.form = if rng.below(2) == 0 {
-                    Form::Pruned
-                } else {
-                    Form::Full((0..rng.below(40)).map(|_| h256(rng)).collect())
-                }
-            }
+            _ => d.data.anchor_time = wide(rng),
         }
     }
     d
@@ -412,10 +407,8 @@ fn damaged_copies_never_panic_and_never_get_the_valid_share_refused() {
     for s in &shares[30..] {
         for _ in 0..60 {
             let bad = damage(s, &ids, cid, &mut rng);
-            let mut whole = bad.clone();
-            whole.form = s.form.clone();
-            if whole == *s && (bad.form == Form::Pruned || bad == *s) {
-                continue; // not damaged: the share itself, full or pruned
+            if bad == *s {
+                continue; // not damaged
             }
             let r = node.add(bad.clone());
             let key = match &r {
@@ -460,7 +453,7 @@ fn damaged_copies_never_panic_and_never_get_the_valid_share_refused() {
         "WitnessItem",
         "MerkleRoot",
         "WitnessRoot",
-        "FullForm",
+        "AnchorTime",
         "Pow",
     ] {
         assert!(

@@ -19,12 +19,18 @@
 //! Records are stored before anything is broadcast. Ethereum transactions are idempotent at the
 //! contract (a lock id exists once; a claim or refund needs status Locked), so a transaction
 //! whose nonce was taken is rebuilt from the contract's state rather than replayed; one still
-//! pending is re-sent, and replaced at 1.25× its fees after [`BUMP_AFTER_BLOCKS`] blocks.
+//! pending is re-sent, and replaced at 1.25× its fees after [`BUMP_AFTER_BLOCKS`] blocks. A claim
+//! whose `x` is public and a refund wait for no agreement: they go through each operator that
+//! answers ([`claim`]), a maker's from one address per operator ([`gas`]).
 
+pub mod claim;
+pub mod gas;
 pub mod maker;
 pub mod restore;
 pub mod taker;
+mod turns;
 pub mod watchdog;
+pub mod watching;
 
 #[cfg(test)]
 mod tests;
@@ -89,7 +95,7 @@ pub const fn gas_cap(kind: EthTxKind, token: bool) -> u64 {
         EthTxKind::Lock => LOCK_GAS_ETH,
         EthTxKind::Claim | EthTxKind::Refund | EthTxKind::Withdraw => CLAIM_GAS,
         EthTxKind::Sweep if token => 100_000,
-        EthTxKind::Sweep => 50_000,
+        EthTxKind::Sweep | EthTxKind::Gas => 50_000,
     };
     one.saturating_mul(2)
 }
@@ -170,6 +176,8 @@ pub struct EvmEngine {
     lock_by_secs: u64,
     /// One lock per swap (see the module documentation).
     swap_locks: Mutex<HashMap<[u8; 16], SwapLock>>,
+    /// In which order the next round steps them.
+    turns: Mutex<turns::Turns>,
 }
 
 impl EvmEngine {
@@ -214,6 +222,7 @@ impl EvmEngine {
             fund_by_secs: u64::MAX,
             lock_by_secs: u64::MAX,
             swap_locks: Mutex::new(HashMap::new()),
+            turns: Mutex::default(),
         }
     }
 
@@ -378,6 +387,10 @@ impl EvmEngine {
         if rec.state.is_final() && !rec.needs_settling() {
             return Ok(rec.state);
         }
+        let rests = |w: &crate::record::Watch| w.rests(self.clock.now());
+        if rec.watch.as_ref().is_some_and(rests) {
+            return Ok(rec.state);
+        }
         let before = rec.clone();
         rec.attention.clear();
         let r = if rec.state.is_final() {
@@ -412,17 +425,6 @@ impl EvmEngine {
             self.sweep(rec)?;
         }
         Ok(())
-    }
-
-    /// Step every swap that is not finished.
-    pub fn step_all(&self) -> Result<Vec<([u8; 16], Result<State>)>> {
-        Ok(self
-            .store
-            .list()?
-            .into_iter()
-            .filter(|r| !r.state.is_final() || r.needs_settling())
-            .map(|r| (r.id, self.step(&r.id)))
-            .collect())
     }
 
     /// Refuse while policy trees are not active for the next Lataris block (every network activates
@@ -564,6 +566,9 @@ impl EvmEngine {
             value,
             data,
             sent_height: height,
+            sent_at: self.clock.now(),
+            built_from: None,
+            refused: false,
         })
     }
 

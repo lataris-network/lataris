@@ -18,6 +18,8 @@
 //! - Nothing that ends a swap rests on one source: statuses must be the same on every answering
 //!   source (at least `min_sources`), a nonce counts as used only when every answering source
 //!   shows it used, and fees and the next nonce are medians.
+//! - A claim whose x is public and a refund need no agreement: each operator's answers serve only
+//!   what is sent through it ([`EthQuorum::sender_views`]).
 
 use std::sync::Arc;
 
@@ -27,7 +29,8 @@ use crate::chain::{ChainId, ChainTip, MAX_HEIGHT_SPREAD, TipView, agree_tips};
 use crate::error::{Result, SwapError};
 use crate::eth::abi::word_u128;
 use crate::eth::contract::{
-    CLAIMED_TOPIC, LOCKED_TOPIC, LockedEvent, Status, parse_claimed, parse_locked, status_data,
+    CLAIMED_TOPIC, LOCKED_TOPIC, LockParams, LockedEvent, Status, parse_claimed, parse_locked,
+    status_data,
 };
 use crate::eth::rpc::{Block, BlockTag, CallRequest, EthSource, LogFilter, Receipt};
 use crate::eth::{Address, Deployment, keccak256};
@@ -52,6 +55,34 @@ pub struct Fees {
     pub max_fee: u128,
     /// `maxPriorityFeePerGas`.
     pub priority: u128,
+}
+
+/// What one operator answers about the sender of a claim and the lock it claims: what the version
+/// of the claim that goes through that operator is built from ([`EthQuorum::sender_views`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SenderView {
+    /// The operator, for [`EthQuorum::send_through`].
+    pub source: usize,
+    /// Who it is ([`EthSource::operator`]).
+    pub operator: String,
+    /// The address that sends through it.
+    pub address: Address,
+    /// Its latest height.
+    pub height: u64,
+    /// That block's time.
+    pub time: u64,
+    /// That block's base fee, wei.
+    pub base_fee: u128,
+    /// The tip it suggests, wei ([`MIN_PRIORITY_FEE`] if it suggests none).
+    pub priority: u128,
+    /// The sender's nonce in that block: transactions mined.
+    pub mined: u64,
+    /// The sender's next nonce, those waiting in its mempool counted.
+    pub pending: u64,
+    /// The sender's balance, wei.
+    pub balance: u128,
+    /// The lock's status.
+    pub status: Status,
 }
 
 /// The most blocks one `eth_getLogs` asks for: public providers cap the range (review E, M2).
@@ -83,6 +114,9 @@ fn upper_median(mut values: Vec<u128>, min: usize) -> Option<u128> {
     values.get(values.len() / 2).copied()
 }
 
+/// The locks that enough sources show, and what fewer do: the source's name and the event.
+type LocksSeen = (Vec<LockFact>, Vec<(String, LockedEvent)>);
+
 /// Several sources read as one.
 pub struct EthQuorum {
     sources: Vec<Arc<dyn EthSource>>,
@@ -90,6 +124,30 @@ pub struct EthQuorum {
     min_sources: usize,
     from_block: u64,
     log_window: u64,
+}
+
+/// One operator's answers about the gas at its own address ([`crate::eth::keys::EthKeys::operator_key`]):
+/// no agreement is asked for, they serve only what fills that address (`engine::gas`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GasView {
+    /// The operator ([`EthSource::operator`]).
+    pub operator: String,
+    /// The address claims and refunds go through it from.
+    pub address: Address,
+    /// What that holds, wei.
+    pub balance: u128,
+    /// What the address that is filled from holds, wei.
+    pub inventory: u128,
+    /// The next nonce of the address that is filled from, after what is mined.
+    pub mined: u64,
+    /// The same after what waits.
+    pub pending: u64,
+    /// The latest block.
+    pub height: u64,
+    /// Its base fee.
+    pub base_fee: u128,
+    /// The tip it suggests.
+    pub priority: u128,
 }
 
 impl EthQuorum {
@@ -344,47 +402,58 @@ impl EthQuorum {
     /// The locks of `hash_lock` seen by enough sources, searched from block `from` (a swap's own
     /// start) in bounded windows.
     pub fn locks_from(&self, hash_lock: &[u8; 32], from: u64) -> Result<Vec<LockFact>> {
+        Ok(self.locks_and_others(hash_lock, from)?.0)
+    }
+
+    /// [`Self::locks_from`], and what fewer sources show: the source's name and the event.
+    pub(crate) fn locks_and_others(&self, hash_lock: &[u8; 32], from: u64) -> Result<LocksSeen> {
         let topics = [Some(LOCKED_TOPIC), None, Some(*hash_lock)];
         let to = self.tip_view()?.height_max;
         let chain_id = self.chain_id();
         // Each source's canonical, well-formed events of this contract.
-        let seen: Vec<Vec<LockedEvent>> = self.each("locks", |s| {
-            Ok(self
+        let seen: Vec<(String, Vec<LockedEvent>)> = self.each("locks", |s| {
+            let events = self
                 .logs_from(s, &topics, from, to)?
                 .iter()
                 .filter(|l| l.address == self.deployment.contract)
                 .filter_map(parse_locked)
                 .filter(|e| e.params.hash_lock == *hash_lock && e.id_rebuilds(chain_id))
                 .filter(|e| Self::canonical_on(s, e.block_number, &e.block_hash))
-                .collect())
+                .collect();
+            Ok((s.name().to_string(), events))
         })?;
         let mut facts: Vec<LockedEvent> = Vec::new();
-        for e in seen.iter().flatten() {
+        let mut others = Vec::new();
+        for (name, e) in seen
+            .iter()
+            .flat_map(|(n, all)| all.iter().map(move |e| (n, e)))
+        {
             if facts.iter().any(|f| f.id == e.id) {
                 continue;
             }
-            let same_id: Vec<&LockedEvent> =
-                seen.iter().flatten().filter(|o| o.id == e.id).collect();
-            if same_id.iter().any(|o| *o != e) {
+            let shows = |all: &[LockedEvent]| all.iter().any(|o| o.id == e.id);
+            let mut same_id = seen
+                .iter()
+                .flat_map(|(_, all)| all)
+                .filter(|o| o.id == e.id);
+            if same_id.any(|o| o != e) {
                 return Err(SwapError::Disagree(format!(
                     "sources differ on lock {}",
                     hex::encode(e.id)
                 )));
             }
-            let sources = seen
-                .iter()
-                .filter(|v| v.iter().any(|o| o.id == e.id))
-                .count();
-            if sources >= self.min_sources {
+            if seen.iter().filter(|(_, all)| shows(all)).count() >= self.min_sources {
                 facts.push(e.clone());
+            } else {
+                others.push((name.clone(), e.clone()));
             }
         }
         if facts.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), others));
         }
         let tip = self.tip_view()?.height_min;
         let decisive = self.decisive_height()?;
-        facts
+        let facts: Result<Vec<_>> = facts
             .into_iter()
             .map(|event| {
                 let status = self.status(&event.id)?;
@@ -397,7 +466,45 @@ impl EthQuorum {
                     event,
                 })
             })
-            .collect()
+            .collect();
+        Ok((facts?, others))
+    }
+
+    /// Every lock of `hash_lock` that any source shows in its chain (well formed, its id rebuilt from
+    /// its fields), those most sources show first, from block `from`. An error if too few answered.
+    pub(crate) fn locks_shown(&self, hash_lock: &[u8; 32], from: u64) -> Result<Vec<LockParams>> {
+        let topics = [Some(LOCKED_TOPIC), None, Some(*hash_lock)];
+        let to = self.tip_view()?.height_max;
+        let chain_id = self.chain_id();
+        let seen = self.each("locks", |s| {
+            let mut locks: Vec<LockParams> = Vec::new();
+            for l in self.logs_from(s, &topics, from, to)? {
+                if l.address == self.deployment.contract
+                    && let Some(e) = parse_locked(&l)
+                    && e.params.hash_lock == *hash_lock
+                    && e.id_rebuilds(chain_id)
+                    && !locks.contains(&e.params)
+                    && Self::canonical_on(s, e.block_number, &e.block_hash)
+                {
+                    locks.push(e.params);
+                }
+            }
+            Ok(locks)
+        })?;
+        let mut all: Vec<(usize, LockParams)> = Vec::new();
+        for p in seen.iter().flatten() {
+            match all.iter_mut().find(|(_, q)| q == p) {
+                Some((n, _)) => *n = n.saturating_add(1),
+                None => all.push((1, *p)),
+            }
+        }
+        all.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+        Ok(all.into_iter().map(|(_, p)| p).collect())
+    }
+
+    /// The status of lock `id` as each source that answers says it; too few answers are an error.
+    pub(crate) fn statuses(&self, id: &[u8; 32]) -> Result<Vec<Status>> {
+        self.each("status", |s| self.status_on(s, id, BlockTag::Latest))
     }
 
     /// The status of lock `id`, the same on every answering source.
@@ -412,21 +519,26 @@ impl EthQuorum {
         self.status_at(id, BlockTag::Number(self.decisive_height()?))
     }
 
-    /// The status of lock `id` in block `tag`, the same on every answering source.
-    fn status_at(&self, id: &[u8; 32], tag: BlockTag) -> Result<Status> {
+    /// The status of lock `id` in block `tag`, as `source` answers it.
+    fn status_on(&self, source: &dyn EthSource, id: &[u8; 32], tag: BlockTag) -> Result<Status> {
         let req = CallRequest {
             from: None,
             to: self.deployment.contract,
             value: 0,
             data: status_data(id),
         };
-        let all = self.each("status", |s| match s.call(&req, tag)? {
+        match source.call(&req, tag)? {
             Ok(w) => Status::from_word(&w),
             Err(why) => Err(SwapError::Source {
-                source_name: s.name().to_string(),
+                source_name: source.name().to_string(),
                 detail: format!("status reverted: {why}"),
             }),
-        })?;
+        }
+    }
+
+    /// The status of lock `id` in block `tag`, the same on every answering source.
+    fn status_at(&self, id: &[u8; 32], tag: BlockTag) -> Result<Status> {
+        let all = self.each("status", |s| self.status_on(s, id, tag))?;
         match all.split_first() {
             Some((first, rest)) if rest.iter().all(|s| s == first) => Ok(*first),
             _ => Err(SwapError::Disagree(format!(
@@ -534,7 +646,7 @@ impl EthQuorum {
     }
 
     /// Simulate on every source; the median gas estimate (one source cannot inflate it: review E,
-    /// H2). Refused if any source says it reverts (every claim is simulated, design §6).
+    /// H2). Refused if any source says it reverts (a claim that would show x first, design §6).
     pub fn simulate(&self, req: &CallRequest) -> Result<u64> {
         let all = self.each("simulation", |s| s.estimate_gas(req))?;
         let mut gas = Vec::with_capacity(all.len());
@@ -647,11 +759,115 @@ impl EthQuorum {
 
     /// The ETH balance of `address`, the least any source reports.
     pub fn balance(&self, address: &Address) -> Result<u128> {
-        Ok(self
-            .each("balance", |s| s.balance(address))?
-            .into_iter()
-            .min()
-            .unwrap_or(0))
+        let all = self.each("balance", |s| s.balance(address))?;
+        Ok(all.into_iter().min().unwrap_or(0))
+    }
+
+    /// A maker's round starts: which operators are asked again after a silence
+    /// ([`EthSource::new_round`]), in the order of [`Self::operators`].
+    pub(crate) fn new_round(&self) -> Vec<bool> {
+        self.sources.iter().map(|s| s.new_round()).collect()
+    }
+
+    /// Which operators are not asked for the rest of this round ([`EthSource::cut_off`]).
+    pub(crate) fn cut_off(&self) -> Vec<bool> {
+        self.sources.iter().map(|s| s.cut_off()).collect()
+    }
+
+    /// The operators ([`EthSource::operator`]), in the order of [`SenderView::source`].
+    pub fn operators(&self) -> impl Iterator<Item = &str> {
+        self.sources.iter().map(|s| s.operator())
+    }
+
+    /// What each operator says of lock `id` and the address that sends through it (`addresses`, in
+    /// the order of [`Self::operators`]), for a claim whose x is public or a refund: no agreement is
+    /// asked for, each answer serves only what is sent through the operator that gave it
+    /// (`engine::claim`). With them, why the others are missing.
+    pub fn sender_views(
+        &self,
+        addresses: &[Address],
+        id: &[u8; 32],
+    ) -> (Vec<SenderView>, Vec<String>) {
+        let mut views = Vec::with_capacity(self.sources.len());
+        let mut silent = Vec::new();
+        for (source, (s, address)) in self.sources.iter().zip(addresses).enumerate() {
+            let view = || -> Result<SenderView> {
+                let tip = s
+                    .block(BlockTag::Latest)?
+                    .ok_or_else(|| SwapError::Source {
+                        source_name: s.name().to_string(),
+                        detail: "no latest block".into(),
+                    })?;
+                Ok(SenderView {
+                    source,
+                    operator: s.operator().to_string(),
+                    address: *address,
+                    height: tip.number,
+                    time: tip.timestamp,
+                    base_fee: tip.base_fee,
+                    priority: s.priority_fee().unwrap_or(MIN_PRIORITY_FEE),
+                    mined: s.nonce(address, false)?,
+                    pending: s.nonce(address, true)?,
+                    balance: s.balance(address)?,
+                    status: self.status_on(&**s, id, BlockTag::Latest)?,
+                })
+            };
+            match view() {
+                Ok(v) => views.push(v),
+                Err(e) => silent.push(format!("{}: {e}", s.operator())),
+            }
+        }
+        (views, silent)
+    }
+
+    /// What the operator at `source` (its place in [`Self::operators`]) answers about the gas at its own
+    /// `address` and about `from`, the address that is filled from.
+    pub fn gas_view(&self, source: usize, address: &Address, from: &Address) -> Result<GasView> {
+        let s = self
+            .sources
+            .get(source)
+            .ok_or_else(|| SwapError::Config("no such operator".into()))?;
+        let tip = s
+            .block(BlockTag::Latest)?
+            .ok_or_else(|| SwapError::Source {
+                source_name: s.name().to_string(),
+                detail: "no latest block".into(),
+            })?;
+        Ok(GasView {
+            operator: s.operator().to_string(),
+            address: *address,
+            balance: s.balance(address)?,
+            inventory: s.balance(from)?,
+            mined: s.nonce(from, false)?,
+            pending: s.nonce(from, true)?,
+            height: tip.number,
+            base_fee: tip.base_fee,
+            priority: s.priority_fee().unwrap_or(MIN_PRIORITY_FEE),
+        })
+    }
+
+    /// Whether one operator ([`SenderView::source`]) has a receipt of `hash` that did not revert.
+    pub fn succeeded_on(&self, source: usize, hash: &[u8; 32]) -> bool {
+        self.sources
+            .get(source)
+            .is_some_and(|s| matches!(s.receipt(hash), Ok(Some(r)) if r.success))
+    }
+
+    /// The status of lock `id` in the latest block of one operator ([`SenderView::source`]).
+    pub fn status_through(&self, source: usize, id: &[u8; 32]) -> Result<Status> {
+        let s = self
+            .sources
+            .get(source)
+            .ok_or_else(|| SwapError::Config("no such operator".into()))?;
+        self.status_on(&**s, id, BlockTag::Latest)
+    }
+
+    /// Send `raw` through one operator ([`SenderView::source`]).
+    pub fn send_through(&self, source: usize, raw: &[u8]) -> Result<[u8; 32]> {
+        self.sources
+            .get(source)
+            .ok_or_else(|| SwapError::Config("no such operator".into()))?
+            .send_raw(raw)
     }
 
     /// Send `raw` to every source; done if one takes it.
