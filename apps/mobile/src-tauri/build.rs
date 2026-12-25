@@ -4,6 +4,18 @@
 
 #[allow(clippy::print_stderr)]
 fn main() {
+    // The signer preview is an app of its own: without the script's switch Gradle would pack the preview's library
+    // as the wallet itself (org.lataris.wallet), so that build stops here.
+    println!("cargo:rerun-if-env-changed=LATARIS_SIGNER_PREVIEW");
+    if std::env::var_os("CARGO_FEATURE_SIGNER_PREVIEW").is_some()
+        && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android")
+        && std::env::var("LATARIS_SIGNER_PREVIEW").as_deref() != Ok("1")
+    {
+        eprintln!(
+            "the signer-preview feature is built for Android by build-apk.sh --signer-preview only"
+        );
+        std::process::exit(1);
+    }
     println!("cargo:rerun-if-env-changed=LATARIS_SMOKE_PEER");
     println!("cargo:rerun-if-env-changed=LATARIS_SMOKE_NETWORK");
     let attrs =

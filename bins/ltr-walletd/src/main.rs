@@ -98,6 +98,11 @@ struct Args {
         requires = "node_rpcuser"
     )]
     node_rpcpassword_file: Option<PathBuf>,
+    /// The node is meant to have no outbound or manual peers (a network of one, or a node only
+    /// others connect to). Otherwise it counts as not at the network's tip until it has one, and
+    /// the pay page asks nobody for money. Not needed on regtest.
+    #[arg(long)]
+    node_without_peers: bool,
     /// Serve the web wallet from this directory (the built `apps/wallet-web/dist`).
     #[arg(long, env = "LTR_WALLET_WEB_DIR")]
     web_dir: Option<PathBuf>,
@@ -411,7 +416,7 @@ async fn run(args: Args) -> Result<(), BoxError> {
             .unwrap_or_else(|| net_dir.join(ltr_rpc::auth::COOKIE_FILE));
         Client::with_cookie(&node_url, &cookie, NODE_TIMEOUT)
     };
-    let node = NodeClient::new(client);
+    let node = NodeClient::new(client).without_peers(args.node_without_peers);
     let network = args.network;
     match tokio::task::spawn_blocking(move || node.network().map(|n| (n, node))).await? {
         Ok((n, node)) if n == network => start(args, walletdir, node, webhook).await,
@@ -743,6 +748,13 @@ mod tests {
         for bad in ["localhost:9050", "127.0.0.1", "socks5://127.0.0.1:9050"] {
             assert!(parse(&["--swap-proxy", bad]).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_node_needs_peers_unless_told_otherwise() {
+        let alone = |argv: &[&str]| Args::try_parse_from(argv).unwrap().node_without_peers;
+        assert!(!alone(&["ltr-walletd"]));
+        assert!(alone(&["ltr-walletd", "--node-without-peers"]));
     }
 
     #[test]

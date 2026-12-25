@@ -855,7 +855,7 @@ export const tr: Readonly<Record<string, string>> = {
   "node.pruning.li4": "Artık saklamadığı blokların işlem kanıtlarını (`verifytxoutproof`) yine de doğrular; çünkü bir kanıt yalnızca başlığı gerektirir.",
 
   "node.privacy.title": "Tor, onion ve I2P eşleri",
-  "node.privacy.proxy": "`--proxy 127.0.0.1:9050` her giden bağlantıyı Tor üzerinden (veya başka bir SOCKS5 vekili üzerinden) geçirir; eş başına bir devre. Düğüm bundan sonra, `--listen` eklemediğiniz sürece dinlemeyi bırakır.",
+  "node.privacy.proxy": "`--proxy 127.0.0.1:9050` her giden bağlantıyı Tor üzerinden (veya başka bir SOCKS5 vekili üzerinden) geçirir; eş başına bir devre. Düğüm bundan sonra, `--listen` eklemediğiniz sürece dinlemeyi bırakır. `--onionbind` ile açılan veya `--torcontrol` ile kullanılan bir dinleyici, loopback adresinde açık kalır.",
   "node.privacy.names": "Onion ve I2P eşleri adla çalışır (`--addnode <name>.onion`); vekilleri için `--onion` ve `--i2pproxy` kullanılır.",
   "node.privacy.inbound": "**Tor üzerinden gelen:** `--onionbind 127.0.0.1:<port>`, onion hizmetinizin işaret edeceği ikinci bir P2P dinleyicisi açar. Eşleri onion eşi sayılır, IP yasaklarından ayrı tutulur ve `--externalip <name>.onion` hizmeti duyurur.",
   "node.privacy.torcontrol": "`--torcontrol 127.0.0.1:9051`, düğümün zaten çalışan bir Tor yazılımının kontrol portu üzerinden kendi onion hizmetini kurmasını sağlar. Onion adresi bir başlatmadan diğerine aynı kalır.",

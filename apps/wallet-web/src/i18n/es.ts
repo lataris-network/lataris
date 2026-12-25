@@ -1697,6 +1697,7 @@ export const es: Catalogue = {
   "err.no_wallet": "Todavía no hay una billetera aquí. Primero crea una o restaura una.",
   "err.watch_only": "Esta es una billetera de solo lectura. Puedes ver los pagos, pero no puedes gastar.",
   "err.wallet_exists": "Ya existe una billetera aquí.",
+  "err.wallet_unfinished": "La carpeta de la billetera contiene una billetera que no se terminó de crear: falta su base de datos. Para terminarla, restáurala con sus palabras de recuperación y su contraseña. Para crear otra billetera, primero mueve el archivo wallet.ltw fuera de la carpeta de la billetera y consérvalo.",
   "err.key_pool_empty": "No quedan direcciones sin usar. Desbloquea la billetera para crear más. Una billetera de solo lectura necesita más direcciones de la billetera que firma.",
   "err.wallet_wrong_network": "Esta billetera es para una red diferente.",
   "err.bad_wallet_file": "Esta billetera no puede abrir este archivo de billetera.",

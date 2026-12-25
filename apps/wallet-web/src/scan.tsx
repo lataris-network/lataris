@@ -28,6 +28,17 @@ export function cameraAvailable(): boolean {
   return typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
 }
 
+/**
+ * What the scanner asks the camera for: the one facing away, at 1280 x 720 where it has that. A browser asked for no
+ * size gives 640 x 480, too few pixels for the dense codes of an animated frame (of simulated camera pictures of
+ * 500-byte frames, apps/mobile/scripts/qrcamera.mjs, about half as many are read). "ideal" never makes a camera
+ * unusable: one without that size gives its nearest.
+ */
+export const CAMERA_CONSTRAINTS: MediaStreamConstraints = {
+  video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } },
+  audio: false,
+};
+
 /** Why the camera did not open: the person or the system refused it, or there is none to use just now. */
 export type CameraFault = "refused" | "unavailable";
 
@@ -86,7 +97,7 @@ export function QrScanner({ onText, label }: { onText: (text: string) => void; l
     const start = async () => {
       try {
         stream = await openCamera(
-          () => navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false }),
+          () => navigator.mediaDevices.getUserMedia(CAMERA_CONSTRAINTS),
           () => stopped,
         );
       } catch (e) {

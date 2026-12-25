@@ -117,7 +117,7 @@ devnet/down.sh`}</Block>
 
       <Section id="privacy" title={x.t("node.privacy.title")}>
         <ul>
-          <li>{nowrap(x.rich("node.privacy.proxy"), "--listen")}</li>
+          <li>{nowrap(x.rich("node.privacy.proxy"), "--listen", "--onionbind", "--torcontrol")}</li>
           <li>{nowrap(x.rich("node.privacy.names"), "--onion", "--i2pproxy")}</li>
           <li>{x.rich("node.privacy.inbound")}</li>
           <li>{nowrap(x.rich("node.privacy.torcontrol"), "--torcontrol 127.0.0.1:9051")}</li>

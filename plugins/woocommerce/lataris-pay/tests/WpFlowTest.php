@@ -686,6 +686,58 @@ test(
 );
 
 test(
+	'a paid order stays as it is while the operator rescans the wallet, however long that takes',
+	static function (): void {
+		foreach ( array( 'found again', 'gone' ) as $end ) {
+			$w     = shop();
+			$order = place( $w, cur() );
+			$w->result( cur( array( 'status' => 'paid', 'received' => 150000000, 'confirmations' => 40, 'txids' => array( W_TX1 ) ) ) );
+			$w->result( work( 40, 2400 ) );
+			Orders::check( 12, 'test' );
+			same( 'processing', $order->status, 'paid' );
+			$notes     = $order->notes;
+			$w->at_tip = false;
+			$scanning  = true;
+			$invoice   = cur( array( 'status' => 'pending', 'received' => 150000000, 'unconfirmed' => 150000000, 'txids' => array( W_TX1 ) ) );
+			$w->fallback = static function ( array $req ) use ( &$scanning, &$invoice ): array {
+				$result = array(
+					'getinvoice'     => $invoice,
+					'getwalletinfo'  => array( 'loaded' => true, 'network' => 'regtest', 'synced_height' => $scanning ? 20 : 160, 'node_height' => 160, 'sync_error' => null, 'rescanning' => $scanning, 'restore_scanning' => false ),
+					'gettransaction' => work( 40, 2400 ),
+				)[ $req['method'] ] ?? null;
+				return array( 'status' => 200, 'body' => json_encode( array( 'jsonrpc' => '2.0', 'id' => $req['id'], 'result' => $result ) ) );
+			};
+			for ( $i = 0; $i < 10; $i++ ) {
+				Orders::check( 12, 'test' );
+			}
+			same( 'processing', $order->status, 'ten checks during the scan: still paid' );
+			same( P::PAID, $order->get_meta( Orders::META_STATE ), 'and paid to the plugin' );
+			same( $notes, $order->notes, 'nothing is written on the order' );
+			same( '1', $order->get_meta( Orders::META_OPEN ), 'it stays watched' );
+			check( (int) $order->get_meta( Orders::META_NEXT ) <= time() + 300, 'and is looked at again within five minutes' );
+			// One answer that the wallet has no such payment request is not the sixth in a row.
+			$kept    = $invoice;
+			$invoice = null;
+			Orders::check( 12, 'test' );
+			$invoice = $kept;
+			same( '1', $order->get_meta( Orders::META_OPEN ), 'still watched after an answer that cannot be used' );
+			// The scan is done.
+			$scanning = false;
+			if ( 'found again' === $end ) {
+				$invoice = cur( array( 'status' => 'paid', 'received' => 150000000, 'confirmations' => 41, 'txids' => array( W_TX1 ) ) );
+			}
+			Orders::check( 12, 'test' );
+			if ( 'found again' === $end ) {
+				same( 'processing', $order->status, 'the payment is where it was: paid' );
+				same( $notes, $order->notes, 'without a word' );
+			} else {
+				same( 'on-hold', $order->status, 'the payment is in no block any more: held' );
+			}
+		}
+	}
+);
+
+test(
 	'the wallet credential never goes through a WordPress proxy, and the bypass covers only the plugin\'s own request',
 	static function (): void {
 		$w                      = shop();
@@ -827,7 +879,7 @@ test(
 		same( null, \LatarisPay\WP\Lock::acquire( 'order_77', 60 ), 'the old holder\'s release left the new holder\'s lock in place' );
 		\LatarisPay\WP\Lock::release( 'order_77', $new );
 		check( is_string( \LatarisPay\WP\Lock::acquire( 'order_77', 60 ) ), 'the new holder\'s release frees it' );
-		check( Orders::CHECK_LOCK >= ( 2 + P::MAX_PAYMENTS ) * \LatarisPay\Core\WalletClient::TIMEOUT, 'a check\'s lock outlasts the most wallet calls one check makes' );
+		check( Orders::CHECK_LOCK >= ( 3 + 2 * P::MAX_PAYMENTS ) * \LatarisPay\Core\WalletClient::TIMEOUT, 'a check\'s lock outlasts the most wallet calls one check makes' );
 	}
 );
 

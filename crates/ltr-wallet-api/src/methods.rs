@@ -214,7 +214,8 @@ pub fn wallet_err(e: &WalletError) -> RpcError {
         // Not a parameter at fault: what this wallet, or this wallet directory, is.
         WalletError::Reasoned {
             reason:
-                reason @ ("multisig_keys_exist"
+                reason @ ("wallet_unfinished"
+                | "multisig_keys_exist"
                 | "no_multisig_keys"
                 | "invoice_shared_wallet"
                 | "shared_keys_used_up"),

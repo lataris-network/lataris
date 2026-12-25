@@ -855,7 +855,7 @@ export const ja: Readonly<Record<string, string>> = {
   "node.pruning.li4": "もう保存していないブロックのトランザクション証明（`verifytxoutproof`）も、証明にはヘッダーだけが必要なので、引き続き検証できます。",
 
   "node.privacy.title": "Tor、onion、I2P のピア",
-  "node.privacy.proxy": "`--proxy 127.0.0.1:9050` は、すべての発信接続を Tor（または別の SOCKS5 プロキシ）経由にし、ピアごとに 1 本の回線を使います。その後、`--listen` を加えない限り、ノードは待ち受けを止めます。",
+  "node.privacy.proxy": "`--proxy 127.0.0.1:9050` は、すべての発信接続を Tor（または別の SOCKS5 プロキシ）経由にし、ピアごとに 1 本の回線を使います。その後、`--listen` を加えない限り、ノードは待ち受けを止めます。`--onionbind` で開いたリスナーや `--torcontrol` で使うリスナーは、ループバックアドレスで開いたままです。",
   "node.privacy.names": "onion と I2P のピアは名前で動作し（`--addnode <name>.onion`）、そのプロキシには `--onion` と `--i2pproxy` を使います。",
   "node.privacy.inbound": "**Tor 経由の着信：** `--onionbind 127.0.0.1:<port>` は、onion サービスの向け先となる 2 つ目の P2P リスナーを開きます。そのピアは onion ピアとして数えられ、IP の禁止とは別に扱われ、`--externalip <name>.onion` でサービスを知らせます。",
   "node.privacy.torcontrol": "`--torcontrol 127.0.0.1:9051` を指定すると、ノードは、すでに動作している Tor の制御ポートを通して自分の onion サービスを用意します。onion アドレスは、起動し直しても変わりません。",

@@ -9,8 +9,10 @@
 //!   [`ROLL_AFTER`] nonces a worker rolls its extranonce: a new coinbase, a new witness root, a
 //!   fresh nonce space. The header time follows the clock (never below the template's `mintime`).
 //!   When the key changes, workers drop their machines and the dataset is rebuilt for the new key.
-//! - The **calling thread** submits solutions with `submitblock` and keeps the statistics.
+//! - The **calling thread** submits solutions with `submitblock`, keeps the statistics, and starts a
+//!   thread that ended again ([`Post`]).
 
+use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, PoisonError, RwLock};
@@ -158,13 +160,15 @@ fn template_loop(shared: &Shared, fetch: &dyn Fn(Option<&str>) -> Result<Value, 
     }
 }
 
+/// One mining thread, until the miner stops. An error when it cannot go on: the calling thread then
+/// starts it again, with a new virtual machine ([`Post`]).
 fn worker(
     index: usize,
     shared: &Shared,
     config: &MinerConfig,
     found: &Sender<Block>,
     preparer: &Preparer,
-) {
+) -> Result<(), String> {
     let mut extranonce = 0u64;
     let mut slot: Option<RxSearch> = None;
     while !shared.stop.load(Ordering::Relaxed) {
@@ -177,23 +181,17 @@ fn worker(
             .as_ref()
             .is_none_or(|s| s.prepared().seed != job.seed_hash)
         {
-            slot = None;
-            match preparer
-                .get(&job.seed_hash)
-                .and_then(|p| RxSearch::new(p, preparer.large_pages()))
-            {
-                Ok(s) => slot = Some(s),
-                Err(e) => {
-                    tracing::error!(error = %e, "RandomX not ready; retrying");
-                    std::thread::sleep(Duration::from_secs(1));
-                    continue;
-                }
-            }
+            drop(slot.take());
+            slot = Some(
+                preparer
+                    .get(&job.seed_hash)
+                    .and_then(|p| RxSearch::new(p, preparer.large_pages()))
+                    .map_err(|e| format!("RandomX is not ready: {e}"))?,
+            );
         }
         let Some(search) = slot.as_mut() else {
             continue;
         };
-        let mut failed = false;
         'roll: loop {
             let mut extra = config.tag.clone();
             extra.extend_from_slice(&u16::try_from(index).unwrap_or(u16::MAX).to_le_bytes());
@@ -201,8 +199,7 @@ fn worker(
             extranonce = extranonce.wrapping_add(1);
             let mut block = job.block(&config.payee, &extra, unix_now());
             let Ok(mut bytes) = <[u8; HEADER_LEN]>::try_from(block.header.encode()) else {
-                tracing::error!("header is not 120 bytes");
-                return;
+                return Err(format!("a header is not {HEADER_LEN} bytes"));
             };
             let mut nonce = 0u64;
             while nonce < config.roll_after {
@@ -217,14 +214,9 @@ fn worker(
                 let time = unix_now().max(job.min_time);
                 set_time(&mut bytes, time);
                 let count = search.batch().clamp(1, config.roll_after - nonce);
-                let out = match search.search(&bytes, nonce, count, &job.target, 1) {
-                    Ok(o) => o,
-                    Err(e) => {
-                        tracing::error!(error = %e, "RandomX search failed; starting it again");
-                        failed = true;
-                        break 'roll;
-                    }
-                };
+                let out = search
+                    .search(&bytes, nonce, count, &job.target, 1)
+                    .map_err(|e| format!("the RandomX search failed: {e}"))?;
                 shared.hashes.fetch_add(out.tried, Ordering::Relaxed);
                 if let Some(hit) = out.hits.first() {
                     block.header.time = time;
@@ -241,16 +233,125 @@ fn worker(
             }
             shared.rolls.fetch_add(1, Ordering::Relaxed);
         }
-        if failed {
-            // A new virtual machine in the next round.
-            slot = None;
-            std::thread::sleep(Duration::from_secs(1));
+    }
+    Ok(())
+}
+
+/// The pause before a thread that ended is started again; it doubles with each failure in a row, up to
+/// [`PAUSE_MAX`].
+const PAUSE_FIRST: Duration = Duration::from_secs(1);
+/// The longest pause.
+const PAUSE_MAX: Duration = Duration::from_secs(60);
+/// A thread that ran this long before it ended starts a new count of failures.
+const RAN_WELL: Duration = Duration::from_secs(600);
+/// This many failures of one thread in a row end the run (after about two minutes of pauses): what is
+/// wrong then is not passing, and a program that ends is started afresh by its service manager.
+const GIVE_UP: u32 = 8;
+
+type Running = JoinHandle<Result<(), String>>;
+
+/// A thread of the miner and how to start it: one that ends while the miner runs is started again, so
+/// that the others do not go on without it unnoticed. (A panic ends the whole program where panics
+/// abort, as in the release builds.)
+struct Post {
+    name: String,
+    start: Box<dyn Fn() -> io::Result<Running>>,
+    thread: Option<Running>,
+    began: Instant,
+    again_at: Instant,
+    /// Failures in a row.
+    failures: u32,
+}
+
+impl Post {
+    /// A thread named `name` that runs `work`, started at the first [`Post::look`].
+    fn new(name: String, work: impl Fn() -> Result<(), String> + Clone + Send + 'static) -> Self {
+        let start = {
+            let name = name.clone();
+            move || {
+                std::thread::Builder::new()
+                    .name(name.clone())
+                    .spawn(work.clone())
+            }
+        };
+        let now = Instant::now();
+        Self {
+            name,
+            start: Box::new(start),
+            thread: None,
+            began: now,
+            again_at: now,
+            failures: 0,
         }
+    }
+
+    /// See, at `now`, that the thread runs: one that ended is started again after a pause (`first_pause`, then
+    /// twice as long each time). The first failure in a row is logged; the last of [`GIVE_UP`] is the
+    /// error returned.
+    fn look(&mut self, now: Instant, first_pause: Duration) -> Result<(), String> {
+        let why = match self.thread.take() {
+            Some(t) if !t.is_finished() => {
+                self.thread = Some(t);
+                return Ok(());
+            }
+            Some(t) => match t.join() {
+                Ok(Ok(())) => "it ended".to_owned(),
+                Ok(Err(why)) => why,
+                Err(_) => "it panicked".to_owned(),
+            },
+            None if now < self.again_at => return Ok(()),
+            None => {
+                self.began = now;
+                match (self.start)() {
+                    Ok(t) => {
+                        self.thread = Some(t);
+                        return Ok(());
+                    }
+                    Err(e) => format!("it cannot be started: {e}"),
+                }
+            }
+        };
+        if now.saturating_duration_since(self.began) >= RAN_WELL {
+            self.failures = 0;
+        }
+        self.failures += 1;
+        let (name, failures) = (&self.name, self.failures);
+        if failures >= GIVE_UP {
+            return Err(format!(
+                "the {name} thread failed {failures} times in a row, the last time: {why}"
+            ));
+        }
+        if failures == 1 {
+            tracing::error!(thread = %name, error = %why, "a thread of the miner stopped: it is started again");
+        } else {
+            tracing::debug!(thread = %name, error = %why, failures, "a thread of the miner stopped again");
+        }
+        self.again_at = now + (first_pause * (1 << (failures - 1))).min(PAUSE_MAX);
+        Ok(())
     }
 }
 
-/// Mine with `client` until `stop` is set or `config.max_blocks` blocks were accepted.
-pub fn run(client: &Arc<Client>, config: &MinerConfig, stop: &Arc<AtomicBool>) -> Summary {
+/// Mine with `client` until `stop` is set or `config.max_blocks` blocks were accepted. An error when one
+/// of the miner's threads keeps failing.
+pub fn run(
+    client: &Arc<Client>,
+    config: &MinerConfig,
+    stop: &Arc<AtomicBool>,
+) -> Result<Summary, String> {
+    run_with(client, config, PAUSE_FIRST, stop, worker)
+}
+
+/// [`run`] with mining threads that do `work` (tests bring their own).
+fn run_with(
+    client: &Arc<Client>,
+    config: &MinerConfig,
+    first_pause: Duration,
+    stop: &AtomicBool,
+    work: impl Fn(usize, &Shared, &MinerConfig, &Sender<Block>, &Preparer) -> Result<(), String>
+    + Clone
+    + Send
+    + 'static,
+) -> Result<Summary, String> {
     let shared = Arc::new(Shared {
         job: RwLock::new(None),
         stop: AtomicBool::new(false),
@@ -258,11 +359,11 @@ pub fn run(client: &Arc<Client>, config: &MinerConfig, stop: &Arc<AtomicBool>) -
         rolls: AtomicU64::new(0),
     });
     let (found_tx, found_rx) = mpsc::channel::<Block>();
-    let mut handles: Vec<JoinHandle<()>> = Vec::new();
+    let mut posts = Vec::new();
     {
         let shared = Arc::clone(&shared);
         let client = Arc::clone(client);
-        handles.push(std::thread::spawn(move || {
+        posts.push(Post::new("template".to_owned(), move || {
             let fetch = |id: Option<&str>| {
                 let params = id.map_or_else(|| json!([]), |id| json!([{ "longpollid": id }]));
                 client
@@ -270,6 +371,7 @@ pub fn run(client: &Arc<Client>, config: &MinerConfig, stop: &Arc<AtomicBool>) -
                     .map_err(|e| e.to_string())
             };
             template_loop(&shared, &fetch);
+            Ok(())
         }));
     }
     let cpu_threads = config.threads.max(1);
@@ -279,17 +381,26 @@ pub fn run(client: &Arc<Client>, config: &MinerConfig, stop: &Arc<AtomicBool>) -
         let config = config.clone();
         let found_tx = found_tx.clone();
         let preparer = Arc::clone(&preparer);
-        handles.push(std::thread::spawn(move || {
-            worker(i, &shared, &config, &found_tx, &preparer);
+        let work = work.clone();
+        posts.push(Post::new(format!("mining-{i}"), move || {
+            work(i, &shared, &config, &found_tx, &preparer)
         }));
     }
-    drop(found_tx);
 
     let start = Instant::now();
     let mut summary = Summary::default();
     let mut last_report = (Instant::now(), 0u64);
     tracing::info!(cpu_threads, "mining");
-    while !stop.load(Ordering::Relaxed) {
+    let ended = loop {
+        if stop.load(Ordering::Relaxed) {
+            break Ok(());
+        }
+        if let Err(why) = posts
+            .iter_mut()
+            .try_for_each(|p| p.look(Instant::now(), first_pause))
+        {
+            break Err(why);
+        }
         match found_rx.recv_timeout(Duration::from_millis(200)) {
             Ok(block) => {
                 summary.found += 1;
@@ -312,11 +423,11 @@ pub fn run(client: &Arc<Client>, config: &MinerConfig, stop: &Arc<AtomicBool>) -
                     }
                 }
                 if config.max_blocks > 0 && summary.accepted >= config.max_blocks {
-                    break;
+                    break Ok(());
                 }
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+            // Never disconnected: every mining thread's post holds a sender.
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {}
         }
         let (at, hashes) = last_report;
         if at.elapsed() >= config.stats_every {
@@ -333,14 +444,14 @@ pub fn run(client: &Arc<Client>, config: &MinerConfig, stop: &Arc<AtomicBool>) -
             );
             last_report = (Instant::now(), now_hashes);
         }
-    }
+    };
     shared.stop.store(true, Ordering::Relaxed);
     summary.hashes = shared.hashes.load(Ordering::Relaxed);
     summary.rolls = shared.rolls.load(Ordering::Relaxed);
     summary.elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     // The template thread may be inside a long-poll (up to 60 s): don't wait for it.
-    drop(handles);
-    summary
+    drop(posts);
+    ended.map(|()| summary)
 }
 
 #[cfg(test)]
@@ -390,7 +501,7 @@ mod tests {
         };
         let found = rx.recv_timeout(Duration::from_secs(30));
         shared.stop.store(true, Ordering::Relaxed);
-        assert!(handle.join().is_ok(), "the worker stops when asked");
+        assert_eq!(handle.join().ok(), Some(Ok(())), "it stops when asked");
         let block = found.unwrap_or_else(|e| panic!("{e}"));
         let target = ltr_consensus::pow::target_from_compact(block.header.bits).unwrap_or_default();
         // The block's RandomX-LTR hash under the job's key meets its target ([POW-3]).
@@ -406,5 +517,104 @@ mod tests {
             "a solved job is stale"
         );
         assert_eq!(block.compute_merkle_root(), Some(block.header.merkle_root));
+    }
+
+    /// A miner without a node (nothing listens on its port) whose mining threads do `work`.
+    fn run_without_a_node(
+        threads: usize,
+        stop: &AtomicBool,
+        work: impl Fn(usize, &Shared) -> Result<(), String> + Clone + Send + 'static,
+    ) -> Result<Summary, String> {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .unwrap()
+            .port();
+        let url = format!("http://127.0.0.1:{port}");
+        let client = Arc::new(Client::with_user(&url, "u", "p", Duration::from_secs(5)));
+        let config = MinerConfig {
+            threads,
+            payee: ltr_consensus::testkit::TestKey::new(1).lock(),
+            tag: b"/test/".to_vec(),
+            max_blocks: 0,
+            stats_every: Duration::from_secs(60),
+            roll_after: 1,
+            mode: Mode::Light,
+            large_pages: false,
+        };
+        run_with(
+            &client,
+            &config,
+            Duration::from_millis(1),
+            stop,
+            move |i, shared, _, _, _| work(i, shared),
+        )
+    }
+
+    fn wait_for_the_stop(shared: &Shared) {
+        while !shared.stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_mining_thread_that_ends_is_started_again_and_the_others_go_on() {
+        let starts = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (seen, done) = (Arc::clone(&starts), Arc::clone(&stop));
+        let ran = run_without_a_node(2, &stop, move |i, shared| {
+            let start = seen[i].fetch_add(1, Ordering::Relaxed);
+            // The second thread fails, ends without a word, panics, and then runs.
+            match (i, start) {
+                (1, 0) => return Err("no memory".into()),
+                (1, 1) => return Ok(()),
+                (1, 2) => panic!("a test's"),
+                (1, 3) => done.store(true, Ordering::Relaxed),
+                _ => {}
+            }
+            wait_for_the_stop(shared);
+            Ok(())
+        });
+        assert!(ran.is_ok(), "{ran:?}");
+        let starts = [&starts[0], &starts[1]].map(|n| n.load(Ordering::Relaxed));
+        assert_eq!(starts, [1, 4], "how often each thread was started");
+    }
+
+    #[test]
+    fn a_mining_thread_that_keeps_failing_ends_the_run_with_its_reason() {
+        let stop = AtomicBool::new(false);
+        let ran = run_without_a_node(2, &stop, |i, shared| {
+            if i == 1 {
+                return Err("no memory".into());
+            }
+            wait_for_the_stop(shared);
+            Ok(())
+        });
+        assert_eq!(
+            ran,
+            Err("the mining-1 thread failed 8 times in a row, the last time: no memory".into())
+        );
+    }
+
+    #[test]
+    fn failures_far_apart_are_not_counted_together() {
+        let mut post = Post::new("mining-0".into(), || Err("no memory".into()));
+        let mut now = Instant::now();
+        // Start it, then see `ran` later that it ended.
+        let mut fail_after = |ran: Duration| {
+            now += PAUSE_MAX;
+            post.look(now, PAUSE_FIRST).unwrap();
+            while post.thread.as_ref().is_some_and(|t| !t.is_finished()) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            now += ran;
+            post.look(now, PAUSE_FIRST)
+        };
+        for _ in 0..3 {
+            fail_after(RAN_WELL).unwrap();
+            for _ in 2..GIVE_UP {
+                fail_after(Duration::ZERO).unwrap();
+            }
+        }
+        fail_after(Duration::ZERO).unwrap_err();
     }
 }

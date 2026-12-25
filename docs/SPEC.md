@@ -1545,8 +1545,9 @@ Identifiers are `[WAL-n]`; they are tested like consensus rules.
   The plaintext of a row is padded with zeros to a multiple of 256 bytes; every row has a fresh random nonce.
   The database stores the header, never a key. Only these stay in plaintext: the meta records `version` (2 for
   an encrypted database, so a reader that does not know this rule refuses it), `network`, `kind` and `dbcrypt`;
-  the synced block hashes by height (public chain data, which show the wallet's birth height and how far it
-  synced); the number of rows and each row's padded size. Every address, public key, transaction, label,
+  the SHA-256 of the `wallet.ltw` a new wallet was made with (table `creation`, read only to finish a creation
+  that stopped); the synced block hashes by height (public chain data, which show the wallet's birth height and
+  how far it synced); the number of rows and each row's padded size. Every address, public key, transaction, label,
   invoice, cursor, event and swap is a sealed row. A swap row (kind 8, docs/SWAPS.md) holds one swap's record
   under its 16-byte id, or the swap counter `n` (u32) under the key `counter`; a browser vault ([WAL-14])
   holds none, and 6 and 7 are its own kinds. A reader refuses a header whose check does not open (wrong

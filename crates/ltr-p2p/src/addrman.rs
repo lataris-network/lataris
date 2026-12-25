@@ -6,7 +6,7 @@
 //! which slot an address takes. So a flood of addresses from a few networks cannot take over
 //! the table (an eclipse attack).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -382,10 +382,14 @@ impl AddrMan {
             self.place(e, pos, now);
         }
         self.overlays = names;
-        let held: std::collections::HashSet<IpAddr> =
-            self.entries.keys().map(SocketAddr::ip).collect();
+        let held = self.held_ips();
         self.overlays
             .retain(|ip, (_, given)| *given || held.contains(&IpAddr::V6(*ip)));
+    }
+
+    /// The IP addresses that have an entry, whatever the port: to look up many names at once.
+    fn held_ips(&self) -> HashSet<IpAddr> {
+        self.entries.keys().map(SocketAddr::ip).collect()
     }
 
     /// Remember `o` as an operator-given name (`--addnode`, `--connect`).
@@ -797,10 +801,11 @@ impl AddrMan {
         let entries: Vec<Entry> = placed.into_iter().map(|(e, _)| e.clone()).collect();
         ltr_primitives::encode::write_vec(&mut out, &entries);
         // The overlay names of saved entries ([P2P-22]): network id ‖ key.
+        let held = self.held_ips();
         let mut names: Vec<(&Ipv6Addr, &Overlay)> = self
             .overlays
             .iter()
-            .filter(|(ip, _)| self.entries.keys().any(|a| a.ip() == IpAddr::V6(**ip)))
+            .filter(|(ip, _)| held.contains(&IpAddr::V6(**ip)))
             .map(|(ip, (o, _))| (ip, o))
             .collect();
         names.sort_by_key(|(ip, _)| **ip);
@@ -1015,8 +1020,7 @@ mod tests {
                 added += 1;
             }
         }
-        let buckets: std::collections::HashSet<usize> =
-            am.entries.values().map(|(_, p)| p.bucket).collect();
+        let buckets: HashSet<usize> = am.entries.values().map(|(_, p)| p.bucket).collect();
         let per_source = usize::try_from(NEW_BUCKETS_PER_SOURCE).unwrap_or(0);
         assert!(buckets.len() <= per_source, "{} buckets", buckets.len());
         assert!(added <= per_source * BUCKET_SIZE);
@@ -1271,6 +1275,48 @@ mod tests {
     }
 
     #[test]
+    fn a_table_full_of_names_is_saved_at_once_and_reads_back_the_same() {
+        // covers: [P2P-9] [P2P-22]
+        const NAMES: usize = 15_000;
+        let mut am = AddrMan::new([3; 32]);
+        // A name of the operator's that no address has: it is not saved.
+        am.register(onion(1));
+        for i in 0u32.. {
+            if am.overlays.len() > NAMES {
+                break;
+            }
+            let mut o = onion(2);
+            if i % 2 == 0 {
+                o.net = Net::I2p;
+            }
+            o.key[..4].copy_from_slice(&i.to_le_bytes());
+            // From many places (one source reaches few buckets), and only where there is room:
+            // the table has 16,384 places.
+            let src = ip([8, i.to_le_bytes()[0], 8, 8]);
+            // Every twentieth name with a second port.
+            for port in 0..=u16::from(i % 20 == 0) {
+                let addr = SocketAddr::new(IpAddr::V6(o.internal_ip()), 47_333 + port);
+                let place = am.new_pos(&addr, &group(&src));
+                if am.cell(place).is_some_and(|c| c.is_none()) {
+                    am.add_overlay(&ta([0, 0, 0, 0], addr.port()), o, &src, NOW);
+                }
+            }
+        }
+        let start = Instant::now();
+        let saved = am.serialize();
+        let took = start.elapsed();
+        println!("{NAMES} names, {} addresses: {took:?}", am.len());
+        // Looking through every address for every name took more than three seconds here (a debug build).
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        let re = AddrMan::deserialize(&saved, NOW).unwrap();
+        assert_eq!((re.len(), re.overlays.len()), (am.len(), NAMES));
+        for a in am.entries.keys() {
+            assert_eq!(re.overlay(&a.ip()), am.overlay(&a.ip()));
+        }
+        assert_eq!(re.serialize(), saved);
+    }
+
+    #[test]
     fn names_stay_with_their_addresses_when_the_table_is_placed_again() {
         // covers: [P2P-22] [P2P-28]
         // Placing again lets worn-out entries go for others; one port of a name must not take the name
@@ -1290,9 +1336,11 @@ mod tests {
         for a in am.entries.keys() {
             assert!(am.overlay(&a.ip()).is_some(), "{a} has lost its name");
         }
-        let held: std::collections::HashSet<IpAddr> =
-            am.entries.keys().map(SocketAddr::ip).collect();
-        assert_eq!(am.overlays.len(), held.len(), "and no other name is kept");
+        assert_eq!(
+            am.overlays.len(),
+            am.held_ips().len(),
+            "and no other name is kept"
+        );
     }
 
     #[test]
@@ -1319,7 +1367,7 @@ mod tests {
         assert!(AddrMan::deserialize(b"garbage", NOW).is_err());
 
         let mut rng = Rng::new();
-        let picks: std::collections::HashSet<SocketAddr> = (0..200)
+        let picks: HashSet<SocketAddr> = (0..200)
             .filter_map(|_| re.select(&mut rng, NOW + 3600, |_| false))
             .collect();
         assert_eq!(picks.len(), 2, "both tables are drawn from");
@@ -1373,7 +1421,7 @@ mod tests {
                 .values()
                 .filter(|(_, p)| p.tried)
                 .map(|(_, p)| p.bucket)
-                .collect::<std::collections::HashSet<_>>()
+                .collect::<HashSet<_>>()
                 .len()
         };
         let per_group = usize::try_from(TRIED_BUCKETS_PER_GROUP).unwrap();

@@ -3,7 +3,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use ::redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use ::redb::{
+    Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, TableHandle,
+};
 use ltr_primitives::encode::Encode;
 
 use super::{Batch, DBCRYPT_META, Loaded, PLAIN_META, corrupt};
@@ -22,6 +24,12 @@ const SAVINGS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("savings
 /// Swap rows (docs/SWAPS.md, [`RowKind::Swap`]) by key. A table of its own: wallets made before
 /// swaps have none.
 const SWAPS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("swaps");
+/// Which `wallet.ltw` a new wallet's database was made with ([`KEY_FILE`]), in plaintext in an
+/// encrypted one too. Read only until the wallet is made. A table of its own: earlier releases
+/// never open it.
+const CREATION: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("creation");
+/// The key in [`CREATION`] of that file's SHA-256.
+const KEY_FILE: &str = "key_file";
 /// Sealed rows of an encrypted database ([WAL-13]), by row id.
 const SEALED: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("sealed");
 
@@ -91,6 +99,50 @@ impl RedbStore {
                 sealer: None,
             }),
         })
+    }
+
+    /// Whether the database at `path` holds no record but the key header an encrypted one starts
+    /// with ([`RedbStore::create`] stopped before a wallet was written to it).
+    pub(crate) fn is_blank(path: &Path) -> Result<bool> {
+        let db = Database::open(path)?;
+        let txn = db.begin_read()?;
+        if txn.list_multimap_tables()?.next().is_some() {
+            return Ok(false);
+        }
+        for table in txn.list_tables()? {
+            if table.name() == META.name() {
+                for item in txn.open_table(META)?.iter()? {
+                    if item?.0.value() != DBCRYPT_META {
+                        return Ok(false);
+                    }
+                }
+            } else if !txn.open_untyped_table(table)?.is_empty()? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Record the SHA-256 of the `wallet.ltw` this new database is made with.
+    pub(crate) fn set_key_file(&self, id: &[u8; 32]) -> Result<()> {
+        let txn = self.db.begin_write()?;
+        txn.open_table(CREATION)?.insert(KEY_FILE, id.as_slice())?;
+        txn.commit()?;
+        Ok(())
+    }
+
+    /// What [`RedbStore::set_key_file`] recorded.
+    pub(crate) fn key_file(&self) -> Result<Option<[u8; 32]>> {
+        let txn = self.db.begin_read()?;
+        let table = match txn.open_table(CREATION) {
+            Ok(table) => table,
+            Err(::redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        table
+            .get(KEY_FILE)?
+            .map(|v| v.value().try_into().map_err(|e| corrupt("key file", e)))
+            .transpose()
     }
 
     /// A plaintext meta record (readable while sealed only for [`PLAIN_META`]).

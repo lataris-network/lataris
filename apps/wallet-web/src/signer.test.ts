@@ -3,7 +3,7 @@
 // export (src/frames.ts).
 import { readFileSync } from "node:fs";
 import { formatNumber } from "@ltr/ui-kit";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type Decoded } from "./api";
 import { FrameCollector, framesIn, WATCH_FRAME_PREFIX } from "./frames";
 import { en } from "./i18n/en";
@@ -16,6 +16,7 @@ import {
   type DecodedOutput,
   exportFromPhone,
   fixed8,
+  PHONE_SIGNER_OFFERED,
   RESTORE_WINDOW,
   relativeLock,
   sameJudgement,
@@ -177,6 +178,31 @@ describe("exact amounts", () => {
     expect(fixed8(2_100_000_000_000_000)).toBe("21000000.00000000");
     expect(fixed8(-1)).toBe("");
     expect(fixed8(0.5)).toBe("");
+  });
+});
+
+describe("the door to a phone", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  const offered = async () => {
+    vi.resetModules();
+    return (await import("./signer")).PHONE_SIGNER_OFFERED;
+  };
+
+  it("is shut in the normal build", async () => {
+    expect(PHONE_SIGNER_OFFERED).toBe(false);
+    for (const value of [undefined, "", "0", "true"]) {
+      vi.stubEnv("VITE_PHONE_SIGNER", value);
+      expect(await offered()).toBe(false);
+    }
+  });
+
+  it("opens only in a page built with VITE_PHONE_SIGNER=1", async () => {
+    vi.stubEnv("VITE_PHONE_SIGNER", "1");
+    expect(await offered()).toBe(true);
   });
 });
 

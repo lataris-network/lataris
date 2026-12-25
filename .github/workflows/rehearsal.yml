@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "Run everything (all), or only one emulator smoke test: Lataris Miner's (miner-smoke) or the wallet's (wallet-smoke), or only the browser wallet's Playwright suite (browser-wallet)"
+        description: "Run everything (all), or only one emulator smoke test: Lataris Miner's (miner-smoke) or the wallet's (wallet-smoke), or only the browser wallet's Playwright suite (browser-wallet); or build the offline signer's preview APKs and nothing else (signer-preview), which no other run does"
         type: choice
-        options: [all, miner-smoke, wallet-smoke, browser-wallet]
+        options: [all, miner-smoke, wallet-smoke, browser-wallet, signer-preview]
         default: all
       smoke_args:
         description: "Extra arguments for the wallet's smoke test, for example --only-signer (the offline signer phase alone; the one-node run is then skipped)"
@@ -52,7 +52,7 @@ jobs:
   # blocks under a 4 GB limit. The rehearsal publishes Caddy on 127.0.0.1 ports 80 and 443, free on a runner.
   staging:
     # By hand with only=miner-smoke, the other jobs are skipped.
-    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' && inputs.only != 'browser-wallet' }}
+    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' && inputs.only != 'browser-wallet' && inputs.only != 'signer-preview' }}
     name: staging rehearsal, smoke test, seed memory under 4 GB
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -127,7 +127,7 @@ jobs:
   # ports 80 and 443, free on a runner (its own job, so never beside the regtest one).
   staging-main:
     # By hand with only=miner-smoke, the other jobs are skipped.
-    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' && inputs.only != 'browser-wallet' }}
+    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' && inputs.only != 'browser-wallet' && inputs.only != 'signer-preview' }}
     name: staging rehearsal of main, smoke test, seed memory under 4 GB
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -200,7 +200,7 @@ jobs:
   # mode, 256 MiB each, so the whole devnet is some 5 GB, well inside the runner's 16.
   devnet:
     # By hand with only=miner-smoke, the other jobs are skipped.
-    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' && inputs.only != 'browser-wallet' }}
+    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' && inputs.only != 'browser-wallet' && inputs.only != 'signer-preview' }}
     name: devnet end-to-end success check
     runs-on: ubuntu-24.04
     timeout-minutes: 300
@@ -268,7 +268,7 @@ jobs:
   # more, a good hour on top of every push. The browser wallet has a suite and a job of its own, below.
   browsers:
     # By hand with only=miner-smoke, the other jobs are skipped.
-    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' && inputs.only != 'browser-wallet' }}
+    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' && inputs.only != 'browser-wallet' && inputs.only != 'signer-preview' }}
     name: Playwright on Firefox and WebKit - website, wallet
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -330,7 +330,7 @@ jobs:
   # runs in the page alone, on its WebAssembly core. A job here, not in check.yml: it builds the regtest core and a
   # browser build of its own. Chromium only, as the suite is written. Alone by hand: only=browser-wallet.
   browser-wallet:
-    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' }}
+    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' && inputs.only != 'signer-preview' }}
     name: Playwright on Chromium - browser wallet
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -402,7 +402,7 @@ jobs:
   # and the nodes want exist.
   android-smoke:
     # By hand with only=miner-smoke, the other jobs are skipped.
-    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'browser-wallet' }}
+    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'browser-wallet' && inputs.only != 'signer-preview' }}
     name: Android app - emulator smoke test (x86_64, 16 KB pages, KVM)
     runs-on: ubuntu-24.04
     # The two runs, each tried once more when it fails, and the offline signer phase (a second wallet creation, 200
@@ -597,7 +597,7 @@ jobs:
   # charging and heat, Stop, and no start by itself after the app is killed.
   miner-smoke:
     name: Lataris Miner - emulator smoke test (x86_64, 16 KB pages, KVM)
-    if: ${{ inputs.only != 'wallet-smoke' && inputs.only != 'browser-wallet' }}
+    if: ${{ inputs.only != 'wallet-smoke' && inputs.only != 'browser-wallet' && inputs.only != 'signer-preview' }}
     runs-on: ubuntu-24.04
     # Four reboots of the emulator, two updates in place and two kills of the miner's process, each followed by a block
     # the node accepts or a minute of watching that nothing runs, and a run of two minutes before each (no quick end): a
@@ -736,3 +736,74 @@ jobs:
             smoke-tmp/**/*.log
           retention-days: 14
           if-no-files-found: warn
+
+  # The offline signer's preview (docs/ANDROID.md, "Signer preview"): an app of its own for trying the signer's codes
+  # with a real phone's camera, testnet only, signed with the debug key this runner makes for itself. By hand only,
+  # with only=signer-preview. No Environment and no secret; its APKs are never part of a release (check-apk.sh).
+  signer-preview:
+    name: offline signer preview - debug-signed APKs (arm64, x86_64), testnet only
+    if: ${{ inputs.only == 'signer-preview' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: the APK rules (apps/mobile/scripts/signing_test.sh)
+        run: apps/mobile/scripts/signing_test.sh
+      - name: Tauri's Linux build dependencies (the build scripts of the app's crate)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            librsvg2-dev libayatana-appindicator3-dev libxdo-dev
+      - name: Rust toolchain from rust-toolchain.toml, and the Android targets
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-linux-android x86_64-linux-android
+          rustc -vV
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ env.ANDROID_JAVA_VERSION }}
+      - name: Android SDK - command-line tools (SHA-256 checked), platform, build-tools, NDK
+        run: |
+          export ANDROID_HOME="$HOME/android-sdk"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cmdline-tools.zip" \
+            "https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_CMDLINE_TOOLS_BUILD}_latest.zip"
+          echo "$ANDROID_CMDLINE_TOOLS_SHA256  $RUNNER_TEMP/cmdline-tools.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$RUNNER_TEMP/cmdline-tools"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          mv "$RUNNER_TEMP/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" --licenses < <(yes) > /dev/null
+          "$sdkmanager" --install "platforms;$ANDROID_PLATFORM" "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: pnpm, the version package.json names
+        run: npm install -g "pnpm@$PNPM_VERSION" && pnpm --version
+      - name: the web wallet's packages and the TypeScript SDK
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm -r --filter "./packages/*" --if-present run build
+      - name: the preview APKs (build-apk.sh --signer-preview), checked (check-apk.sh --signer-preview)
+        run: |
+          scripts/heavy.sh apps/mobile/scripts/retry-downloads.sh apps/mobile/scripts/build-apk.sh --signer-preview
+          for abi in arm64 x86_64; do
+            apps/mobile/scripts/check-apk.sh "apps/mobile/out/lataris-$abi-signer-preview.apk" --signer-preview
+          done
+          (cd apps/mobile/out && sha256sum lataris-*-signer-preview.apk | tee SHA256SUMS.signer-preview)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lataris-signer-preview
+          path: |
+            apps/mobile/out/lataris-arm64-signer-preview.apk
+            apps/mobile/out/lataris-x86_64-signer-preview.apk
+            apps/mobile/out/SHA256SUMS.signer-preview
+          retention-days: 7
+          if-no-files-found: error

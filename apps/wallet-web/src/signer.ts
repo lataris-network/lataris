@@ -80,9 +80,11 @@ export interface SignerBridge {
  * Whether a computer's wallet offers the offline phone: the door to a watch-only wallet made from a phone's export,
  * and "Show it to your phone" on a watch-only wallet's payment. Off, as the released Android app offers no signer
  * (docs/KNOWN_ISSUES.md, "The offline phone signer is not in the released apps"): a door to a phone nobody has would
- * lead nowhere. The phone's own screens follow the app's bridge below, not this.
+ * lead nowhere. The phone's own screens follow the app's bridge below, not this. On only in a page built with
+ * `VITE_PHONE_SIGNER=1`, to try the exchange with a signer preview (docs/ANDROID.md, "Signer preview"): no release
+ * script sets it.
  */
-export const PHONE_SIGNER_OFFERED: boolean = false;
+export const PHONE_SIGNER_OFFERED: boolean = import.meta.env.VITE_PHONE_SIGNER === "1";
 
 /** The app's calls, or null outside the Android app (or in an app older than the page). */
 export function signerBridge(): SignerBridge | null {

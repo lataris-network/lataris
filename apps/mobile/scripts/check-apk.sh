@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Check a built APK against its app's rules (docs/ANDROID.md, "Security"; the app is the wallet, org.lataris.wallet, or
 # Lataris Miner, org.lataris.miner, which badging names: each has its own permissions). Usage:
-#   scripts/check-apk.sh <apk> [--smoke|--debug-signed]
+#   scripts/check-apk.sh <apk> [--smoke|--debug-signed|--signer-preview]
 #     --smoke         the emulator test build, which must carry the override (debug-signed)
 #     --debug-signed  a test build of the release code signed with the debug key (build-apk.sh --debug-sign)
-# Without either, the APK is a release: signed with the release key, never the Android debug key.
+#     --signer-preview  the offline signer's preview (build-apk.sh --signer-preview): debug-signed, the application id
+#                     org.lataris.signerpreview, its name, and its marker in the library. No other mode takes it.
+# Without any, the APK is a release: signed with the release key, never the Android debug key.
 # Fails (exit 1) on the first rule broken.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -21,9 +23,11 @@ certs="$(apksigner verify --verbose --print-certs "$apk")"
 head -4 <<<"$certs"
 if grep -q "CN=Android Debug" <<<"$certs"; then
   case "$smoke" in
-    --smoke | --debug-signed) echo "signed with the Android debug key (a test build)" ;;
+    --smoke | --debug-signed | --signer-preview) echo "signed with the Android debug key (a test build)" ;;
     *) fail "signed with the Android debug key: a release APK is signed with the release key (docs/ANDROID.md, \"Release signing\")" ;;
   esac
+elif [ "$smoke" = "--signer-preview" ]; then
+  fail "a signer preview is signed with the Android debug key, never another"
 fi
 
 echo "== alignment (zip, 16 KB)"
@@ -34,7 +38,13 @@ aapt2 dump badging "$apk" > "$tmp/badging.txt"
 aapt2 dump xmltree --file AndroidManifest.xml "$apk" > "$tmp/manifest.txt"
 pkg="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" "$tmp/badging.txt")"
 case "$pkg" in
-  org.lataris.wallet | org.lataris.miner) echo "package: $pkg" ;;
+  org.lataris.wallet | org.lataris.miner)
+    [ "$smoke" != "--signer-preview" ] || fail "unexpected package '$pkg': a signer preview is org.lataris.signerpreview"
+    echo "package: $pkg" ;;
+  org.lataris.signerpreview)
+    [ "$smoke" = "--signer-preview" ] || fail "unexpected package '$pkg': a signer preview is never a release"
+    grep -q "^application-label:'Lataris Signer Preview'" "$tmp/badging.txt" || fail "the preview does not carry its own name"
+    echo "package: $pkg (test only)" ;;
   *) fail "unexpected package '$pkg'" ;;
 esac
 perms="$(grep -o "uses-permission: name='[^']*'" "$tmp/badging.txt" | sed "s/.*name='//;s/'//" | sort | tr '\n' ' ')"
@@ -46,10 +56,10 @@ for p in $perms; do
     # Biometric unlock (androidx.biometric's manifest): normal permissions, granted at install, never asked for.
     # USE_FINGERPRINT is the one Android 8 and 8.1 use.
     android.permission.USE_BIOMETRIC|android.permission.USE_FINGERPRINT)
-      [ "$pkg" = org.lataris.wallet ] || fail "$pkg asks for $p: only the wallet unlocks by biometrics" ;;
+      [ "$pkg" != org.lataris.miner ] || fail "$pkg asks for $p: only the wallet unlocks by biometrics" ;;
     # The wallet's QR scanner (Send, Transfer): asked for when the scanner is first opened.
     android.permission.CAMERA)
-      [ "$pkg" = org.lataris.wallet ] || fail "$pkg asks for $p: only the wallet scans QR codes" ;;
+      [ "$pkg" != org.lataris.miner ] || fail "$pkg asks for $p: only the wallet scans QR codes" ;;
     # Lataris Miner's foreground service (docs/ANDROID.md, "Lataris Miner"): the service and its type, the wake lock held
     # only while mining, and the notification; the boot, so mining the person left on goes on after a reboot; and
     # Android's question about battery optimisation ("Allow background use", offered, never required).
@@ -124,5 +134,19 @@ if [ "$smoke" = "--smoke" ]; then
 else
   [ "$found" = 0 ] || fail "a release build carries the smoke override"
   echo "release build: no smoke override"
+fi
+
+echo "== signer preview"
+# The `signer-preview` feature offers the offline signer: only the preview may carry it.
+found=0
+for so in "$tmp"/x/lib/*/*.so; do
+  grep -aq "LATARIS-SIGNER-PREVIEW" "$so" && found=1
+done
+if [ "$smoke" = "--signer-preview" ]; then
+  [ "$found" = 1 ] || fail "the signer preview does not carry the preview's code"
+  echo "signer preview: the signer is offered (test only)"
+else
+  [ "$found" = 0 ] || fail "a release build carries the signer preview"
+  echo "release build: no signer preview"
 fi
 echo OK

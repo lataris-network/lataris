@@ -450,8 +450,10 @@ p.flow-aside {
 }
 /* The four fee choices two by two, clear of the helper line above them. */
 .choices.fee-choices {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
   margin-top: var(--s-3);
+}
+.choices.fee-choices > * {
+  flex-basis: calc(50% - var(--s-2));
 }
 .review .card .ledger + .ledger {
   margin-top: var(--s-6);

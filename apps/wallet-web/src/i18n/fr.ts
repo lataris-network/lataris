@@ -1697,6 +1697,7 @@ export const fr: Catalogue = {
   "err.no_wallet": "Il n’y a pas encore de portefeuille ici. Créez-en un ou restaurez-en un d’abord.",
   "err.watch_only": "Il s’agit d’un portefeuille en consultation seule. Il peut voir les paiements, mais ne peut pas dépenser de pièces.",
   "err.wallet_exists": "Un portefeuille existe déjà ici.",
+  "err.wallet_unfinished": "Le dossier du portefeuille contient un portefeuille qui n’a pas été terminé : sa base de données manque. Pour le terminer, restaurez-le avec ses mots de récupération et son mot de passe. Pour créer un autre portefeuille, déplacez d’abord le fichier wallet.ltw hors du dossier du portefeuille et conservez-le.",
   "err.key_pool_empty": "Il ne reste aucune adresse inutilisée. Déverrouillez le portefeuille pour en créer d’autres. Un portefeuille en consultation seule a besoin d’adresses supplémentaires provenant du portefeuille qui signe.",
   "err.wallet_wrong_network": "Ce portefeuille est destiné à un autre réseau.",
   "err.bad_wallet_file": "Ce portefeuille ne peut pas ouvrir ce fichier de portefeuille.",

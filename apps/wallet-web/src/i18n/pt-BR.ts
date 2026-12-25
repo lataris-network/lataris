@@ -1697,6 +1697,7 @@ export const ptBR: Catalogue = {
   "err.no_wallet": "Ainda não há uma carteira aqui. Crie ou restaure uma primeiro.",
   "err.watch_only": "Esta é uma carteira somente para observação. Ela pode ver pagamentos, mas não pode gastar.",
   "err.wallet_exists": "Já existe uma carteira aqui.",
+  "err.wallet_unfinished": "A pasta da carteira contém uma carteira que não foi concluída: falta o banco de dados dela. Para concluí-la, restaure-a com as palavras de recuperação e a senha dela. Para criar outra carteira, primeiro mova o arquivo wallet.ltw para fora da pasta da carteira e guarde-o.",
   "err.key_pool_empty": "Não há mais endereços não utilizados. Desbloqueie a carteira para criar mais. Uma carteira somente para observação precisa receber mais endereços da carteira que assina.",
   "err.wallet_wrong_network": "Esta carteira é para outra rede.",
   "err.bad_wallet_file": "Este não é um arquivo de carteira que esta carteira possa abrir.",

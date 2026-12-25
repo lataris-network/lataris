@@ -2232,12 +2232,14 @@ fn an_empty_wallet_file_left_by_an_interrupted_creation_does_not_block_the_next(
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("wallet.ltw"), secrets).unwrap();
         if db {
-            std::fs::write(dir.join("wallet.redb"), b"").unwrap();
+            std::fs::write(dir.join("wallet.redb"), b"x").unwrap();
         }
-        assert!(matches!(
-            Wallet::create(&dir, NET, PW, &m, "", 0, opts()),
-            Err(WalletError::AlreadyExists(_))
-        ));
+        let refused = match Wallet::create(&dir, NET, PW, &m, "", 0, opts()) {
+            Err(WalletError::AlreadyExists(_)) => db,
+            Err(WalletError::Reasoned { reason, .. }) => !db && reason == "wallet_unfinished",
+            _ => false,
+        };
+        assert!(refused);
         assert_eq!(std::fs::read(dir.join("wallet.ltw")).unwrap(), secrets);
     }
 }

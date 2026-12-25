@@ -16,11 +16,28 @@ use serde::{Deserialize, Serialize};
 /// The file that keeps the choice, in the app's private storage.
 pub const FILE: &str = "network.json";
 
-/// The networks Settings offers, main first (a new install's).
-pub const CHOICES: [Network; 2] = [Network::Main, Network::Devnet];
+/// The networks Settings offers, a new install's first: main, then testnet.
+#[cfg(not(feature = "signer-preview"))]
+pub const CHOICES: &[Network] = &[Network::Main, Network::Devnet];
+
+/// The signer preview's: testnet only, never main ([`refused`]).
+#[cfg(feature = "signer-preview")]
+pub const CHOICES: &[Network] = &[Network::Devnet];
 
 /// A new install's network.
+#[cfg(not(feature = "signer-preview"))]
 pub const DEFAULT: Network = Network::Main;
+
+/// The signer preview's.
+#[cfg(feature = "signer-preview")]
+pub const DEFAULT: Network = Network::Devnet;
+
+/// Why this build starts no wallet on `network`, if it starts none: the signer preview never runs on main, where
+/// coins have value.
+pub fn refused(network: Network) -> Option<&'static str> {
+    (cfg!(feature = "signer-preview") && network == Network::Main)
+        .then_some("the signer preview runs on the testnet only")
+}
 
 /// The identifier the page and the file use for `network`: `main` or `devnet` (shown as Testnet).
 pub const fn id(network: Network) -> &'static str {
@@ -33,11 +50,12 @@ pub const fn id(network: Network) -> &'static str {
 
 /// The network of `id` among [`CHOICES`] (`testnet` is read as `devnet`, the name people see for it).
 pub fn parse(id: &str) -> Option<Network> {
-    match id {
-        "main" => Some(Network::Main),
-        "devnet" | "testnet" => Some(Network::Devnet),
-        _ => None,
-    }
+    let network = match id {
+        "main" => Network::Main,
+        "devnet" | "testnet" => Network::Devnet,
+        _ => return None,
+    };
+    CHOICES.contains(&network).then_some(network)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -93,6 +111,7 @@ pub fn save(files: &Path, network: Network) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(not(feature = "signer-preview"))]
     #[test]
     fn a_new_install_is_on_main() {
         let dir = tempfile::tempdir().unwrap();
@@ -101,6 +120,7 @@ mod tests {
         assert_eq!(CHOICES[0], DEFAULT, "main is offered first");
     }
 
+    #[cfg(not(feature = "signer-preview"))]
     #[test]
     fn an_install_with_testnet_data_and_no_choice_stays_on_testnet() {
         // What the app wrote before the choice existed: a wallet and a light client folder.
@@ -115,6 +135,7 @@ mod tests {
         assert_eq!(load(dir.path()), Network::Main);
     }
 
+    #[cfg(not(feature = "signer-preview"))]
     #[test]
     fn the_saved_choice_wins_over_what_is_on_disk() {
         let dir = tempfile::tempdir().unwrap();
@@ -139,6 +160,7 @@ mod tests {
         assert_eq!(load(dir.path()), Network::Devnet);
     }
 
+    #[cfg(not(feature = "signer-preview"))]
     #[test]
     fn an_unreadable_choice_moves_no_wallet() {
         let dir = tempfile::tempdir().unwrap();
@@ -156,6 +178,24 @@ mod tests {
         assert!(save(dir.path(), Network::Regtest).is_err());
     }
 
+    #[cfg(feature = "signer-preview")]
+    #[test]
+    fn the_signer_preview_knows_the_testnet_only() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(CHOICES, [Network::Devnet]);
+        assert_eq!(load(dir.path()), Network::Devnet, "a new install");
+        assert_eq!(parse("main"), None);
+        assert_eq!(parse("testnet"), Some(Network::Devnet));
+        assert!(save(dir.path(), Network::Main).is_err());
+        // A hand-written choice and a main wallet folder change nothing.
+        std::fs::write(dir.path().join(FILE), r#"{"network":"main"}"#).unwrap();
+        std::fs::create_dir_all(dir.path().join("wallet").join("main")).unwrap();
+        assert_eq!(load(dir.path()), Network::Devnet);
+        assert!(refused(Network::Main).is_some());
+        assert!(refused(Network::Devnet).is_none());
+    }
+
+    #[cfg(not(feature = "signer-preview"))]
     #[test]
     fn names_the_page_uses() {
         assert_eq!(parse("main"), Some(Network::Main));

@@ -19,6 +19,9 @@ pub mod bridge;
 pub mod connection;
 pub mod mode;
 pub mod network;
+// The smoke build is pinned to the test's regtest nodes: it is not also the preview.
+#[cfg(all(feature = "smoke", feature = "signer-preview"))]
+compile_error!("build with the smoke feature or the signer-preview feature, not both");
 pub mod node;
 pub mod phone;
 pub mod pow;
@@ -828,9 +831,12 @@ pub fn run() {
             .with_max_level(log::LevelFilter::Info)
             .with_tag("lataris"),
     );
-    // The offline signer is offered in the emulator smoke build only (`mode::set_offered`): elsewhere the page is
-    // told so before the shim runs, and the shim then defines no signer bridge.
-    mode::set_offered(cfg!(feature = "smoke"));
+    // The offline signer is offered in the emulator smoke build and the signer preview only
+    // (`mode::set_offered`): elsewhere the page is told so before the shim runs, and the shim then defines no signer
+    // bridge.
+    mode::set_offered(mode::offered_by_build());
+    #[cfg(feature = "signer-preview")]
+    log::warn!("{}: testnet only", mode::PREVIEW_MARKER);
     let shim = if mode::offered() {
         include_str!("shim.js").to_string()
     } else {
@@ -993,6 +999,7 @@ mod tests {
         assert!(allows_screenshots());
     }
 
+    #[cfg(not(feature = "signer-preview"))]
     #[test]
     fn a_new_install_is_on_main_and_offers_main_and_testnet() {
         let dir = tempfile::tempdir().unwrap();

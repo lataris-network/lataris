@@ -44,7 +44,7 @@ container's loopback only.
   `contrib/docker/test.sh`, the section on another user id on a folder of the host).
 - **Data** is the bind mount `${APP_DATA_DIR}/data/node:/data`. The folder is committed (`data/node/.gitkeep`), because Docker
   would create a missing one as root and the node could not write to it.
-- **The image is pinned by tag and digest** (`ghcr.io/lataris-network/lataris:0.1.1-p7@sha256:…`). `contrib/docker/pin-image.sh <tag> <digest>` writes them after an image is published, and
+- **The image is pinned by tag and digest** (`ghcr.io/lataris-network/lataris:0.1.1-p8@sha256:…`). `contrib/docker/pin-image.sh <tag> <digest>` writes them after an image is published, and
   `contrib/docker/pin-image.sh --check` fails on a placeholder digest of zeros.
 - **No `latest`, no `build:`**, `init: true`, `restart: on-failure`, `stop_grace_period: 2m` (the node saves its state on
   SIGTERM), a read-only root file system with a tmpfs `/tmp`, all capabilities dropped, `no-new-privileges`.

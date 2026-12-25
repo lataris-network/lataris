@@ -88,7 +88,8 @@ background check ends the node refuses `--txindex` and `--blockfilterindex`.
 
 ## Tor and I2P
 - `--proxy 127.0.0.1:9050` makes every outbound connection through Tor (or another SOCKS5 proxy), one circuit
-  per peer; the node then stops listening unless you add `--listen` (SPEC [P2P-21]). Clearnet peers are then
+  per peer; the node then stops listening unless you add `--listen` (SPEC [P2P-21]). A listener opened with
+  `--onionbind` or used with `--torcontrol` stays open on the loopback address. Clearnet peers are then
   reached through Tor exits, and no name is looked up. While nothing answers at that address, or something that is
   not such a proxy, the node reaches nobody and never connects directly: it says so once in the log
   (`no SOCKS5 proxy answers at …`), again when the proxy is back, and keeps trying.

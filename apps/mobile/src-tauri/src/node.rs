@@ -172,6 +172,9 @@ pub fn start_with_swaps(
     options: WalletOptions,
     swap_config: SwapConfig,
 ) -> Result<Running, String> {
+    if let Some(why) = crate::network::refused(target.network) {
+        return Err(why.to_owned());
+    }
     // The light client checks RandomX-LTR on its window and samples (docs/LIGHT.md): without an engine it accepts
     // no header at all.
     crate::pow::install().map_err(|e| format!("proof of work: {e}"))?;
@@ -262,6 +265,9 @@ pub fn start_offline_with(
     network: Network,
     options: WalletOptions,
 ) -> Result<Running, String> {
+    if let Some(why) = crate::network::refused(network) {
+        return Err(why.to_owned());
+    }
     let config = ServiceConfig {
         network,
         dir: wallet_dir(files, network),
@@ -333,6 +339,21 @@ fn spawn_threads(service: &Arc<Service>) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "signer-preview")]
+    #[test]
+    fn the_signer_preview_starts_nothing_on_main() {
+        let dir = tempfile::tempdir().unwrap();
+        for started in [
+            start(dir.path(), &Target::on(Network::Main)),
+            start_offline(dir.path(), Network::Main),
+        ] {
+            assert!(started.is_err_and(|e| e.contains("testnet only")));
+        }
+        assert!(!dir.path().join("wallet").exists(), "nothing was made");
+        assert_eq!(Target::for_build(dir.path()), Target::on(Network::Devnet));
+    }
+
+    #[cfg(not(feature = "signer-preview"))]
     #[test]
     fn a_new_install_connects_to_main_through_its_seeds() {
         let dir = tempfile::tempdir().unwrap();

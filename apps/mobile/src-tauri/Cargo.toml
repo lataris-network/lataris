@@ -74,6 +74,11 @@ smoke = []
 # the app's own wiring against a regtest bitcoind, two regtest latarisd and the demo maker. Builds and the
 # APKs never enable it.
 swap-e2e = ["dep:ltr-maker"]
+# A preview of the offline signer, to try its codes with a real phone's camera: the signer is offered, on the
+# Testnet only (main is refused). Never a release: only `build-apk.sh --signer-preview` builds it for Android
+# (build.rs), under its own application id and name and signed with the debug key, and the release check
+# (scripts/check-apk.sh) looks for its marker string in the library.
+signer-preview = []
 
 [[test]]
 name = "swap_e2e"

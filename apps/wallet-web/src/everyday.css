@@ -93,8 +93,8 @@ fieldset.recipient > legend {
 }
 
 /* Appearance: the three choices sit in a row where there is room. */
-.theme-choices {
-  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+.choices.theme-choices > * {
+  flex-basis: 9rem;
 }
 .actions:empty { display: none; }
 

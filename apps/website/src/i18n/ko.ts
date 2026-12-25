@@ -855,7 +855,7 @@ export const ko: Readonly<Record<string, string>> = {
   "node.pruning.li4": "더 이상 저장하지 않는 블록의 거래 증명(`verifytxoutproof`)도 여전히 검증합니다. 증명에는 헤더만 필요하기 때문입니다.",
 
   "node.privacy.title": "Tor, 어니언, I2P 피어",
-  "node.privacy.proxy": "`--proxy 127.0.0.1:9050`은 모든 아웃바운드 연결을 Tor(또는 다른 SOCKS5 프록시)로 보내며 피어마다 회로 하나를 씁니다. 그 뒤 `--listen`을 추가하지 않으면 노드는 수신을 중단합니다.",
+  "node.privacy.proxy": "`--proxy 127.0.0.1:9050`은 모든 아웃바운드 연결을 Tor(또는 다른 SOCKS5 프록시)로 보내며 피어마다 회로 하나를 씁니다. 그 뒤 `--listen`을 추가하지 않으면 노드는 수신을 중단합니다. `--onionbind`로 열거나 `--torcontrol`과 함께 쓰는 리스너는 루프백 주소에서 계속 열려 있습니다.",
   "node.privacy.names": "어니언과 I2P 피어는 이름으로 동작하며(`--addnode <name>.onion`), 각 프록시에는 `--onion`과 `--i2pproxy`를 씁니다.",
   "node.privacy.inbound": "**Tor를 통한 인바운드:** `--onionbind 127.0.0.1:<port>`는 어니언 서비스가 가리킬 두 번째 P2P 리스너를 엽니다. 그 피어는 어니언 피어로 계산되고 IP 차단과 따로 관리되며, `--externalip <name>.onion`이 서비스를 알립니다.",
   "node.privacy.torcontrol": "`--torcontrol 127.0.0.1:9051`을 지정하면 노드가 이미 실행 중인 Tor 프로그램의 제어 포트를 통해 자체 어니언 서비스를 설정합니다. 어니언 주소는 다시 시작해도 그대로입니다.",

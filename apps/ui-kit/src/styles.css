@@ -1100,11 +1100,16 @@ legend {
   padding: 0;
   margin-bottom: var(--s-2);
 }
-/* Options as small plates; the chosen one takes an ink edge. */
+/* Options as small plates; the chosen one takes an ink edge. A wrapping row, not a grid: when the window changed its
+   width, WebKitGTK 2.50 kept a grid's old row height, and the last line of an option's words lay over its edge. */
 .choices {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: var(--s-2);
+}
+.choices > * {
+  flex: 1 1 10rem;
+  min-width: 0;
 }
 .choice {
   display: flex;

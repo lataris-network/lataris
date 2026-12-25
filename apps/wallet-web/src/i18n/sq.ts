@@ -1632,6 +1632,7 @@ export const sq: Catalogue = {
   "err.no_wallet": "Nuk ka ende portofol këtu. Fillimisht krijoni një ose riktheni një.",
   "err.watch_only": "Ky është një portofol vetëm për vëzhgim. Mund të shohë pagesat, por nuk mund të shpenzojë.",
   "err.wallet_exists": "Këtu ekziston tashmë një portofol.",
+  "err.wallet_unfinished": "Dosja e portofolit përmban një portofol që nuk u përfundua: i mungon baza e të dhënave. Për ta përfunduar, riktheni atë me fjalët e tij të rikuperimit dhe fjalëkalimin e tij. Për të krijuar një portofol tjetër, zhvendosni më parë skedarin wallet.ltw jashtë dosjes së portofolit dhe ruajeni.",
   "err.key_pool_empty": "Nuk kanë mbetur adresa të papërdorura. Zhbllokoni portofolin për të krijuar më shumë. Një portofol vetëm për vëzhgim ka nevojë për më shumë adresa nga portofoli që nënshkruan.",
   "err.wallet_wrong_network": "Ky portofol është për një rrjet tjetër.",
   "err.bad_wallet_file": "Ky nuk është një skedar portofoli që ky portofol mund të hapë.",

@@ -30,18 +30,16 @@ final class FakeWallet implements Transport {
 			'headers' => $headers,
 			'body'    => $body,
 		);
-		// The two questions before an order is cancelled, unless a test answers them itself: the
-		// wallet is at its node's tip, and the invoice is as it was read a moment ago.
+		// The questions before an order loses its standing, unless a test answers them itself: the
+		// wallet is at its node's tip, and everything is as it was read a moment ago.
 		$asked = json_decode( $body, true );
 		$says  = static fn( array $result ): array => array( 'status' => 200, 'body' => json_encode( array( 'jsonrpc' => '2.0', 'id' => $asked['id'] ?? null, 'result' => $result ) ) );
 		if ( $this->at_tip && array() === $this->answers && 'getwalletinfo' === ( $asked['method'] ?? '' ) ) {
-			$this->again = $this->invoice;
+			$this->again = $this->served;
 			return $says( array( 'loaded' => true, 'network' => 'regtest', 'synced_height' => 160, 'node_height' => 160, 'sync_error' => null, 'rescanning' => false, 'restore_scanning' => false ) );
 		}
-		if ( array() !== $this->again && 'getinvoice' === ( $asked['method'] ?? '' ) ) {
-			$again       = $this->again;
-			$this->again = array();
-			return $says( $again );
+		if ( array() !== $this->again && in_array( $asked['method'] ?? '', array( 'getinvoice', 'gettransaction' ), true ) ) {
+			return $says( array_shift( $this->again ) );
 		}
 		$a = array_shift( $this->answers ) ?? $this->fallback;
 		if ( null === $a ) {
@@ -52,6 +50,7 @@ final class FakeWallet implements Transport {
 		$d    = json_decode( $resp['body'], true );
 		if ( in_array( $req['method'], array( 'getinvoice', 'createinvoice' ), true ) && isset( $d['result']['address'] ) ) {
 			$this->invoice = $d['result'];
+			$this->served  = array();
 		}
 		// A work answer (work()) queued for gettransaction becomes the whole transaction, paying the
 		// last invoice served: in a block when the work says so, first seen a minute after the
@@ -60,11 +59,16 @@ final class FakeWallet implements Transport {
 			$d['result']   = self::tx_from_work( (string) $req['params']['txid'], $d['result'], $this->invoice );
 			$resp['body']  = json_encode( $d );
 		}
+		if ( in_array( $req['method'], array( 'getinvoice', 'gettransaction' ), true ) && is_array( $d['result'] ?? null ) ) {
+			$this->served[] = $d['result'];
+		}
 		return $resp;
 	}
 	/** @var bool Answer getwalletinfo as a wallet at its node's tip, without the queue. */
 	public $at_tip = false;
-	/** @var array<string,mixed> The invoice to serve once more. */
+	/** @var array<int,array<string,mixed>> The last invoice this fake served, and the transactions after it. */
+	private $served = array();
+	/** @var array<int,array<string,mixed>> Those of them still to serve once more. */
 	private $again = array();
 	/** @var callable|null Answers every request once the queue is empty. */
 	public $fallback = null;

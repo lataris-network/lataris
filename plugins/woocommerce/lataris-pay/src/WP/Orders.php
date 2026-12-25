@@ -58,10 +58,10 @@ final class Orders {
 	public const MISSING_LIMIT = 6;
 
 	/**
-	 * Seconds a check holds its order's lock: longer than the most wallet calls one check makes
-	 * (the invoice and up to MAX_PAYMENTS transactions, each with its timeout).
+	 * Seconds a check holds its order's lock: longer than the most wallet calls one check makes (the invoice
+	 * and up to MAX_PAYMENTS transactions, twice, and getwalletinfo in between, each with its timeout).
 	 */
-	public const CHECK_LOCK = ( 2 + P::MAX_PAYMENTS ) * WalletClient::TIMEOUT;
+	public const CHECK_LOCK = ( 4 + 2 * P::MAX_PAYMENTS ) * WalletClient::TIMEOUT;
 
 	/** First wait after a failed check; it doubles with each failure, up to an hour. */
 	private const FAIL_WAIT = 300;
@@ -297,7 +297,9 @@ final class Orders {
 	/**
 	 * A check that could not be made: wait longer each time, and close the order, with a note, once
 	 * its watch window has passed or once the wallet has answered MISSING_LIMIT times running that
-	 * it holds another invoice (or none) under the order's number, as after a wallet restore.
+	 * it holds another invoice (or none) under the order's number, as after a wallet restore. A wallet
+	 * that is behind (WalletException::BEHIND: it scans the chain, or its node is away) has just shown
+	 * the order's invoice: that starts both counts again.
 	 *
 	 * @param WC_Order        $order  Order.
 	 * @param WalletException $e      Why.
@@ -305,7 +307,7 @@ final class Orders {
 	 * @param int             $now    Clock.
 	 */
 	private static function failed( WC_Order $order, WalletException $e, string $source, int $now ): void {
-		$fails = (int) $order->get_meta( self::META_FAILURES ) + 1;
+		$fails = WalletException::BEHIND === $e->kind ? 1 : (int) $order->get_meta( self::META_FAILURES ) + 1;
 		Log::warning( 'order ' . $order->get_id() . ' (' . $source . '): the invoice could not be checked (' . $fails . ' in a row): ' . $e->kind . ': ' . $e->getMessage() );
 		$order->update_meta_data( self::META_FAILURES, (string) $fails );
 		$order->update_meta_data( self::META_NEXT, (string) ( $now + min( HOUR_IN_SECONDS, self::FAIL_WAIT * ( 2 ** min( $fails - 1, 4 ) ) ) ) );

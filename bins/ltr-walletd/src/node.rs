@@ -20,6 +20,8 @@ const BLOCKS_ON_THEIR_WAY: u64 = 2;
 /// A latarisd JSON-RPC endpoint.
 pub struct NodeClient {
     client: Client,
+    /// The node is meant to have no peers ([`NodeClient::without_peers`]).
+    without_peers: bool,
 }
 
 /// `Ok` when a node that answers `info` to `getblockchaininfo` at `now` (Unix seconds) stands at the
@@ -65,6 +67,23 @@ fn at_network_tip(info: &Value, now: u64) -> Result<(), String> {
     ))
 }
 
+/// `Ok` when a node that answers `health` to `gethealth` has an outbound or manual peer that finished
+/// its handshake (`clock.peers`): without one, nobody has told it of newer blocks since it started,
+/// and a tip a few minutes old may be behind. Inbound peers do not count: whoever connects chooses
+/// them, and a node just started has none it can rely on.
+fn has_a_peer(health: &Value) -> Result<(), String> {
+    let count = |at: &str| health.pointer(at).and_then(Value::as_u64);
+    match count("/clock/peers") {
+        None => Err("the node's answer to gethealth has no usable count of its peers".into()),
+        Some(0) => Err(format!(
+            "the node has no outbound or manual peer, so it cannot know of newer blocks (inbound \
+             peers: {}); for a node that is meant to have none there is --node-without-peers",
+            count("/peers/connections_in").unwrap_or(0)
+        )),
+        Some(_) => Ok(()),
+    }
+}
+
 /// `seconds` for a person to read, in the largest unit that gives at least two.
 fn span(seconds: u64) -> String {
     for (unit, name) in [(86_400, "days"), (3_600, "hours"), (60, "minutes")] {
@@ -93,7 +112,18 @@ fn parse<T: std::str::FromStr>(v: &Value, what: &str) -> Result<T, String> {
 impl NodeClient {
     /// Talk to the node through `client`.
     pub fn new(client: Client) -> Self {
-        Self { client }
+        Self {
+            client,
+            without_peers: false,
+        }
+    }
+
+    /// Whether the node is meant to have no outbound or manual peers (`--node-without-peers`): it
+    /// then stands at the network's tip without one. A regtest node always does.
+    #[must_use]
+    pub const fn without_peers(mut self, yes: bool) -> Self {
+        self.without_peers = yes;
+        self
     }
 
     fn call(&self, method: &str, params: &[Value]) -> Result<Value, String> {
@@ -140,12 +170,22 @@ impl NodeApi for NodeClient {
         parse(info.get("chain").unwrap_or(&Value::Null), "chain name")
     }
 
-    /// See [`at_network_tip`].
+    /// See [`at_network_tip`] and, but on regtest, [`has_a_peer`].
     fn at_network_tip(&self) -> Result<(), String> {
         let info = self.call("getblockchaininfo", &[]).map_err(|e| {
             format!("the node did not say whether it stands at the network's tip: {e}")
         })?;
-        at_network_tip(&info, ltr_wallet::wallet::now())
+        at_network_tip(&info, ltr_wallet::wallet::now())?;
+        // A regtest chain is its user's own nodes: there is no network to be behind of.
+        if self.without_peers
+            || info.get("chain").and_then(Value::as_str) == Some(Network::Regtest.name())
+        {
+            return Ok(());
+        }
+        let health = self
+            .call("gethealth", &[])
+            .map_err(|e| format!("the node did not say whether it has peers: {e}"))?;
+        has_a_peer(&health)
     }
 
     /// Submit `tx`. Node errors (policy, conflicts) come back with the node's code.
@@ -394,6 +434,98 @@ mod tests {
         ] {
             assert_eq!(at_network_tip(&info, NOW), Err(expected));
         }
+    }
+
+    /// A node that gives `info` and `health` as its answers: its URL.
+    fn stand_in(info: Value, health: Value) -> String {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut wr = stream.unwrap();
+                let mut rd = BufReader::new(wr.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    rd.read_line(&mut line).unwrap();
+                    let line = line.trim_end().to_ascii_lowercase();
+                    if let Some(n) = line.strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                rd.read_exact(&mut body).unwrap();
+                let call: Value = serde_json::from_slice(&body).unwrap_or_default();
+                let result = match call["method"].as_str() {
+                    Some("getblockchaininfo") => &info,
+                    Some("gethealth") => &health,
+                    _ => &Value::Null,
+                };
+                let answer =
+                    json!({ "jsonrpc": "2.0", "id": call["id"], "result": result, "error": null });
+                let answer = answer.to_string();
+                write!(
+                    wr,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                )
+                .unwrap();
+            }
+        });
+        url
+    }
+
+    /// `gethealth`'s counts of a node's peers, as far as they are read.
+    fn health(inbound: u64, outbound: u64, outbound_handshaken: u64) -> Value {
+        json!({
+            "peers": {
+                "connections": inbound + outbound,
+                "connections_in": inbound,
+                "connections_out": outbound,
+                "handshaken": inbound + outbound_handshaken,
+            },
+            "clock": { "offset_secs": null, "peers": outbound_handshaken },
+        })
+    }
+
+    #[test]
+    fn a_node_without_a_peer_of_its_own_is_at_the_tip_only_where_it_is_meant_to_be_alone() {
+        let now = ltr_wallet::wallet::now();
+        let ask = |chain: &str, health: Value, alone: bool| {
+            let url = stand_in(info(chain, 900, 900, now - 60), health);
+            let client = Client::with_user(&url, "u", "p", std::time::Duration::from_secs(5));
+            NodeClient::new(client)
+                .without_peers(alone)
+                .at_network_tip()
+        };
+        // Restarted a moment ago: its newest block is recent, and nobody has told it of a newer one.
+        for chain in ["main", "devnet"] {
+            for health in [health(0, 0, 0), health(3, 0, 0), health(0, 2, 0)] {
+                let why = ask(chain, health.clone(), false).unwrap_err();
+                assert!(why.contains("no outbound or manual peer"), "{why}");
+                assert!(why.contains("--node-without-peers"), "{why}");
+                assert_eq!(
+                    ask(chain, health, true),
+                    Ok(()),
+                    "{chain}: meant to be alone"
+                );
+            }
+            assert_eq!(ask(chain, health(0, 1, 1), false), Ok(()), "{chain}");
+            // An answer without the count, or none.
+            for unknown in [json!({}), json!({ "clock": null }), Value::Null] {
+                assert!(ask(chain, unknown, false).is_err(), "{chain}");
+            }
+        }
+        assert_eq!(ask("regtest", health(0, 0, 0), false), Ok(()));
+        // Meant to be alone, it still has to have its blocks.
+        let url = stand_in(info("main", 900, 990, now - 60), health(0, 0, 0));
+        let client = Client::with_user(&url, "u", "p", std::time::Duration::from_secs(5));
+        let why = NodeClient::new(client).without_peers(true).at_network_tip();
+        assert!(why.unwrap_err().contains("lacks blocks"));
     }
 
     #[test]

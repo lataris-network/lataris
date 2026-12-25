@@ -57,6 +57,10 @@ ltr-miner --network testnet --address <your tlt1… address> --threads 6
   rebuilt for the new key on every thread (a few seconds), so memory never holds two datasets.
 - Each worker thread has its own RandomX virtual machine and puts `tag ‖ worker ‖ extranonce` in its coinbase,
   so no two threads hash the same header. Hashes are pipelined: each one starts the next input's scratchpad.
+- A mining thread that ends, or whose RandomX fails, is started again by itself while the others go on: after 1 s,
+  then after a pause that doubles up to 60 s. The log says so once, with the reason. After 8 failures of one thread
+  in a row (about two minutes) the miner ends with an error (exit code 1), so that a service manager can start it
+  afresh (`Restart=on-failure`); a thread that ran for 10 minutes in between starts a new count.
 - `--threads` defaults to every CPU; `--blocks N` stops after N accepted blocks; `--tag` sets the coinbase tag;
   `--stats-secs` the hash-rate log interval.
 - `ltr-miner --bench 20` prepares a dummy key and measures the hash rate for 20 s without a node (`--threads`,
@@ -78,6 +82,7 @@ ltr-miner --network testnet --pool pool.example:47450 --user <your tlt1… addre
   `authorize`. The wait starts from 1 s again after a connection that brought an accepted share or lasted a
   minute. Every address the pool's name has is tried. It stops only when the pool answers the first `authorize`
   with error 29 (address not valid for the pool's network), 24 (not authorized) or −32602 (bad parameters).
+  Ctrl-C or SIGTERM ends it within about a second, also while it connects or waits for the pool's answer.
 - A connection that no longer works is closed and a new one opened: when nothing has come from the pool for 4
   minutes although the miner asked for a sign of life each minute (it repeats its `authorize`, which any pool
   of this protocol answers), when a share has had no answer for 3 minutes, or when there has been no usable job

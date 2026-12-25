@@ -248,7 +248,7 @@ fn run(args: &Args) -> Result<(), String> {
     };
     let stop = Arc::new(AtomicBool::new(false));
     watch_signals(Arc::clone(&stop));
-    let s = miner::run(&Arc::new(client), &config, &stop);
+    let s = miner::run(&Arc::new(client), &config, &stop)?;
     print_last(&format!(
         "found {} accepted {} rejected {} | {} hashes in {}.{:03} s = {}H/s | extranonce rolls {}",
         s.found,

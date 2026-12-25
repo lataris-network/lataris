@@ -5,9 +5,13 @@
 # workflow's build, which has no key and leaves the APKs unsigned for a job of their own to sign
 # (.github/workflows/release-android.yml). Run through scripts/heavy.sh from the repository root:
 #
-#   scripts/heavy.sh apps/mobile/scripts/build-apk.sh [--unsigned | --debug-sign | --smoke <host:port,host:port> [regtest|devnet]]
+#   scripts/heavy.sh apps/mobile/scripts/build-apk.sh [--unsigned | --debug-sign | --signer-preview |
+#     --smoke <host:port,host:port> [regtest|devnet]]
 #
-# Output: apps/mobile/out/lataris-<abi>[-smoke|-unsigned].apk. --smoke builds the emulator test build: the
+# --signer-preview builds the offline signer's preview (docs/ANDROID.md, "Signer preview"): the `signer-preview`
+# feature, testnet only, the application id org.lataris.signerpreview, debug-signed. Never ship it.
+#
+# Output: apps/mobile/out/lataris-<abi>[-smoke|-unsigned|-signer-preview].apk. --smoke builds the emulator test build: the
 # `smoke` feature, the two regtest nodes it connects to (two filter peers: filter mode; smoke.mjs --one-node starts one, for block mode), screenshots allowed. Never ship such a build,
 # nor a --debug-sign one (scripts/check-apk.sh fails both unless told they are test builds).
 set -euo pipefail
@@ -22,6 +26,9 @@ targets=(--target aarch64 --target x86_64)
 abis=(arm64 x86_64)
 test_build=0
 unsigned=0
+# Only the arguments choose what is built: nothing a shell or a runner left set turns a build into a preview or a
+# smoke build, or opens the web wallet's door to a phone (VITE_PHONE_SIGNER, for a computer's page only).
+unset LATARIS_SIGNER_PREVIEW LATARIS_SMOKE VITE_PHONE_SIGNER
 case "${1:-}" in
   --smoke)
     export LATARIS_SMOKE=1 LATARIS_SMOKE_PEER="${2:?--smoke needs host:port,host:port}" LATARIS_SMOKE_NETWORK="${3:-regtest}"
@@ -32,6 +39,17 @@ case "${1:-}" in
     test_build=1
     ;;
   --debug-sign) test_build=1 ;;
+  --signer-preview)
+    export LATARIS_SIGNER_PREVIEW=1
+    features=(--features signer-preview)
+    suffix="-signer-preview"
+    test_build=1
+    # A preview is signed with the debug key; a machine that holds the release key builds none.
+    if [ -f "$here/../src-tauri/gen/android/keystore.properties" ]; then
+      echo "build-apk.sh: --signer-preview, but keystore.properties is there: a preview is never built beside the release key" >&2
+      exit 1
+    fi
+    ;;
   --unsigned) unsigned=1 suffix="-unsigned" ;;
   "") ;;
   *) echo "build-apk.sh: unknown argument $1" >&2; exit 2 ;;

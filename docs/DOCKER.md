@@ -98,11 +98,11 @@ pulls the new image and recreates the container on the same data. The tags:
 | Tag | Moves | Is |
 |---|---|---|
 | `0.1.1` | with each patch | the newest image of the release |
-| `0.1.1-p7` | never | the image of patch 7 (`patch:` in `RELEASE.txt`) |
-| `0.1.1-b5a6444e4c4d` | never | the image of that commit (its first 12 hex digits) |
+| `0.1.1-p8` | never | the image of patch 8 (`patch:` in `RELEASE.txt`) |
+| `0.1.1-cca4e92526b7` | never | the image of that commit (its first 12 hex digits) |
 | `latest` | with each publication | the newest image that was published |
 
-To stay on one build, give the compose file a fixed tag (`0.1.1-p7`) or a digest. No update happens by itself: nothing in the
+To stay on one build, give the compose file a fixed tag (`0.1.1-p8`) or a digest. No update happens by itself: nothing in the
 image or the compose file checks for one.
 
 ## Backing up

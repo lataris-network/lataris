@@ -1382,6 +1382,7 @@ export const en = {
   "err.no_wallet": "There is no wallet here yet. Create one or restore one first.",
   "err.watch_only": "This is a watch-only wallet. It can see payments but cannot spend.",
   "err.wallet_exists": "A wallet already exists here.",
+  "err.wallet_unfinished": "The wallet folder holds a wallet that was not finished: its database is missing. To finish it, restore it with its recovery words and its password. To make another wallet, first move the file wallet.ltw out of the wallet folder and keep it.",
   "err.key_pool_empty": "There are no unused addresses left. Unlock the wallet to make more. A watch-only wallet needs more addresses from the wallet that signs.",
   "err.wallet_wrong_network": "This wallet is for a different network.",
   "err.bad_wallet_file": "This is not a wallet file this wallet can open.",

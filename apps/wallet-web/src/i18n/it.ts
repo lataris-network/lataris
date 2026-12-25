@@ -1697,6 +1697,7 @@ export const it: Catalogue = {
   "err.no_wallet": "Non c'è ancora un portafoglio qui. Creane uno o ripristinane uno prima.",
   "err.watch_only": "Questo è un portafoglio di sola osservazione. Può vedere i pagamenti, ma non può spendere.",
   "err.wallet_exists": "Qui esiste già un portafoglio.",
+  "err.wallet_unfinished": "La cartella del portafoglio contiene un portafoglio che non è stato completato: manca il suo database. Per completarlo, ripristinalo con le sue parole di recupero e la sua password. Per creare un altro portafoglio, sposta prima il file wallet.ltw fuori dalla cartella del portafoglio e conservalo.",
   "err.key_pool_empty": "Non ci sono più indirizzi inutilizzati. Sblocca il portafoglio per crearne altri. Un portafoglio di sola osservazione ha bisogno di altri indirizzi dal portafoglio che firma.",
   "err.wallet_wrong_network": "Questo portafoglio è per una rete diversa.",
   "err.bad_wallet_file": "Questo non è un file di portafoglio che questo portafoglio possa aprire.",

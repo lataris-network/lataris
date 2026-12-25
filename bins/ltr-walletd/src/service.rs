@@ -130,7 +130,16 @@ impl Service {
             tracing::info!(dir = %config.dir.display(), synced = ?w.synced_height(), "wallet opened (locked)");
             Some(Arc::new(Mutex::new(w)))
         } else {
-            tracing::info!(dir = %config.dir.display(), "no wallet yet: create or restore one over RPC");
+            if Wallet::unfinished(&config.dir) {
+                tracing::warn!(
+                    dir = %config.dir.display(),
+                    "wallet.ltw is here without its database: the wallet was not finished, or wallet.redb was removed. \
+                     Restore the wallet with its recovery words and the password of that file to finish it; \
+                     to make another wallet, first move wallet.ltw to another folder and keep it"
+                );
+            } else {
+                tracing::info!(dir = %config.dir.display(), "no wallet yet: create or restore one over RPC");
+            }
             None
         };
         Ok(Self {
@@ -1179,6 +1188,41 @@ pub(crate) mod tests {
         let m = Mnemonic::from_entropy(&[3; 32]);
         let all: Vec<&str> = m.phrase().split(' ').collect();
         positions.iter().map(|&i| all[i].to_owned()).collect()
+    }
+
+    /// A wallet whose creation stopped: with its database complete the service starts with it, and
+    /// with only its `wallet.ltw` it starts without one, says what to do to whoever makes a wallet,
+    /// and takes the wallet's own words and password.
+    #[test]
+    fn a_wallet_whose_creation_stopped_is_finished_at_the_start_or_by_its_own_words() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("w");
+        let (db, words) = (dir.join("wallet.redb"), dir.join("wallet.ltw"));
+        drop(service_with(&dir, Wallet::create_unchecked));
+        let sealed = std::fs::read(&words).unwrap();
+        std::fs::rename(&db, dir.join("wallet.redb.new")).unwrap();
+        let svc = service_without_wallet(&dir);
+        assert!(svc.wallet().is_some(), "finished at the start");
+        drop(svc);
+
+        std::fs::remove_file(&db).unwrap();
+        let svc = service_without_wallet(&dir);
+        assert!(svc.wallet().is_none());
+        let phrase = Mnemonic::from_entropy(&[3; 32]).phrase().to_string();
+        for (method, params) in [
+            ("createwallet", json!([PW])),
+            ("createwallet", json!(["another password", phrase])),
+            ("createmultisigkeys", json!([PW])),
+        ] {
+            let e = methods::call(&svc, method, &params).unwrap_err();
+            assert_eq!(e.reason(), Some("wallet_unfinished"), "{method}: {e:?}");
+            assert_eq!(e.code, methods::WALLET_ERROR);
+            assert_eq!(std::fs::read(&words).unwrap(), sealed);
+        }
+        let v = methods::call(&svc, "createwallet", &json!([PW, phrase])).unwrap();
+        assert_eq!(v["restored"], json!(true));
+        assert_eq!(std::fs::read(&words).unwrap(), sealed, "the file is kept");
+        methods::call(&svc, "unlock", &json!([PW, 60])).unwrap();
     }
 
     /// R-11's one opening ([`crate::web::WEB_REVEAL_RULE`]): a browser session reads the words

@@ -1632,6 +1632,7 @@ export const de: Catalogue = {
   "err.no_wallet": "Hier gibt es noch kein Wallet. Erstellen Sie zuerst eines oder stellen Sie eines wieder her.",
   "err.watch_only": "Dies ist ein Wallet mit Nur-Lese-Zugriff. Es kann Zahlungen sehen, aber keine ausgeben.",
   "err.wallet_exists": "Hier gibt es bereits ein Wallet.",
+  "err.wallet_unfinished": "Im Wallet-Ordner liegt ein Wallet, das nicht fertiggestellt wurde: Seine Datenbank fehlt. Um es fertigzustellen, stellen Sie es mit seinen Wiederherstellungswörtern und seinem Passwort wieder her. Um ein anderes Wallet zu erstellen, verschieben Sie zuerst die Datei wallet.ltw aus dem Wallet-Ordner und bewahren Sie sie auf.",
   "err.key_pool_empty": "Es sind keine unbenutzten Adressen mehr vorhanden. Entsperren Sie das Wallet, um weitere zu erstellen. Ein Wallet mit Nur-Lese-Zugriff benötigt weitere Adressen von dem Wallet, das signiert.",
   "err.wallet_wrong_network": "Dieses Wallet ist für ein anderes Netzwerk.",
   "err.bad_wallet_file": "Dies ist keine Wallet-Datei, die dieses Wallet öffnen kann.",

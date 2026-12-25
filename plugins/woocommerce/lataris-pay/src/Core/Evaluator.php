@@ -15,7 +15,11 @@ defined( 'LATARIS_PAY_CORE' ) || exit;
 final class Evaluator {
 
 	/**
-	 * Check an order.
+	 * Check an order. What the wallet does not see at the moment is no reason to act: while it scans
+	 * the chain again (a rescan) its payments are in no block until their blocks are read once more,
+	 * and "expired" is its clock alone. So a decision that takes something from the order
+	 * (PaymentPolicy::needs_the_tip()) counts only when the wallet, found at its node's tip, says
+	 * the same once more; until then the order keeps its last known state.
 	 *
 	 * @param WalletClient $wallet          The wallet service.
 	 * @param int          $invoice_id      The invoice number the order recorded.
@@ -33,6 +37,37 @@ final class Evaluator {
 	 * @throws WalletException When the wallet service gives no usable answer.
 	 */
 	public static function check( WalletClient $wallet, int $invoice_id, string $address, int $units, string $state, string $prev_target, string $network, string $level, int $now, int $first_confirmed = 0, array $paid_txids = array(), array $known_txids = array() ): array {
+		$read = static fn(): array => self::evaluate( $wallet, $invoice_id, $address, $units, $state, $prev_target, $network, $level, $now, $first_confirmed, $paid_txids, $known_txids );
+		$r    = $read();
+		if ( PaymentPolicy::needs_the_tip( $r['decision'] ) ) {
+			$wallet->require_at_tip();
+			$again = $read();
+			if ( $again['decision'] !== $r['decision'] || $again['target'] !== $r['target'] ) {
+				throw new WalletException( WalletException::BEHIND, 'getinvoice: the invoice changed while the order was checked' );
+			}
+		}
+		return $r;
+	}
+
+	/**
+	 * One reading of an order's invoice, and what it asks for: see check().
+	 *
+	 * @param WalletClient $wallet          As in check().
+	 * @param int          $invoice_id      As in check().
+	 * @param string       $address         As in check().
+	 * @param int          $units           As in check().
+	 * @param string       $state           As in check().
+	 * @param string       $prev_target     As in check().
+	 * @param string       $network         As in check().
+	 * @param string       $level           As in check().
+	 * @param int          $now             As in check().
+	 * @param int          $first_confirmed As in check().
+	 * @param string[]     $paid_txids      As in check().
+	 * @param string[]     $known_txids     As in check().
+	 * @return array{invoice:Invoice,target:string,need:int,decision:array{action:string,state:string,note:string},first_confirmed:int,paying:string[]}
+	 * @throws WalletException When the wallet service gives no usable answer.
+	 */
+	private static function evaluate( WalletClient $wallet, int $invoice_id, string $address, int $units, string $state, string $prev_target, string $network, string $level, int $now, int $first_confirmed, array $paid_txids, array $known_txids ): array {
 		$invoice = $wallet->get_invoice( $invoice_id, $address, $units );
 		$need    = PaymentPolicy::confirmations( $network, $level );
 		$settled = null;
@@ -100,16 +135,6 @@ final class Evaluator {
 		}
 		$target   = PaymentPolicy::target( $invoice, $settled );
 		$decision = PaymentPolicy::decide( $state, $prev_target, $target );
-		if ( 'cancel' === $decision['action'] ) {
-			// "Expired" is the wallet's clock alone: a wallet that does not follow the chain at the
-			// moment says it of an order paid in time too. The invoice counts only as it is read
-			// after the wallet was found at its node's tip.
-			$wallet->require_at_tip();
-			$again = $wallet->get_invoice( $invoice_id, $address, $units );
-			if ( $again->status !== $invoice->status || $again->received !== $invoice->received ) {
-				throw new WalletException( WalletException::BEHIND, 'getinvoice: the invoice changed while the order was checked' );
-			}
-		}
 		if ( '' !== $reason && 'late' === $decision['note'] ) {
 			$decision['note'] = $reason;
 		}

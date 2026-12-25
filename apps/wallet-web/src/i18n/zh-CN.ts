@@ -1567,6 +1567,7 @@ export const zhCN: Catalogue = {
   "err.no_wallet": "此处还没有钱包。请先创建或恢复一个钱包。",
   "err.watch_only": "这是一个观察钱包。它可以查看付款，但无法进行支出。",
   "err.wallet_exists": "此处已存在一个钱包。",
+  "err.wallet_unfinished": "钱包文件夹中有一个未完成创建的钱包：缺少其数据库。要完成创建，请使用该钱包的恢复助记词和密码恢复它。要创建另一个钱包，请先将文件 wallet.ltw 移出钱包文件夹并妥善保存。",
   "err.key_pool_empty": "没有剩余的未使用地址。请解锁钱包以生成更多地址。观察钱包需要从负责签名的钱包获取更多地址。",
   "err.wallet_wrong_network": "此钱包用于其他网络。",
   "err.bad_wallet_file": "这不是此钱包可以打开的钱包文件。",

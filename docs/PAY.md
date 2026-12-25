@@ -339,17 +339,21 @@ payment nor that the request has expired, since the customer may have paid. An i
 screen as it was. All of it goes on by itself after the next sync that succeeds: a payment made in the meantime is found
 in its block and counts by that block's time.
 
-**A node that is catching up** counts as no node. Before each sync the service asks it (`getblockchaininfo`) and takes
-it to be at the network's tip when `initialblockdownload` is false, `blocks` is at most two below `headers`, and, on
-main, the newest block is at most 30 minutes old. So `latarisd` and `ltr-walletd` can be started together after a
+**A node that is catching up** counts as no node. Before each sync the service asks it (`getblockchaininfo`,
+`gethealth`) and takes it to be at the network's tip when `initialblockdownload` is false, `blocks` is at most two below
+`headers`, on main the newest block is at most 30 minutes old, and it has at least one outbound or manual peer that
+finished its handshake: a node that was just restarted may be behind by a few blocks and not know it until a peer tells
+it. Peers that connected to it do not count, since whoever connects chooses them. For a node that is meant to have no
+peer of its own, on a network of one or where only others connect to it, start `ltr-walletd` with
+`--node-without-peers`; regtest does not need it. So `latarisd` and `ltr-walletd` can be started together after a
 restart of the computer, also by a container file that starts the wallet as soon as the node answers: the service takes
 orders by itself once the node has caught up. Until then its log says for each refused link which of these conditions
-failed, with the node's `blocks` and `headers` and the age of its newest block, or why the node could not be asked;
-`getwalletinfo` shows `at_network_tip`. When main itself has had no new block for more than 30 minutes, orders wait for
-the next one. A clock of the service's computer that is more than 30 minutes fast looks the same, so the log then also
-says to check the clock. On the test network and on regtest, where blocks can be hours apart, the age of the newest
-block does not count; but a node there that starts with a newest block more than a day old, or with none, is still in
-its initial download, and the listener waits for the next block.
+failed, with the node's `blocks` and `headers` and the age of its newest block, or that it has no peer, or why it could
+not be asked; `getwalletinfo` shows `at_network_tip`. When main itself has had no new block for more than 30 minutes,
+orders wait for the next one. A clock of the service's computer that is more than 30 minutes fast looks the same, so the
+log then also says to check the clock. On the test network and on regtest, where blocks can be hours apart, the age of
+the newest block does not count; but a node there that starts with a newest block more than a day old, or with none, is
+still in its initial download, and the listener waits for the next block.
 
 **After "Paid."** the page asks once a minute for one more hour (and at once when the tab is shown again), so a
 reorganisation of the chain that takes the payment back shows without a reload. After that hour it asks no more: "Paid."

@@ -237,6 +237,60 @@ test(
 	}
 );
 
+// A rescan takes every payment out of its block until that block is read again: to an order it looks
+// as if its payment had left the chain.
+test(
+	'while the wallet scans the chain again no order loses its standing; what the scan leaves is acted on after it',
+	static function (): void {
+		$pending = array( 'status' => 'pending', 'received' => 150000000, 'unconfirmed' => 150000000, 'txids' => array( W_TX1 ) );
+		$short   = array( 'status' => 'underpaid', 'received' => 100000000, 'unconfirmed' => 100000000, 'txids' => array( W_TX1 ) );
+		$cases   = array(
+			'a paid order, its payment not read again yet' => array( P::PAID, P::PAID, $pending, 'hold' ),
+			'a paid order, nothing read yet'               => array( P::PAID, P::PAID, array(), 'hold' ),
+			'a payment in sight'                           => array( P::SEEN, P::SEEN, array(), 'note' ),
+			'a payment in sight, one of two parts read'    => array( P::SEEN, P::SEEN, $short, 'hold' ),
+			'a part paid, the time to pay over'            => array( P::UNDERPAID, P::UNDERPAID, array( 'status' => 'expired' ), 'hold' ),
+			'a payment held as reversed'                   => array( P::REVERSED, P::SEEN, array(), 'note' ),
+			'a late payment'                               => array( P::LATE, P::LATE, array( 'status' => 'expired' ), 'note' ),
+		);
+		foreach ( $cases as $what => list( $state, $target, $invoice, $after ) ) {
+			foreach ( array( 'rescanning' => true, 'restore_scanning' => true, 'none' => false ) as $field => $scanning ) {
+				$w           = new FakeWallet();
+				$w->fallback = static function ( array $req ) use ( $invoice, $field, $scanning ): array {
+					$tip    = array( 'loaded' => true, 'network' => 'regtest', 'synced_height' => 160, 'node_height' => 160, 'sync_error' => null, 'rescanning' => false, 'restore_scanning' => false );
+					$result = 'getinvoice' === $req['method'] ? inv( $invoice + array( 'address' => W_ADDR ) ) : array_merge( $tip, array( $field => $scanning ) );
+					return array( 'status' => 200, 'body' => json_encode( array( 'jsonrpc' => '2.0', 'id' => $req['id'], 'result' => $result ) ) );
+				};
+				$c = new \LatarisPay\Core\WalletClient( 'http://127.0.0.1:47534/', static fn() => '__cookie__:ab', $w, 'regtest' );
+				try {
+					$action = Evaluator::check( $c, 7, W_ADDR, 150000000, $state, $target, 'regtest', 'everyday', 1767225720, 1767225700, array( W_TX1 ), array( W_TX1 ) )['decision']['action'];
+				} catch ( WalletException $e ) {
+					same( WalletException::BEHIND, $e->kind, $what . ': why' );
+					$action = 'kept';
+				}
+				same( $scanning ? 'kept' : $after, $action, $what . ( $scanning ? ', ' . $field : ', no scan' ) );
+			}
+		}
+	}
+);
+
+test(
+	'a scan that begins and ends between two questions of one check changes no order',
+	static function (): void {
+		$w       = new FakeWallet();
+		$answers = array(
+			inv( paid( 12 ) + array( 'address' => W_ADDR ) ),
+			work( 0, null, true, 'pending' ), // The scan has taken the payment out of its block.
+			array( 'loaded' => true, 'network' => 'regtest', 'synced_height' => 160, 'node_height' => 160, 'sync_error' => null, 'rescanning' => false, 'restore_scanning' => false ),
+			inv( paid( 12 ) + array( 'address' => W_ADDR ) ),
+			work( 12, 720 ), // And it has been read again.
+		);
+		array_map( array( $w, 'result' ), $answers );
+		$c = new \LatarisPay\Core\WalletClient( 'http://127.0.0.1:47534/', static fn() => '__cookie__:ab', $w, 'regtest' );
+		throws( WalletException::class, static fn() => Evaluator::check( $c, 7, W_ADDR, 150000000, P::PAID, P::PAID, 'regtest', 'everyday', 1767225720, 1767225700, array( W_TX1 ), array( W_TX1 ) ), 'asked again later' );
+	}
+);
+
 test(
 	'expiry with a payment in sight: the order is not cancelled until a second check misses it too',
 	static function (): void {

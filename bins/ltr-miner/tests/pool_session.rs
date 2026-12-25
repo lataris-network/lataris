@@ -405,6 +405,57 @@ fn a_log_nobody_reads_does_not_stop_the_miner() {
     assert!(goes_on, "the miner stopped after {before} shares");
 }
 
+/// The program, asked to stop while a pool that took its connection does not answer: at the first request, and at
+/// the second.
+#[cfg(unix)]
+#[test]
+fn a_signal_ends_the_miner_while_it_connects() {
+    for answered in [false, true] {
+        let (asked, waiting) = mpsc::channel();
+        let (addr, _seen) = stand_in(move |_, mut line| {
+            if answered {
+                line.subscribe();
+            }
+            let request = line.recv();
+            let _ = asked.send(request.is_some());
+            // Nothing more, until the miner closes the connection.
+            let _ = line.recv();
+            None::<()>
+        });
+        let user = Address::from_lock(&TestKey::new(8).lock(), Network::Regtest)
+            .unwrap()
+            .to_string();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ltr-miner"))
+            .args(["--network", "regtest", "--pool", &addr.to_string()])
+            .args(["--user", &user, "--threads", "1", "--mode", "light"])
+            .stderr(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert_eq!(waiting.recv_timeout(LIMIT), Ok(true));
+        let start = Instant::now();
+        let sent = Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let ended = loop {
+            match child.try_wait().unwrap() {
+                Some(status) => break Some(status),
+                None if start.elapsed() > Duration::from_secs(5) => break None,
+                None => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        if ended.is_none() {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        let took = start.elapsed();
+        assert!(ended.is_some_and(|s| s.success()), "{ended:?}");
+        assert!(took < Duration::from_secs(2), "it took {took:?}");
+    }
+}
+
 /// Run the miner for `secs` seconds against `script`; when each connection came, and what the run says.
 fn watched(
     secs: u64,

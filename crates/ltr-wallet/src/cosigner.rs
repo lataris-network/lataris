@@ -81,8 +81,11 @@ pub fn create_cosigner_keys(
         tracing::warn!(dir = %dir.display(), "the wallet directory was readable by other users: made it private (0700)");
     }
     let _creating = crate::wallet::home::lock_creation(dir)?;
-    if Wallet::exists(dir) || dir.join(crate::wallet::home::SECRETS_FILE).exists() {
+    if Wallet::exists(dir) {
         return Err(WalletError::AlreadyExists(dir.display().to_string()));
+    }
+    if dir.join(crate::wallet::home::SECRETS_FILE).exists() {
+        return Err(crate::wallet::making::unfinished(dir));
     }
     let path = dir.join(COSIGNER_KEYS_FILE);
     if std::fs::symlink_metadata(&path).is_ok() {

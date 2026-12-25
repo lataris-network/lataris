@@ -855,7 +855,7 @@ export const sq: Readonly<Record<string, string>> = {
   "node.pruning.li4": "Prapë verifikon prova transaksionesh (`verifytxoutproof`) të blloqeve që nuk i ruan më, sepse një provë ka nevojë vetëm për kokën.",
 
   "node.privacy.title": "Peer-et Tor, onion dhe I2P",
-  "node.privacy.proxy": "`--proxy 127.0.0.1:9050` e kalon çdo lidhje dalëse përmes Tor (ose një proxy tjetër SOCKS5), një qark për peer. Nyja pastaj ndalon së dëgjuari, përveç nëse shton `--listen`.",
+  "node.privacy.proxy": "`--proxy 127.0.0.1:9050` e kalon çdo lidhje dalëse përmes Tor (ose një proxy tjetër SOCKS5), një qark për peer. Nyja pastaj ndalon së dëgjuari, përveç nëse shton `--listen`. Një dëgjues i hapur me `--onionbind` ose i përdorur me `--torcontrol` mbetet i hapur në adresën loopback.",
   "node.privacy.names": "Peer-et onion dhe I2P punojnë me emër (`--addnode <name>.onion`), me `--onion` dhe `--i2pproxy` për proxy-t e tyre.",
   "node.privacy.inbound": "**Hyrëse përmes Tor:** `--onionbind 127.0.0.1:<port>` hap një dëgjues të dytë P2P te i cili drejtohet shërbimi yt onion. Peer-et e tij llogariten si peer-e onion, të mbajtura veçmas nga ndalimet me IP, dhe `--externalip <name>.onion` e shpall shërbimin.",
   "node.privacy.torcontrol": "`--torcontrol 127.0.0.1:9051` e lejon nyjën të ngrejë vetë shërbimin e saj onion përmes portës së kontrollit të një Tor që tashmë punon. Adresa onion mbetet e njëjta nga një nisje te tjetra.",

@@ -297,7 +297,13 @@ fn guide(input: &mut impl BufRead, out: &mut impl Write) -> bool {
     };
     let stop = Arc::new(AtomicBool::new(false));
     crate::watch_signals(Arc::clone(&stop));
-    let s = miner::run(&Arc::new(client), &config, &stop);
+    let s = match miner::run(&Arc::new(client), &config, &stop) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = writeln!(out, "\nThe miner stopped: {e}.");
+            return false;
+        }
+    };
     let _ = writeln!(
         out,
         "\nStopped: {} blocks found, {} accepted by the node, {}H/s on average.",

@@ -855,7 +855,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "node.pruning.li4": "对于不再存储的区块，它仍然能验证交易证明（`verifytxoutproof`），因为证明只需要区块头。",
 
   "node.privacy.title": "Tor、onion 和 I2P 对等节点",
-  "node.privacy.proxy": "`--proxy 127.0.0.1:9050` 让每个出站连接都通过 Tor（或另一个 SOCKS5 代理），每个对等节点一条线路。此后节点不再监听，除非你加上 `--listen`。",
+  "node.privacy.proxy": "`--proxy 127.0.0.1:9050` 让每个出站连接都通过 Tor（或另一个 SOCKS5 代理），每个对等节点一条线路。此后节点不再监听，除非你加上 `--listen`。用 `--onionbind` 打开的或与 `--torcontrol` 一起使用的监听器会在回环地址上保持打开。",
   "node.privacy.names": "onion 和 I2P 对等节点按名称工作（`--addnode <name>.onion`），其代理用 `--onion` 和 `--i2pproxy` 设置。",
   "node.privacy.inbound": "**通过 Tor 入站：** `--onionbind 127.0.0.1:<port>` 打开第二个 P2P 监听器，供你的 onion 服务指向。它的对等节点算作 onion 对等节点，与 IP 封禁分开，`--externalip <name>.onion` 用来公布该服务。",
   "node.privacy.torcontrol": "`--torcontrol 127.0.0.1:9051` 让节点通过已在运行的 Tor 的控制端口建立它自己的 onion 服务。onion 地址在每次启动时保持不变。",

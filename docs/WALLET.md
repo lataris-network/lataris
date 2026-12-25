@@ -31,7 +31,7 @@ user), `wallet.redb` from the moment it is made, and any of them without it gets
 |---|---|---|
 | `wallet.ltw` | mnemonic and BIP39 passphrase, encrypted: Argon2id (64 MiB, t=3) + XChaCha20-Poly1305, mode 0600 [WAL-3]. On main a file with weaker parameters than 19 MiB and 2 passes is refused when unlocked (see "Weak key-derivation parameters") | yes, encrypted |
 | `wallet.redb` | public keys (key pool), wallet transactions, synced block hashes, labels, wallet events (reorganisations, the newest 1,000) and when the recovery words were last checked | no (but private: it reveals your addresses). Optionally encrypted under the wallet password ([WAL-13], see "Encrypted wallet database") |
-| `wallet.redb.new` | only while the database is being encrypted, decrypted or given a new password; renamed over `wallet.redb` when complete, removed if a migration stopped before that. Also a new shared wallet's database until its last step: it is complete before `wallet.ltw` is written, and a creation that stopped with both there is finished when the service starts, and one without `wallet.ltw` is removed when the next wallet is made | as `wallet.redb` |
+| `wallet.redb.new` | only while the database is being encrypted, decrypted or given a new password; renamed over `wallet.redb` when complete, removed if a migration stopped before that. Also a new wallet's database until its last step (see "A creation cut short") | as `wallet.redb` |
 | `multisig-keys.ltw` | only between `createmultisigkeys` and the shared wallet made from it: this device's cosigner words, encrypted as `wallet.ltw` is (`kind` `multisig-keys`), mode 0600; removed once the shared wallet holds them, or when that wallet next opens (see "Shared wallets") | yes |
 | `multisig-keys.json` | beside `multisig-keys.ltw`: how many keys per chain its bundle has, and whether its words were checked since they were shown | no |
 | `multisig-keys-<time>.ltw`, `multisig-keys-<time>.json` | cosigner keys set aside with `discardmultisigkeys`, sealed as they were, mode 0600, and what was known of them; the wallet never opens or removes them. Both renamed back to `multisig-keys.ltw` and `multisig-keys.json`, with no wallet in the directory, the keys wait again as they did. Without the `.json` their words count as unchecked | yes (`.ltw`) |
@@ -45,6 +45,19 @@ user), `wallet.redb` from the moment it is made, and any of them without it gets
 
 Back up the **24 words** (and the passphrase if you set one). `wallet.redb` can always be rebuilt
 by a restore, which rescans from block 0.
+
+### A creation cut short
+A new wallet, made, restored, shared or watch-only, is written in three steps: its complete database as
+`wallet.redb.new`, then `wallet.ltw`, then the rename of the database to `wallet.redb`. After a crash or a power
+cut:
+
+| Found in the directory | What happens |
+|---|---|
+| `wallet.redb.new` without `wallet.ltw` | there is no wallet, and no words were kept: make or restore it again. The leftover is removed then |
+| both | the wallet is finished when the service starts or the wallet is opened (one warning in the log). If its recovery words were not shown yet, `revealmnemonic` shows them. The database records which `wallet.ltw` it was made with, and never joins another |
+| `wallet.ltw` without a database, or beside an empty `wallet.redb` (releases before this order; or `wallet.redb` was removed) | the service starts without a wallet and says so in its log. Restoring the wallet with the same words, passphrase and password finishes it beside the file that is there; anything else is refused with `wallet_unfinished`. To make another wallet, move `wallet.ltw` to another folder first and keep it |
+
+A `wallet.ltw` that holds something is never removed or written over by a creation.
 
 ## Security model
 - Keys never leave `ltr-walletd`. The encrypted secrets are decrypted only by `unlock`. They are

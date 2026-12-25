@@ -43,6 +43,10 @@ const FIRST_SUBMIT_ID: u64 = 100;
 const MAX_ADDRESSES: usize = 8;
 /// A connection that lasted this long, or brought an accepted share, worked: the next wait starts from one second.
 const WORKED_FOR: Duration = Duration::from_secs(60);
+/// How long a run that was asked to stop waits for its mining threads.
+const LEAVE_WITHIN: Duration = Duration::from_millis(500);
+/// Why a connection was not made when the miner was asked to stop meanwhile.
+const STOPPED: &str = "the miner was asked to stop";
 
 /// Pool-mode settings.
 #[derive(Clone, Debug)]
@@ -584,16 +588,20 @@ impl std::fmt::Display for Failed {
     }
 }
 
-/// Wait for the response to request `id`, handling notifications on the way.
+/// Wait for the response to request `id`, handling notifications on the way; no longer once `stop` is set.
 fn await_response(
     rd: &mut BufReader<TcpStream>,
     buf: &mut Vec<u8>,
     id: u64,
     session: &mut SessionState,
     shared: &Shared,
+    stop: &AtomicBool,
 ) -> Result<Value, Failed> {
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
+        if stop.load(Ordering::Relaxed) {
+            return Err(Failed::Lost(STOPPED.to_owned()));
+        }
         let Some(line) = read_line(rd, buf).map_err(|e| Failed::Lost(e.to_string()))? else {
             continue;
         };
@@ -826,20 +834,50 @@ fn connect(pool: &str) -> Result<(TcpStream, SocketAddr), String> {
     Err(why)
 }
 
+/// The answer of `ask`, which may take many seconds and cannot be called back (a name is looked up, an address does
+/// not answer), or an error soon after `stop` is set: `ask` is then left to itself on its thread.
+fn unless_stopped<T: Send + 'static>(
+    stop: &AtomicBool,
+    ask: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("connect".to_owned())
+        .spawn(move || {
+            let _ = tx.send(ask());
+        })
+        .map_err(|e| format!("cannot start a thread to connect: {e}"))?;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(answer) => return answer,
+            Err(RecvTimeoutError::Timeout) if stop.load(Ordering::Relaxed) => {
+                return Err(STOPPED.to_owned());
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err("the attempt to connect broke off".to_owned());
+            }
+        }
+    }
+}
+
 /// The `authorize` request with the given id.
 fn authorize_line(id: u64, config: &PoolConfig) -> Value {
     json!({"id": id, "method": "authorize", "params": {"user": config.user, "worker": config.worker}})
 }
 
-/// Connect, subscribe and authorize as connection `number` (`first`: none has worked yet). Returns the writing half and the reading half.
+/// Connect, subscribe and authorize as connection `number` (`first`: none has worked yet), unless `stop` is set
+/// meanwhile. Returns the writing half and the reading half.
 fn handshake(
     config: &PoolConfig,
     shared: &Arc<Shared>,
     number: u64,
     first: bool,
+    stop: &AtomicBool,
 ) -> Result<(TcpStream, Reader), ConnError> {
     use ConnError::Retry;
-    let (stream, addr) = connect(&config.pool).map_err(Retry)?;
+    let pool = config.pool.clone();
+    let (stream, addr) = unless_stopped(stop, move || connect(&pool)).map_err(Retry)?;
     let io = |e: std::io::Error| Retry(e.to_string());
     stream.set_nodelay(true).map_err(io)?;
     stream
@@ -863,7 +901,7 @@ fn handshake(
         json!({"id": 1, "method": "subscribe", "params": {"agent": agent, "protocol": PROTOCOL}})
     )
     .map_err(io)?;
-    let sub = await_response(&mut rd, &mut buf, 1, &mut session, shared)
+    let sub = await_response(&mut rd, &mut buf, 1, &mut session, shared, stop)
         .map_err(|e| Retry(format!("subscribe: {e}")))?;
     session.extranonce1 = sub
         .get("extranonce1")
@@ -879,7 +917,7 @@ fn handshake(
     writeln!(wr, "{}", authorize_line(2, config)).map_err(io)?;
     // Only a refusal of the address stops the miner, and only on the first connection: an address the pool
     // has taken before is good. A lost connection or a slow pool is retried like any other.
-    match await_response(&mut rd, &mut buf, 2, &mut session, shared) {
+    match await_response(&mut rd, &mut buf, 2, &mut session, shared, stop) {
         Ok(_) => {}
         Err(e @ Failed::Refused { code: Some(c), .. }) if first && FINAL_REFUSALS.contains(&c) => {
             return Err(ConnError::Fatal(format!(
@@ -905,7 +943,7 @@ fn connection(
     let first = summary.connections == 0;
     // A job may come before the answer to `authorize`: without that answer it is nothing to work on.
     let (mut wr, reader) =
-        handshake(config, shared, number, first).inspect_err(|_| shared.install(None))?;
+        handshake(config, shared, number, first, stop).inspect_err(|_| shared.install(None))?;
     summary.connections += 1;
     let owed = Arc::clone(&reader.session.owed);
 
@@ -1065,6 +1103,21 @@ pub fn run_with(
     })
 }
 
+/// Wait for the mining threads of a run that is over. Asked to `stop`, not for long: one of them may be preparing
+/// RandomX, which takes up to half a minute and cannot be interrupted; it ends after that, or with the program.
+fn wait_for_the_end(threads: Vec<std::thread::JoinHandle<()>>, stop: &AtomicBool) {
+    let began = Instant::now();
+    for t in threads {
+        while !t.is_finished() {
+            if stop.load(Ordering::Relaxed) && began.elapsed() >= LEAVE_WITHIN {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = t.join();
+    }
+}
+
 fn once(
     config: &PoolConfig,
     patience: Patience,
@@ -1107,6 +1160,8 @@ fn once(
                 broken = Some(e);
                 break;
             }
+            // Asked to stop while it connected: that is no trouble with the pool.
+            Err(ConnError::Retry(_)) if stop.load(Ordering::Relaxed) => break,
             Err(ConnError::Retry(e)) => {
                 if began.elapsed() >= WORKED_FOR
                     || shared.accepted.load(Ordering::Relaxed) > accepted
@@ -1126,9 +1181,7 @@ fn once(
         }
     }
     shared.stop.store(true, Ordering::Relaxed);
-    for h in handles {
-        let _ = h.join();
-    }
+    wait_for_the_end(handles, stop);
     summary.hashes = shared.hashes.load(Ordering::Relaxed);
     summary.accepted = shared.accepted.load(Ordering::Relaxed);
     summary.rejected = shared.rejected.load(Ordering::Relaxed);
@@ -1237,6 +1290,39 @@ mod tests {
             2,
             "reconnected after the lost authorize"
         );
+    }
+
+    /// Set `stop` a moment after the caller goes on.
+    fn stop_soon(stop: &Arc<AtomicBool>) {
+        let stop = Arc::clone(stop);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            stop.store(true, Ordering::Relaxed);
+        });
+    }
+
+    #[test]
+    fn a_stop_does_not_wait_for_a_connection_or_a_mining_thread_that_takes_long() {
+        let stop = Arc::new(AtomicBool::new(false));
+        assert_eq!(unless_stopped(&stop, || Ok(7)), Ok(7));
+        let failed = || Err::<(), _>("no such name".to_owned());
+        assert_eq!(unless_stopped(&stop, failed), Err("no such name".into()));
+        // An address that never answers: the sender is held until the end of the test.
+        let (_held, never) = mpsc::channel::<()>();
+        let start = Instant::now();
+        stop_soon(&stop);
+        let r = unless_stopped(&stop, move || never.recv().map_err(|e| e.to_string()));
+        assert_eq!(r, Err(STOPPED.to_owned()));
+        assert!(start.elapsed() < Duration::from_secs(1));
+
+        let (_held, never) = mpsc::channel::<()>();
+        let quick = std::thread::spawn(|| {});
+        let busy = std::thread::spawn(move || {
+            let _ = never.recv();
+        });
+        let start = Instant::now();
+        wait_for_the_end(vec![quick, busy], &stop);
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

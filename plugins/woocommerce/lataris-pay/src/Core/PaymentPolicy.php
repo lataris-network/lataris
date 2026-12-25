@@ -287,4 +287,16 @@ final class PaymentPolicy {
 		}
 		return $none;
 	}
+
+	/**
+	 * Whether a decision (see decide()) takes something from the order, or tells the merchant that a
+	 * payment is not what it was: only a wallet that has read the whole chain can say that. That money
+	 * came is true whatever else the wallet has yet to read.
+	 *
+	 * @param array{action:string,state:string,note:string} $decision The decision.
+	 */
+	public static function needs_the_tip( array $decision ): bool {
+		return ! in_array( $decision['action'], array( 'none', 'complete' ), true )
+			&& ! in_array( $decision['note'], array( 'seen', 'topup_seen', 'more_money' ), true );
+	}
 }

@@ -271,6 +271,32 @@ impl Store {
         }
     }
 
+    /// Whether the database at `path` holds no record: none was ever written to it.
+    #[cfg(feature = "native")]
+    pub(crate) fn is_blank(path: &Path) -> Result<bool> {
+        redb::RedbStore::is_blank(path)
+    }
+
+    /// Record the SHA-256 of the `wallet.ltw` a new wallet's database is made with.
+    #[cfg(feature = "native")]
+    pub(crate) fn set_key_file(&self, id: &[u8; 32]) -> Result<()> {
+        match &self.backend {
+            Backend::Redb(s) => s.set_key_file(id),
+            Backend::Vault(_) => Ok(()),
+            Backend::Closed(why) => Err(WalletError::Db(why.clone())),
+        }
+    }
+
+    /// The SHA-256 of the `wallet.ltw` this database was made with, if it was recorded.
+    #[cfg(feature = "native")]
+    pub(crate) fn key_file(&self) -> Result<Option<[u8; 32]>> {
+        match &self.backend {
+            Backend::Redb(s) => s.key_file(),
+            Backend::Vault(_) => Ok(None),
+            Backend::Closed(why) => Err(WalletError::Db(why.clone())),
+        }
+    }
+
     /// A closed store: it could not be reopened, and fails every read and write with `why`.
     #[cfg(feature = "native")]
     pub(crate) fn closed(why: String) -> Self {

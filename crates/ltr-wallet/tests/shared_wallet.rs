@@ -914,9 +914,10 @@ fn a_creation_cut_short_can_be_finished() {
     drop(made_from_waiting(&dir, 61, &bundles, opts()));
     assert!(!dir.join(new).exists());
 
-    // Stopped before the rename: opening the wallet finishes it. The same with an encrypted database.
-    for encrypt_db in [false, true] {
-        let dir = tmp.path().join(format!("b{encrypt_db}"));
+    // Stopped before the rename: opening the wallet finishes it. The same with an encrypted database,
+    // and with one an earlier release made, which does not say which words it belongs to.
+    for (encrypt_db, unnamed) in [(false, false), (true, false), (false, true)] {
+        let dir = tmp.path().join(format!("b{encrypt_db}{unnamed}"));
         let o = WalletOptions {
             encrypt_db,
             ..opts()
@@ -924,6 +925,13 @@ fn a_creation_cut_short_can_be_finished() {
         keys(&dir);
         drop(made_from_waiting(&dir, 61, &bundles, o));
         std::fs::rename(dir.join(db), dir.join(new)).unwrap();
+        if unnamed {
+            let made = redb::Database::open(dir.join(new)).unwrap();
+            let txn = made.begin_write().unwrap();
+            let creation = redb::TableDefinition::<&str, &[u8]>::new("creation");
+            assert!(txn.delete_table(creation).unwrap());
+            txn.commit().unwrap();
+        }
         assert!(!Wallet::exists(&dir));
         assert!(Wallet::finish_creation(&dir).unwrap());
         assert!(Wallet::exists(&dir) && !dir.join(new).exists());
@@ -948,30 +956,27 @@ fn a_creation_cut_short_can_be_finished() {
     w.unlock(PW, None).unwrap();
     assert_eq!(w.multisig().unwrap().id(), id);
     drop(w);
-    // ...and any other file stays as it is: another password's, other words, a single-key wallet's.
+    // ...beside the file that is there, which is not written again; any other stays as it is and is
+    // refused: another password's, other words, a single-key wallet's.
     let dir = tmp.path().join("d");
     drop(cosigner(&dir, 61, &bundles));
     std::fs::remove_file(dir.join(db)).unwrap();
     let sealed = std::fs::read(dir.join(words)).unwrap();
+    let unfinished = |r: Result<Wallet, WalletError>| matches!(r, Err(WalletError::Reasoned { reason, .. }) if reason == "wallet_unfinished");
     let try_with = |dir: &Path, pw: &str, b: u8| {
         let m = mnemonic(b);
         Wallet::create_multisig(dir, NET, 2, &bundles, Some((pw, &m, "")), 0, opts())
     };
     for (pw, b) in [("another password", 61), (PW, 62)] {
-        assert!(matches!(
-            try_with(&dir, pw, b),
-            Err(WalletError::AlreadyExists(_))
-        ));
+        assert!(unfinished(try_with(&dir, pw, b)));
         assert_eq!(std::fs::read(dir.join(words)).unwrap(), sealed);
     }
     try_with(&dir, PW, 61).unwrap();
+    assert_eq!(std::fs::read(dir.join(words)).unwrap(), sealed);
     let hd = tmp.path().join("hd");
     drop(Wallet::create(&hd, NET, PW, &mnemonic(61), "", 0, opts()).unwrap());
     std::fs::remove_file(hd.join(db)).unwrap();
-    assert!(matches!(
-        try_with(&hd, PW, 61),
-        Err(WalletError::AlreadyExists(_))
-    ));
+    assert!(unfinished(try_with(&hd, PW, 61)));
     assert_eq!(files(&hd), [words]);
 }
 

@@ -464,8 +464,8 @@
   max-width: 32rem;
 }
 /* The modes are long sentences: one per line. */
-.choices-stacked {
-  grid-template-columns: minmax(0, 1fr);
+.choices-stacked > .choice {
+  flex-basis: 100%;
 }
 .choice > span {
   display: grid;
@@ -510,8 +510,7 @@
 .choice input {
   flex: none;
 }
-/* The words take the rest of the line, whatever they are: with a width worked out from the words themselves WebKit
-   (Linux, macOS) could size the box for one line less than it then shows. */
+/* The words take the rest of the line, whatever they are. */
 .check > span,
 .choice > span {
   flex: 1 1 0;

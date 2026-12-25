@@ -4,7 +4,7 @@
 // an animated code's frame from a camera's picture of it. The camera is simulated: the code takes 65 to 90 % of the
 // picture's height, a little off centre, turned by up to 4 degrees, in a slight perspective, blurred by one or two
 // passes of a 3 x 3 mean, under uneven light, with noise. The frames are of 300 bytes (the Transfer page's), 500 and
-// 1,000 bytes (the offline signer's export), in pictures of 1280 x 720 and 1920 x 1080. Each row says how many
+// 1,000 bytes (the offline signer's export), in pictures of 640 x 480 (what a browser gives a page that asks no size), 1280 x 720 and 1920 x 1080. Each row says how many
 // pictures were read as they are, and how many at one of the sizes the decoder tries.
 //
 // A simulation is not a camera, a screen and a room: the numbers compare frame sizes and decoder settings, they do
@@ -84,7 +84,7 @@ function photograph(text, width, height, blur) {
 
 const pictures = Number(process.argv[2] ?? 24);
 let wrong = 0;
-for (const [width, height] of [[1280, 720], [1920, 1080]]) {
+for (const [width, height] of [[640, 480], [1280, 720], [1920, 1080]]) {
   for (const bytes of [300, 500, 1000]) {
     let full = 0;
     let any = 0;

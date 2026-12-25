@@ -77,6 +77,7 @@ async fn mines_blocks_that_the_node_accepts() {
         miner::run(&client, &config, &Arc::new(AtomicBool::new(false)))
     })
     .await
+    .unwrap()
     .unwrap();
     assert_eq!(summary.accepted, 12, "{summary:?}");
     assert!(summary.hashes >= 12);

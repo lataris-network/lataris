@@ -14,12 +14,16 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// The signer preview (build-apk.sh --signer-preview, the `signer-preview` feature): an app of its own, installed
+// beside the wallet, under another application id and name and always signed with the debug key.
+val signerPreview = System.getenv("LATARIS_SIGNER_PREVIEW") == "1"
+
 android {
     compileSdk = 37
     namespace = "org.lataris.wallet"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "org.lataris.wallet"
+        applicationId = if (signerPreview) "org.lataris.signerpreview" else "org.lataris.wallet"
         minSdk = 26
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
@@ -49,6 +53,10 @@ android {
         if (System.getenv("LATARIS_SMOKE") == "1") {
             getByName("release").manifest.srcFile("src/smoke/AndroidManifest.xml")
         }
+        // The preview's name ("Lataris Signer Preview") over the wallet's: src/signerPreview/res.
+        if (signerPreview) {
+            getByName("release").res.srcDir("src/signerPreview/res")
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -65,6 +73,7 @@ android {
         }
         getByName("release") {
             signingConfig = when {
+                signerPreview -> signingConfigs.getByName("debug")
                 signingConfigs.findByName("release") != null -> signingConfigs.getByName("release")
                 System.getenv("LATARIS_DEBUG_SIGN") == "1" -> signingConfigs.getByName("debug")
                 else -> null

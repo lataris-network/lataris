@@ -1632,6 +1632,7 @@ export const tr: Catalogue = {
   "err.no_wallet": "Burada henüz cüzdan yok. Önce bir cüzdan oluşturun veya geri yükleyin.",
   "err.watch_only": "Bu, yalnızca izleme amaçlı bir cüzdan. Ödemeleri görebilir ama harcama yapamaz.",
   "err.wallet_exists": "Burada zaten bir cüzdan var.",
+  "err.wallet_unfinished": "Cüzdan klasöründe tamamlanmamış bir cüzdan var: veritabanı eksik. Tamamlamak için onu kurtarma kelimeleri ve parolasıyla geri yükleyin. Başka bir cüzdan oluşturmak için önce wallet.ltw dosyasını cüzdan klasörünün dışına taşıyın ve saklayın.",
   "err.key_pool_empty": "Kullanılmamış adres kalmadı. Daha fazla adres oluşturmak için cüzdanın kilidini açın. Yalnızca izleme amaçlı bir cüzdanın, imzalayan cüzdandan daha fazla adrese ihtiyacı var.",
   "err.wallet_wrong_network": "Bu cüzdan farklı bir ağ için.",
   "err.bad_wallet_file": "Bu, bu cüzdanın açabileceği bir cüzdan dosyası değil.",

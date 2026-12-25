@@ -855,7 +855,7 @@ export const fr: Readonly<Record<string, string>> = {
   "node.pruning.li4": "Il vérifie toujours les preuves de transaction (`verifytxoutproof`) de blocs qu’il ne stocke plus, car une preuve n’a besoin que de l’en-tête.",
 
   "node.privacy.title": "Pairs Tor, onion et I2P",
-  "node.privacy.proxy": "`--proxy 127.0.0.1:9050` fait passer toute connexion sortante par Tor (ou un autre proxy SOCKS5), un circuit par pair. Le nœud cesse alors d’écouter, sauf si vous ajoutez `--listen`.",
+  "node.privacy.proxy": "`--proxy 127.0.0.1:9050` fait passer toute connexion sortante par Tor (ou un autre proxy SOCKS5), un circuit par pair. Le nœud cesse alors d’écouter, sauf si vous ajoutez `--listen`. Un écouteur ouvert avec `--onionbind` ou utilisé avec `--torcontrol` reste ouvert sur l’adresse de loopback.",
   "node.privacy.names": "Les pairs onion et I2P fonctionnent par nom (`--addnode <name>.onion`), avec `--onion` et `--i2pproxy` pour leurs proxys.",
   "node.privacy.inbound": "**Entrant via Tor :** `--onionbind 127.0.0.1:<port>` ouvre un second écouteur P2P vers lequel pointe votre service onion. Ses pairs comptent comme des pairs onion, tenus à l’écart des bannissements par IP, et `--externalip <name>.onion` annonce le service.",
   "node.privacy.torcontrol": "`--torcontrol 127.0.0.1:9051` permet au nœud de mettre en place son propre service onion par le port de contrôle d’un Tor déjà lancé. L’adresse onion reste la même d’un démarrage à l’autre.",

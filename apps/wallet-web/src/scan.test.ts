@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cameraFault, openCamera, stopStream } from "./scan";
+import { CAMERA_CONSTRAINTS, cameraFault, openCamera, stopStream } from "./scan";
 
 // A stand-in for a MediaStream: tracks that record whether they were stopped.
 function fakeStream() {
@@ -39,6 +39,15 @@ describe("the camera", () => {
     stopStream(opened);
     expect(stream.tracks.every((t) => t.stopped)).toBe(true);
     stopStream(null);
+  });
+});
+
+describe("what the camera is asked for", () => {
+  it("is a picture large enough for dense codes, never one that rules a camera out", () => {
+    expect(CAMERA_CONSTRAINTS).toEqual({
+      video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false,
+    });
   });
 });
 

@@ -42,12 +42,12 @@
   display: grid;
   gap: var(--s-6);
 }
-.swap-page .pair-choices {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+.swap-page .pair-choices > * {
+  flex-basis: calc(50% - var(--s-2));
 }
 @media (min-width: 40rem) {
-  .swap-page .pair-choices {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+  .swap-page .pair-choices > * {
+    flex-basis: calc(25% - var(--s-2));
   }
 }
 .swap-page .pair-choices .choice {

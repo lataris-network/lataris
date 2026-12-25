@@ -26,6 +26,7 @@ function rustReasons(): Set<string> {
     "crates/ltr-wallet/src/wallet/aside.rs",
     "crates/ltr-wallet/src/watchframes.rs",
     "crates/ltr-wallet/src/wallet/everyday.rs",
+    "crates/ltr-wallet/src/wallet/making.rs",
     "crates/ltr-wallet/src/wallet/migrate.rs",
     "crates/ltr-wallet/src/wallet/treevaults.rs",
     "crates/ltr-wallet/src/multisig.rs",

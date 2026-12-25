@@ -855,7 +855,7 @@ export const ar: Readonly<Record<string, string>> = {
   "node.pruning.li4": "وما زالت تتحقق من إثباتات المعاملات (`verifytxoutproof`) لكتل لم تعد تخزّنها، لأن الإثبات لا يحتاج إلا إلى الترويسة.",
 
   "node.privacy.title": "نظراء Tor وonion وI2P",
-  "node.privacy.proxy": "`--proxy 127.0.0.1:9050` يجعل كل اتصال صادر يمر عبر Tor (أو وكيل SOCKS5 آخر)، بدارة واحدة لكل نظير. وتتوقف العقدة حينئذ عن الاستماع ما لم تضف `--listen`.",
+  "node.privacy.proxy": "`--proxy 127.0.0.1:9050` يجعل كل اتصال صادر يمر عبر Tor (أو وكيل SOCKS5 آخر)، بدارة واحدة لكل نظير. وتتوقف العقدة حينئذ عن الاستماع ما لم تضف `--listen`. ويبقى المستمع المفتوح باستخدام `--onionbind` أو المستخدَم مع `--torcontrol` مفتوحًا على عنوان loopback.",
   "node.privacy.names": "يعمل نظراء onion وI2P بالاسم (`--addnode <name>.onion`)، مع `--onion` و`--i2pproxy` لوكلائهم.",
   "node.privacy.inbound": "**الوارد عبر Tor:** يفتح `--onionbind 127.0.0.1:<port>` مستمعًا ثانيًا لـ P2P تشير إليه خدمة onion الخاصة بك. ويُحتسب نظراؤه نظراء onion، منفصلين عن حظر IP، ويعلن `--externalip <name>.onion` عن الخدمة.",
   "node.privacy.torcontrol": "يتيح `--torcontrol 127.0.0.1:9051` للعقدة أن تُعدّ خدمة onion الخاصة بها عبر منفذ التحكم في Tor يعمل أصلًا. ويبقى عنوان onion نفسه من تشغيل إلى آخر.",

@@ -17,10 +17,20 @@ use serde::{Deserialize, Serialize};
 pub const FILE: &str = "mode.json";
 
 /// Whether this run offers the offline signer. The library does (its tests use it). The app's own start (`run`)
-/// keeps it only in the emulator smoke build: no camera has read the signer's long loop of dense codes yet
+/// keeps it only in the emulator smoke build and the signer preview ([`offered_by_build`]): no camera has read the signer's long loop of dense codes yet
 /// (`docs/KNOWN_ISSUES.md`), so a released build is an ordinary wallet whatever the mode file says, its
 /// page is given no signer bridge, and a change to the signer is refused.
 static OFFERED: AtomicBool = AtomicBool::new(true);
+
+/// Whether the app's own start offers the offline signer: in the emulator smoke build and in the signer preview
+/// only (Cargo features; neither is ever a release).
+pub const fn offered_by_build() -> bool {
+    cfg!(any(feature = "smoke", feature = "signer-preview"))
+}
+
+/// Logged (and so present in the library) by a signer preview only; the release check looks for it.
+#[cfg(feature = "signer-preview")]
+pub const PREVIEW_MARKER: &str = "LATARIS-SIGNER-PREVIEW";
 
 /// Say whether this run offers the offline signer (once, before the mode is loaded).
 pub fn set_offered(on: bool) {
@@ -135,6 +145,14 @@ fn synced(path: &Path) {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_smoke_build_and_the_preview_offer_the_signer() {
+        assert_eq!(
+            offered_by_build(),
+            cfg!(any(feature = "smoke", feature = "signer-preview"))
+        );
+    }
 
     /// After a power loss a file renamed before its bytes reached storage can be empty, and an empty `mode.json`
     /// reads as signer: the bytes are flushed before the rename, and the folder after it.

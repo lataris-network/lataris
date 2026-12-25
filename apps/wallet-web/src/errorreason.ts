@@ -34,6 +34,7 @@ export const REASONS = {
   watch_export_invalid: none,
   watch_export_wrong_network: none,
   wallet_exists: none,
+  wallet_unfinished: none,
   key_pool_empty: none,
   wallet_wrong_network: none,
   bad_wallet_file: none,

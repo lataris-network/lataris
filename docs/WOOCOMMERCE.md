@@ -211,6 +211,7 @@ longer by hand before shipping.
 | The payment that paid the order is in a newer block after a reorganisation, with fewer confirmations | nothing: it is still in the chain, and the order stays paid |
 | Wallet service unreachable at checkout | the customer reads "Payment in LTR is not available right now…", the order gets a note and no invoice, and stays as WooCommerce left it (pending); the customer can choose another method |
 | Wallet service unreachable later | nothing changes; the next webhook retry or scheduled check tries again |
+| The wallet scans the chain again (`rescan`, or a restore), is behind its node, or cannot reach it | the order keeps its last known state, without a note: it is not put on hold, cancelled or reopened, although the wallet calls its payments unconfirmed until it has read their blocks again. The plugin asks `getwalletinfo` (`rescanning`, `restore_scanning`, `synced_height`, `node_height`, `sync_error`) before every such change and looks again every five minutes until the wallet is at its node's tip; only then does what the wallet says count. A payment that arrives meanwhile still pays its order |
 | Status changed by hand | the plugin never overrides it: it changes an order's status only while the order still has the status the plugin last set, and otherwise adds notes |
 
 An order has at most one invoice. A paid order is watched for a day afterwards, a cancelled or held one for

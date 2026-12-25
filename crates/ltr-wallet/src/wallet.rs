@@ -49,6 +49,8 @@ mod events;
 pub mod everyday;
 mod export;
 pub(crate) mod home;
+#[cfg(feature = "native")]
+pub(crate) mod making;
 mod migrate;
 mod reread;
 mod rescue;
@@ -102,8 +104,8 @@ pub const DUST_LIMIT: u64 = 5_000;
 pub const SEQUENCE_ENABLE_LOCKTIME: u32 = 0xFFFF_FFFE;
 #[cfg(feature = "native")]
 const DB_FILE: &str = "wallet.redb";
-/// A database being written by a migration (encrypting, decrypting, a new password), renamed
-/// over [`DB_FILE`] when complete ([WAL-13]).
+/// A database being written by a migration (encrypting, decrypting, a new password) or for a new
+/// wallet ([`making`]), renamed to [`DB_FILE`] when complete ([WAL-13]).
 #[cfg(feature = "native")]
 const DB_NEW_FILE: &str = "wallet.redb.new";
 #[cfg(feature = "native")]
@@ -1114,162 +1116,6 @@ impl Wallet {
         dir.join(DB_FILE).exists()
     }
 
-    /// Make `dir` private and hold its creation lock (finding W-2) for a new wallet: refused if
-    /// a wallet is there. What an interrupted creation left is removed first: its temporary
-    /// files, a [`DB_NEW_FILE`] without its `wallet.ltw`, and an empty `wallet.ltw` without
-    /// `wallet.redb` (the name claimed where hard links are not available,
-    /// [`home::create_private`]), which holds nothing.
-    /// Refused too (`multisig_keys_exist`): a directory where this device's cosigner keys wait for
-    /// their shared wallet ([`crate::cosigner`]), which only that wallet is made in.
-    #[cfg(feature = "native")]
-    fn check_new_dir(dir: &Path) -> Result<home::CreationLock> {
-        Self::check_new_dir_for(dir, false, || Ok(()))
-    }
-
-    /// [`Wallet::check_new_dir`]; with `from_waiting_keys`, for the wallet the waiting cosigner keys
-    /// are for. A shared wallet whose creation stopped before its last step is finished first, and
-    /// `clear_leftover` then removes what an earlier try to make this very wallet left.
-    #[cfg(feature = "native")]
-    fn check_new_dir_for(
-        dir: &Path,
-        from_waiting_keys: bool,
-        clear_leftover: impl FnOnce() -> Result<()>,
-    ) -> Result<home::CreationLock> {
-        let lock = Self::lock_new_dir(dir, clear_leftover)?;
-        if !from_waiting_keys && crate::cosigner::cosigner_keys_exist(dir) {
-            return Err(WalletError::reasoned(
-                "multisig_keys_exist",
-                "this device's cosigner keys wait here for their shared wallet: make that wallet, \
-                 or set the keys aside first",
-            ));
-        }
-        Ok(lock)
-    }
-
-    /// [`Wallet::check_new_dir_for`] but for the waiting cosigner keys.
-    #[cfg(feature = "native")]
-    fn lock_new_dir(
-        dir: &Path,
-        clear_leftover: impl FnOnce() -> Result<()>,
-    ) -> Result<home::CreationLock> {
-        // Mode 0700: the files in it reveal the wallet even where they hold no key.
-        if perms::create_private_dir(dir)? {
-            tracing::warn!(dir = %dir.display(), "the wallet directory was readable by other users: made it private (0700)");
-        }
-        let lock = home::lock_creation(dir)?;
-        home::remove_stale_temporaries(dir, Some(&lock));
-        Self::finish_creation_locked(dir)?;
-        clear_leftover()?;
-        let secrets = dir.join(SECRETS_FILE);
-        if !dir.join(DB_FILE).exists()
-            && std::fs::symlink_metadata(&secrets).is_ok_and(|m| m.is_file() && m.len() == 0)
-        {
-            tracing::warn!(file = %secrets.display(), "removed an empty wallet file an interrupted creation left");
-            std::fs::remove_file(&secrets)?;
-        }
-        if dir.join(DB_FILE).exists() || secrets.exists() {
-            return Err(WalletError::AlreadyExists(dir.display().to_string()));
-        }
-        // Without its `wallet.ltw`, the database of a shared wallet that was never made.
-        match std::fs::remove_file(dir.join(DB_NEW_FILE)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            Ok(()) => {
-                tracing::warn!(dir = %dir.display(), "removed the database of a shared wallet whose creation was cut short");
-            }
-            Err(_) => {}
-        }
-        Ok(lock)
-    }
-
-    /// Finish a shared wallet's creation that stopped before its last step, the rename of its
-    /// complete database into place ([`Wallet::create_multisig_as`]). The wallet is then there as
-    /// if nothing had happened. Whether it did. One that stopped while it was being set aside
-    /// ([`Wallet::set_unused_multisig_aside`]) is set aside whole.
-    #[cfg(feature = "native")]
-    pub fn finish_creation(dir: &Path) -> Result<bool> {
-        if dir.join(DB_FILE).exists() {
-            return Ok(false);
-        }
-        if !dir.join(DB_NEW_FILE).exists() {
-            aside::finish(dir)?;
-            return Ok(false);
-        }
-        let _creating = home::lock_creation(dir)?;
-        Self::finish_creation_locked(dir)
-    }
-
-    /// [`Wallet::finish_creation`], with the creation lock held. Only a complete database (its
-    /// version is in the commit that writes its contents) of a shared wallet with its `wallet.ltw`
-    /// beside it takes its place: `wallet.ltw` is written after that database, so with both there
-    /// only the rename was left.
-    #[cfg(feature = "native")]
-    fn finish_creation_locked(dir: &Path) -> Result<bool> {
-        let (path, made) = (dir.join(DB_FILE), dir.join(DB_NEW_FILE));
-        let has_words = std::fs::symlink_metadata(dir.join(SECRETS_FILE))
-            .is_ok_and(|m| m.is_file() && m.len() > 0);
-        if path.exists() || !made.exists() || !has_words {
-            return Ok(false);
-        }
-        let complete = Store::open(&made).is_ok_and(|s| {
-            matches!(s.plain_meta("version"), Ok(Some(_)))
-                && matches!(s.plain_meta("kind"), Ok(Some(k)) if k == b"multisig")
-        });
-        if !complete {
-            return Ok(false);
-        }
-        std::fs::rename(&made, &path)?;
-        home::sync_dir(dir)?;
-        tracing::warn!(dir = %dir.display(), "finished making a shared wallet that was cut short");
-        Ok(true)
-    }
-
-    /// Remove a `wallet.ltw` without a database that an earlier try to make this very wallet left:
-    /// one that opens with `password` and holds the same words, sealed again a moment later. Any
-    /// other file stays, and the creation is then refused.
-    #[cfg(feature = "native")]
-    fn clear_own_leftover(
-        dir: &Path,
-        network: Network,
-        (password, mnemonic, passphrase): (&str, &Mnemonic, &str),
-        options: WalletOptions,
-    ) -> Result<()> {
-        let path = dir.join(SECRETS_FILE);
-        if dir.join(DB_FILE).exists()
-            || !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 0)
-        {
-            return Ok(());
-        }
-        let floor = network != Network::Regtest && !options.allow_weak_kdf;
-        let left = Zeroizing::new(std::fs::read(&path)?);
-        let same = file::open_checked(&left, password, floor).is_ok_and(|s| {
-            s.kind.as_deref() == Some("multisig")
-                && s.network == network.name()
-                && *s.passphrase == *passphrase
-                && s.mnemonic().is_ok_and(|m| m.phrase() == mnemonic.phrase())
-        });
-        if same {
-            tracing::warn!(file = %path.display(), "removed the wallet file of a creation that was cut short: the same words are sealed again");
-            std::fs::remove_file(&path)?;
-        }
-        Ok(())
-    }
-
-    /// A new wallet's database in `dir`, encrypted under `crypt` if it gives a key; never opening
-    /// one that is already there (finding W-2). If it cannot be made, the secrets file this
-    /// creation just made (`made_secrets`) is removed, so the directory is left as it was found.
-    #[cfg(feature = "native")]
-    fn create_store(
-        dir: &Path,
-        crypt: impl FnOnce() -> Result<Option<(crate::dbseal::DbHeader, crate::dbseal::Sealer)>>,
-        made_secrets: bool,
-    ) -> Result<Store> {
-        let store = crypt().and_then(|c| Store::create(&dir.join(DB_FILE), c));
-        if store.is_err() && made_secrets {
-            let _ = std::fs::remove_file(dir.join(SECRETS_FILE));
-        }
-        store
-    }
-
     /// Make the wallet directory and its files private (0700, 0600) where an earlier release, a
     /// backup tool or a hand-made directory left them readable by other users, saying so once.
     #[cfg(feature = "native")]
@@ -1422,22 +1268,27 @@ impl Wallet {
                 "lookahead must be at least {GAP_LIMIT}"
             )));
         }
-        let _creating = Self::check_new_dir(dir)?;
-        let mut secrets = Secrets::new(network, mnemonic, passphrase, now());
-        secrets.db_encrypted = Some(options.encrypt_db);
-        secrets.kind = Some("hd".into());
-        let sealed = file::seal(&secrets, password, options.kdf)?;
-        home::create_private(&dir.join(SECRETS_FILE), &sealed)?;
-        let store = Self::create_store(dir, || sealed::new_key(password, options), true)?;
-        let w = Self::empty(
-            Home::Dir(dir.to_owned()),
-            store,
+        let keys = making::NewKeys {
             network,
-            WalletKind::Hd,
-            birth_height,
+            password,
+            mnemonic,
+            passphrase,
+            kind: "hd",
             options,
-        );
-        w.finish_new_hd(mnemonic, passphrase, words)
+        };
+        let (_creating, left) = Self::check_new_dir(dir, Some(&keys))?;
+        let file = left.map_or_else(|| keys.seal(), Ok)?;
+        Self::place_files(dir, Some((&keys, &file)), |store| {
+            let w = Self::empty(
+                Home::Dir(dir.to_owned()),
+                store,
+                network,
+                WalletKind::Hd,
+                birth_height,
+                options,
+            );
+            w.finish_new_hd(mnemonic, passphrase, words)
+        })
     }
 
     /// Refuse to make a wallet from the waiting key file `file` where another waits by now
@@ -1505,8 +1356,8 @@ impl Wallet {
         batch.meta.push((events::UNCHECKED_META.into(), vec![1]));
     }
 
-    /// The rest of making a new HD wallet, once its file and empty database exist: unlocked,
-    /// its meta records and key pool written.
+    /// The rest of making a new HD wallet, once its empty database exists: unlocked, its meta
+    /// records and key pool written.
     fn finish_new_hd(
         mut self,
         mnemonic: &Mnemonic,
@@ -1543,32 +1394,33 @@ impl Wallet {
         if keys.is_empty() {
             return Err(WalletError::Invalid("no keys to watch".into()));
         }
-        let _creating = Self::check_new_dir(dir)?;
-        let store = Self::create_store(dir, || Ok(None), false)?;
-        let mut w = Self::empty(
-            Home::Dir(dir.to_owned()),
-            store,
-            network,
-            WalletKind::WatchOnly,
-            birth_height,
-            WalletOptions::default(),
-        );
-        w.created = Some(now());
-        let mut batch = Batch::default();
-        for k in keys {
-            check_watch_key_network(k, network)?;
-            let program = *p2pqh_program(&k.public_key).as_bytes();
-            let entry = KeyEntry {
-                path: k.path,
-                public_key: Some(k.public_key.clone()),
-            };
-            w.insert_key(program, entry.clone());
-            batch.keys.push((program, entry));
-        }
-        w.base_meta(&mut batch);
-        w.scan_first(&mut batch);
-        w.store.commit(&batch)?;
-        Ok(w)
+        let (_creating, _) = Self::check_new_dir(dir, None)?;
+        Self::place_files(dir, None, |store| {
+            let mut w = Self::empty(
+                Home::Dir(dir.to_owned()),
+                store,
+                network,
+                WalletKind::WatchOnly,
+                birth_height,
+                WalletOptions::default(),
+            );
+            w.created = Some(now());
+            let mut batch = Batch::default();
+            for k in keys {
+                check_watch_key_network(k, network)?;
+                let program = *p2pqh_program(&k.public_key).as_bytes();
+                let entry = KeyEntry {
+                    path: k.path,
+                    public_key: Some(k.public_key.clone()),
+                };
+                w.insert_key(program, entry.clone());
+                batch.keys.push((program, entry));
+            }
+            w.base_meta(&mut batch);
+            w.scan_first(&mut batch);
+            w.store.commit(&batch)?;
+            Ok(w)
+        })
     }
 
     /// Create a multisig wallet ([WAL-7], review finding R-12) over each cosigner's bundle of
@@ -1633,46 +1485,49 @@ impl Wallet {
             ));
         }
         let own = matches!(words, MultisigWords::Own { .. });
-        let _creating = Self::check_new_dir_for(dir, own, || match signer {
-            Some(s) => Self::clear_own_leftover(dir, network, s, options),
-            None => Ok(()),
-        })?;
+        let keys = signer.map(|(password, mnemonic, passphrase)| making::NewKeys {
+            network,
+            password,
+            mnemonic,
+            passphrase,
+            kind: "multisig",
+            options,
+        });
+        let (_creating, left) = Self::check_new_dir_for(dir, own, keys.as_ref())?;
         if let MultisigWords::Own { file, .. } = words {
             Self::check_waiting_keys(dir, file)?;
         }
-        let made = Self::new_multisig(
+        let file = match &keys {
+            Some(keys) => Some((keys, left.map_or_else(|| keys.seal(), Ok)?)),
+            None => None,
+        };
+        Self::place_files(
             dir,
-            (network, setup, own_slot),
-            signer,
-            birth_height,
-            options,
-            words,
-        );
-        if made.is_err() {
-            // Nothing of a wallet that was not made stays (after the rename, it is made).
-            let _ = std::fs::remove_file(dir.join(DB_NEW_FILE));
-        }
-        made
+            file.as_ref().map(|(keys, file)| (*keys, file)),
+            |store| {
+                Self::new_multisig(
+                    (dir, store),
+                    (network, setup, own_slot),
+                    signer,
+                    birth_height,
+                    options,
+                    words,
+                )
+            },
+        )
     }
 
-    /// The files of a new shared wallet in `dir`, whose creation lock is held: its complete
-    /// database under a name of its own ([`DB_NEW_FILE`]), then `wallet.ltw`, then the rename. A
-    /// stop before `wallet.ltw` leaves no wallet, one after it a wallet that
-    /// [`Wallet::finish_creation`] puts in its place.
+    /// A new shared wallet in `dir` on its empty database `store`, with everything it starts with
+    /// written to it.
     #[cfg(feature = "native")]
     fn new_multisig(
-        dir: &Path,
+        (dir, store): (&Path, Store),
         (network, setup, own_slot): (Network, MultisigSetup, Option<usize>),
         signer: Option<(&str, &Mnemonic, &str)>,
         birth_height: u32,
         options: WalletOptions,
         words: MultisigWords,
     ) -> Result<Self> {
-        let crypt = match signer {
-            Some((password, _, _)) => sealed::new_key(password, options)?,
-            None => None,
-        };
-        let store = Store::create(&dir.join(DB_NEW_FILE), crypt)?;
         let mut w = Self::empty(
             Home::Dir(dir.to_owned()),
             store,
@@ -1711,19 +1566,6 @@ impl Wallet {
         }
         w.top_up(&mut batch);
         w.store.commit(&batch)?;
-        if let Some((password, mnemonic, passphrase)) = signer {
-            let mut secrets = Secrets::new(network, mnemonic, passphrase, now());
-            secrets.db_encrypted = Some(options.encrypt_db);
-            secrets.kind = Some("multisig".into());
-            let sealed = file::seal(&secrets, password, options.kdf)?;
-            home::create_private(&dir.join(SECRETS_FILE), &sealed)?;
-        }
-        if let Err(e) = w.place_new_db() {
-            if signer.is_some() && !dir.join(DB_FILE).exists() {
-                let _ = std::fs::remove_file(dir.join(SECRETS_FILE));
-            }
-            return Err(e);
-        }
         Ok(w)
     }
 
@@ -1942,7 +1784,7 @@ impl Wallet {
         Self::finish_creation(dir)?;
         Self::tighten_files(dir)?;
         home::remove_stale_temporaries(dir, None);
-        let store = Store::open(&dir.join(DB_FILE))?;
+        let store = Store::open(&dir.join(DB_FILE)).map_err(|e| making::why_not_open(dir, e))?;
         let expected = if store.is_encrypted() {
             DB_VERSION_ENCRYPTED
         } else {
