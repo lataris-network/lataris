@@ -31,6 +31,7 @@ Lataris (Tauri)
       ├─ latarisd     --network <n> --datadir <d> --rpcport <p> --p2pport <p+1> [--prune <MiB>] [--addnode <peer>…]
       └─ ltr-walletd  --network <n> --datadir <d> [--walletdir <d>/<n>/watch-only] --rpcport <p+2>
                       --node-url http://127.0.0.1:<p>/ --web-dir <dist>
+      (with "Use Tor": latarisd --proxy <address>, ltr-walletd --swap-proxy <address>)
 ```
 
 The app has three **modes** (chosen on the first-run screen and in Settings): its own node and wallet
@@ -630,8 +631,8 @@ that the app cannot tell when the words were last checked.
 
 ## Around the node
 Everything here is in `src-tauri/src` and is reached from the app's own window only. Its switches are in
-`preferences.json` beside `settings.json` (mode 0600), so changing one restarts nothing; the one switch that
-changes the node's command line, "Accept incoming connections", is in `settings.json` and restarts.
+`preferences.json` beside `settings.json` (mode 0600), so changing one restarts nothing; the two switches that
+change the programs' command lines, "Accept incoming connections" and "Use Tor", are in `settings.json` and restart.
 
 ### Data folder and logs
 A first run proposes `%LOCALAPPDATA%\Lataris Desktop` on Windows, `~/Library/Application Support/Lataris
@@ -727,6 +728,8 @@ release keys (`build.rs` takes them from `contrib/release-signers`); a build wit
 hour after the last try. It runs on a thread of its own, a minute after the start at the earliest, so it
 never holds up the app; a failed check goes to the app log, and About says that the last check failed.
 
+With "Use Tor" on the check goes through Tor or not at all ("Through Tor").
+
 **The fetch** (`update::fetch_verified`): `GET https://lataris.com/latest.json`, then
 `latest.json.<name>.sig` for each release signer in turn until two keys have signed, over HTTPS only
 (rustls with ring and the bundled Mozilla roots; no redirect is followed, no cookie or compression), with
@@ -780,7 +783,73 @@ The peer list is `getpeerinfo` reduced to the kind of address (IPv4, IPv6, Tor, 
 encryption (v2 or v1) and the ping; peers' addresses never reach the screen. **Accept incoming connections**
 (Settings, off by default, own node only) starts the node with `--listen --p2pbind 0.0.0.0`, so other nodes
 can connect to the P2P port (Testnet 47473, regtest 47573); the screen lists the router steps (forward that
-TCP port to this computer). Without it the node only connects out.
+TCP port to this computer). Without it the node only connects out. With "Use Tor" on it has no effect, and the
+screen says so in place of the router steps: nobody can connect in, or, with `tor.control` in `settings.json`, only
+through the node's onion service.
+
+### Through Tor
+"Use Tor" (Settings and the first-run screen, in every mode, off by default) sends what the app and its programs ask
+of other computers through a Tor that already runs. The app does not bring, install or start Tor. The person gives the
+address and port of Tor's SOCKS5 proxy, as an IP address: `127.0.0.1:9050` is proposed, where Tor usually listens; the
+Tor of Tor Browser listens on `127.0.0.1:9150` while the browser is open. Tor may also run on another computer; the way
+to it is then not encrypted by Tor, so it should be in a network the person trusts.
+
+*What goes through it*
+- **The node** the app runs: `latarisd --proxy <address>` ([P2P-21]): every peer and seed through Tor, clearnet ones through exits,
+  each on a circuit of its own; no name is looked up; no listener is opened. Peers may then also be given as onion
+  names.
+- **Swaps**: `ltr-walletd --swap-proxy <address>`: the Bitcoin and Ethereum servers and the makers by name, one circuit
+  per server. A server on this computer is asked directly.
+- **The update check**, with fresh credentials, so on a circuit of its own, each time. Nothing is asked, by the button in
+  About either, before the first-run screen has been saved or while `settings.json` cannot be read, since the app then
+  cannot know whether Tor is on. The settings are read again right before each request.
+
+No program takes a proxy from the environment (`ALL_PROXY` and the like), with Tor on or off: a node's password goes to
+that node directly, and the swaps and the update check follow this setting alone.
+
+*A node on another computer* is not changed by the setting: it goes on connecting directly and sends the wallet's
+transactions from its own address, unless Tor is set up there too (docs/NODE.md, "Tor and I2P"). The app's screens say
+so when the wallet uses such a node. The app itself reaches it directly, over plain HTTP with a password, which a Tor exit could read. So
+with Tor on it must be on this computer or in a private network, given by its IP address (`localhost`, `10.…`,
+`172.16.…` to `172.31.…`, `192.168.…`, link-local or the IPv6 kinds); any other is refused, on the screen and by the
+app. An SSH tunnel makes a node elsewhere one on this computer.
+
+*A `lataris.toml` in the data directory* is read by the node for what the app does not say. With Tor on the app does not
+start the node when that file sets `listen`, `p2pbind`, `onion`, `i2pproxy`, `i2p-only` or `externalip` for the network in
+use, or an `rpcbind` (which is the metrics' address too) or `onionbind` that other computers reach, and names the
+setting: each would lead past Tor, by a listener beyond this computer or another proxy.
+
+*When Tor does not answer*, nothing falls back to a direct connection: the node has no peers, swaps wait (their claims
+and refunds too: with Tor off past a swap's timeout its money can be lost, which the notice says), and the update check
+fails. The dashboard says so, with
+the address, and its "Tor" line has one of four states: **Looking for Tor** (not asked yet), **Tor not found**
+(nothing answers there, or something that is no such proxy), **Tor found** (it answers; the node has no peer yet, or
+the app runs no node) and **Connected through Tor** (it answers, and the node runs, answered when it was last asked and
+has a peer). The app asks the proxy for
+nothing to learn this; it only exchanges the SOCKS5 greeting. The offline signer's screen, which connects to nothing,
+shows no line.
+
+*In `settings.json`* the entry is `"tor": {"socks": "127.0.0.1:9050"}`. Two more keys are set in the file only and
+kept while Tor stays on: `"only": true` reaches onion peers alone (`--tor-only`; it needs an onion peer in `peers`,
+since no onion seed is listed, and a clearnet peer is then refused), and `"control": "127.0.0.1:9051"` lets the node
+set up its onion service (docs/NODE.md, "Tor and I2P"), through which other nodes then connect in. When `settings.json`
+cannot be read, the form says that Tor may have been on; saving it with Tor on keeps `only` and `control` as long as the
+file is still JSON, and otherwise they have to be written again.
+
+*What Tor does not hide*
+- **What is sent.** Peers still see the transactions the node sends first, the times it is online and its version; swap
+  servers see the swap addresses they are asked about, and makers the amounts.
+- **Who is behind an exit.** A clearnet peer reached through an exit can be the exit itself. The node checks every
+  block all the same.
+- **Links.** The FAQ, the explorer, the faucet, the download page and every other link open in the system's browser,
+  outside Tor.
+- **The window itself.** The app's windows are drawn by the system's own web engine. The app lets its pages reach
+  nothing but the app and its wallet service, but what the engine or the system does by itself is not under the app's
+  control: on Windows, WebView2 is kept up to date by a service that connects to Microsoft.
+- **That Tor is used.** The network this computer is on sees connections to Tor, unless Tor is set up with bridges.
+- **Which proxy it is.** The app cannot tell Tor from another SOCKS5 proxy that takes a username and password. Whoever
+  runs that program sees every address the app asks for.
+- **The past.** Peers, servers and `lataris.com` saw this computer's IP address while Tor was off.
 
 ### Mining
 On main and on Testnet, when `ltr-miner` is in the app's `bin` directory, the dashboard offers a card that runs it
@@ -926,8 +995,9 @@ word order wants them.
   that node only, over plain HTTP (no TLS: `ltr-walletd`'s node client has none).
 - It does not scan QR codes with a camera (the offline signer takes the frames as text or a file),
   and does not switch the computer's network off for the offline signer.
-- It does not manage Tor, `--connect`, `--txindex` or other node flags. A `lataris.toml` you place in
-  the data directory still applies, because latarisd reads it.
+- It does not install, start or configure Tor (it uses one that runs, see "Through Tor"), and does not manage
+  `--connect`, `--txindex` or other node flags. A `lataris.toml` you place in the data directory still applies,
+  because latarisd reads it (with Tor on, some of its settings stop the start: see "Through Tor").
 - It does not update itself: the update notice only says that a newer version exists (see "Updates"). Its installers carry no signature of their own; the
   release's signed `SHA256SUMS` covers them (see "Installers").
 - It has not been run on macOS or Windows: those ports are built in CI and by cross-compiling, and their
@@ -951,7 +1021,7 @@ word order wants them.
 | A remote node lying | It can: see "Node on another computer". The wallet checks the network, each block's hash and that it extends the last one; not proof of work. The screen says so before the mode is saved and while it runs. Keys never leave this computer |
 | The offline signer reaching the network | It starts no child, checks and binds no port, and runs only `ltr-wallet-cli` with `decode`, `sign`, `frames encode` and `frames decode` on standard input (a test checks the arguments). Its wallet password goes in `LTR_WALLET_PASSWORD`, for the `sign` run only, and is not kept. Inputs are capped at 2 MiB and must be base64 or `LTRP/` frames; each run is stopped after 120 s |
 | Another local user | Cookies are 0600, `settings.json` is 0600, and a new data directory is created 0700. An existing data directory is used only if no other user could have prepared it or could change it. The node reads `<dir>/lataris.toml`, which can set the RPC bind address, `connect` or `rpcuser`, and the wallet lives in `<dir>/<network>/wallet/`. Before every start the app checks four things. Every link in the path as typed must belong to you or root. The directory itself must belong to you, and no one else may write to it. Every directory above it must belong to you or root, and one that others may write to needs the sticky bit, as `/tmp` has. `lataris.toml`, `<dir>/<network>/`, and its `wallet/`, `watch-only/` and `signed/`, where they exist, must belong to you, and no one else may write to them. A remote node's cookie file must belong to you or root, no one else may read or write it, and no one else may replace it (links and directories above it checked as for the data directory). Otherwise it starts nothing and says why. On Windows the same things are checked through their owners and ACLs, with links followed: the data directory, `lataris.toml`, `<dir>/<network>/` and its `wallet/`, `watch-only/` and `signed/` must belong to you, to the Administrators (what a program run as administrator makes) or to `SYSTEM`; anything another account owns stops the start, with the reason and how to move a wallet out of that folder (copy only its `<network>\wallet` folder into a new folder of your own), because an owner can change who may open it at any time; so does a junction or symbolic link that another account owns (OneDrive's placeholders are not links). An owner that no account of this computer is (a folder from an earlier Windows installation) is accepted when no live account may change it, and the folder becomes yours. On a network drive the owner is not judged, since the server decides who may open it: the log says so. What is yours but open to other accounts (a folder you made on `C:\` inherits write access for every signed-in user) is given an owner-only ACL before the start, and the log says so; the data directory and the wallet's directory always get it. On a drive that keeps no permissions (FAT, exFAT) the app starts and the log says that every account can open the files there. If anything cannot be made private, the app starts nothing and says why. The directories above the data directory are not checked on Windows. Anyone who runs as your user can do what you can |
-| A stale or malicious `settings.json` | Unknown keys are refused, paths must be absolute without `..`, and peers must be plain IP addresses (so none can pass as another flag). A file that cannot be read sends you back to the first-run screen with the reason. The `--prune` check at start-up (`latarisd --help`) searches the saved `bin_dir` only if the saved settings are valid, so a relative `bin_dir` never runs a program found relative to the app's working directory |
+| A stale or malicious `settings.json` | Unknown keys are refused, paths must be absolute without `..`, and peers must be plain IP addresses, or onion names with Tor on (so none can pass as another flag). Tor's own address must be an IP address with a port, and with Tor on nothing that leads around it is accepted ("Through Tor"). A file that cannot be read sends you back to the first-run screen with the reason. The `--prune` check at start-up (`latarisd --help`) searches the saved `bin_dir` only if the saved settings are valid, so a relative `bin_dir` never runs a program found relative to the app's working directory |
 
 The app's own RPC client (`src-tauri/src/rpc.rs`) speaks plain HTTP/1.1 to 127.0.0.1 only, with a 3-second
 timeout and a 4 MiB response limit.

@@ -4,6 +4,8 @@ Written from docs/SPEC.md, not from the Rust code. For every step it decodes the
 it in three stages (context-free; the header against its parent; connecting it to the UTXO set),
 follows chain selection ([CHAIN-1]), and compares the outcome, the rule of a rejection and the
 resulting tip with the file. It checks the address vectors ([ADDR-1]) with its own Bech32m decoder.
+Without an argument it also decides testdata/consensus/savings_heights.json: savings outputs (versions 0x03
+and 0x04) spent below, at and above an activation height ([LOCK-5]–[LOCK-7]), on every network's genesis.
 
 Proof of work ([POW-1]–[POW-4]): the compact target and the limit are checked here, and so is the key
 schedule ([POW-2]): the key of each block is computed from this check's own index. The RandomX-LTR outputs
@@ -286,24 +288,27 @@ def check_tree_spend(program, witness, digest, tx, index):
     return set(), verified
 
 
-def check_spend(coin, witness, digest, height, tx=None, index=None, tree_activation=POLICY_TREE_ACTIVATION):
+def check_spend(coin, witness, digest, height, tx=None, index=None, tree_activation=POLICY_TREE_ACTIVATION,
+                slh_activation=SLH_DSA_ACTIVATION):
     """[LOCK-2], [LOCK-3], [LOCK-5]–[LOCK-7], [PT-TREE]–[PT-SIG], [SIG-2], [SIG-5]: (rules broken,
     signatures verified). `tx` and `index`, the spending transaction and the input's position in it,
     are needed only for a policy-tree spend ([PT-TIME]); `tree_activation` is the network's
-    policy_tree_activation (regtest's unless given)."""
+    policy_tree_activation and `slh_activation` its slh_dsa_activation, None for no height (regtest's
+    unless given)."""
     v, prog = coin["version"], coin["program"]
+    savings = slh_activation is not None and height >= slh_activation
     if v == 5 and len(prog) == 32 and height >= tree_activation:            # [PT-TREE]
         if tx is None or index is None:
             raise ValueError("[PT-TIME] needs the spending transaction and the input index")
         return check_tree_spend(prog, witness, digest, tx, index)
     # Version 0x05 with a program that is not 32 bytes (or below the activation) stays [LOCK-5] below.
-    if v == 3 and height >= SLH_DSA_ACTIVATION:                              # [LOCK-6]
+    if v == 3 and savings:                                                   # [LOCK-6]
         # A program that is not 32 bytes never equals the 32-byte hash: unspendable once active.
         if (len(witness) != 2 or len(witness[0]) != SLH_PK_LEN or len(witness[1]) != SLH_SIG_LEN
                 or ref.tagged("LTR/p2slh", witness[0]) != prog):
             return {"LOCK-6"}, 0
         return (set() if slh_verify(witness[0], digest, witness[1]) else {"SIG-5"}), 1
-    if v == 4 and height >= SLH_DSA_ACTIVATION:                              # [LOCK-7]
+    if v == 4 and savings:                                                   # [LOCK-7]
         sizes = [PK_LEN, SLH_PK_LEN, SIG_LEN, SLH_SIG_LEN]
         if ([len(w) for w in witness] != sizes
                 or ref.tagged("LTR/p2hyb", witness[0] + witness[1]) != prog):
@@ -533,6 +538,36 @@ def check_tree_spends(doc, problems):
     return agreed
 
 
+# ---- savings outputs around an activation height (§6.1) ----------------------------------------
+def check_savings_heights(doc, problems):
+    """savings_heights.json: transactions spending version 0x03 and 0x04 outputs, each judged at several
+    heights, with an activation height the entry gives (null: none) and its network's genesis hash.
+    Returns how many judgements agree."""
+    agreed = 0
+    for v in doc["spends"]:
+        raw = bytes.fromhex(v["tx"])
+        r = Reader(raw)
+        tx = decode_tx(r)
+        spent = [decode_txout(bytes.fromhex(o)) for o in v["spent"]]
+        if r.i != len(raw) or len(spent) != len(tx.inputs):
+            problems.append(f"{v['comment']!r}: the transaction or its spent outputs do not decode")
+            continue
+        for a in v["at"]:
+            _, gbits, nonce, _, _ = cref.NETS[a["network"]]
+            genesis = bytes.fromhex(cref.genesis_hash(a["network"], gbits, nonce))
+            broken = set()
+            for n, (i, coin) in enumerate(zip(tx.inputs, spent)):
+                broken, _ = check_spend(coin, i["witness"], sighash(tx, spent, genesis, n), a["height"],
+                                        slh_activation=a["activation"])
+                if broken:                                                  # the first input that fails
+                    break
+            if broken == (set() if a["expect"] == "valid" else {a["error"]}):
+                agreed += 1
+            else:
+                problems.append(f"{v['comment']!r} at {a}: this check says {sorted(broken) or 'valid'}")
+    return agreed
+
+
 # ---- [ADDR-1] -------------------------------------------------------------------------------
 CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 BECH32M = 0x2BC830A3
@@ -631,6 +666,12 @@ def main():
     if not POW_STAND_IN[0] and not doc.get("tree_spends"):
         problems.append("no tree_spends: [PT-TREE] from genesis on main, devnet and regtest is unchecked")
     trees = check_tree_spends(doc, problems)
+    if len(sys.argv) == 1:
+        heights = json.loads((ROOT / "testdata/consensus/savings_heights.json").read_text())
+        judged = check_savings_heights(heights, problems)
+        if not judged:
+            problems.append("savings_heights.json: nothing was checked")
+        print(f"savings_heights.json: {judged} spends around an activation height agree")
     print(f"rules.json: {agreed} block steps agree; {addresses} addresses checked; {trees} tree spends agree")
     print(f"{signatures} signatures checked with the Python verifiers, {SLH_VERIFIED[0]} of them SLH-DSA")
     print(f"{TREE_VERIFIED[0]} of them policy-tree signatures ([PT-SIG], ML-DSA-65)")

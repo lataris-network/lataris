@@ -107,8 +107,8 @@ test("each device adds the other key files, in whatever order, and sees the same
     const others = keyFiles.filter((_, j) => j !== i);
     await addFiles(page, i === 1 ? others.reverse() : others);
     await page.getByRole("button", { name: "Compare the setup" }).click();
-    await expect(page.locator(".fingerprint-value")).toBeVisible({ timeout: KEYS_MS });
-    const fingerprint = (await page.locator(".fingerprint-value").textContent()) ?? "";
+    await expect(page.locator(".fingerprint .compare-code")).toBeVisible({ timeout: KEYS_MS });
+    const fingerprint = (await page.locator(".fingerprint .compare-code").textContent()) ?? "";
     expect(fingerprint).toMatch(/^[0-9a-f]{4}( [0-9a-f]{4}){9}$/);
     fingerprints.push(fingerprint);
     await expect(page.getByText("This page cannot prove that the fingerprint it shows is the real one.")).toBeVisible();
@@ -196,7 +196,7 @@ test("the second cosigner reads what it pays and who has signed, then signs and 
   await expect(page.getByText(/The payment is on its way/)).toBeVisible();
 });
 
-const digits = async (page: Page) => ((await page.locator(".fingerprint-value").last().textContent()) ?? "").replaceAll(" ", "");
+const digits = async (page: Page) => ((await page.locator(".fingerprint .compare-code").last().textContent()) ?? "").replaceAll(" ", "");
 
 test("later, every device adds more keys: one new fingerprint, and a setup file that lists them", async () => {
   test.setTimeout(600_000);
@@ -265,7 +265,7 @@ test.describe("a fourth device", () => {
     const { file } = await makeKeys(page);
     await addFiles(page, [keyFiles[0]!, keyFiles[1]!]);
     await page.getByRole("button", { name: "Compare the setup" }).click();
-    await expect(page.locator(".fingerprint-value")).toBeVisible({ timeout: KEYS_MS });
+    await expect(page.locator(".fingerprint .compare-code")).toBeVisible({ timeout: KEYS_MS });
     await page.getByLabel("The fingerprint is the same on every device").check();
     await page.getByRole("button", { name: "Create the shared wallet" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Save the setup file" })).toBeVisible({ timeout: KEYS_MS });
@@ -306,7 +306,7 @@ test.describe("a fourth device", () => {
     test.setTimeout(600_000);
     await page.getByRole("link", { name: "Restore a shared wallet" }).first().click();
     await page.locator('input[type="file"]').first().setInputFiles(setupFile);
-    await expect(page.locator(".fingerprint-value")).toBeVisible({ timeout: KEYS_MS });
+    await expect(page.locator(".fingerprint .compare-code")).toBeVisible({ timeout: KEYS_MS });
     await page.getByRole("button", { name: "Continue" }).click();
     await page.getByLabel("Recovery words").fill(firstWords.join(" "));
     await page.getByLabel("Wallet password", { exact: true }).fill(PASSWORD);

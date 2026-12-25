@@ -315,21 +315,26 @@ pub fn sync_light(w: &Arc<Mutex<Wallet>>, src: &LightSource, tip: u32) {
 /// `cfheaders` answer (everything else passes through unchanged).
 pub struct Liar {
     pub addr: SocketAddr,
+    /// The connections it has taken.
+    pub accepted: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Liar {
     pub fn start(node: SocketAddr) -> Self {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap();
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&accepted);
         std::thread::spawn(move || {
             for client in l.incoming() {
                 let Ok(client) = client else { return };
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 std::thread::spawn(move || {
                     let _ = relay(client, node);
                 });
             }
         });
-        Self { addr }
+        Self { addr, accepted }
     }
 }
 
@@ -387,4 +392,103 @@ fn relay(mut client: TcpStream, node: SocketAddr) -> std::io::Result<()> {
             return Ok(());
         }
     }
+}
+
+/// A SOCKS5 proxy stand-in (Tor's place): it takes username/password authentication, connects
+/// to IP targets, and to host names only from its own `names` (as Tor reaches onion services),
+/// then relays. It records every CONNECT's target (`ip:port` or `name:port`) and username.
+pub struct Socks {
+    pub addr: SocketAddr,
+    pub seen: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl Socks {
+    pub fn start(names: std::collections::HashMap<String, SocketAddr>) -> Self {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s2 = Arc::clone(&seen);
+        let names = Arc::new(names);
+        std::thread::spawn(move || {
+            for client in l.incoming() {
+                let Ok(client) = client else { return };
+                let (seen, names) = (Arc::clone(&s2), Arc::clone(&names));
+                std::thread::spawn(move || {
+                    let _ = socks_relay(client, &names, &seen);
+                });
+            }
+        });
+        Self { addr, seen }
+    }
+}
+
+fn socks_relay(
+    mut c: TcpStream,
+    names: &std::collections::HashMap<String, SocketAddr>,
+    seen: &Mutex<Vec<(String, String)>>,
+) -> std::io::Result<()> {
+    let mut g = [0u8; 3];
+    c.read_exact(&mut g)?;
+    if g != [5, 1, 2] {
+        // Only username/password, as the client must offer.
+        c.write_all(&[5, 0xFF])?;
+        return Ok(());
+    }
+    c.write_all(&[5, 2])?;
+    let mut v = [0u8; 2];
+    c.read_exact(&mut v)?;
+    let mut user = vec![0u8; usize::from(v[1])];
+    c.read_exact(&mut user)?;
+    let mut pl = [0u8; 1];
+    c.read_exact(&mut pl)?;
+    let mut pass = vec![0u8; usize::from(pl[0])];
+    c.read_exact(&mut pass)?;
+    c.write_all(&[1, 0])?;
+    let mut head = [0u8; 4];
+    c.read_exact(&mut head)?;
+    let host = match head[3] {
+        1 => {
+            let mut ip = [0u8; 4];
+            c.read_exact(&mut ip)?;
+            std::net::IpAddr::from(ip).to_string()
+        }
+        4 => {
+            let mut ip = [0u8; 16];
+            c.read_exact(&mut ip)?;
+            format!("[{}]", std::net::IpAddr::from(ip))
+        }
+        _ => {
+            let mut l = [0u8; 1];
+            c.read_exact(&mut l)?;
+            let mut name = vec![0u8; usize::from(l[0])];
+            c.read_exact(&mut name)?;
+            String::from_utf8_lossy(&name).into_owned()
+        }
+    };
+    let mut port = [0u8; 2];
+    c.read_exact(&mut port)?;
+    let port = u16::from_be_bytes(port);
+    seen.lock().unwrap().push((
+        format!("{host}:{port}"),
+        String::from_utf8_lossy(&user).into_owned(),
+    ));
+    let to = if head[3] == 3 {
+        names.get(&host).copied()
+    } else {
+        format!("{host}:{port}").parse().ok()
+    };
+    let Some(up) = to.and_then(|t| TcpStream::connect(t).ok()) else {
+        c.write_all(&[5, 4, 0, 1, 0, 0, 0, 0, 0, 0])?;
+        return Ok(());
+    };
+    c.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])?;
+    let (mut c2, mut u2) = (c.try_clone()?, up.try_clone()?);
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut c2, &mut u2);
+        let _ = u2.shutdown(std::net::Shutdown::Both);
+    });
+    let mut up = up;
+    let _ = std::io::copy(&mut up, &mut c);
+    let _ = c.shutdown(std::net::Shutdown::Both);
+    Ok(())
 }

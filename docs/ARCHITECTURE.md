@@ -98,6 +98,11 @@ The chain's data directory holds `chain.redb` (block index, UTXO sets, metadata)
 - **What an index entry derives from its parent.** Chain work and the mark "an ancestor is invalid" are computed
   again for every entry at each start (`Chainstate::rederived`), and entries that differ are written back in one
   transaction. The storage format is unchanged.
+- **Blocks from before an upgrade ([CHAIN-8]).** `Chainstate::judge_again` (`chainstate/judge.rs`) runs in
+  `Chainstate::open`, so nobody waits for the node's lock meanwhile, and RPC answers only after it, as after the
+  other checks at start. It reads each block and its undo data once and disconnects nothing until it has found
+  an invalid block; progress is logged every 5 s. The storage format is unchanged: older releases ignore the
+  record and keep the status bit.
 - **The newest blocks' coins.** Each start checks that the UTXO set holds what the newest 6 blocks below its best
   block created and did not spend, and nothing they spent (`Chainstate::verify_recent_coins`), at
   most about 28,000 lookups with full blocks. A difference further down is not looked for: `docs/NODE.md` says how an

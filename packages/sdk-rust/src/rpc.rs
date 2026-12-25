@@ -535,6 +535,26 @@ mod tests {
     }
 
     #[test]
+    fn a_proxy_in_the_environment_is_never_used() {
+        const NAME: &str = "rpc::tests::a_proxy_in_the_environment_is_never_used";
+        // The test runs itself again with a proxy in its environment.
+        if std::env::var_os("ALL_PROXY").is_none() {
+            let run = std::process::Command::new(std::env::current_exe().expect("this program"))
+                .args(["--exact", NAME])
+                .env("ALL_PROXY", "http://127.0.0.1:9")
+                .output()
+                .expect("run");
+            let said = String::from_utf8_lossy(&run.stdout);
+            assert!(run.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let usual = ureq::Agent::new_with_defaults();
+        assert!(usual.config().proxy().is_some(), "ureq by itself takes it");
+        let client = JsonRpcClient::new("http://127.0.0.1:47534/", CredentialSource::None);
+        assert!(client.agent.config().proxy().is_none());
+    }
+
+    #[test]
     fn base64_rfc4648_vectors() {
         for (input, out) in [
             ("", ""),

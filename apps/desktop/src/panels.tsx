@@ -25,6 +25,9 @@ import {
   pingText,
   standingText,
   testnetServices,
+  TOR_ADDRESS,
+  TOR_BROWSER_ADDRESS,
+  torText,
   explorerOffered,
   availableText,
   updateLine,
@@ -349,8 +352,10 @@ export function PreferencesCard({ status }: { status: AppStatus }) {
   );
 }
 
-/** "Accept incoming connections", in the Settings form, with the steps to forward the port. */
-export function AcceptIncoming({ checked, port, onChange }: { checked: boolean; port: number; onChange: (on: boolean) => void }) {
+/** "Accept incoming connections", in the Settings form, with the steps to forward the port. With Tor on it has no
+ * effect, which the form then says in place of the steps: other nodes reach the node through its onion service
+ * (`onion`, `tor.control` in the settings file) or not at all. */
+export function AcceptIncoming({ checked, port, tor, onion, onChange }: { checked: boolean; port: number; tor: boolean; onion: boolean; onChange: (on: boolean) => void }) {
   return (
     <>
       <label className="check incoming-choice">
@@ -360,7 +365,8 @@ export function AcceptIncoming({ checked, port, onChange }: { checked: boolean; 
           <small>{tr("panels.accept_incoming_hint", { port })}</small>
         </span>
       </label>
-      {checked && (
+      {checked && tor && <p className="notice">{onion ? tr("panels.tor_onion_incoming") : tr("panels.tor_no_incoming")}</p>}
+      {checked && !tor && (
         <section className="forwarding" aria-labelledby="forward-title">
           <h3 className="context-label" id="forward-title">
             {tr("panels.forward_title")}
@@ -377,7 +383,52 @@ export function AcceptIncoming({ checked, port, onChange }: { checked: boolean; 
   );
 }
 
+/** "Use Tor", in the Settings form, with the address of a Tor that already runs. A node on another computer
+ * (`remote`) goes on connecting directly, which the form then says. */
+export function UseTor({ checked, address, remote, error, onChange, onAddress }: { checked: boolean; address: string; remote: boolean; error?: string; onChange: (on: boolean) => void; onAddress: (address: string) => void }) {
+  return (
+    <>
+      <label className="check incoming-choice">
+        <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+        <span>
+          {tr("panels.use_tor")}
+          <small>{tr("panels.use_tor_hint")}</small>
+          {remote && <small>{tr("panels.tor_remote_node")}</small>}
+        </span>
+      </label>
+      {checked && (
+        <Field id="tor-address" label={tr("panels.tor_address")} hint={tr("panels.tor_address_hint", { tor: TOR_ADDRESS, browser: TOR_BROWSER_ADDRESS })} error={error}>
+          {(c) => <input {...c} type="text" className="path-input" dir="ltr" spellCheck={false} autoComplete="off" value={address} onChange={(e) => onAddress(e.target.value)} />}
+        </Field>
+      )}
+    </>
+  );
+}
+
 // ---- The dashboard's panels ----
+
+/** The row of the programs' plate that says how things stand with Tor; none when Tor is off. */
+export function torRows(tor: AppStatus["tor"]): LedgerRow[] {
+  if (!tor) return [];
+  const { label, tone } = torText(tor.state);
+  return [{ label: "Tor", value: <Badge tone={tone}>{label}</Badge>, sub: <code className="path">{tor.address}</code> }];
+}
+
+/** Tor is on in the settings and does not answer: nothing connects, except a node on another computer
+ * (`remote`), and what to do. */
+export function TorNotice({ tor, remote }: { tor: AppStatus["tor"]; remote: boolean }) {
+  if (tor?.state !== "not_found") return null;
+  return (
+    <section className="notice notice-warn link-notice" aria-labelledby="tor-title">
+      <p className="notice-head">
+        <Icon name="warning" size={18} />
+        <strong id="tor-title">{tr("panels.tor_not_found_title", { address: tor.address })}</strong>
+      </p>
+      <p>{tr("panels.tor_not_found_help")}</p>
+      {remote && <p>{tr("panels.tor_remote_node")}</p>}
+    </section>
+  );
+}
 
 /** The peers the node is connected to: what kind of address, which way, how it is protected, how fast. */
 export function PeersCard({ peers }: { peers: Peer[] }) {

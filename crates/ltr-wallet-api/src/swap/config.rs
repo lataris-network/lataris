@@ -134,6 +134,10 @@ pub struct SwapConfig {
     /// security review C, L9). The Android app's light client takes the wallet service's rate
     /// (ltr-light's `fees`, docs/ANDROID.md) and sets it true.
     pub lataris_fee_estimates: bool,
+    /// Reach the Bitcoin and Ethereum servers and the makers through this SOCKS5 proxy (Tor's), each
+    /// by name and on a circuit of its own; those on this computer directly. A proxy that does not
+    /// answer is an error, never a direct connection. `None`: directly.
+    pub proxy: Option<std::net::SocketAddr>,
 }
 
 /// The default interval between steps of open swaps.
@@ -152,6 +156,7 @@ impl SwapConfig {
             makers: Vec::new(),
             step_every: DEFAULT_STEP,
             lataris_fee_estimates: true,
+            proxy: None,
         }
     }
 }

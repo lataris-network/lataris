@@ -42,6 +42,7 @@ use crate::store::{DB_VERSION, DB_VERSION_ENCRYPTED};
 use home::Home;
 
 mod addrsync;
+mod again;
 #[cfg(feature = "native")]
 mod aside;
 mod events;
@@ -49,8 +50,11 @@ pub mod everyday;
 mod export;
 pub(crate) mod home;
 mod migrate;
+mod reread;
 mod rescue;
 mod restored;
+#[cfg(all(test, feature = "native"))]
+mod savings_height;
 mod sealed;
 mod shop;
 mod sign;
@@ -58,13 +62,17 @@ mod stamp;
 mod swaps;
 mod treevaults;
 mod vault;
+mod vaultchoice;
+mod vaultscan;
 mod verify;
 mod watched;
 mod window;
 
 pub use swaps::SwapHold;
-pub use treevaults::{NewVault, VaultAction, VaultCoin, VaultSpend, VaultState};
+pub use treevaults::{NewVault, VaultAction, VaultCoin, VaultSpend, VaultSpendOptions, VaultState};
 pub use vault::{VaultChanges, VaultImage};
+pub use vaultchoice::{Evicted, MAX_EVICTED, Unconfirmed};
+pub use vaultscan::VaultScan;
 
 pub use migrate::{
     MAX_MIGRATION_BATCHES, MIGRATION_PRIVACY_NOTICE, MigrationBatch, MigrationOptions,
@@ -362,6 +370,9 @@ pub struct TxSummary {
     pub fee: Option<Amount>,
     /// Coinbase transaction.
     pub coinbase: bool,
+    /// What the holder of the recovery key takes with it out of a vault this wallet owns or watches
+    /// ([WAL-15]). Vault coins are not in the balance, so `received` and `sent` do not show it.
+    pub vault_claim: Option<Amount>,
 }
 
 /// Status numbers.
@@ -475,6 +486,8 @@ pub struct Wallet {
     /// under way, else how many mempool reads had begun by then. A read begun no later says
     /// nothing about such a transaction ([`Wallet::update_mempool`]). In memory only.
     own_broadcasts: HashMap<Txid, Option<u64>>,
+    /// Own payments a reorganisation took out of a block, to offer the node again.
+    again: again::Again,
     /// A multisig wallet's setup ([WAL-7]).
     multisig: Option<Arc<MultisigSetup>>,
     /// Its fingerprint and key ids, once asked for ([`Wallet::multisig_ids`]).
@@ -977,6 +990,13 @@ fn weight_template(
     }
 }
 
+/// Whether this wallet's own broadcast of `txid` had not ended when mempool read `read` began: that
+/// the read does not show the transaction proves nothing then.
+fn sent_since(own: &HashMap<Txid, Option<u64>>, txid: &Txid, read: u64) -> bool {
+    own.get(txid)
+        .is_some_and(|ended| ended.is_none_or(|by| by >= read))
+}
+
 /// The fee a replacement of weight `weight` must pay ([POL-6] (a), (b)): its rate, and at least the
 /// replaced fee plus 1 unit for each of its own vbytes.
 fn bump_fee(weight: u64, rate: u64, old_fee: u64) -> u64 {
@@ -1053,6 +1073,7 @@ impl Wallet {
             mempool_reads: 0,
             mempool_applied: 0,
             own_broadcasts: HashMap::new(),
+            again: again::Again::default(),
             multisig: None,
             multisig_ids: std::sync::OnceLock::new(),
             setup_saved: None,
@@ -2233,7 +2254,7 @@ impl Wallet {
 
     /// Set (or clear, with an empty label) the label of `address`. A label is at most 256
     /// characters, without control or text-direction characters. Savings addresses are
-    /// accepted where they are active ([`Self::active_versions`]).
+    /// accepted where they are offered ([`Self::active_versions`]).
     pub fn set_label(&mut self, address: &str, label: &str) -> Result<()> {
         let a = Address::parse_for_active(address, self.network(), self.active_versions())
             .map_err(|e| WalletError::Invalid(e.to_string()))?;
@@ -3520,6 +3541,9 @@ impl Wallet {
             batch.txs.push(rec);
             self.mark_used(tx, &mut batch);
             self.mempool_seen.remove(&txid);
+            if self.touches_vault(tx) {
+                self.look_again();
+            }
             found += 1;
         }
         self.blocks.insert(height, hash);
@@ -3529,7 +3553,8 @@ impl Wallet {
     }
 
     /// Undo every block above `keep` (`None`: all). Their transactions become pending; the next
-    /// mempool check marks those the node no longer has as dropped.
+    /// mempool check marks those the node no longer has as dropped (after a reorganisation,
+    /// [`Wallet::reorg_to`], own payments are offered again first).
     pub fn rollback_to(&mut self, keep: Option<u32>) -> Result<usize> {
         let mut batch = Batch::default();
         let (removed, _) = self.stage_rollback(keep, &mut batch);
@@ -3545,6 +3570,7 @@ impl Wallet {
         batch: &mut Batch,
     ) -> (usize, Vec<(Txid, u32)>) {
         let from = keep.map_or(0, |h| h.saturating_add(1));
+        self.clamp_vault_scan(from, batch);
         let removed = self.blocks.split_off(&from).len();
         batch.blocks_from = Some(from);
         let mut affected = Vec::new();
@@ -3558,6 +3584,8 @@ impl Wallet {
             }
         }
         affected.sort_unstable();
+        let txids: Vec<Txid> = affected.iter().map(|(_, _, t)| *t).collect();
+        self.forget_reread(&txids, batch);
         (
             removed,
             affected.into_iter().map(|(h, _, t)| (t, h)).collect(),
@@ -3569,8 +3597,7 @@ impl Wallet {
     /// the node's tip the wallet hands out no address ([`Wallet::rescanning`]).
     pub fn rescan(&mut self) -> Result<()> {
         let mut batch = Batch::default();
-        self.stage_rollback(None, &mut batch);
-        Self::stage_rescanning(&mut batch);
+        self.begin_rescan(None, &mut batch);
         self.store.commit(&batch)?;
         self.rescanning = true;
         self.gap_exceeded = false;
@@ -3607,8 +3634,10 @@ impl Wallet {
     /// every txid in it, `fetched` the transactions from [`Wallet::unseen_mempool`].
     ///
     /// A pending transaction the node does not have becomes dropped, except one this wallet
-    /// broadcast itself whose broadcast had not ended when the read began: a later read decides
-    /// about it. An answer older than one already used is not used.
+    /// broadcast itself whose broadcast had not ended when the read began (a later read decides
+    /// about it), and one a reorganisation took out of a block that is to be offered again
+    /// ([`Wallet::take_payments_to_offer_again`]). An answer older than one already used is not
+    /// used.
     pub fn update_mempool(
         &mut self,
         read: MempoolRead,
@@ -3621,6 +3650,7 @@ impl Wallet {
         }
         self.mempool_applied = read;
         let mut batch = Batch::default();
+        self.forget_waiting(present, &mut batch);
         let mut pending = fetched;
         // Repeat so a child is recognised after its parent was added.
         loop {
@@ -3652,17 +3682,25 @@ impl Wallet {
                 break;
             }
         }
-        for r in self.txs.values_mut() {
-            let txid = r.tx.txid();
-            let inside = present.contains(&txid);
-            // Asked for before this wallet's own broadcast of the payment ended: no proof.
-            let too_early = self
-                .own_broadcasts
-                .get(&txid)
-                .is_some_and(|ended| ended.is_none_or(|by| by >= read));
+        // Pending and not there, unless it was asked for before this wallet's own broadcast of the
+        // payment ended: no proof.
+        let missing: HashSet<Txid> = self
+            .txs
+            .iter()
+            .filter(|(txid, r)| {
+                r.status == TxStatus::Pending
+                    && !present.contains(txid)
+                    && !sent_since(&self.own_broadcasts, txid, read)
+            })
+            .map(|(txid, _)| *txid)
+            .collect();
+        let kept = self.keep_to_offer_again(&missing);
+        for (txid, r) in &mut self.txs {
             let new = match r.status {
-                TxStatus::Pending if !inside && !too_early => TxStatus::Dropped,
-                TxStatus::Dropped if inside => TxStatus::Pending,
+                TxStatus::Pending if missing.contains(txid) && !kept.contains(txid) => {
+                    TxStatus::Dropped
+                }
+                TxStatus::Dropped if present.contains(txid) => TxStatus::Pending,
                 other => other,
             };
             if new != r.status {
@@ -3868,9 +3906,12 @@ impl Wallet {
                 };
                 // Kept only for a vault ([WAL-15]) and moving none of the wallet's own coins (a
                 // vault funded by its owner, seen by the recovery key's holder; a renewal): shown
-                // with the vault, not as an empty entry here.
+                // with the vault, not as an empty entry here. A claim that takes the coins of this
+                // wallet's own vault is shown.
+                let vault_claim = self.vault_claim_of(&r.tx);
                 if sent == Amount::ZERO
                     && received == Amount::ZERO
+                    && vault_claim.is_none()
                     && !r.tx.is_coinbase()
                     && self.touches_vault(&r.tx)
                 {
@@ -3885,6 +3926,7 @@ impl Wallet {
                     sent,
                     fee,
                     coinbase: r.tx.is_coinbase(),
+                    vault_claim,
                 })
             })
             .collect();
@@ -3914,10 +3956,10 @@ impl Wallet {
                     self.network().name()
                 )));
             }
-            // A savings address (ADR 0020) only where savings outputs are active, with its
+            // A savings address (ADR 0020) only where savings outputs are offered, with its
             // kind's dust limit ([POL-3]).
             let savings = SavingsKind::from_version(addr.kind().version());
-            if savings.is_some() && !self.savings_active() {
+            if savings.is_some() && !self.savings_offered() {
                 return Err(WalletError::Invalid(format!(
                     "{addr}: savings addresses cannot be paid here: {}",
                     self.savings_inactive_reason()
@@ -4031,7 +4073,8 @@ impl Wallet {
         };
         let witnesses: Vec<Witness> = utxos.iter().map(|u| self.witness_for(u)).collect();
         // Change goes back to savings when any savings coin may be spent, so the later cost of
-        // spending it is that of a savings input.
+        // spending it is that of a savings input; to an ordinary address while savings are not
+        // offered yet ([`Self::recommended_savings`]).
         let savings_change = active && preset.iter().chain(&utxos).any(|u| u.savings.is_some());
         let change_kind = savings_change.then(|| self.recommended_savings()).flatten();
         let change_spend_weight = change_kind.map_or_else(
@@ -4168,7 +4211,7 @@ impl Wallet {
         check_built_cap(
             limits,
             pslt.fee().unwrap_or(Amount::ZERO),
-            pslt.signed_weight().div_ceil(4),
+            pslt.signed_weight_with(self.signing_rules()).div_ceil(4),
         )?;
         Ok(pslt)
     }
@@ -4241,6 +4284,7 @@ impl Wallet {
         let sizing_lock = p2pqh_lock(&[0; 32]);
         let genesis = self.params.genesis_hash;
         let setup = self.multisig.clone();
+        let rules = self.signing_rules();
         let bump_candidate = |old: &Transaction,
                               inputs: &[(TxIn, TxOut, Option<KeyPath>)],
                               payments: &[TxOut],
@@ -4252,7 +4296,7 @@ impl Wallet {
             let available = sum(&mut inputs.iter().map(|(_, o, _)| o))?.saturating_sub(paid);
             let lock = change_lock.clone().unwrap_or_else(|| sizing_lock.clone());
             let with = bump_candidate(&old, &inputs, &payments, Some((1, lock)))?;
-            let need = bump_fee(with.signed_weight(), fee_rate, old_fee);
+            let need = bump_fee(with.signed_weight_with(rules), fee_rate, old_fee);
             if available >= need.saturating_add(min_change) {
                 let lock = match (change_lock.take(), savings_kind) {
                     (Some(l), _) => l,
@@ -4263,7 +4307,7 @@ impl Wallet {
             }
             if !cancel {
                 let without = bump_candidate(&old, &inputs, &payments, None)?;
-                if available >= bump_fee(without.signed_weight(), fee_rate, old_fee) {
+                if available >= bump_fee(without.signed_weight_with(rules), fee_rate, old_fee) {
                     // What would have been change is too small to keep: it goes to the fee.
                     return Ok(without);
                 }
@@ -4285,7 +4329,8 @@ impl Wallet {
 
     /// Where a replacement's new change goes and the least its change may hold. [WAL-12]: a
     /// replacement of a spend that includes a savings coin keeps its change in savings, as the
-    /// spend did, so a new change output goes to a savings change lock of the returned kind. The
+    /// spend did, so a new change output goes to a savings change lock of the returned kind (none
+    /// while savings are not offered: [`Self::recommended_savings`]). The
     /// least is the change lock's own dust limit ([POL-3]): 10,000 units for a hybrid lock, not
     /// the P2PQH 5,000.
     fn bump_change_rules(
@@ -4293,15 +4338,11 @@ impl Wallet {
         inputs: &[(TxIn, TxOut, Option<KeyPath>)],
         change_lock: Option<&OutputLock>,
     ) -> (Option<SavingsKind>, u64) {
-        let savings_kind = if self.savings_active()
-            && inputs
+        let savings_kind = self.recommended_savings().filter(|_| {
+            inputs
                 .iter()
                 .any(|(_, o, _)| self.savings_of(&o.lock).is_some())
-        {
-            self.recommended_savings()
-        } else {
-            None
-        };
+        });
         let min_change = change_lock
             .map_or(savings_kind, |l| SavingsKind::from_version(l.version))
             .map_or(DUST_LIMIT, SavingsKind::dust_limit);
@@ -4420,7 +4461,7 @@ impl Wallet {
             )
             .map(|p| with_policies(p, setup.as_deref()))
         };
-        let weight = build(1, p2pqh_lock(&[0; 32]))?.signed_weight();
+        let weight = build(1, p2pqh_lock(&[0; 32]))?.signed_weight_with(self.signing_rules());
         let child_vsize = weight.div_ceil(4);
         let package = fee_rate.saturating_mul(parent_vsize.saturating_add(child_vsize));
         let fee = fee_for(weight, fee_rate).max(package.saturating_sub(parent_fee));
@@ -4485,7 +4526,7 @@ impl Wallet {
         };
         let coin = crate::derive::coin_type(self.network());
         if let Some(kind) = SavingsKind::from_version(lock.version) {
-            if self.kind != WalletKind::Hd || !pslt.savings_active() {
+            if self.kind != WalletKind::Hd || !self.signing_rules().slh_dsa {
                 return false;
             }
             let hint = pslt.savings_paths.get(i).copied().flatten();
@@ -4525,13 +4566,26 @@ impl Wallet {
         let mut own_paths = Vec::with_capacity(pslt.tx.outputs.len());
         let mut false_change = Vec::new();
         let mut own_out = Amount::ZERO;
+        let savings_in_force = self.naming_rules().slh_dsa;
+        let knows_height = self.synced_height().is_some();
+        let mut open_savings = Vec::new();
         for (i, out) in pslt.tx.outputs.iter().enumerate() {
-            let dest = if own(&out.lock) {
+            let ours = if own(&out.lock) {
                 self.destination_of(&out.lock)
             } else if self.output_is_own_vault(&out.lock, seed) {
                 Destination::OwnVault
             } else {
                 Destination::External
+            };
+            // A savings lock protects nothing before its height: the output is not the wallet's.
+            let open = !savings_in_force
+                && ours != Destination::External
+                && SavingsKind::from_version(out.lock.version).is_some();
+            let dest = if open {
+                open_savings.push(i);
+                Destination::External
+            } else {
+                ours
             };
             own_paths.push(match dest {
                 Destination::OwnChange | Destination::OwnReceive => self.path_of(&out.lock),
@@ -4539,8 +4593,10 @@ impl Wallet {
             });
             // A change label is true only on the wallet's own change: an output paying anywhere
             // else, a vault of its own (where a recovery key may claim it) or a receive address
-            // included, is refused as false change.
-            if pslt.roles.get(i) == Some(&OutputRole::Change) && dest != Destination::OwnChange {
+            // included, is refused as false change. A signer that knows no height cannot call the
+            // label on a change key of its savings false: it says so instead.
+            let change = if knows_height { dest } else { ours };
+            if pslt.roles.get(i) == Some(&OutputRole::Change) && change != Destination::OwnChange {
                 false_change.push(i);
             }
             if dest != Destination::External {
@@ -4571,10 +4627,12 @@ impl Wallet {
                 .checked_sub(wallet_fee)
                 .unwrap_or(Amount::ZERO),
             fee,
-            signed_weight: pslt.signed_weight(),
+            signed_weight: pslt.signed_weight_with(self.signing_rules()),
             unsized_inputs: pslt.unsized_inputs(),
             verified: seed.is_some(),
             own_paths,
+            open_savings,
+            savings_height: (self.params.slh_dsa_activation, knows_height),
         }
     }
 

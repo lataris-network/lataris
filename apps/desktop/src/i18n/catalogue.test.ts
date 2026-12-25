@@ -224,6 +224,11 @@ describe("the thirteen catalogues", () => {
     expect(bad).toEqual([]);
   });
 
+  it("never give Tor's name an ending, a suffix or a word joined to it", () => {
+    const bad = LOCALES.flatMap((l) => Object.entries(CATALOGUES[l] ?? {}).filter(([, v]) => /(?<!\p{L})Tor(?:['’-]|\p{L})/u.test(v)).map(([k, v]) => `${l} ${k}: ${v}`));
+    expect(bad).toEqual([]);
+  });
+
   it("never call a payment final", () => {
     const bad = LOCALES.flatMap((l) => Object.entries(CATALOGUES[l] ?? {}).filter(([k, v]) => /\b(final|irreversible)\b/i.test(v) && !/final/i.test(en[k as keyof typeof en] ?? "")).map(([k]) => `${l} ${k}`));
     expect(bad).toEqual([]);

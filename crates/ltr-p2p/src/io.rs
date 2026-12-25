@@ -414,7 +414,7 @@ async fn negotiate(
                         return Err("a pinned peer refused the v2 transport ([P2P-16])".to_owned());
                     };
                     tracing::debug!(%addr, "peer refused the v2 hello; reconnecting with v1");
-                    let again = tokio::time::timeout_at(deadline, connect(addr, route))
+                    let again = tokio::time::timeout_at(deadline, connect(addr, route, timeout))
                         .await
                         .map_err(|_| "v1 reconnect timed out".to_owned())?
                         .map_err(|e| format!("v1 reconnect: {e}"))?;
@@ -691,16 +691,15 @@ pub(crate) enum Route {
     Unreachable,
 }
 
-/// Open a TCP connection to `addr` by `route`.
-async fn connect(addr: SocketAddr, route: Route) -> std::io::Result<TcpStream> {
+/// Open a TCP connection to `addr` by `route`; a proxy has `answer` to say that it is one.
+async fn connect(addr: SocketAddr, route: Route, answer: Duration) -> std::io::Result<TcpStream> {
     match route {
         Route::Direct => TcpStream::connect(addr).await,
         Route::Proxy(p, target) => {
             // Fresh credentials for each connection: Tor isolates it on its own circuit.
-            let r = crate::util::os_random();
-            let (user, pass) = r.split_at(16);
-            let (user, pass) = (hex::encode(user), hex::encode(pass));
-            crate::socks5::connect(p, &target, Some((user.as_bytes(), pass.as_bytes()))).await
+            let (user, pass) = crate::socks5::fresh_credentials();
+            let credentials = Some((user.as_bytes(), pass.as_bytes()));
+            crate::socks5::connect(p, &target, credentials, answer).await
         }
         Route::Unreachable => Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
@@ -719,7 +718,10 @@ pub(crate) fn dial(
     events: Sender<Event>,
 ) {
     rt.spawn(async move {
-        let result = match tokio::time::timeout(timeout, connect(addr, route)).await {
+        // The whole dial takes longer than a proxy that is there needs for its first answer: one that
+        // says nothing at all is then told apart from a target it cannot reach.
+        let attempt = connect(addr, route, timeout / 3);
+        let result = match tokio::time::timeout(timeout, attempt).await {
             Ok(r) => r,
             Err(_) => Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
@@ -763,6 +765,36 @@ mod tests {
         let events = rx.try_iter().count();
         assert!(events <= MAX_RECV_QUEUE / MIN_MESSAGE_COST + 1, "{events}");
         assert!(events > 1_000, "{events}");
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_says_nothing_is_down_after_a_third_of_the_dial() {
+        // covers: [P2P-21]
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = silent.local_addr().unwrap();
+        let target: SocketAddr = "192.0.2.1:1".parse().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let begun = std::time::Instant::now();
+        dial(
+            &Handle::current(),
+            target,
+            crate::peer::ConnKind::Outbound,
+            Duration::from_secs(3),
+            Route::Proxy(proxy, crate::socks5::Target::Ip(target)),
+            tx,
+        );
+        let event = tokio::task::spawn_blocking(move || rx.recv().unwrap())
+            .await
+            .unwrap();
+        let took = begun.elapsed();
+        let Event::Dialed { result: Err(e), .. } = event else {
+            panic!("connected through a proxy that says nothing");
+        };
+        assert!(crate::socks5::proxy_down(&e), "{e}");
+        assert!(
+            (Duration::from_millis(900)..Duration::from_secs(2)).contains(&took),
+            "{took:?}"
+        );
     }
 
     /// Read `count` pings into `recv` until it pauses (or `wait` passes); the events read.

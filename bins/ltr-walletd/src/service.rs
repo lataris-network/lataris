@@ -353,8 +353,8 @@ impl Service {
     }
 
     /// Run `change` on the loaded wallet: one after which it may scan the chain again (later keys of a
-    /// shared wallet). Until that sync ends, [`Service::with_synced_wallet`] does not run, as after a
-    /// [`Service::rescan`].
+    /// shared wallet, a vault's recovery sheet). Until that sync ends, [`Service::with_synced_wallet`]
+    /// does not run, as after a [`Service::rescan`].
     pub fn change_watched(&self, w: &Mutex<Wallet>, change: &mut dyn FnMut(&mut Wallet)) {
         let mut g = guard(w);
         // Counted under the wallet lock, before the change, as a rescan is.
@@ -527,7 +527,35 @@ impl Service {
                 st.error = Some(msg);
             }
         }
+        drop(st);
+        drop(view);
+        if result.is_ok() {
+            self.offer_again(&w);
+        }
         result.map(Some)
+    }
+
+    /// Offer the node this wallet's payments that a reorganisation took out of a block and that it
+    /// does not have ([`Wallet::take_payments_to_offer_again`]).
+    fn offer_again(&self, w: &Mutex<Wallet>) {
+        let due = guard(w).take_payments_to_offer_again();
+        for tx in due {
+            let txid = tx.txid();
+            let answer = self.node.rebroadcast(&tx);
+            match &answer {
+                Ok(_) => {
+                    tracing::info!(%txid, "offered the node a payment again after a reorganisation");
+                }
+                Err(e) => {
+                    tracing::warn!(%txid, error = %e, "the node did not take a payment offered again");
+                }
+            }
+            let answered = matches!(
+                &answer,
+                Ok(_) | Err(ltr_rpc::client::ClientError::Rpc { .. })
+            );
+            guard(w).offered_again(&txid, answered);
+        }
     }
 
     /// The push thread: follow the node's event stream and wake the sync thread on every block,
@@ -587,14 +615,21 @@ impl Service {
     /// The sync thread: sync, then sleep until woken or the poll interval passes.
     pub fn run_sync_loop(&self) {
         while !self.stopping.load(Ordering::SeqCst) {
-            if let Ok(Some(r)) = self.sync_once()
-                && (r.connected > 0 || r.disconnected > 0)
+            let result = self.sync_once();
+            // The one-time vault scan reads a step of blocks per sync: go on at once while it
+            // moves; a step that read nothing (the node failed) waits for the poll as usual.
+            let more =
+                matches!(&result, Ok(Some(r)) if r.vault_scan_pending && r.vault_scanned > 0);
+            if let Ok(Some(r)) = result
+                && (r.connected > 0 || r.disconnected > 0 || r.vault_scanned > 0)
             {
                 tracing::info!(
                     connected = r.connected,
                     disconnected = r.disconnected,
                     found = r.found,
                     height = ?r.height,
+                    vault_scanned = r.vault_scanned,
+                    vault_found = r.vault_found,
                     "wallet synced"
                 );
             }
@@ -605,7 +640,7 @@ impl Service {
             }
             self.syncs.send_modify(|n| *n = n.wrapping_add(1));
             let mut woken = guard(&self.wake.0);
-            if !*woken {
+            if !*woken && !more {
                 woken = self
                     .wake
                     .1
@@ -1428,8 +1463,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// A service with cosigner 1's wallet of a 2-of-2, its node, and both cosigners' next key files.
-    fn shared(tmp: &Path) -> (LiveNode, Arc<Service>, Value) {
+    /// A service over its own node, with no wallet yet.
+    fn live(tmp: &Path) -> (LiveNode, Arc<Service>) {
         let node = LiveNode::start(&tmp.join("node"));
         let config = ServiceConfig {
             network: Network::Regtest,
@@ -1438,6 +1473,12 @@ pub(crate) mod tests {
             poll: Duration::from_secs(60),
         };
         let svc = Arc::new(Service::open(config, node.clone()).unwrap());
+        (node, svc)
+    }
+
+    /// A service with cosigner 1's wallet of a 2-of-2, its node, and both cosigners' next key files.
+    fn shared(tmp: &Path) -> (LiveNode, Arc<Service>, Value) {
+        let (node, svc) = live(tmp);
         let words = |b: u8| Mnemonic::from_entropy(&[b; 32]);
         let keys = |b: u8, start: u32| {
             ltr_wallet::cosigner::multisig_keys(&words(b).to_seed(""), Network::Regtest, start, 25)
@@ -1512,6 +1553,46 @@ pub(crate) mod tests {
         assert_eq!(svc.with_synced_wallet(seen), None);
         svc.sync_once().unwrap().unwrap();
         assert_eq!(svc.with_synced_wallet(seen), Some((Some(3), false, true)));
+    }
+
+    /// So does the recovery sheet of a vault. A sheet that is refused leaves the wallet at its height.
+    #[test]
+    fn a_wallet_given_a_recovery_sheet_is_not_shown_as_synced_before_the_next_sync() {
+        // covers: [WAL-15]
+        use ltr_wallet::treevault::{self, VaultKind, VaultSheet};
+        let tmp = tempfile::tempdir().unwrap();
+        let (node, svc) = live(tmp.path());
+        let words = Mnemonic::from_entropy(&[63; 32]);
+        let dir = tmp.path().join("w");
+        let w = Wallet::create(&dir, Network::Regtest, PW, &words, "", 0, options());
+        svc.install(w.unwrap());
+        node.node
+            .generate(3, &first_address(&svc).lock(), 1_000_000)
+            .unwrap();
+        svc.sync_once().unwrap().unwrap();
+        let seen = |w: &Wallet| (w.synced_height(), w.balances().total().units() > 0);
+        assert_eq!(svc.with_synced_wallet(seen), Some((Some(3), true)));
+        let key = |b: u8| ltr_consensus::testkit::TestKey::new(b).pk;
+        let mine = treevault::recovery_key(&words.to_seed(""), Network::Regtest, 0).public_key();
+        let sheet = |recovery| VaultSheet {
+            network: Network::Regtest,
+            kind: VaultKind::Recovery,
+            lock: 6,
+            created_height: 1,
+            owner_leaf: treevault::owner_leaf(VaultKind::Recovery, key(52), 6).unwrap(),
+            recovery_leaf: Some(treevault::recovery_leaf(recovery, 6).unwrap()),
+        };
+        let import = |recovery| {
+            let p = json!({ "sheet": sheet(recovery).to_json() });
+            methods::call(&svc, "importvaultsheet", &p)
+        };
+        assert!(import(key(53)).is_err(), "no key of this wallet's");
+        assert_eq!(guard(&svc.wallet().unwrap()).synced_height(), Some(3));
+        assert_eq!(import(mine).unwrap()["rescan_from"], json!(0));
+        assert!(guard(&svc.wallet().unwrap()).rescanning());
+        assert_eq!(svc.with_synced_wallet(seen), None);
+        svc.sync_once().unwrap().unwrap();
+        assert_eq!(svc.with_synced_wallet(seen), Some((Some(3), true)));
     }
 
     /// A wallet at the tip of a node that was off for a while and has blocks to come, or with a block
@@ -1640,6 +1721,61 @@ pub(crate) mod tests {
             json!(true),
             "the service says it keeps request ids"
         );
+        svc.stop();
+    }
+
+    /// The service offers the node an own payment again that a reorganisation took out of a block, once the
+    /// new chain is as high as its lock time: nobody has to pay it again.
+    #[test]
+    fn a_payment_a_reorganisation_took_out_reaches_the_node_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("w");
+        let node = LiveNode::start(&tmp.path().join("node"));
+        let config = ServiceConfig {
+            network: Network::Regtest,
+            dir: dir.clone(),
+            options: options(),
+            poll: Duration::from_secs(60),
+        };
+        let svc = Service::open(config, node.clone()).unwrap();
+        let words = Mnemonic::from_entropy(&[3; 32]);
+        let w = Wallet::create(&dir, Network::Regtest, PW, &words, "", 0, options());
+        svc.install(w.unwrap());
+        let mine = first_address(&svc);
+        let generate = |blocks: u32, payee: &ltr_primitives::Address| {
+            node.node
+                .generate(blocks, &payee.lock(), 10_000_000)
+                .unwrap();
+            svc.sync_once().unwrap().unwrap();
+        };
+        let shown = |txid: &Value| {
+            let list = methods::call(&svc, "listtransactions", &json!([200])).unwrap();
+            let all = list.as_array().unwrap();
+            let tx = all.iter().find(|t| t["txid"] == *txid).unwrap();
+            tx["status"].clone()
+        };
+        generate(110, &mine);
+        let pay = json!({ "address": mine.to_string(), "amount": "1", "fee_rate": 2 });
+        let txid = methods::call(&svc, "send", &pay).unwrap()["txid"].clone();
+        generate(1, &mine);
+        assert_eq!(shown(&txid), "confirmed");
+
+        let elsewhere = methods::call(&svc, "getnewaddress", &json!([])).unwrap();
+        let elsewhere: ltr_primitives::Address = elsewhere.as_str().unwrap().parse().unwrap();
+        let h105 = node.node.state().chain.block_hash(105).unwrap();
+        node.node.invalidate_block(h105).unwrap();
+        generate(5, &elsewhere); // to 109: the payment's lock time is 110
+        assert_eq!(node.node.state().mempool.len(), 0);
+        assert_eq!(shown(&txid), "pending");
+        // Not while the node cannot be reached, and at the next sync after that.
+        node.down.store(true, Ordering::SeqCst);
+        generate(1, &mine);
+        assert_eq!(node.node.state().mempool.len(), 0);
+        node.down.store(false, Ordering::SeqCst);
+        svc.sync_once().unwrap().unwrap();
+        assert_eq!(node.node.state().mempool.len(), 1);
+        generate(1, &mine);
+        assert_eq!(shown(&txid), "confirmed");
         svc.stop();
     }
 

@@ -24,6 +24,7 @@
 use std::net::{IpAddr, SocketAddr};
 
 use ltr_p2p::identity::{Fingerprint, parse_fingerprint};
+use ltr_p2p::overlay::{Net, Overlay, parse_peer};
 use ltr_primitives::Network;
 
 /// A seed the client authenticates: its DNS name or address, and its node's identity
@@ -47,14 +48,27 @@ impl PinnedSeed {
     }
 
     /// Its address when `host` is an IP address (with or without a port, `default_port` if
-    /// none); `None` for a DNS name, which is looked up.
+    /// none), or the internal address of an onion name ([`PinnedSeed::onion`]); `None` for a DNS
+    /// name, which is looked up.
     pub fn literal(&self, default_port: u16) -> Option<SocketAddr> {
-        self.host.parse::<SocketAddr>().ok().or_else(|| {
-            self.host
-                .parse::<IpAddr>()
-                .ok()
-                .map(|ip| SocketAddr::new(ip, default_port))
-        })
+        self.host
+            .parse::<SocketAddr>()
+            .ok()
+            .or_else(|| {
+                self.host
+                    .parse::<IpAddr>()
+                    .ok()
+                    .map(|ip| SocketAddr::new(ip, default_port))
+            })
+            .or_else(|| self.onion(default_port).map(|(_, a)| a))
+    }
+
+    /// Its onion service when `host` is a Tor v3 onion name (`name.onion` or `name.onion:port`),
+    /// with the internal address the client knows it by ([P2P-22] 5). It is never looked up: it is
+    /// dialled by name through the proxy ([`LightConfig::proxy`](crate::engine::LightConfig::proxy)), and
+    /// without one not at all.
+    pub fn onion(&self, default_port: u16) -> Option<(Overlay, SocketAddr)> {
+        parse_peer(&self.host, default_port).filter(|(o, _)| o.net == Net::Tor)
     }
 }
 
@@ -125,6 +139,27 @@ mod tests {
             );
         }
         assert_eq!(pinned_seeds(Network::Regtest), Vec::<PinnedSeed>::new());
+    }
+
+    #[test]
+    fn an_onion_name_is_pinned_by_its_internal_address_and_never_looked_up() {
+        // covers: [P2P-16] [P2P-22]
+        let name = "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion";
+        let fp = "cd".repeat(32);
+        for (host, port) in [(name.to_owned(), 47_333), (format!("{name}:9"), 9)] {
+            let s = parse_entry(&host, &fp).unwrap();
+            let (o, a) = s.onion(47_333).unwrap();
+            assert_eq!(o.name(), name);
+            assert_eq!(a, SocketAddr::new(IpAddr::V6(o.internal_ip()), port));
+            assert_eq!(s.literal(47_333), Some(a), "a literal: no DNS lookup");
+        }
+        // A name with a broken checksum is a DNS name like any other, and an I2P name is not an
+        // onion.
+        let broken = parse_entry(&name.replacen('d', "e", 1), &fp).unwrap();
+        assert_eq!((broken.onion(1), broken.literal(1)), (None, None));
+        let i2p = parse_entry(&format!("{}.b32.i2p", "a".repeat(52)), &fp).unwrap();
+        assert_eq!(i2p.onion(1), None);
+        assert_eq!(parse_entry("169.58.90.29", &fp).unwrap().onion(1), None);
     }
 
     #[test]

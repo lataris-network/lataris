@@ -39,6 +39,8 @@ pub mod seeds;
 #[cfg(feature = "node")]
 mod service;
 pub mod socks5;
+#[cfg(feature = "node")]
+pub mod torcontrol;
 pub mod transport;
 #[cfg(feature = "node")]
 pub mod txrequests;

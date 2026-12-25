@@ -1,7 +1,7 @@
 // Statuses the screens are shown with in the render tests (src/i18n/render.test.tsx) and in the browser harness
 // that makes the screenshots (scripts/shots.mjs): a node syncing with a backup reminder, a first run, a remote
 // node, an offline signer reviewing a transaction. No wallet, no address of anyone.
-import type { Imported, LogLine, Status } from "./api";
+import type { Imported, LogLine, Status, TorState } from "./api";
 
 const NOW = 1_796_000_000;
 
@@ -25,6 +25,7 @@ export const base: Status = {
     { class: "onion", inbound: true, connection: "inbound", transport: "v2", ping_ms: 312, height: 21_970 },
     { class: "ipv6", inbound: false, connection: "manual", transport: "v1", ping_ms: null, height: null },
   ],
+  tor: null,
   payments: [
     { txid: "9f3c5a7e1b2d4c6e8a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5", net_units: 125_000_000, standing: "confirmed", confirmations: 12, time: NOW - 3 * 3600, coinbase: false },
     { txid: "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809", net_units: -2_500_050_000, standing: "pending", confirmations: 0, time: NOW - 120, coinbase: false },
@@ -122,3 +123,10 @@ export const logLines: LogLine[] = [
 ];
 
 export const coldNoWallet: Status = { ...cold, cold_wallet: false };
+
+/** With Tor on: its settings, and what the app sees of it. */
+export const throughTor = (state: TorState): Status => ({
+  ...base,
+  settings: { network: "main", datadir: "/home/ada/.lataris", prune_mib: 0, peers: [], mode: "local", accept_incoming: true, tor: { socks: "127.0.0.1:9050" } },
+  tor: { address: "127.0.0.1:9050", state },
+});

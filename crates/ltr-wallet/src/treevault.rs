@@ -35,9 +35,10 @@
 use std::fmt;
 
 use base64::Engine;
+pub use ltr_crypto::PublicKey;
+use ltr_crypto::SecretKey;
 pub use ltr_crypto::hash::Hash256;
 use ltr_crypto::hash::sha256;
-use ltr_crypto::{PublicKey, SecretKey};
 use ltr_primitives::ptree::{PolicyLeaf, branch_hash};
 use ltr_primitives::{ActiveVersions, Address, Network, OutputLock};
 use serde_json::{Value, json};
@@ -82,15 +83,93 @@ pub const KEY_SEARCH: u32 = 100;
 pub const SHEET_FORMAT: &str = "lataris-vault-sheet";
 /// The recovery sheet's `version`.
 pub const SHEET_VERSION: u64 = 1;
+/// How many hex digits of a hash people compare: a recovery key's fingerprint, a sheet's check.
+pub const COMPARE_DIGITS: usize = 40;
+/// How many of them earlier versions wrote as a sheet's check: such a sheet still opens.
+pub const SHORT_CHECK_DIGITS: usize = 16;
 /// The first part of a recovery key's text form.
 pub const RECOVERY_KEY_PREFIX: &str = "ltrkey1";
 /// Heights at and above this are Unix times in an absolute lock ([TX-8]): a vault locks by height.
 const LOCKTIME_THRESHOLD: u32 = 500_000_000;
 
+/// What every vault view and the command line say before a vault is made ([`VAULT_NOTICE_CODE`]
+/// names it for a translated screen): the rescue rule of ADR 0015 covers the keys of ordinary
+/// addresses only (`docs/KNOWN_ISSUES.md`).
+pub const VAULT_NOTICE: &str = "The rescue rule for a break of ML-DSA-65 (ADR 0015) does not \
+     cover vault keys yet: if that signature scheme were ever broken, the coins in a vault, an \
+     inheritance vault included, would be frozen rather than rescued, while coins at ordinary \
+     addresses could be rescued once the rule is activated.";
+
+/// The machine-readable name of [`VAULT_NOTICE`].
+pub const VAULT_NOTICE_CODE: &str = "vault_keys_not_rescuable";
+
+/// The most blocks ahead of the tip a new locked vault may be locked for: 30 calendar years, with
+/// at most 8 leap days, at one-minute blocks. Nobody can open a locked vault early, so a height or a
+/// year typed wrong would keep the coins from their owner for generations. A limit on what this
+/// wallet makes, not on what it reads: a memo or a sheet with a later height is still followed.
+pub const MAX_LOCK_AHEAD: u32 = 10_958 * 1_440;
+
+/// How far below the height a recovery sheet names its import looks for the vault's coins: a day of
+/// blocks. The height is the maker's tip; when the blocks up to it are replaced by others, the
+/// funding can confirm in one of the new blocks, below that height.
+pub const SHEET_SCAN_MARGIN: u32 = 1_440;
+
+/// The most blocks the import of a recovery sheet reads again without being told to: some thirty
+/// days of them. A sheet names its height itself, so one that names the first block would otherwise
+/// have the wallet read its whole chain again unasked.
+pub const SHEET_SCAN_UNASKED: u32 = 30 * SHEET_SCAN_MARGIN;
+
+/// The first block of the main network in which an output can hold value: the genesis output is
+/// worth 0 ([GEN-1]) and blocks 1 to 4,320 pay no subsidy (ADR 0013), and with nothing to spend
+/// there are no fees either. So no vault coin of value, and no transaction of a wallet's coins
+/// that could fund one, exists below it: the one-time vault scan ([`crate::Wallet`],
+/// docs/WALLET.md "Vaults on the main network") never starts lower.
+pub const MAIN_VAULT_SCAN_FLOOR: u32 = 4_321;
+
+/// A test's own position of the switch, on its own thread: `Some(on)` makes regtest stand for the
+/// main network with the switch at `on`, so the switch-on path runs in tests while
+/// [`VAULTS_ON_MAIN`] stays as committed. It exists only in this crate's own test build.
+#[cfg(test)]
+pub(crate) mod test_switch {
+    use std::cell::Cell;
+
+    thread_local! {
+        static SWITCH: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
+    /// Set (or, with `None`, clear) this thread's switch.
+    pub(crate) fn set(on: Option<bool>) {
+        SWITCH.with(|s| s.set(on));
+    }
+
+    pub(super) fn get() -> Option<bool> {
+        SWITCH.with(Cell::get)
+    }
+}
+
+/// Whether the switch is on: [`VAULTS_ON_MAIN`] (in this crate's tests, the test's own position).
+pub fn main_switch() -> bool {
+    #[cfg(test)]
+    if let Some(on) = test_switch::get() {
+        return on;
+    }
+    VAULTS_ON_MAIN
+}
+
+/// Whether vaults on `network` wait for the switch: the main network (in this crate's tests, also
+/// regtest while a test sets the switch).
+pub fn behind_switch(network: Network) -> bool {
+    #[cfg(test)]
+    if test_switch::get().is_some() && network == Network::Regtest {
+        return true;
+    }
+    network == Network::Main
+}
+
 /// Refused on `network` unless vaults are open there: always on regtest and the testnet, on main
 /// only with [`VAULTS_ON_MAIN`].
 pub fn check_network(network: Network) -> Result<()> {
-    if network == Network::Main && !VAULTS_ON_MAIN {
+    if behind_switch(network) && !main_switch() {
         return Err(WalletError::reasoned("vaults_unavailable", MAIN_REFUSAL));
     }
     Ok(())
@@ -459,11 +538,20 @@ pub fn decode_recovery_key(text: &str, network: Network) -> Result<(u32, PublicK
     Ok((index, key))
 }
 
-/// A short fingerprint of a public key, for people to compare: the first 8 bytes of its SHA-256,
-/// in hex, in groups of four.
+/// The first 40 hex digits (160 bits) of SHA-256 of `data`, for people to compare: two keys, or two
+/// sheets, with the same 40 digits are out of reach to make. Earlier versions showed the first 16
+/// only.
+fn compare_digits(data: &[u8]) -> String {
+    let mut h = hex::encode(sha256(data).as_bytes());
+    h.truncate(COMPARE_DIGITS);
+    h
+}
+
+/// A fingerprint of a public key, for people to compare: the first 20 bytes of its SHA-256, in hex,
+/// in ten groups of four.
 pub fn fingerprint(key: &PublicKey) -> String {
-    let h = hex::encode(sha256(key.as_bytes()).as_bytes().get(..8).unwrap_or(&[]));
-    h.as_bytes()
+    compare_digits(key.as_bytes())
+        .as_bytes()
         .chunks(4)
         .map(|c| String::from_utf8_lossy(c).into_owned())
         .collect::<Vec<_>>()
@@ -506,7 +594,7 @@ impl VaultSheet {
         )
     }
 
-    /// The check: the first 8 bytes of SHA-256 over the sheet's fields, in hex.
+    /// The check: the first 20 bytes of SHA-256 over the sheet's fields, in hex.
     pub fn checksum(&self) -> String {
         let mut data = Vec::new();
         data.extend_from_slice(SHEET_FORMAT.as_bytes());
@@ -522,7 +610,15 @@ impl VaultSheet {
         if let Some(r) = &self.recovery_leaf {
             data.extend_from_slice(&r.to_bytes());
         }
-        hex::encode(sha256(&data).as_bytes().get(..8).unwrap_or(&[]))
+        compare_digits(&data)
+    }
+
+    /// Whether the sheet `v` has only the short check of an earlier version, the first
+    /// [`SHORT_CHECK_DIGITS`] digits of [`Self::checksum`]. [`Self::from_json`] takes both.
+    pub fn has_short_check(v: &Value) -> bool {
+        v.get("checksum")
+            .and_then(Value::as_str)
+            .is_some_and(|c| c.len() == SHORT_CHECK_DIGITS)
     }
 
     /// The sheet as JSON (docs/WALLET.md, "Vaults").
@@ -615,7 +711,11 @@ impl VaultSheet {
             recovery_leaf,
         };
         sheet.check_shape().map_err(bad)?;
-        if text("checksum").map(str::to_ascii_lowercase) != Some(sheet.checksum()) {
+        let check = sheet.checksum();
+        let given = text("checksum").map(str::to_ascii_lowercase);
+        if given.as_deref() != Some(check.as_str())
+            && given.as_deref() != check.get(..SHORT_CHECK_DIGITS)
+        {
             return Err(bad(
                 "its check does not match (it was changed or copied wrong)".into(),
             ));
@@ -1011,7 +1111,88 @@ mod tests {
         let e = decode_recovery_key(&text, Network::Devnet).unwrap_err();
         assert!(e.to_string().contains("regtest"), "{e}");
         assert!(decode_recovery_key("lt1qxyz", Network::Regtest).is_err());
-        assert_eq!(fingerprint(&pk).len(), 19);
+    }
+
+    #[test]
+    fn what_people_compare_has_forty_digits_and_begins_as_before() {
+        // covers: [WAL-15]
+        let digits = |s: &str| s.replace(' ', "");
+        let key = recovery_key(&seed(), Network::Regtest, 7).public_key();
+        let shown = fingerprint(&key);
+        assert_eq!(digits(&shown).len(), COMPARE_DIGITS);
+        assert!(shown.split(' ').all(|g| g.len() == 4), "{shown}");
+        // The 16 digits an earlier version showed of this key and of these sheets.
+        assert!(digits(&shown).starts_with("d77d2fb68b7472ef"), "{shown}");
+        for (kind, before) in [
+            (VaultKind::Locked, "b7f77f01efbcd359"),
+            (VaultKind::Recovery, "a8eb9f05ff830a5d"),
+        ] {
+            let check = sheet(kind).checksum();
+            assert_eq!(check.len(), COMPARE_DIGITS);
+            assert!(check.starts_with(before), "{kind} {check}");
+        }
+        // Another key, or a sheet with anything changed, differs in the first 16 digits too.
+        let other = recovery_key(&seed(), Network::Regtest, 8).public_key();
+        assert_ne!(digits(&fingerprint(&other))[..16], digits(&shown)[..16]);
+        let s = sheet(VaultKind::Recovery);
+        let changed = [
+            VaultSheet {
+                created_height: s.created_height + 1,
+                ..s.clone()
+            },
+            VaultSheet {
+                recovery_leaf: Some(recovery_leaf(other, s.lock).unwrap()),
+                ..s.clone()
+            },
+        ];
+        for c in changed {
+            assert_ne!(c.checksum()[..16], s.checksum()[..16]);
+        }
+    }
+
+    #[test]
+    fn a_sheet_of_an_earlier_version_opens_and_a_wrong_check_is_refused() {
+        // covers: [WAL-15]
+        for kind in [VaultKind::Locked, VaultKind::Recovery] {
+            let s = sheet(kind);
+            let v = s.to_json();
+            let full = s.checksum();
+            assert_eq!(v["checksum"], json!(full));
+            assert!(!VaultSheet::has_short_check(&v));
+            let with = |check: &str| {
+                let mut w = v.clone();
+                w["checksum"] = json!(check);
+                w
+            };
+            // An earlier version wrote the first 16 digits only.
+            let old = with(&full[..16]);
+            assert!(VaultSheet::has_short_check(&old));
+            let read = VaultSheet::from_json(&old, Network::Regtest).unwrap();
+            assert_eq!(read, s);
+            assert_eq!(read.to_json(), v, "written again with all 40");
+            // Any other length, and one digit that is wrong, wherever it is.
+            let wrong = |at: usize| {
+                let mut c: Vec<char> = full.chars().collect();
+                c[at] = if c[at] == '0' { '1' } else { '0' };
+                c.into_iter().collect::<String>()
+            };
+            for check in [
+                String::new(),
+                full[..15].to_owned(),
+                full[..17].to_owned(),
+                full[..39].to_owned(),
+                format!("{full}0"),
+                wrong(0),
+                wrong(16),
+                wrong(39),
+                wrong(15)[..16].to_owned(),
+            ] {
+                assert!(
+                    VaultSheet::from_json(&with(&check), Network::Regtest).is_err(),
+                    "{kind} {check}"
+                );
+            }
+        }
     }
 
     fn sheet(kind: VaultKind) -> VaultSheet {
@@ -1112,5 +1293,40 @@ mod tests {
                 MAIN_REFUSAL
             );
         }
+    }
+
+    #[test]
+    fn a_tests_switch_stands_regtest_in_for_main_on_its_own_thread_only() {
+        // covers: [WAL-15]
+        test_switch::set(Some(false));
+        assert!(behind_switch(Network::Regtest) && !available(Network::Regtest));
+        assert!(!behind_switch(Network::Devnet) && available(Network::Devnet));
+        assert!(!available(Network::Main));
+        let other = std::thread::spawn(|| available(Network::Regtest))
+            .join()
+            .unwrap();
+        assert!(other, "another thread keeps the committed switch");
+        test_switch::set(Some(true));
+        assert!(available(Network::Regtest) && available(Network::Main));
+        test_switch::set(None);
+        assert!(!behind_switch(Network::Regtest) && available(Network::Regtest));
+        assert_eq!(main_switch(), VAULTS_ON_MAIN);
+    }
+
+    #[test]
+    fn no_output_on_main_holds_value_below_the_vault_scan_floor() {
+        // covers: [WAL-15]
+        let p = ltr_consensus::params(Network::Main);
+        assert_eq!(MAIN_VAULT_SCAN_FLOOR, p.launch_free_blocks + 1);
+        for h in 1..MAIN_VAULT_SCAN_FLOOR {
+            assert_eq!(p.subsidy(h), ltr_primitives::Amount::ZERO, "{h}");
+        }
+        assert!(p.subsidy(MAIN_VAULT_SCAN_FLOOR) > ltr_primitives::Amount::ZERO);
+        assert!(
+            p.genesis.txs[0]
+                .outputs
+                .iter()
+                .all(|o| o.value == ltr_primitives::Amount::ZERO)
+        );
     }
 }

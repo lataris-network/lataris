@@ -42,7 +42,8 @@ pub struct WalletEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WalletEventKind {
     /// A reorganisation rolled back blocks that confirmed wallet transactions: they were taken
-    /// out of the chain (they may be in the replacing blocks again, pending, or dropped).
+    /// out of the chain (they may be in the replacing blocks again, pending, or dropped). The
+    /// wallet offers its own payments among them to the node again.
     Reorg {
         /// The last block kept (`None`: everything synced was rolled back).
         fork_height: Option<u32>,
@@ -152,6 +153,7 @@ impl Wallet {
     pub fn reorg_to(&mut self, keep: Option<u32>, now: u64) -> Result<usize> {
         let mut batch = Batch::default();
         let (removed, txs) = self.stage_rollback(keep, &mut batch);
+        self.forget_offers();
         if !txs.is_empty() {
             // After every id ever stored, also of rows this version could not read.
             let id = self.last_event_id.saturating_add(1);

@@ -33,6 +33,9 @@ mod fault;
 #[cfg(test)]
 mod fault_tests;
 mod headers;
+mod judge;
+#[cfg(test)]
+mod judge_tests;
 mod presync;
 mod reindex;
 #[cfg(test)]
@@ -42,6 +45,7 @@ use assume::{Background, decode_record};
 pub use assume::{BackgroundOutcome, DumpInfo, SnapshotStatus};
 pub use headers::{HeadersOutcome, MAX_LOCATOR};
 pub use presync::{HeaderWalker, PowCheck};
+pub(crate) use reindex::DELETE_AND_SYNC;
 pub use reindex::{REINDEX_DIR, ReindexError, ReindexProgress, ReindexReport, reindex};
 pub use seeds::verify_pow_batch;
 
@@ -196,6 +200,9 @@ impl Chainstate {
     /// A reindex ([`reindex`]) that a crash interrupted while it was putting the rebuilt
     /// database in place is finished first; one interrupted while it was still building is left
     /// alone (the old state is intact) and only reported.
+    ///
+    /// [CHAIN-8]: blocks connected without a rule that `params` schedules at or below their height
+    /// are judged again, before anything is connected.
     pub fn open(dir: &Path, params: &'static Params, config: ChainConfig) -> Result<Self> {
         reindex::finish_pending(dir)?;
         let damage = Arc::new(Damage::default());
@@ -280,6 +287,7 @@ impl Chainstate {
         cs.verify_recent()?;
         cs.verify_recent_coins()?;
         cs.leave_failed_tip()?;
+        cs.judge_again()?;
         cs.recompute_best_header();
         cs.activate_best_chain()?;
         Ok(cs)
@@ -1620,7 +1628,7 @@ impl Chainstate {
         }
         let (changes, undo) = self.connect_block(&block, entry.height)?;
         entry.undo_pos = Some(self.append_undo(&undo)?);
-        entry.status |= VALID;
+        entry.status |= VALID | self.judged_mark(entry.height);
         self.persist(&entry)?;
         self.index.insert(hash, entry);
         self.dirty.extend(changes);
@@ -1750,18 +1758,28 @@ impl Chainstate {
                 allowed: allowed.units(),
             }));
         }
-        // [BLK-12] witnesses, verified in parallel, under the rules of this block's height
-        // ([LOCK-6], [LOCK-7], [PT-TREE] activate by height; the cache key commits to them).
+        self.verify_witnesses(block, height, &to_verify)?;
+        Ok((view, undo))
+    }
+
+    /// [BLK-12] witnesses, verified in parallel, under the rules of the block's height ([LOCK-6],
+    /// [LOCK-7], [PT-TREE] activate by height; the cache key commits to them). `spent`: the place in
+    /// the block of each transaction but the coinbase, and the outputs it spends.
+    fn verify_witnesses(
+        &self,
+        block: &Block,
+        height: u32,
+        spent: &[(usize, Vec<TxOut>)],
+    ) -> Result<()> {
         let genesis = self.params.genesis_hash;
         let rules = self.params.witness_rules(height);
-        to_verify
+        spent
             .par_iter()
             .try_for_each(|(i, spent)| match block.txs.get(*i) {
                 Some(tx) => self.sig_cache.verify_for_block(tx, spent, genesis, rules),
                 None => Ok(()),
             })
-            .map_err(ChainError::Invalid)?;
-        Ok((view, undo))
+            .map_err(ChainError::Invalid)
     }
 
     fn disconnect_tip(&mut self) -> Result<()> {
@@ -1819,8 +1837,7 @@ impl Chainstate {
     // -----------------------------------------------------------------------------------------
 
     /// Treat `hash` as invalid (and its descendants), leaving it if active (RPC `invalidateblock`).
-    /// The marks and the chain without `hash` are written in one transaction, so a start never
-    /// finds one without the other.
+    /// The marks and the chain without `hash` are written together ([`Chainstate::leave_block`]).
     pub fn invalidate_block(&mut self, hash: BlockHash) -> Result<()> {
         let entry = self
             .index
@@ -1846,21 +1863,28 @@ impl Chainstate {
                 return Err(ChainError::Pruned(base));
             }
         }
-        while self.is_active(&hash) {
-            self.disconnect_tip()?;
-        }
         // A block already invalid by the rules stays a punishable offence.
         let flag = if entry.status & FAILED == 0 {
             FAILED | MANUAL
         } else {
             FAILED
         };
+        self.leave_block(hash, flag)?;
+        self.activate_best_chain()
+    }
+
+    /// Add `flag` to `hash` (and [`FAILED_CHILD`] to its descendants) and, if it is active, move the
+    /// chain back to its parent: in one transaction, so a start never finds one without the other.
+    fn leave_block(&mut self, hash: BlockHash, flag: u8) -> Result<()> {
+        while self.is_active(&hash) {
+            self.disconnect_tip()?;
+        }
         let marked = self.failed_marks(hash, flag);
         self.write_tip(&marked)?;
         self.apply_failed_marks(marked);
         self.recompute_best_header();
         self.rebuild_candidates_after_change();
-        self.activate_best_chain()
+        Ok(())
     }
 
     /// Whether `hash` is invalid only because the operator invalidated it or an ancestor

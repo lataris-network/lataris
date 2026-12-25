@@ -66,6 +66,14 @@ SHA-256 checksum that you supply (format in SPEC [P2P-28]; none ships with the n
 - A node that finds its storage damaged stops with "reindex needed"; start it once with `--reindex` (command
   line only) to rebuild the index and UTXO set from its block files, checking every block again (SPEC [CHAIN-7];
   refused on a pruning node, which must sync from peers instead).
+- A node upgraded after the height from which its new release applies a rule checks its stored blocks from that
+  height on again at its first start, and leaves a block that breaks the rule for a valid chain (SPEC [CHAIN-8]).
+  Payments that were only on the chain it leaves are unconfirmed again; the wallet offers its own to the node
+  again (docs/WALLET.md, "Chain following").
+  A pruning node that no longer has those blocks does not start and says so: it must sync from peers. Make that
+  first start an ordinary one: with `--reindex` it is refused if there is such a block, because the rebuilt chain
+  has less work than the stored one, and the message says to start once without it. No network has such a height
+  today.
 - To check a node's whole UTXO set, compare `gettxoutsetinfo` with a node you trust at the same `bestblock`:
   `hash_serialized`, `txouts` and `total_amount` must be equal. Useful after a hardware
   problem. If they differ, start it once with `--reindex` (with `--profile small`, on a node that never pruned, add
@@ -80,7 +88,12 @@ background check ends the node refuses `--txindex` and `--blockfilterindex`.
 
 ## Tor and I2P
 - `--proxy 127.0.0.1:9050` makes every outbound connection through Tor (or another SOCKS5 proxy), one circuit
-  per peer; the node then stops listening unless you add `--listen` (SPEC [P2P-21]).
+  per peer; the node then stops listening unless you add `--listen` (SPEC [P2P-21]). Clearnet peers are then
+  reached through Tor exits, and no name is looked up. While nothing answers at that address, or something that is
+  not such a proxy, the node reaches nobody and never connects directly: it says so once in the log
+  (`no SOCKS5 proxy answers at …`), again when the proxy is back, and keeps trying.
+- What Tor does not hide is in docs/THREAT_MODEL.md ("What Tor hides and what it does not"): in short, what you
+  send, the times you are online, and that the peer behind an exit may be the exit itself.
 - Onion and I2P peers work by name: `--addnode <name>.onion`, `--onion` and `--i2pproxy` for their proxies, and
   `--externalip <name>.onion` to advertise your own onion service, which you set up in Tor pointing at the P2P
   port (SPEC [P2P-22]), or better at `--onionbind 127.0.0.1:<port>`, a listener whose peers count as onion peers,
@@ -95,6 +108,29 @@ background check ends the node refuses `--txindex` and `--blockfilterindex`.
   (`--p2pbind 127.0.0.1`, the default) for your onion service or I2P server tunnel to point at; with
   `--tor-only`, `--onionbind` works too. `--externalip` with no listener is refused.
 - Your onion name is told only to onion and local peers, never to clearnet ones.
+- `--torcontrol 127.0.0.1:9051` lets the node set up its onion service itself, through the control port of a
+  Tor that is already running (SPEC [P2P-31]): nothing to add to `torrc` beyond `ControlPort 9051` and either
+  `CookieAuthentication 1` (the node reads the cookie file Tor names, a regular file on this computer; give
+  `--torcookiefile` if Tor runs in another container) or `HashedControlPassword` (give `--torpasswordfile <file>`, whose first line is the
+  password, or `--torpassword`, which other users can read in the process list). Tor makes the service's key on
+  first use; the node keeps it in `<datadir>/<network>/onion_v3_private_key` (readable by you only) and sends it
+  back at every start, so the onion address stays the same. Back that file up to keep the address; anyone who
+  copies it can run your onion service. The address is in the log (`onion service published`) and is advertised
+  to onion peers. Without `--proxy` or `--onion` the node also takes Tor's SOCKS port from the control port.
+  If Tor is not running the node runs on without the service, says so once in the log, and keeps trying, as it does
+  when Tor takes the service and closes the connection again (after waits that grow to a minute); with
+  `--tor-only` it does not start at all, so it never falls back to the clearnet. In the configuration file:
+  `torcontrol = "127.0.0.1:9051"`, `torpasswordfile = "/etc/lataris/torpw"`.
+- A `--tor-only` node needs a first peer to find the others: it looks up no DNS seed, and there are no onion
+  seeds yet (SPEC [P2P-23]; the seed servers do not run onion services). Give it one or more onion nodes you know,
+  from their operators, with `--addnode <name>.onion` (or `addnode = ["<name>.onion"]` in the configuration
+  file); from the first peer on it learns other onion addresses by itself.
+- The desktop app has a "Use Tor" setting for its own node, off by default (docs/DESKTOP.md, "Through Tor"). It is
+  the `tor` entry of `settings.json`, which can say more than the screen:
+  `{"tor": {"socks": "127.0.0.1:9050", "only": true, "control": "127.0.0.1:9051"}}` runs the node with `--proxy`,
+  `--tor-only` when `only` is true, and `--torcontrol` when `control` is given. With `tor` set the app opens no
+  clearnet listener, whatever "accept incoming connections" says: other nodes connect in only through an onion
+  service, which needs `control`.
 
 ## The mempool and small machines
 The mempool holds at most `--maxmempool 100` million vB (about 360 MiB of post-quantum transactions), accepts

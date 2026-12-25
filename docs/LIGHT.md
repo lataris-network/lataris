@@ -450,6 +450,36 @@ gets the answer held, even one just expired, or the fallback, and an answer late
 L2). A swap's Lataris side takes this rate: the lock's funding and the claim and refund leaf spends
 (`tests/swap_fees.rs`).
 
+**Through Tor** (`LightConfig::proxy`, default `None`). With a SOCKS5 proxy set, such as Tor's or Orbot's
+`127.0.0.1:9050`, every connection the client makes goes through it ([P2P-21]), with the node's SOCKS5 code
+(`ltr_p2p::socks5::connect_blocking`): an IP address is asked of the proxy as it is, an onion service by its name
+([P2P-22]), and each connection, the v1 reconnect after a refused v2 hello included, sends fresh random credentials,
+so Tor puts it on a circuit of its own and no two peers are seen on one circuit. No name is looked up on the device:
+DNS seeds and pinned seeds given by DNS name are skipped (a lookup would leave outside the proxy and tell the resolver
+that the device runs a Lataris wallet), so the client starts from pinned addresses, `connect`/`addnode` and the fixed
+seeds. A proxy that is off, or a program there that is no such proxy, is an error and never a direct connection: no
+peer is reached, `Light::proxy_error` gives the reason (`no SOCKS5 proxy answers at …`) for the app to show, and it is
+empty again once the proxy answers. A pinned seed may be an onion name (`name.onion` or `name.onion:port`,
+`PinnedSeed::onion`): it is known by its internal address, dialled by name through the proxy, and must prove its
+node's identity as any pinned seed must; without a proxy it is not dialled at all. Onion peers given in `connect` or
+`addnode` are listed in `LightConfig::overlays`, by their `Overlay`, and given by their internal addresses. Nothing
+else changes: the filter headers are cross-checked across `min_filter_peers` peers of distinct network groups exactly
+as without a proxy (`tests/regtest.rs`, `the_filter_header_cross_check_runs_unchanged_through_a_proxy`). Onion names
+cost nothing to make, so all onion services together are one network group: however many agree, they count as one peer
+in the cross-check, and a peer of another group must agree with them (a ban still names one onion service). A client
+that reaches onion services only reads whole blocks (block mode). What the host app fetches itself, such as a fee source, is not the client's: an app that sets `proxy` must send that through
+the proxy too. Tor hides the device's IP address from its peers and its peers from the network it is on; it does not
+hide what the client asks for (filters and the blocks it fetches), and an unauthenticated peer reached through a Tor
+exit can be the exit itself (THREAT_MODEL.md).
+
+*One exit can be both filter peers.* The cross-check counts peers by network group, from the address the client asked
+for. A Tor exit answers for whatever address it is asked for, and two circuits can leave by the same exit. So one exit
+that carries both circuits can play both unauthenticated clearnet filter peers, of two groups, and make them agree on
+false filter headers: filters that leave out a payment to the wallet or a spend from it. It cannot forge the chain
+itself, whose proof of work the client checks. What helps is a pinned seed ([P2P-16]): it proves its identity through
+the exit, and an exit cannot take its place. An onion peer helps too, since no exit is on the way to it. No release has
+listed an onion seed yet, so a client through Tor reaches the clearnet seeds through Tor exits.
+
 `ltr-light` depends on `ltr-p2p` without its `node` feature: `cargo tree -p ltr-light -e normal`
 lists no `ltr-node`, `ltr-chain`, `ltr-mempool` or `ltr-storage`.
 
@@ -500,6 +530,16 @@ which needs the chain's tip and nothing a wallet needs:
   dial without the pin after a minute with no peer, a connection opened before its address was pinned,
   four addresses per pinned name under the group rule, the IPv4-mapped form), and in `tests/regtest.rs` a real
   `latarisd` pinned by its `getnetworkinfo` fingerprint, and pinned wrong.
+- Through a proxy: `driver.rs` (every route goes through the proxy, an onion only by its name and never
+  without a proxy; a whole client with seeds, DNS seeds, `connect`, `addnode`, known addresses and pins, whose
+  addresses are listeners of the test and whose resolver counts: without a proxy the listeners are reached and the
+  names looked up, with one nothing arrives at them and no name is looked up, each connection has credentials of its
+  own, and with the proxy off the same holds and `proxy_error` names it), `addrbook.rs` (any number of onion services
+  is one network group), `pins.rs` (an onion pin is a literal, never looked up), `ltr_p2p::socks5` (the bytes sent,
+  an onion by name with fresh credentials, refusals and a silent proxy), and in `tests/regtest.rs` the
+  filter-header cross-check, the same function as without a proxy, through a SOCKS5 stand-in that reaches one
+  of the honest nodes only as an onion service: every connection goes through it with credentials of its own,
+  the liar takes no connection that did not, and the liar is banned in both cases as before.
 - Every test that opens a socket has a hard deadline (30 s for the unit tests, 300 s for each
   functional test, which then stops the nodes it started), so a hang fails at once instead of
   holding the shared build lock.

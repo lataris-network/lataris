@@ -119,6 +119,9 @@ fn line(g: &Wallet, s: &TxSummary, tip: Option<u32>) -> Value {
     if let Some(fee) = s.fee {
         put_amount(&mut v, "fee", fee);
     }
+    if let Some(claim) = s.vault_claim {
+        put_amount(&mut v, "vault_claim", claim);
+    }
     if let Some(label) = g.tx_label(&s.txid) {
         set(&mut v, "label", json!(label));
     }

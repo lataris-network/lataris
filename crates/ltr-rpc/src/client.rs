@@ -23,13 +23,20 @@ pub struct Client {
     max_answer: u64,
 }
 
+/// The HTTP client of a node or a service. It connects directly, also to a server elsewhere: a proxy that
+/// the environment names (`ALL_PROXY` and the like) would be handed the password.
+fn agent(timeout: Option<Duration>) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_global(timeout)
+        .proxy(None)
+        .build()
+        .into()
+}
+
 impl Client {
     fn new(url: &str, credentials: Credentials, timeout: Duration) -> Self {
-        let agent = ureq::Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_global(Some(timeout))
-            .build()
-            .into();
+        let agent = agent(Some(timeout));
         Self {
             url: url.to_owned(),
             credentials,
@@ -83,10 +90,7 @@ impl Client {
     pub fn follow_events(&self, mut on_event: impl FnMut(&str) -> bool) -> Result<(), ClientError> {
         use std::io::BufRead;
         // No overall timeout: the stream stays open for as long as both ends run.
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(5)))
-            .build()
-            .into();
+        let agent = agent(None);
         let url = format!("{}/events", self.url.trim_end_matches('/'));
         let resp = match agent
             .get(&url)
@@ -219,6 +223,27 @@ mod tests {
         assert!(matches!(ask(500), Err(ClientError::Connection(_))));
         assert_eq!(ask(2000).unwrap(), json!("x".repeat(1000)));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_proxy_in_the_environment_is_never_used() {
+        const NAME: &str = "client::tests::a_proxy_in_the_environment_is_never_used";
+        // The test runs itself again with a proxy in its environment.
+        if std::env::var_os("ALL_PROXY").is_none() {
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME])
+                .env("ALL_PROXY", "http://127.0.0.1:9")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&run.stdout);
+            assert!(run.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let usual = ureq::Agent::new_with_defaults();
+        assert!(usual.config().proxy().is_some(), "ureq by itself takes it");
+        for timeout in [None, Some(Duration::from_secs(1))] {
+            assert!(agent(timeout).config().proxy().is_none());
+        }
     }
 
     #[test]

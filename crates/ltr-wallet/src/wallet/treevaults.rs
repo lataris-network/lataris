@@ -9,25 +9,28 @@
 //!
 //! Meta records: `treevault/r/<root hex>` (a [`VaultRecord`]), `treevault/next` (the next owner
 //! index), `treevault/rk` (the recovery key handed out) and `treevault/memokey` (the memo key,
-//! derived at the first unlock where vaults are open; it reads memos, it spends nothing).
+//! derived at the first unlock where vaults are open; it reads memos, it spends nothing) and
+//! `treevault/scan` (the one-time vault scan, [`super::vaultscan`]).
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ltr_crypto::hash::Hash256;
 use ltr_crypto::mldsa::{PublicKey, SecretKey};
 use ltr_primitives::lock::VERSION_POLICY_TREE;
-use ltr_primitives::ptree::PolicyLeaf;
+use ltr_primitives::ptree::{self, PolicyLeaf};
 use ltr_primitives::{
     Address, Amount, LockKind, OutPoint, OutputLock, Transaction, TxIn, TxOut, Txid, Witness,
 };
 use zeroize::Zeroizing;
 
+use super::vaultchoice::{Evicted, Offer, Unconfirmed, WaitingSpend};
 use super::{DUST_LIMIT, SEQUENCE_ENABLE_LOCKTIME, Wallet, WalletKind, stage_meta};
 use crate::coinselect::fee_for;
 use crate::error::{Result, WalletError};
-use crate::pslt::{OutputRole, Pslt, TreeInput};
-use crate::savings::MAX_STANDARD_WEIGHT;
-use crate::store::{Batch, TxStatus};
+use crate::fees::FeeLimits;
+use crate::pslt::{MAX_FEE_RATE, OutputRole, Pslt, TreeInput};
+use crate::store::{Batch, TxRecord, TxStatus};
 use crate::treevault::{
     self, KEY_SEARCH, MemoFields, VaultKind, VaultRecord, VaultRole, VaultSheet,
 };
@@ -44,13 +47,22 @@ const DUST_LIMIT_VAULT: u64 = super::swaps::DUST_LIMIT_POLICY_TREE;
 #[derive(Default)]
 pub(super) struct TreeVaults {
     /// By root.
-    records: BTreeMap<[u8; 32], VaultRecord>,
+    pub(super) records: BTreeMap<[u8; 32], VaultRecord>,
     /// The next owner index.
     next: u32,
     /// The recovery key index handed out.
     recovery_index: u32,
     /// The memo key, once derived.
-    memo_key: Option<Zeroizing<[u8; 32]>>,
+    pub(super) memo_key: Option<Zeroizing<[u8; 32]>>,
+    /// The one-time vault scan ([`super::vaultscan`]), once recorded.
+    pub(super) scan: Option<super::vaultscan::VaultScan>,
+    /// The block that scan could not read at the last sync.
+    pub(super) scan_stopped: Option<u32>,
+    /// What was known of the vaults when the wallet began to read its blocks again
+    /// ([`super::reread`]).
+    pub(super) reread: super::reread::Reread,
+    /// Transactions of the mempool that the sync has looked at while it reads those blocks.
+    pub(super) looked: HashSet<Txid>,
 }
 
 /// A coin of a vault.
@@ -64,9 +76,29 @@ pub struct VaultCoin {
     pub value: Amount,
     /// The height of its block; `None` while unconfirmed.
     pub height: Option<u32>,
+    /// A block reward paid to the vault's address: the tip height from which it can be spent at
+    /// all ([BLK-10]). `None` for any other coin.
+    pub matures_from: Option<u32>,
+}
+
+impl VaultCoin {
+    /// Whether the chain at `tip` lets the coin be spent: confirmed, and matured if it is a block
+    /// reward.
+    fn spendable_at(&self, tip: u32) -> bool {
+        self.height.is_some() && self.matures_from.is_none_or(|from| tip >= from)
+    }
+
+    /// The tip height from which a recovery key with a wait of `delay` blocks can claim the coin
+    /// ([TX-9]; a block reward also waits until it matures); `None` while unconfirmed.
+    pub fn claimable_from(&self, delay: u32) -> Option<u32> {
+        let from = self.height?.saturating_add(delay).saturating_sub(1);
+        Some(self.matures_from.map_or(from, |m| m.max(from)))
+    }
 }
 
 /// What a vault's coins can do now, at the wallet's synced tip.
+// Facts that are true or not on their own: none of them follows from the others.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VaultState {
     /// Every unspent coin, confirmed or not.
@@ -83,12 +115,26 @@ pub struct VaultState {
     /// A recovery vault: the confirmed value the recovery key can claim now.
     pub claimable_now: Amount,
     /// A recovery vault: the tip height from which the recovery key can claim its first confirmed
-    /// coin that is still waiting (`coin height + delay − 1`), if any is waiting.
+    /// coin that is still waiting ([`VaultCoin::claimable_from`]), if any is waiting.
     pub claimable_from: Option<u32>,
     /// The tip height from which every confirmed coin is claimable (the last one to open).
     pub all_claimable_from: Option<u32>,
-    /// Whether any coin of it was ever seen (unspent or spent).
-    pub ever_funded: bool,
+    /// Whether a block holds a payment into it: only then does it exist on the chain.
+    pub funded: bool,
+    /// Whether every payment into it was dropped before a block took it (a funding cancelled,
+    /// replaced or expired): it never held a coin.
+    pub funding_dropped: bool,
+    /// Whether a spend of its coins waits for a block, whoever signed it and whether or not this
+    /// wallet may replace it.
+    pub spend_pending: bool,
+    /// Whether one of those is a claim: the holder of the recovery key is taking the coins.
+    pub claim_pending: bool,
+    /// Whether the recovery key has taken coins of it: its claim is in a block.
+    pub claimed: bool,
+    /// The value of those coins.
+    pub claimed_total: Amount,
+    /// Whether the owner has taken coins out of it, in a block: a renewal pays them back.
+    pub closed_by_owner: bool,
 }
 
 /// Spending a vault.
@@ -124,6 +170,29 @@ impl VaultAction {
     }
 }
 
+/// How [`Wallet::vault_spend_with`] builds a spend.
+#[derive(Clone, Debug)]
+pub struct VaultSpendOptions {
+    /// Take the place of the vault's spends that wait for a block ([`Wallet::vault_waiting_spends`]).
+    pub replace: bool,
+    /// The fee cap; `None` lifts it (an explicit override). Then a spend that takes the place of
+    /// others may also pay more than [`MAX_FEE_RATE`]: the owner can outbid any claim.
+    pub limits: Option<FeeLimits>,
+    /// What the node says of those spends, by transaction id. The wallet works out what is not here
+    /// from the transactions it keeps.
+    pub evicted: HashMap<Txid, Evicted>,
+}
+
+impl Default for VaultSpendOptions {
+    fn default() -> Self {
+        Self {
+            replace: false,
+            limits: Some(FeeLimits::default()),
+            evicted: HashMap::new(),
+        }
+    }
+}
+
 /// A vault spend, built and not signed.
 #[derive(Clone, Debug)]
 pub struct VaultSpend {
@@ -131,14 +200,29 @@ pub struct VaultSpend {
     pub pslt: Pslt,
     /// What it does.
     pub action: VaultAction,
-    /// The coins it spends: as many as one standard transaction holds, largest first.
+    /// The coins it spends, largest first; the coins a waiting claim takes come before the others.
     pub coins: Vec<VaultCoin>,
-    /// The coins that would be spent but did not fit ([`MAX_STANDARD_WEIGHT`]): the same action
-    /// again takes them.
+    /// The coins that could be spent and are not: they did not fit in one standard transaction, or
+    /// taking them along would have made the others dearer. The same action again takes them.
     pub left: usize,
+    /// The waiting claims it does not take the place of, though it could be done: one replacement
+    /// evicts at most [`super::MAX_EVICTED`] transactions, and a claim of a small coin at a high
+    /// rate is not answered at the expense of the others. The same action again answers the next.
+    pub claims_left: usize,
+    /// The waiting claims that cost more to take the place of than their coins are worth, however
+    /// it is done: their fees and those of what is built on them are higher.
+    pub claims_too_dear: usize,
     /// The coins left out because each is worth less than the fee of its own input at this rate.
     pub uneconomic: usize,
-    /// Their value.
+    /// The coins left out because they are block rewards that have not matured: a transaction that
+    /// spent one would be refused whole.
+    pub immature: usize,
+    /// The spends of the vault, still waiting for a block, that this one takes the place of.
+    pub replaces: Vec<Txid>,
+    /// The fee rate it was built at (units/vB): the one asked for, or the higher one that taking
+    /// the place of [`Self::replaces`] needs.
+    pub fee_rate: u64,
+    /// The value of the coins it spends.
     pub total: Amount,
     /// The fee, at the exact signed size.
     pub fee: Amount,
@@ -167,6 +251,43 @@ fn key_matches(leaf: &PolicyLeaf, pk: &PublicKey) -> bool {
     leaf.keys().first() == Some(pk)
 }
 
+/// A vault spend's `fee` over `vsize` virtual bytes against `limits`, and against what the signer
+/// refuses without an explicit override ([WAL-4]): a fee above the amount paid `away` to someone
+/// else. Nothing with the cap lifted.
+fn check_spend_fee(
+    limits: Option<FeeLimits>,
+    fee: Amount,
+    vsize: u64,
+    away: Option<Amount>,
+) -> Result<()> {
+    let Some(limits) = limits else {
+        return Ok(());
+    };
+    if let Some(why) = limits.exceeded(fee, vsize) {
+        return Err(WalletError::FeeCap(why));
+    }
+    if let Some(amount) = away.filter(|a| fee > *a) {
+        return Err(WalletError::FeeCap(format!(
+            "the fee of {fee} LTR is larger than the amount sent ({amount} LTR); allow a high fee \
+             explicitly if this is intended"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether `input`, which spends a coin of the vault `r`, is signed on the recovery key's branch:
+/// its witness begins with the leaf it spends by ([PT-SPEND]). Read from the leaf, not from the
+/// sequence number, which a claim may set higher than the vault's wait.
+fn on_recovery_branch(r: &VaultRecord, input: &TxIn) -> bool {
+    r.recovery_leaf_hash.is_some_and(|want| {
+        input
+            .witness
+            .items()
+            .first()
+            .is_some_and(|leaf| ptree::leaf_hash(leaf) == want)
+    })
+}
+
 impl Wallet {
     /// Read a vault meta record (`true` when `key` was one).
     pub(super) fn load_vault_meta(&mut self, key: &str, value: &[u8]) -> Result<bool> {
@@ -183,6 +304,10 @@ impl Wallet {
                 .try_into()
                 .map_err(|_| WalletError::Db("bad vault memo key".into()))?;
             v.memo_key = Some(Zeroizing::new(k));
+        } else if key == super::vaultscan::SCAN_META {
+            v.scan = Some(super::vaultscan::VaultScan::decode(value)?);
+        } else if key == super::reread::REREAD_META {
+            v.reread = super::reread::Reread::decode(value)?;
         } else {
             return Ok(false);
         }
@@ -194,12 +319,16 @@ impl Wallet {
     pub fn check_vaults(&self) -> Result<()> {
         treevault::check_network(self.network())?;
         if self.kind == WalletKind::Multisig {
-            return Err(WalletError::reasoned(
-                "vaults_not_multisig",
-                "a multisig wallet has no vaults",
-            ));
+            return Err(Self::no_shared_vaults());
         }
         self.check_policy_tree_active()
+    }
+
+    fn no_shared_vaults() -> WalletError {
+        WalletError::reasoned(
+            "vaults_not_multisig",
+            "a shared (multisig) wallet has no vaults",
+        )
     }
 
     /// Every vault, by root.
@@ -352,6 +481,7 @@ impl Wallet {
             stage_meta(batch, MEMO_KEY_META.into(), Some(key.to_vec()));
             self.tree_vaults.memo_key = Some(key);
         }
+        self.vault_scan_on_unlock(batch);
         let missing: Vec<VaultRecord> = self
             .tree_vaults
             .records
@@ -367,6 +497,7 @@ impl Wallet {
     }
 
     fn stage_vault(&mut self, r: &VaultRecord, batch: &mut Batch) {
+        self.look_again();
         stage_meta(
             batch,
             format!("{RECORD_META}{}", root_hex(&r.root)),
@@ -379,19 +510,28 @@ impl Wallet {
 
     /// The unspent coins of every vault, or of the vault with `root`, oldest first.
     pub fn vault_coins(&self, root: Option<&Hash256>) -> Vec<VaultCoin> {
-        let spent: std::collections::HashSet<OutPoint> = self
+        let spent: HashSet<OutPoint> = self
             .txs
             .values()
             .filter(|r| Self::is_active(r) && !r.tx.is_coinbase())
             .flat_map(|r| r.tx.inputs.iter().map(|i| i.prevout))
             .collect();
+        let mut out = self.vault_outputs(root);
+        out.retain(|c| !spent.contains(&c.outpoint));
+        out
+    }
+
+    /// Every output ever paid to a vault (or to the vault with `root`), spent or not, oldest first.
+    fn vault_outputs(&self, root: Option<&Hash256>) -> Vec<VaultCoin> {
         let mut out = Vec::new();
         for r in self.txs.values().filter(|r| Self::is_active(r)) {
             let txid = r.tx.txid();
-            let height = match r.status {
-                TxStatus::Confirmed { height, .. } => Some(height),
-                _ => None,
-            };
+            let height = self.settled_height(&txid, r);
+            // As an ordinary coin's maturity is counted ([`Self::utxos`]).
+            let matures_from = height.filter(|_| r.tx.is_coinbase()).map(|h| {
+                h.saturating_add(self.params.coinbase_maturity)
+                    .saturating_sub(1)
+            });
             for (vout, o) in r.tx.outputs.iter().enumerate() {
                 let Some(found) = self.vault_root_of(o) else {
                     continue;
@@ -400,14 +540,12 @@ impl Wallet {
                     continue;
                 }
                 let outpoint = OutPoint::new(txid, u32::try_from(vout).unwrap_or(u32::MAX));
-                if spent.contains(&outpoint) {
-                    continue;
-                }
                 out.push(VaultCoin {
                     root: Hash256::from_bytes(found),
                     outpoint,
                     value: o.value,
                     height,
+                    matures_from,
                 });
             }
         }
@@ -421,33 +559,220 @@ impl Wallet {
         out
     }
 
-    /// Whether any transaction of the wallet ever paid the vault with `root`.
-    fn vault_ever_funded(&self, root: &Hash256) -> bool {
-        self.txs.values().any(|r| {
+    /// The spends of the vault `r` that wait for a block and that this wallet may replace: those that
+    /// spend a confirmed coin of the vault, whatever else they spend and whatever is built on them.
+    /// The owner may replace any of them, a claim by the recovery key included; the recovery key's
+    /// holder only its own claims (every input a coin of the vault on the recovery branch), never the
+    /// owner's renewal. What each costs to replace is what `node` says of it, or else what this wallet
+    /// works out from the transactions it keeps ([`Self::known_evicted`]).
+    fn waiting_spends(&self, r: &VaultRecord, node: &HashMap<Txid, Evicted>) -> Vec<WaitingSpend> {
+        let coins: HashMap<OutPoint, VaultCoin> = self
+            .vault_outputs(Some(&r.root))
+            .into_iter()
+            .filter(|c| c.height.is_some())
+            .map(|c| (c.outpoint, c))
+            .collect();
+        let mut out = Vec::new();
+        for (txid, tx) in self
+            .txs
+            .iter()
+            .filter(|(txid, t)| self.waits_for_a_block(txid, t) && !t.tx.is_coinbase())
+            .map(|(txid, t)| (*txid, &t.tx))
+        {
+            let spent: Vec<VaultCoin> = tx
+                .inputs
+                .iter()
+                .filter_map(|i| coins.get(&i.prevout).cloned())
+                .collect();
+            if spent.is_empty() {
+                continue;
+            }
+            let claim = tx
+                .inputs
+                .iter()
+                .any(|i| coins.contains_key(&i.prevout) && on_recovery_branch(r, i));
+            if r.role == VaultRole::Recovery
+                && !(spent.len() == tx.inputs.len()
+                    && tx.inputs.iter().all(|i| on_recovery_branch(r, i)))
+            {
+                continue;
+            }
+            out.push(WaitingSpend {
+                txid,
+                coins: spent,
+                evicted: node
+                    .get(&txid)
+                    .cloned()
+                    .unwrap_or_else(|| self.known_evicted(txid, tx)),
+                claim,
+                pays_vault: tx
+                    .outputs
+                    .iter()
+                    .any(|o| self.vault_root_of(o) == Some(r.root.to_bytes())),
+            });
+        }
+        out.sort_unstable_by_key(|w| w.txid);
+        out
+    }
+
+    /// What replacing `tx` evicts as far as this wallet knows: itself and the unconfirmed
+    /// transactions built on it that the wallet keeps. A fee it cannot work out (a coin it does not
+    /// know is spent) counts as nothing, so the node may ask for more.
+    fn known_evicted(&self, txid: Txid, tx: &Transaction) -> Evicted {
+        let known = |tx: &Transaction| Unconfirmed {
+            fee: self.known_fee(tx).unwrap_or(0),
+            vsize: tx.vsize(),
+        };
+        let mut family = Evicted::from([(txid, known(tx))]);
+        loop {
+            let before = family.len();
+            for (id, t) in self
+                .txs
+                .iter()
+                .filter(|(txid, t)| self.waits_for_a_block(txid, t))
+            {
+                if !family.contains_key(id)
+                    && t.tx
+                        .inputs
+                        .iter()
+                        .any(|i| family.contains_key(&i.prevout.txid))
+                {
+                    family.insert(*id, known(&t.tx));
+                }
+            }
+            if family.len() == before {
+                return family;
+            }
+        }
+    }
+
+    /// The fee of `tx`, when the wallet keeps every transaction whose output it spends.
+    fn known_fee(&self, tx: &Transaction) -> Option<u64> {
+        let values: Option<Vec<Amount>> = tx
+            .inputs
+            .iter()
+            .map(|i| {
+                self.txs
+                    .get(&i.prevout.txid)
+                    .and_then(|r| r.tx.outputs.get(i.prevout.vout as usize))
+                    .map(|o| o.value)
+            })
+            .collect();
+        let taken = Amount::checked_sum(values?)?;
+        let paid = Amount::checked_sum(tx.outputs.iter().map(|o| o.value))?;
+        taken.checked_sub(paid).map(Amount::units)
+    }
+
+    /// The spends of the vault `r`, still waiting for a block, that [`Self::vault_spend_with`]
+    /// can replace.
+    pub fn vault_waiting_spends(&self, r: &VaultRecord) -> Vec<Txid> {
+        self.waiting_spends(r, &HashMap::new())
+            .iter()
+            .map(|w| w.txid)
+            .collect()
+    }
+
+    /// What the holder of the recovery key takes with `tx` out of vaults this wallet owns or watches:
+    /// the value of the vault coins it spends on the recovery branch. `None` for any other
+    /// transaction, and in the holder's own wallet.
+    pub(super) fn vault_claim_of(&self, tx: &Transaction) -> Option<Amount> {
+        if self.tree_vaults.records.is_empty() || tx.is_coinbase() {
+            return None;
+        }
+        let taken: Vec<Amount> = tx
+            .inputs
+            .iter()
+            .filter_map(|i| {
+                let coin = self
+                    .txs
+                    .get(&i.prevout.txid)?
+                    .tx
+                    .outputs
+                    .get(i.prevout.vout as usize)?;
+                let r = self.tree_vaults.records.get(&self.vault_root_of(coin)?)?;
+                (r.role != VaultRole::Recovery && on_recovery_branch(r, i)).then_some(coin.value)
+            })
+            .collect();
+        if taken.is_empty() {
+            return None;
+        }
+        Amount::checked_sum(taken)
+    }
+
+    /// Read into `s` what happened to the vault `r`: its funding and the spends of its coins, dropped
+    /// transactions left out.
+    fn vault_events(&self, r: &VaultRecord, s: &mut VaultState) {
+        let root = r.root.to_bytes();
+        let mut dropped = false;
+        let mut paid = false;
+        for (txid, t) in &self.txs {
+            let confirmed = self.settled_height(txid, t).is_some();
+            let pays =
+                t.tx.outputs
+                    .iter()
+                    .any(|o| self.vault_root_of(o) == Some(root));
+            if pays {
+                paid |= Self::is_active(t);
+                dropped |= !Self::is_active(t);
+                s.funded |= confirmed;
+            }
+            if !Self::is_active(t) || t.tx.is_coinbase() {
+                continue;
+            }
+            for i in &t.tx.inputs {
+                let Some(coin) = self
+                    .txs
+                    .get(&i.prevout.txid)
+                    .and_then(|p| p.tx.outputs.get(i.prevout.vout as usize))
+                    .filter(|o| self.vault_root_of(o) == Some(root))
+                else {
+                    continue;
+                };
+                let claim = on_recovery_branch(r, i);
+                s.spend_pending |= !confirmed;
+                s.claim_pending |= !confirmed && claim;
+                s.claimed |= confirmed && claim;
+                if confirmed && claim {
+                    let more = s.claimed_total.checked_add(coin.value);
+                    s.claimed_total = more.unwrap_or(Amount::MAX_MONEY);
+                }
+                s.closed_by_owner |= confirmed && !claim && !pays;
+            }
+        }
+        s.funding_dropped = dropped && !paid;
+    }
+
+    /// Whether the transaction `r` waits for a block: one whose block is only being read again does
+    /// not ([`super::reread`]).
+    fn waits_for_a_block(&self, txid: &Txid, r: &TxRecord) -> bool {
+        r.status == TxStatus::Pending && self.settled_height(txid, r).is_none()
+    }
+
+    /// Whether a transaction that is confirmed or waits for a block pays the vault with `root`.
+    fn vault_is_paid(&self, root: &Hash256) -> bool {
+        self.txs.values().filter(|r| Self::is_active(r)).any(|r| {
             r.tx.outputs
                 .iter()
-                .any(|o| o.lock.version == VERSION_POLICY_TREE && o.lock.program == root.as_bytes())
+                .any(|o| self.vault_root_of(o) == Some(root.to_bytes()))
         })
     }
 
-    /// What the vault `r`'s coins can do at the synced tip.
+    /// What the vault `r`'s coins can do at the synced tip, or at the one the wallet had reached
+    /// before it began to read its blocks again ([`Self::followed_tip`]).
     pub fn vault_state(&self, r: &VaultRecord) -> VaultState {
-        let tip = self.synced_height().unwrap_or(0);
-        let mut s = VaultState {
-            ever_funded: self.vault_ever_funded(&r.root),
-            ..VaultState::default()
-        };
+        let tip = self.followed_tip().unwrap_or(0);
+        let mut s = VaultState::default();
+        self.vault_events(r, &mut s);
         let add = |a: Amount, b: Amount| a.checked_add(b).unwrap_or(Amount::MAX_MONEY);
         for c in self.vault_coins(Some(&r.root)) {
             s.coins += 1;
             s.total = add(s.total, c.value);
-            let Some(h) = c.height else {
+            let Some(from) = c.claimable_from(r.lock) else {
                 s.pending = add(s.pending, c.value);
                 continue;
             };
             s.confirmed = add(s.confirmed, c.value);
             if r.kind == VaultKind::Recovery {
-                let from = h.saturating_add(r.lock).saturating_sub(1);
                 if tip >= from {
                     s.claimable_now = add(s.claimable_now, c.value);
                 } else {
@@ -491,6 +816,52 @@ impl Wallet {
         Ok(())
     }
 
+    /// The tip, once `kind` with `lock` is a vault this wallet may make now: a locked vault's height
+    /// is past the tip and at most [`treevault::MAX_LOCK_AHEAD`] blocks ahead of it.
+    fn check_new_terms(&self, kind: VaultKind, lock: u32) -> Result<u32> {
+        treevault::check_terms(kind, lock)?;
+        let tip = self.synced_height().ok_or_else(|| {
+            WalletError::reasoned("wallet_not_synced", "the wallet has not synced yet")
+        })?;
+        if kind == VaultKind::Locked && lock <= tip {
+            return Err(WalletError::reasoned(
+                "vault_height_passed",
+                format!(
+                    "block {lock} is already in the chain (the tip is {tip}): choose a later height"
+                ),
+            )
+            .with_arg("tip", u64::from(tip)));
+        }
+        let max = tip.saturating_add(treevault::MAX_LOCK_AHEAD);
+        if kind == VaultKind::Locked && lock > max {
+            return Err(WalletError::reasoned(
+                "vault_height_too_far",
+                format!(
+                    "block {lock} is more than {} blocks (about 30 years) ahead of the tip {tip}: \
+                     nobody could spend the coins before it; choose block {max} or an earlier one",
+                    treevault::MAX_LOCK_AHEAD
+                ),
+            )
+            .with_arg("max", u64::from(max)));
+        }
+        Ok(tip)
+    }
+
+    /// Refuse this wallet's own recovery key `k` for its own vault: nobody else could claim it, and
+    /// with the words lost neither could anyone. Checked only while the wallet is unlocked.
+    fn check_not_own_recovery_key(&mut self, k: &PublicKey) -> Result<()> {
+        if let Some(seed) = self.seed()
+            && self.own_recovery_index(k, &seed).is_some()
+        {
+            return Err(WalletError::reasoned(
+                "vault_recovery_key_own",
+                "this recovery key belongs to this wallet: a recovery vault needs the key of the \
+                 person who will hold it",
+            ));
+        }
+        Ok(())
+    }
+
     /// Build a new vault: its owner key is the next unused vault key, its funding pays `amount`
     /// to it with the memo beside it. `lock` is the unlock height (locked) or the delay in blocks
     /// (recovery); `recovery` the recovery key (recovery only). Needs the wallet unlocked.
@@ -506,20 +877,11 @@ impl Wallet {
         if self.kind != WalletKind::Hd {
             return Err(WalletError::WatchOnly);
         }
-        treevault::check_terms(kind, lock)?;
-        let tip = self.synced_height().ok_or_else(|| {
-            WalletError::reasoned("wallet_not_synced", "the wallet has not synced yet")
-        })?;
-        if kind == VaultKind::Locked && lock <= tip {
-            return Err(WalletError::reasoned(
-                "vault_height_passed",
-                format!(
-                    "block {lock} is already in the chain (the tip is {tip}): choose a later height"
-                ),
-            )
-            .with_arg("tip", u64::from(tip)));
-        }
+        let tip = self.check_new_terms(kind, lock)?;
         self.check_vault_amount(kind, lock, amount, fee_rate)?;
+        if let Some(k) = &recovery {
+            self.check_not_own_recovery_key(k)?;
+        }
         let seed = self.seed().ok_or(WalletError::Locked)?;
         if self.tree_vaults.memo_key.is_none() {
             let mut batch = Batch::default();
@@ -588,20 +950,11 @@ impl Wallet {
         if self.kind != WalletKind::Hd {
             return Err(WalletError::WatchOnly);
         }
-        treevault::check_terms(kind, lock)?;
-        let tip = self.synced_height().ok_or_else(|| {
-            WalletError::reasoned("wallet_not_synced", "the wallet has not synced yet")
-        })?;
-        if kind == VaultKind::Locked && lock <= tip {
-            return Err(WalletError::reasoned(
-                "vault_height_passed",
-                format!(
-                    "block {lock} is already in the chain (the tip is {tip}): choose a later height"
-                ),
-            )
-            .with_arg("tip", u64::from(tip)));
-        }
+        self.check_new_terms(kind, lock)?;
         self.check_vault_amount(kind, lock, amount, fee_rate)?;
+        if let Some(k) = recovery {
+            self.check_not_own_recovery_key(k)?;
+        }
         if kind == VaultKind::Recovery && recovery.is_none() {
             return Err(WalletError::reasoned(
                 "vault_recovery_key_missing",
@@ -628,10 +981,10 @@ impl Wallet {
         self.store.commit(&batch)
     }
 
-    /// Forget the vault with `root` if nothing ever paid it (its funding was never sent). Its
-    /// owner index stays used.
+    /// Forget the vault with `root` if nothing pays it (its funding was never sent, or the node
+    /// refused it). Its owner index stays used.
     pub fn forget_unfunded_vault(&mut self, root: &Hash256) -> Result<bool> {
-        if self.vault(root).is_none() || self.vault_ever_funded(root) {
+        if self.vault(root).is_none() || self.vault_is_paid(root) {
             return Ok(false);
         }
         let mut batch = Batch::default();
@@ -639,6 +992,34 @@ impl Wallet {
         self.store.commit(&batch)?;
         self.tree_vaults.records.remove(root.as_bytes());
         Ok(true)
+    }
+
+    /// Forget the vault with `root` whose funding `txid`, recorded under the request `id` before it
+    /// was sent ([`Wallet::record_sent_for_request`]), the node refused: nothing was sent, so the
+    /// payment is kept as dropped, and a repeat of the request starts anew. Its owner index stays
+    /// used.
+    pub fn forget_refused_vault(&mut self, root: &Hash256, txid: &Txid, id: &str) -> Result<()> {
+        let mut batch = Batch::default();
+        if let Some(r) = self.txs.get_mut(txid)
+            && r.status == TxStatus::Pending
+        {
+            r.status = TxStatus::Dropped;
+            batch.txs.push(r.clone());
+        }
+        if self.requests.remove(id).is_some() {
+            stage_meta(&mut batch, format!("{}{id}", super::REQUEST_META), None);
+        }
+        self.store.commit(&batch)?;
+        self.forget_unfunded_vault(root)?;
+        Ok(())
+    }
+
+    /// The vault of this wallet that `tx` pays, if it pays one.
+    pub fn vault_funded_by(&self, tx: &Transaction) -> Option<&VaultRecord> {
+        tx.outputs
+            .iter()
+            .find_map(|o| self.vault_root_of(o))
+            .and_then(|root| self.tree_vaults.records.get(&root))
     }
 
     /// Name the vault with `root`.
@@ -704,7 +1085,6 @@ impl Wallet {
     /// Build the spend of the vault with `root` for `action`, at `fee_rate`, to `destination`
     /// (default: a new receive address of this wallet; a renewal pays the vault itself). Only
     /// confirmed coins are spent: for a claim, those that have waited the delay. Not signed.
-    #[allow(clippy::too_many_lines)] // one spend, built and sized in one place
     pub fn vault_spend(
         &mut self,
         root: &Hash256,
@@ -712,15 +1092,42 @@ impl Wallet {
         destination: Option<Address>,
         fee_rate: u64,
     ) -> Result<VaultSpend> {
+        self.vault_spend_with(
+            root,
+            action,
+            destination,
+            fee_rate,
+            &VaultSpendOptions::default(),
+        )
+    }
+
+    /// [`Self::vault_spend`] with `options`. With `replace`, a spend that takes the place of the
+    /// vault's spends that wait for a block ([`Self::vault_waiting_spends`]): it spends their coins
+    /// too, at `fee_rate` or as much above theirs as a replacement needs ([POL-6]), the fees of what
+    /// is built on them included. A renewal sent at too low a fee would otherwise wait while the
+    /// recovery key's delay runs out, and a claim would go through unanswered. Claims are answered
+    /// first, the most valuable before the others, as many as one replacement may evict and as long
+    /// as none makes the others dearer ([`super::vaultchoice`]): [`VaultSpend::claims_left`] counts
+    /// the rest, and the same call again answers them. The fee is held to `limits` here, before
+    /// anything is signed.
+    #[allow(clippy::too_many_lines)] // one spend, built and sized in one place
+    pub fn vault_spend_with(
+        &mut self,
+        root: &Hash256,
+        action: VaultAction,
+        destination: Option<Address>,
+        fee_rate: u64,
+        options: &VaultSpendOptions,
+    ) -> Result<VaultSpend> {
         self.check_vaults()?;
-        if fee_rate == 0 || fee_rate > crate::pslt::MAX_FEE_RATE {
-            return Err(WalletError::fee_rate_range(crate::pslt::MAX_FEE_RATE));
+        if fee_rate == 0 || fee_rate > MAX_FEE_RATE {
+            return Err(WalletError::fee_rate_range(MAX_FEE_RATE));
         }
         let r = self
             .vault(root)
             .cloned()
             .ok_or_else(|| Self::vault_err(root))?;
-        let tip = self.synced_height().ok_or_else(|| {
+        let tip = self.followed_tip().ok_or_else(|| {
             WalletError::reasoned("wallet_not_synced", "the wallet has not synced yet")
         })?;
         let tree = self.spend_branch(&r, action)?;
@@ -734,16 +1141,37 @@ impl Wallet {
             )
             .with_arg("height", u64::from(r.lock)));
         }
-        let eligible: Vec<VaultCoin> = self
-            .vault_coins(Some(root))
-            .into_iter()
-            .filter(|c| match (c.height, action) {
-                (None, _) => false,
-                (Some(h), VaultAction::Claim) => tip >= h.saturating_add(r.lock).saturating_sub(1),
-                (Some(_), _) => true,
-            })
+        let mut waits = if options.replace {
+            self.waiting_spends(&r, &options.evicted)
+        } else {
+            Vec::new()
+        };
+        if options.replace && waits.is_empty() {
+            return Err(WalletError::reasoned(
+                "tx_already_confirmed",
+                "no payment out of this vault is waiting for a block",
+            ));
+        }
+        let mut free = self.vault_coins(Some(root));
+        free.retain(|c| !waits.iter().any(|w| w.coins.contains(c)));
+        // Anyone who mines a block can pay its reward to a vault's address. Until it matures no
+        // block may spend it ([BLK-10]): it stays, so that it never holds up the other coins.
+        let waiting: Vec<u32> = free
+            .iter()
+            .filter(|c| c.height.is_some() && !c.spendable_at(tip))
+            .filter_map(|c| c.matures_from)
             .collect();
-        if eligible.is_empty() {
+        let eligible = |c: &VaultCoin| {
+            c.spendable_at(tip)
+                && (action != VaultAction::Claim
+                    || c.claimable_from(r.lock).is_some_and(|from| tip >= from))
+        };
+        free.retain(&eligible);
+        for w in &mut waits {
+            w.coins.retain(&eligible);
+        }
+        waits.retain(|w| !w.coins.is_empty());
+        if free.is_empty() && waits.is_empty() {
             let state = self.vault_state(&r);
             return Err(match (action, state.claimable_from) {
                 (VaultAction::Claim, Some(from)) => WalletError::reasoned(
@@ -757,7 +1185,19 @@ impl Wallet {
                     "vault_unconfirmed",
                     "this vault's coins are not confirmed yet",
                 ),
-                _ => WalletError::reasoned("vault_empty", "this vault holds no coins"),
+                _ => waiting.iter().min().map_or_else(
+                    || WalletError::reasoned("vault_empty", "this vault holds no coins"),
+                    |from| {
+                        WalletError::reasoned(
+                            "vault_coins_immature",
+                            format!(
+                                "this vault holds only block rewards that have not matured: they \
+                                 can be spent from block {from} (the tip is {tip})"
+                            ),
+                        )
+                        .with_arg("height", u64::from(*from))
+                    },
+                ),
             });
         }
         let (dest_lock, destination, dust) = if action == VaultAction::Renew {
@@ -827,30 +1267,77 @@ impl Wallet {
             }
             Ok(p)
         };
-        let (coins, left, uneconomic) = select_vault_coins(eligible, fee_rate, |c| {
-            build(c, Amount::ZERO).map(|p| p.signed_weight())
-        })?;
-        let total = Amount::checked_sum(coins.iter().map(|c| c.value))
-            .ok_or_else(|| WalletError::Invalid("vault total overflows".into()))?;
-        let weight = build(&coins, total)?.signed_weight();
-        let fee = Amount::from_units(fee_for(weight, fee_rate));
+        let some: Vec<VaultCoin> = waits
+            .iter()
+            .flat_map(|w| &w.coins)
+            .chain(&free)
+            .cloned()
+            .collect();
+        let weights: RefCell<HashMap<usize, u64>> = RefCell::default();
+        let weigh = |n: usize| -> Result<u64> {
+            if let Some(w) = weights.borrow().get(&n) {
+                return Ok(*w);
+            }
+            let coins: Vec<VaultCoin> = some.iter().cycle().take(n).cloned().collect();
+            let w = build(&coins, Amount::ZERO)?.signed_weight();
+            weights.borrow_mut().insert(n, w);
+            Ok(w)
+        };
+        let chosen = Offer {
+            action,
+            free: &free,
+            waits: &waits,
+            rate: fee_rate,
+            limits: options.limits,
+            dust,
+            weigh: &weigh,
+        }
+        .choose()?;
+        let (total, fee) = (chosen.total, chosen.fee);
+        let claims = action != VaultAction::Claim
+            && (chosen.replaces.iter()).any(|i| waits.get(*i).is_some_and(|w| w.claim));
         let amount = total
             .checked_sub(fee)
             .filter(|a| a.units() >= dust)
             .ok_or_else(|| {
+                if claims && fee > total {
+                    return WalletError::reasoned(
+                        "vault_claim_too_dear",
+                        format!(
+                            "taking the place of the recovery key's claim costs {fee} LTR, more than \
+                             its coins are worth ({total} LTR)"
+                        ),
+                    )
+                    .with_arg("fee_units", fee.units())
+                    .with_arg("total_units", total.units());
+                }
                 WalletError::reasoned(
                     "amount_below_dust",
                     format!("after the fee of {fee} what is left is below the dust limit of {dust} units"),
                 )
                 .with_arg("dust", dust)
             })?;
-        let pslt = build(&coins, amount)?;
+        let away = (action != VaultAction::Renew && !self.is_mine(&dest_lock)).then_some(amount);
+        check_spend_fee(options.limits, fee, chosen.weight.div_ceil(4), away)?;
+        let pslt = build(&chosen.coins, amount)?;
+        let mut replaces: Vec<Txid> = chosen
+            .replaces
+            .iter()
+            .filter_map(|i| waits.get(*i))
+            .map(|w| w.txid)
+            .collect();
+        replaces.sort_unstable();
         Ok(VaultSpend {
             pslt,
             action,
-            coins,
-            left,
-            uneconomic,
+            coins: chosen.coins,
+            left: chosen.left,
+            claims_left: chosen.claims_left,
+            claims_too_dear: chosen.claims_too_dear,
+            uneconomic: chosen.uneconomic,
+            immature: waiting.len(),
+            replaces,
+            fee_rate: chosen.rate,
             total,
             fee,
             amount,
@@ -959,8 +1446,7 @@ impl Wallet {
         let Some(key) = self.vault_key_for(pslt, i, seed) else {
             return Ok(false);
         };
-        let next = self.synced_height().map_or(0, |h| h.saturating_add(1));
-        pslt.sign_tree_input(i, &key, self.params.witness_rules(next))?;
+        pslt.sign_tree_input(i, &key, self.signing_rules())?;
         Ok(true)
     }
 
@@ -1022,8 +1508,12 @@ impl Wallet {
     /// Import a vault's sheet: as the recovery key's holder (the sheet's recovery key is one this
     /// wallet derives), as the owner (its owner key is: the sheet completes a vault restored from
     /// the words), or, in a watch-only wallet, to follow it. A new vault's coins may be in blocks
-    /// already scanned: the wallet then scans again from the sheet's height (lowering its birth
-    /// height if needed). Returns the record and that height when it rescans.
+    /// already scanned: the wallet then scans again from [`treevault::SHEET_SCAN_MARGIN`] blocks
+    /// below the sheet's height (lowering its birth height if needed), and is [`Self::rescanning`]
+    /// until that reaches the tip. So does a vault taken in before from a sheet that named a higher
+    /// height, which may have hidden its coins ([`Self::sheet_looks_from`]). Returns the record and
+    /// the height it scans again from, when it does. The caller first makes sure that the node still
+    /// has the block at [`Self::sheet_looks_from`].
     pub fn import_vault_sheet(&mut self, sheet: &VaultSheet) -> Result<(VaultRecord, Option<u32>)> {
         self.check_vaults()?;
         if sheet.network != self.network() {
@@ -1044,27 +1534,26 @@ impl Wallet {
                     )
                 })?
             }
-            WalletKind::Multisig => {
-                return Err(WalletError::reasoned(
-                    "vaults_not_multisig",
-                    "a multisig wallet has no vaults",
-                ));
-            }
+            WalletKind::Multisig => return Err(Self::no_shared_vaults()),
         };
-        if let Some(old) = self.vault(&root).cloned() {
+        let from = self.sheet_looks_from(sheet);
+        let record = match self.vault(&root).cloned() {
             // Known: fill in what it lacked (the recovery leaf of a vault restored from words).
-            let mut r = old;
-            if r.recovery_leaf.is_none() {
-                r.recovery_leaf.clone_from(&sheet.recovery_leaf);
+            Some(mut r) => {
+                if r.recovery_leaf.is_none() {
+                    r.recovery_leaf.clone_from(&sheet.recovery_leaf);
+                }
+                if r.owner_leaf.is_none() {
+                    r.owner_leaf = Some(sheet.owner_leaf.clone());
+                    r.owner_leaf_hash = Some(sheet.owner_leaf.hash());
+                }
+                if from.is_some() {
+                    r.created_height = sheet.created_height;
+                }
+                r
             }
-            if r.owner_leaf.is_none() {
-                r.owner_leaf = Some(sheet.owner_leaf.clone());
-                r.owner_leaf_hash = Some(sheet.owner_leaf.hash());
-            }
-            self.save_vault(&r)?;
-            return Ok((r, None));
-        }
-        let record = VaultRecord::from_sheet(sheet, role, index);
+            None => VaultRecord::from_sheet(sheet, role, index),
+        };
         let mut batch = Batch::default();
         self.stage_vault(&record, &mut batch);
         if role == VaultRole::Owner && index >= self.tree_vaults.next {
@@ -1075,38 +1564,92 @@ impl Wallet {
                 Some(self.tree_vaults.next.to_le_bytes().to_vec()),
             );
         }
-        let from = sheet.created_height;
         let mut rescan = None;
-        if from < self.birth {
-            self.birth = from;
-            batch
-                .meta
-                .push(("birth".into(), from.to_le_bytes().to_vec()));
-        }
-        if self.synced_height().is_some_and(|h| h >= from) {
-            self.stage_rollback(from.checked_sub(1), &mut batch);
-            rescan = Some(from);
+        if let Some(from) = from {
+            if from < self.birth {
+                self.birth = from;
+                batch
+                    .meta
+                    .push(("birth".into(), from.to_le_bytes().to_vec()));
+            }
+            if self.synced_height().is_some_and(|h| h >= from) {
+                self.begin_rescan(from.checked_sub(1), &mut batch);
+                self.rescanning = true;
+                rescan = Some(from);
+            }
         }
         self.store.commit(&batch)?;
         Ok((record, rescan))
     }
 
+    /// The lowest block whose coins the import of `sheet` looks for ([`Self::import_vault_sheet`]):
+    /// [`treevault::SHEET_SCAN_MARGIN`] below the height it names. `None` when there is nothing to
+    /// look for: the vault is known, and was looked for from as low a height before, or this wallet
+    /// made it and has found the payment it made it with.
+    pub fn sheet_looks_from(&self, sheet: &VaultSheet) -> Option<u32> {
+        if let Some(r) = self.vault(&sheet.root())
+            && (sheet.created_height >= r.created_height || self.found_with_its_funding(r))
+        {
+            return None;
+        }
+        Some(
+            sheet
+                .created_height
+                .saturating_sub(treevault::SHEET_SCAN_MARGIN),
+        )
+    }
+
+    /// The blocks the import of `sheet` reads again: from which one on, and how many. `None` when it
+    /// reads none.
+    pub fn sheet_reads_again(&self, sheet: &VaultSheet) -> Option<(u32, u32)> {
+        let from = self.sheet_looks_from(sheet)?;
+        self.synced_height().filter(|h| *h >= from)?;
+        let blocks = self.followed_tip()?.saturating_sub(from).saturating_add(1);
+        Some((from, blocks))
+    }
+
+    /// Whether a block holds the payment this wallet made the vault `r` with: it spends the wallet's
+    /// own coins and carries the vault's memo ([WAL-15]). Anyone can pay a vault: another payment
+    /// says nothing about whether the wallet has seen all of its coins.
+    fn found_with_its_funding(&self, r: &VaultRecord) -> bool {
+        let Some(key) = &self.tree_vaults.memo_key else {
+            return false;
+        };
+        r.role == VaultRole::Owner
+            && self.txs.iter().any(|(txid, t)| {
+                self.settled_height(txid, t).is_some()
+                    && self.spends_mine(&t.tx)
+                    && t.tx.outputs.iter().any(|o| match o.lock.kind() {
+                        LockKind::DataCarrier(d) => {
+                            treevault::looks_like_memo(d)
+                                && treevault::open_memo(key, d, &r.root).is_some()
+                        }
+                        _ => false,
+                    })
+            })
+    }
+
     /// Which of this wallet's keys `sheet` holds: its recovery key, or its owner key.
     fn find_sheet_key(&self, sheet: &VaultSheet, seed: &[u8; 64]) -> Option<(VaultRole, u32)> {
         let net = self.network();
-        if let Some(k) = sheet.recovery_key() {
-            let end = self.tree_vaults.recovery_index.saturating_add(KEY_SEARCH);
-            if let Some(j) =
-                (0..=end).find(|j| treevault::recovery_key(seed, net, *j).public_key() == *k)
-            {
-                return Some((VaultRole::Recovery, j));
-            }
+        if let Some(j) = sheet
+            .recovery_key()
+            .and_then(|k| self.own_recovery_index(k, seed))
+        {
+            return Some((VaultRole::Recovery, j));
         }
         let k = sheet.owner_key()?;
         let end = self.tree_vaults.next.saturating_add(KEY_SEARCH);
         (0..=end)
             .find(|i| treevault::owner_key(seed, net, *i).public_key() == *k)
             .map(|i| (VaultRole::Owner, i))
+    }
+
+    /// The index of `k` among the recovery keys this wallet hands out, if it is one of them.
+    fn own_recovery_index(&self, k: &PublicKey, seed: &[u8; 64]) -> Option<u32> {
+        let net = self.network();
+        let end = self.tree_vaults.recovery_index.saturating_add(KEY_SEARCH);
+        (0..=end).find(|j| treevault::recovery_key(seed, net, *j).public_key() == *k)
     }
 
     /// The transactions of the wallet that pay or spend the vault with `root`, newest first.
@@ -1127,11 +1670,8 @@ impl Wallet {
                     })
             })
             .map(|r| {
-                let h = match r.status {
-                    TxStatus::Confirmed { height, .. } => height,
-                    _ => u32::MAX,
-                };
-                (h, r.tx.txid())
+                let txid = r.tx.txid();
+                (self.settled_height(&txid, r).unwrap_or(u32::MAX), txid)
             })
             .collect();
         out.sort_unstable_by(|a, b| b.cmp(a));
@@ -1205,50 +1745,6 @@ fn one_coin_spend_weight(genesis: ltr_primitives::BlockHash, kind: VaultKind, lo
         }
     }
     heaviest
-}
-
-/// Choose the coins of a vault spend from `eligible` (oldest first): the coins worth more than
-/// their own input's fee at `fee_rate`, largest first, as many as keep the signed spend within
-/// [`MAX_STANDARD_WEIGHT`] (`weight_of` sizes a spend of some coins). Returns the coins, how many
-/// worth spending did not fit, and how many were left out as worth less than their fee. With no
-/// coin worth its fee, the largest one alone (the spend's own dust check then refuses it).
-fn select_vault_coins(
-    eligible: Vec<VaultCoin>,
-    fee_rate: u64,
-    weight_of: impl Fn(&[VaultCoin]) -> Result<u64>,
-) -> Result<(Vec<VaultCoin>, usize, usize)> {
-    let one = weight_of(eligible.get(..1).unwrap_or(&[]))?;
-    let per_input = match eligible.get(..2) {
-        Some(two) => weight_of(two)?.saturating_sub(one).max(1),
-        None => one,
-    };
-    let input_fee = fee_for(per_input, fee_rate);
-    let (mut worth, dust): (Vec<VaultCoin>, Vec<VaultCoin>) = eligible
-        .into_iter()
-        .partition(|c| c.value.units() > input_fee);
-    let uneconomic = dust.len();
-    if worth.is_empty() {
-        let largest = dust.into_iter().max_by_key(|c| c.value);
-        return Ok((
-            largest.into_iter().collect(),
-            0,
-            uneconomic.saturating_sub(1),
-        ));
-    }
-    // Stable: equal values stay oldest first.
-    worth.sort_by_key(|c| std::cmp::Reverse(c.value));
-    let room = MAX_STANDARD_WEIGHT.saturating_sub(one) / per_input;
-    let mut n = worth.len().min(
-        usize::try_from(room)
-            .unwrap_or(usize::MAX)
-            .saturating_add(1),
-    );
-    while n > 1 && weight_of(worth.get(..n).unwrap_or(&[]))? > MAX_STANDARD_WEIGHT {
-        n -= 1;
-    }
-    let left = worth.len() - n;
-    worth.truncate(n);
-    Ok((worth, left, uneconomic))
 }
 
 /// The record of a vault found from its memo: the owner's, with the owner leaf still to derive.

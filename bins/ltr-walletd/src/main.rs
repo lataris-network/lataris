@@ -156,6 +156,12 @@ struct Args {
     /// (repeat; https, or http on this computer).
     #[arg(long = "swap-maker", value_name = "URL")]
     swap_makers: Vec<String>,
+    /// Swaps: reach the Bitcoin and Ethereum servers and the makers through this SOCKS5 proxy, such
+    /// as Tor's 127.0.0.1:9050 (`ip:port`), each by name and on a circuit of its own; those on this
+    /// computer directly. While the proxy does not answer, none of them is reached. The node
+    /// (--node-url) and --webhook are not swaps and do not use it.
+    #[arg(long, value_name = "IP:PORT")]
+    swap_proxy: Option<SocketAddr>,
     /// Swaps: step open swaps this often (seconds).
     #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u64).range(1..=3_600))]
     swap_step_secs: u64,
@@ -669,6 +675,7 @@ fn swap_config(args: &Args) -> Result<SwapConfig, BoxError> {
         step_every: Duration::from_secs(args.swap_step_secs),
         // The service's node is a full node: it estimates fee rates.
         lataris_fee_estimates: true,
+        proxy: args.swap_proxy,
     })
 }
 
@@ -719,6 +726,24 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn the_swap_proxy_is_an_address_and_reaches_the_swap_settings() {
+        let parse = |argv: &[&str]| {
+            Args::try_parse_from(std::iter::once("ltr-walletd").chain(argv.iter().copied()))
+        };
+        let args = parse(&["--swap-proxy", "127.0.0.1:9050"]).unwrap();
+        assert_eq!(
+            swap_config(&args).unwrap().proxy,
+            Some("127.0.0.1:9050".parse().unwrap())
+        );
+        assert_eq!(swap_config(&parse(&[]).unwrap()).unwrap().proxy, None);
+        // A name would have to be looked up.
+        for bad in ["localhost:9050", "127.0.0.1", "socks5://127.0.0.1:9050"] {
+            assert!(parse(&["--swap-proxy", bad]).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn secrets_come_from_files_and_the_command_line_ones_are_named() {

@@ -12,6 +12,10 @@ describe("left-to-right units in right-to-left text", () => {
     expect(isolateNumbers("خلال نحو 6 كتل · 1 unit/vB")).toBe(`خلال نحو ${LRI}6${PDI} كتل · ${LRI}1 unit/vB${PDI}`);
     expect(isolateNumbers("بدون أرقام")).toBe("بدون أرقام");
   });
+  it("keeps the figures of a hyphenated name in the name", () => {
+    expect(isolateNumbers("إذا كُسر ML-DSA-65")).toBe("إذا كُسر ML-DSA-65");
+    expect(isolateNumbers("مخطط ML-DSA-65 بعد 6 كتل، ثم −5 LTR")).toBe(`مخطط ML-DSA-65 بعد ${LRI}6${PDI} كتل، ثم ${LRI}−5 LTR${PDI}`);
+  });
   it("isolates an address whole and does not isolate its digits again", () => {
     const address = isolateLtrValue("ltr1q8c6fshw2ek9v");
     expect(address).toBe(`${LRI}ltr1q8c6fshw2ek9v${PDI}`);

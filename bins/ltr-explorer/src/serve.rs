@@ -56,6 +56,9 @@ pub struct ConnLimits {
     pub body: Duration,
 }
 
+/// How long a server that was asked to stop waits for the requests under way. A live stream never ends by
+/// itself, so what is open after that is closed.
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 /// The default [`ConnLimits::headers`].
 pub const DEFAULT_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 /// The default [`ConnLimits::body`].
@@ -467,6 +470,8 @@ async fn track(ConnectInfo(meta): ConnectInfo<ConnMeta>, req: Request, next: Nex
 
 /// Serve `app` on `listener` within `limits` until `shutdown`. Handlers get the peer's address
 /// as `ConnectInfo<SocketAddr>`, which the rate limit counts by.
+///
+/// After `shutdown` nothing new is accepted, and the requests under way have [`SHUTDOWN_GRACE`] to end.
 pub async fn serve(
     listener: TcpListener,
     app: Router,
@@ -480,12 +485,28 @@ pub async fn serve(
         open: Arc::default(),
     };
     let app = app.layer(axum::middleware::from_fn(track));
-    axum::serve(
+    let (stopping, asked) = tokio::sync::oneshot::channel::<()>();
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<ConnMeta>(),
     )
-    .with_graceful_shutdown(shutdown)
-    .await
+    .with_graceful_shutdown(async move {
+        shutdown.await;
+        let _ = stopping.send(());
+    });
+    let grace = async move {
+        if asked.await.is_err() {
+            std::future::pending::<()>().await; // the server ended without being asked to
+        }
+        tokio::time::sleep(SHUTDOWN_GRACE).await;
+    };
+    tokio::select! {
+        ended = server.into_future() => ended,
+        () = grace => {
+            tracing::info!("closing remaining connections");
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -570,6 +591,57 @@ mod tests {
             out.extend_from_slice(&buf[..n]);
         }
         String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// A stop does not wait for a live stream, which never ends by itself, and still lets a request that is
+    /// being answered finish.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_ends_live_streams_and_finishes_the_request_under_way() {
+        let app = Router::new()
+            .route(
+                "/slow",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    "slow answer"
+                }),
+            )
+            .route(
+                "/stream",
+                get(|| async { axum::response::sse::Sse::new(futures_ticks()) }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let running = tokio::spawn(serve(listener, app, limits(10_000, 10_000), async {
+            let _ = stopped.await;
+        }));
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(b"GET /stream HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(
+            read_all(&mut stream, Duration::from_millis(500))
+                .await
+                .contains("tick")
+        );
+        let mut slow = TcpStream::connect(addr).await.unwrap();
+        slow.write_all(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        stop.send(()).unwrap();
+        assert!(
+            read_all(&mut slow, Duration::from_secs(3))
+                .await
+                .contains("slow answer")
+        );
+        tokio::time::timeout(SHUTDOWN_GRACE + Duration::from_secs(5), running)
+            .await
+            .expect("the server still waits for the live stream")
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

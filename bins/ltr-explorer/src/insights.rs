@@ -723,9 +723,11 @@ impl Explorer {
         });
         if with_top {
             let network = self.network();
+            let next = snap.tip()?.map_or(0, |(h, _)| h.saturating_add(1));
+            let rules = self.params.witness_rules(next);
             let mut top = Vec::new();
             for (lock, n) in rows.iter().take(TOP_PAYOUTS) {
-                let l = ltr_rpc::json::lock_json(&decode_lock(lock)?, network);
+                let l = ltr_rpc::json::lock_json(&decode_lock(lock)?, network, rules);
                 top.push(json!({
                     "address": l.get("address").cloned().unwrap_or(Value::Null),
                     "type": l.get("type").cloned().unwrap_or(Value::Null),
@@ -876,11 +878,12 @@ impl Explorer {
     }
 
     /// The output statistics, all read from `snap`. Versions 0x03 and 0x04 are named by their
-    /// ADR 0016 meanings where the network has them active at the tip.
+    /// ADR 0016 meanings where the network has them active for the next block, as every lock is.
     pub fn outputs_from(&self, snap: &Snapshot) -> Result<Value> {
         let height = snap.tip()?.map(|t| t.0);
-        let slh = self.params.slh_dsa_active(height.unwrap_or(0));
-        let tree = self.params.policy_tree_active(height.unwrap_or(0));
+        let next = height.map_or(0, |h| h.saturating_add(1));
+        let slh = self.params.slh_dsa_active(next);
+        let tree = self.params.policy_tree_active(next);
         let mut classes = snap.out_stats()?;
         let always: &[u16] = if slh { &[1, 2, 3, 4, 0] } else { &[1, 2, 0] };
         for always in always {

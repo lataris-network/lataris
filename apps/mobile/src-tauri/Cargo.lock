@@ -3028,6 +3028,7 @@ dependencies = [
  "ltr-node",
  "ltr-primitives",
  "ltr-windows",
+ "rustix",
  "sha2",
  "sha3",
  "thiserror 2.0.21",

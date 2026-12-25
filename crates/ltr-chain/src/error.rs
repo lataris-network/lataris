@@ -38,6 +38,22 @@ pub enum ChainError {
          through it; following this chain needs a new sync from an empty data directory"
     )]
     Pruned(BlockHash),
+    /// The stored chain reaches a rule's height, was connected without that rule, and a block to
+    /// judge again is pruned ([CHAIN-8]).
+    #[error(
+        "this release applies a new rule from height {from}, the blocks stored here were connected \
+         without it, and block {block} at height {height}, which must be judged again, is pruned (its \
+         data or undo data was deleted); {}",
+        crate::chainstate::DELETE_AND_SYNC
+    )]
+    Unjudged {
+        /// The rule's height.
+        from: u32,
+        /// The lowest pruned block to judge again.
+        block: BlockHash,
+        /// Its height.
+        height: u32,
+    },
     /// On-disk state is inconsistent.
     #[error("chainstate corrupt: {0}")]
     Corrupt(String),

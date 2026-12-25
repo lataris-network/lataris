@@ -39,6 +39,11 @@ pub use ltr_wallet::UnlockOrigin;
 pub trait Host: Send + Sync {
     /// The network.
     fn network(&self) -> Network;
+    /// The network's parameters: this release's. Only a test's host gives others (a private test
+    /// network).
+    fn params(&self) -> &'static ltr_consensus::Params {
+        ltr_consensus::params(self.network())
+    }
     /// The loaded wallet.
     fn wallet(&self) -> Option<Arc<Mutex<Wallet>>>;
     /// The node the wallet follows.
@@ -73,8 +78,8 @@ pub trait Host: Send + Sync {
         own: Option<&UnlockOrigin>,
     ) -> Result<u32, WalletError>;
     /// Run `change` on `w`, under its lock: one after which the wallet may scan the chain again (later
-    /// keys of a shared wallet). As after a [`Host::rescan`], the wallet is not taken for synced until
-    /// the next sync ends, and that sync is asked for.
+    /// keys of a shared wallet, a vault's recovery sheet). As after a [`Host::rescan`], the wallet is
+    /// not taken for synced until the next sync ends, and that sync is asked for.
     fn change_watched(&self, w: &Mutex<Wallet>, change: &mut dyn FnMut(&mut Wallet));
     /// Invoice webhook delivery, for the health check (`None`: this host has none).
     fn webhook_info(&self) -> Option<Value> {

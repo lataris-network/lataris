@@ -5,8 +5,8 @@
 
 const LRI = "⁦";
 const PDI = "⁩";
-/** A number (groups separated by spaces, points or commas, optionally signed) with a unit that follows it. */
-const NUMBER_RUN = /[+\-−]?\d(?:[\d.,    ]*\d)?(?:[   ](?:LTR|unit\/vB|vB)\b)?/g;
+/** A number (groups separated by spaces, points or commas, optionally signed) with a unit that follows it; or, first, a hyphenated Latin name, whose figures are part of it ("ML-DSA-65"). */
+const NUMBER_RUN = /[A-Za-z][A-Za-z\d]*(?:-[A-Za-z\d]+)+|[+\-−]?\d(?:[\d.,    ]*\d)?(?:[   ](?:LTR|unit\/vB|vB)\b)?/g;
 const RTL_LETTER = /[֐-ࣿיִ-﷿ﹰ-ﻼ]/;
 const ISOLATED = /⁦[^⁩]*⁩/g;
 
@@ -15,13 +15,16 @@ export function isolateLtrValue(value: string): string {
   return value !== "" && /[A-Za-z]/.test(value) && !RTL_LETTER.test(value) && !value.includes(LRI) ? `${LRI}${value}${PDI}` : value;
 }
 
+/** A number run isolated; a name as it is (its figures follow its Latin letters, so they are left to right with them). */
+const isolateRun = (run: string): string => (/^[A-Za-z]/.test(run) ? run : `${LRI}${run}${PDI}`);
+
 /** Every number with its unit in `text`, outside what is already isolated, as one left-to-right unit. */
 export function isolateNumbers(text: string): string {
   let out = "";
   let last = 0;
   for (const m of text.matchAll(ISOLATED)) {
-    out += text.slice(last, m.index).replace(NUMBER_RUN, (run) => `${LRI}${run}${PDI}`) + m[0];
+    out += text.slice(last, m.index).replace(NUMBER_RUN, isolateRun) + m[0];
     last = (m.index ?? 0) + m[0].length;
   }
-  return out + text.slice(last).replace(NUMBER_RUN, (run) => `${LRI}${run}${PDI}`);
+  return out + text.slice(last).replace(NUMBER_RUN, isolateRun);
 }

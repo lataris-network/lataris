@@ -162,6 +162,19 @@ impl RemoteNode {
         self.host == "localhost" || self.host.parse::<IpAddr>().is_ok_and(|a| a.is_loopback())
     }
 
+    /// Whether the node is on this computer or in a private network, given by its address (a name
+    /// would have to be looked up).
+    pub fn is_near(&self) -> bool {
+        self.is_loopback()
+            || self
+                .host
+                .parse::<IpAddr>()
+                .is_ok_and(|a| match a.to_canonical() {
+                    IpAddr::V4(a) => a.is_private() || a.is_link_local(),
+                    IpAddr::V6(a) => a.is_unique_local() || a.is_unicast_link_local(),
+                })
+    }
+
     fn validate(&self) -> Result<(), String> {
         check_host(&self.host)?;
         if self.rpc_port == 0 {
@@ -363,6 +376,49 @@ pub struct Settings {
     /// show as unavailable. Set by editing the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swap_eth_deployment: Option<PathBuf>,
+    /// Everything the app connects to through a Tor that is already running (docs/DESKTOP.md,
+    /// "Through Tor"): the node's peers, the servers of swaps and the update check. Absent (the
+    /// default): no Tor. The Settings screen sets its address; `only` and `control` are set by
+    /// editing the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tor: Option<TorSettings>,
+}
+
+/// The Tor the app uses: one that is already running (the app neither installs nor starts Tor).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TorSettings {
+    /// Tor's SOCKS port: every connection of the node (`--proxy`), of the wallet service's swaps
+    /// (`--swap-proxy`) and of the update check goes through it.
+    #[serde(default = "default_tor_socks")]
+    pub socks: SocketAddr,
+    /// Only Tor (`--tor-only`): onion peers only, no clearnet connection and no DNS lookup, and the
+    /// node does not start without Tor. Otherwise clearnet peers are reached through Tor too.
+    #[serde(default)]
+    pub only: bool,
+    /// Tor's control port (`--torcontrol`), for the node to publish its own onion service, so
+    /// other nodes can connect to it without its IP address being known. Absent: no onion service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<SocketAddr>,
+}
+
+/// Tor's usual SOCKS port.
+#[must_use]
+pub fn default_tor_socks() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 9050))
+}
+
+impl TorSettings {
+    /// Refuse a port no Tor can be on.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.socks.port() == 0 || self.socks.ip().is_unspecified() {
+            return Err("tor.socks needs Tor's address and port, such as 127.0.0.1:9050".into());
+        }
+        if self.control.is_some_and(|c| c.port() == 0) {
+            return Err("tor.control needs a port, such as 127.0.0.1:9051".into());
+        }
+        Ok(())
+    }
 }
 
 impl Settings {
@@ -383,6 +439,7 @@ impl Settings {
             swap_esplora: None,
             swap_eth_rpc: None,
             swap_eth_deployment: None,
+            tor: None,
         }
     }
 
@@ -470,7 +527,15 @@ impl Settings {
             return Err(format!("at most {MAX_PEERS} peers"));
         }
         for p in &self.peers {
-            check_peer(p)?;
+            // An onion service is reached through Tor only.
+            if !(self.tor.is_some() && is_onion_peer(p)) {
+                check_peer(p)?;
+                if self.tor.as_ref().is_some_and(|t| t.only) {
+                    return Err(format!(
+                        "'{p}' is not an onion address: with tor.only the node connects to onion services only"
+                    ));
+                }
+            }
         }
         check_swap_esplora(&self.swap_servers())?;
         check_servers(
@@ -485,6 +550,9 @@ impl Settings {
         {
             return Err("swap_eth_deployment must be an absolute path".into());
         }
+        if let Some(t) = &self.tor {
+            t.validate()?;
+        }
         if let Some(d) = &self.bin_dir {
             check_dir("program directory (bin_dir)", d)?;
         }
@@ -492,7 +560,18 @@ impl Settings {
             check_dir("web wallet directory (web_dir)", d)?;
         }
         match (self.mode, &self.remote) {
-            (Mode::Remote, Some(r)) => r.validate()?,
+            (Mode::Remote, Some(r)) => {
+                r.validate()?;
+                // The wallet service speaks plain HTTP to the node, with its password: through Tor
+                // the exit would read it, and past Tor it would show this computer's address. A
+                // node nearby, or the near end of an SSH tunnel, is on neither way.
+                if self.tor.is_some() && !r.is_near() {
+                    return Err(format!(
+                        "with Tor on, the remote node must be on this computer or in your own network, by its IP address (such as 192.168.1.20), and '{}' is not: open an SSH tunnel to it and give localhost",
+                        r.host
+                    ));
+                }
+            }
             (Mode::Remote, None) => return Err("give the remote node’s address".to_owned()),
             (Mode::Local | Mode::Cold, _) => {}
         }
@@ -630,6 +709,20 @@ pub fn check_peer(p: &str) -> Result<(), String> {
             "'{p}' is not a peer address: give an IP address and port, such as 127.0.0.1:47433"
         ))
     }
+}
+
+/// Whether `p` names an onion service (`<56 letters and digits>.onion`, with or without a port), as
+/// `--addnode` takes one. The node checks the name's own checksum.
+pub fn is_onion_peer(p: &str) -> bool {
+    let (host, port) = p.rsplit_once(':').map_or((p, None), |(h, n)| (h, Some(n)));
+    port.is_none_or(|n| {
+        n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u16>().is_ok_and(|n| n != 0)
+    }) && host.strip_suffix(".onion").is_some_and(|name| {
+        name.len() == 56
+            && name
+                .bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'2'..=b'7'))
+    })
 }
 
 /// What is wrong with a full path typed or saved as text, on `platform`.
@@ -1492,6 +1585,84 @@ pub fn refuse_dev_settings(search: &SearchPath, settings: &Settings) -> Result<(
     Ok(())
 }
 
+/// Whether the setting `key` of `<datadir>/lataris.toml` with this `value` leads the node past Tor: a
+/// listener that other computers reach (the RPC's address is the metrics' too), or another proxy or name
+/// of the node than the app's settings give.
+fn leads_past_tor(key: &str, value: &toml::Value) -> bool {
+    let here = |ip: Option<IpAddr>| ip.is_some_and(|ip| ip.is_loopback());
+    let text = value.as_str().unwrap_or_default();
+    match key {
+        "listen" | "i2p-only" => value.as_bool() != Some(false),
+        "p2pbind" | "onion" | "i2pproxy" | "externalip" => true,
+        "rpcbind" => !here(text.parse().ok()),
+        "onionbind" => !here(text.parse::<SocketAddr>().ok().map(|a| a.ip())),
+        _ => false,
+    }
+}
+
+/// With Tor on, refuse to start the app's own node when `lataris.toml` in the data directory, which the
+/// node reads for what the app does not say, has a setting for this network that [`leads_past_tor`] (its
+/// value is not quoted). A file that cannot be read is refused too: the node would not start with it
+/// either.
+pub fn refuse_ways_past_tor(s: &Settings) -> Result<(), String> {
+    if s.tor.is_none() || s.mode != Mode::Local {
+        return Ok(());
+    }
+    let path = s.datadir.join("lataris.toml");
+    let text = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let file: toml::Table = text.parse().map_err(|e: toml::de::Error| {
+        let line = e.span().map_or(0, |at| {
+            text.bytes().take(at.start).filter(|b| *b == b'\n').count() + 1
+        });
+        format!("{} is not valid TOML (line {line})", path.display())
+    })?;
+    // A network's own table wins over the top level, as the node reads the file.
+    let mut all = file.clone();
+    for network in [s.network.name(), s.network.display_name()] {
+        if let Some(own) = file.get(network).and_then(toml::Value::as_table) {
+            all.extend(own.clone());
+        }
+    }
+    let found: Vec<String> = all
+        .iter()
+        .map(|(k, v)| (k.replace('_', "-"), v))
+        .filter(|(k, v)| leads_past_tor(k, v))
+        .map(|(k, _)| k)
+        .collect();
+    if found.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} sets {}, which would lead the node past Tor. Remove it from that file, or turn Tor off in \
+         Settings",
+        path.display(),
+        found.join(", ")
+    ))
+}
+
+/// Into `tor`, chosen on the screen while the settings file at `path` cannot be read as a whole: what
+/// the file says of Tor besides the address and the screen cannot show (`only`, `control`), where that
+/// much of it can be read.
+pub fn keep_readable_tor(path: &Path, tor: &mut TorSettings) {
+    let file = fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let Some(saved) = file.as_ref().and_then(|v| v.get("tor")) else {
+        return;
+    };
+    if let Some(only) = saved.get("only").and_then(serde_json::Value::as_bool) {
+        tor.only = only;
+    }
+    let control = saved.get("control").and_then(serde_json::Value::as_str);
+    if let Some(control) = control.and_then(|c| c.parse().ok()) {
+        tor.control = Some(control);
+    }
+}
+
 /// The `bin_dir` and `web_dir` to keep when the settings are saved from the app's screen, which
 /// has no field for them: a development build keeps what an operator wrote into the file, a
 /// packaged app drops them (it would refuse them, see [`refuse_dev_settings`]).
@@ -1630,6 +1801,7 @@ mod tests {
             swap_esplora: None,
             swap_eth_rpc: None,
             swap_eth_deployment: None,
+            tor: None,
         }
     }
 
@@ -2587,6 +2759,178 @@ mod tests {
             mode: Mode::Remote,
             remote: Some(r),
             ..settings(Network::Devnet, 0)
+        }
+    }
+
+    #[test]
+    fn with_tor_on_the_nodes_own_file_leads_nowhere_past_it() {
+        let dir = TempDir::new("past-tor");
+        let mut s = settings(Network::Devnet, 0);
+        s.datadir = dir.path().to_path_buf();
+        let toml = dir.path().join("lataris.toml");
+        let tor = Some(TorSettings {
+            socks: default_tor_socks(),
+            only: false,
+            control: None,
+        });
+        // What the file says, and which of its settings are named.
+        for (file, named) in [
+            ("maxconnections = 40\n", None),
+            ("listen = false\nmaxconnections = 40\n", None),
+            ("listen = true\n", Some("listen")),
+            (
+                "listen = true\np2pbind = \"0.0.0.0\"\n",
+                Some("listen, p2pbind"),
+            ),
+            ("onion = \"127.0.0.1:19999\"\n", Some("onion")),
+            ("i2p_only = true\n", Some("i2p-only")),
+            ("i2pproxy = \"127.0.0.1:4447\"\n", Some("i2pproxy")),
+            ("externalip = [\"x.b32.i2p\"]\n", Some("externalip")),
+            // A listener for this computer alone is none of theirs; one beyond it is.
+            (
+                "rpcbind = \"127.0.0.1\"\nmetricsport = 47339\nonionbind = \"[::1]:47334\"\n",
+                None,
+            ),
+            (
+                "rpcbind = \"0.0.0.0\"\nallow-nonloopback-rpc = true\n",
+                Some("rpcbind"),
+            ),
+            (
+                "rpcbind = \"192.168.1.5\"\nmetricsport = 47339\n",
+                Some("rpcbind"),
+            ),
+            ("[testnet]\nrpcbind = \"::\"\n", Some("rpcbind")),
+            ("onionbind = \"0.0.0.0:47334\"\n", Some("onionbind")),
+            ("onionbind = \"192.168.1.5:47334\"\n", Some("onionbind")),
+            // The node takes both ways of writing a name, each from its own place.
+            (
+                "i2p_only = true\n[testnet]\ni2p-only = false\n",
+                Some("i2p-only"),
+            ),
+            // This network's table counts, under either of its names, and wins over the top level.
+            ("[testnet]\nlisten = true\n", Some("listen")),
+            ("[devnet]\nlisten = true\n", Some("listen")),
+            ("[main]\nlisten = true\n", None),
+            ("listen = true\n[testnet]\nlisten = false\n", None),
+            ("rpcpassword = \"s3cret\nlisten = true\n", Some("line 1")),
+        ] {
+            fs::write(&toml, file).unwrap();
+            s.tor = None;
+            assert_eq!(refuse_ways_past_tor(&s), Ok(()), "{file}");
+            s.tor.clone_from(&tor);
+            match (refuse_ways_past_tor(&s), named) {
+                (Ok(()), None) => {}
+                (Err(e), Some(named)) => {
+                    assert!(e.contains(named) && e.contains("lataris.toml"), "{e}");
+                    assert!(!e.contains("s3cret") && !e.contains("19999"), "{e}");
+                }
+                (got, _) => panic!("{file}: {got:?}"),
+            }
+        }
+        // Another node, or no node, does not read it; nor is there anything to read without it.
+        s.mode = Mode::Remote;
+        assert_eq!(refuse_ways_past_tor(&s), Ok(()));
+        s.mode = Mode::Local;
+        fs::remove_file(&toml).unwrap();
+        assert_eq!(refuse_ways_past_tor(&s), Ok(()));
+    }
+
+    #[test]
+    fn what_a_damaged_file_still_says_of_tor_is_kept() {
+        let dir = TempDir::new("damaged-tor");
+        let path = dir.path().join("settings.json");
+        let chosen = TorSettings {
+            socks: default_tor_socks(),
+            only: false,
+            control: None,
+        };
+        let kept = |file: &str| {
+            fs::write(&path, file).unwrap();
+            assert!(load(&path).is_err(), "{file}");
+            let mut tor = chosen.clone();
+            keep_readable_tor(&path, &mut tor);
+            tor
+        };
+        // One field that is not known, one that cannot be read, and no JSON at all.
+        let both = kept(
+            r#"{"network":"main","typo":1,"tor":{"socks":"127.0.0.1:9150","only":true,"control":"127.0.0.1:9051"}}"#,
+        );
+        assert!(both.only);
+        assert_eq!(both.control, Some("127.0.0.1:9051".parse().unwrap()));
+        assert_eq!(both.socks, chosen.socks, "the address is the screen's");
+        let one = kept(r#"{"datadir":7,"tor":{"only":true,"control":"localhost"}}"#);
+        assert!(one.only && one.control.is_none());
+        assert_eq!(kept(r#"{"tor":{"only":true},"#), chosen);
+    }
+
+    #[test]
+    fn with_tor_on_no_setting_leads_around_it() {
+        const ONION: &str = "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion";
+        let mut s = settings(Network::Main, 0);
+        // An onion peer needs Tor; clearnet peers are reached through it.
+        s.peers = vec![ONION.to_owned(), format!("{ONION}:47333")];
+        assert!(s.validate().is_err(), "an onion peer without Tor");
+        s.tor = Some(TorSettings {
+            socks: default_tor_socks(),
+            only: false,
+            control: None,
+        });
+        assert_eq!(s.validate(), Ok(()));
+        s.peers.push("203.0.113.9:47333".to_owned());
+        assert_eq!(s.validate(), Ok(()));
+        // Tor only: the node itself refuses a clearnet peer, so the settings do.
+        s.tor.as_mut().unwrap().only = true;
+        assert!(s.validate().unwrap_err().contains("not an onion address"));
+        s.peers.pop();
+        assert_eq!(s.validate(), Ok(()));
+        for bad in [
+            "abc.onion",
+            "x.onion:1",
+            &format!("{ONION}:0"),
+            &format!("--{ONION}"),
+        ] {
+            assert!(!is_onion_peer(bad), "{bad}");
+        }
+
+        // A remote node: this computer or a private network, by address.
+        s.peers.clear();
+        s.tor.as_mut().unwrap().only = false;
+        s.mode = Mode::Remote;
+        let mut node = RemoteNode {
+            host: String::new(),
+            rpc_port: 47_332,
+            cookie_file: None,
+            rpc_user: Some("u".into()),
+            rpc_password: Some("p".into()),
+        };
+        for (host, near) in [
+            ("localhost", true),
+            ("127.0.0.1", true),
+            ("::1", true),
+            ("192.168.1.20", true),
+            ("10.1.2.3", true),
+            ("fd12:3456::1", true),
+            ("203.0.113.9", false),
+            ("2001:db8::1", false),
+            ("node.example.org", false),
+            ("mynode", false),
+        ] {
+            node.host = host.to_owned();
+            s.remote = Some(node.clone());
+            assert_eq!(s.validate().is_ok(), near, "{host} with Tor");
+            let mut without = s.clone();
+            without.tor = None;
+            assert_eq!(without.validate(), Ok(()), "{host} without Tor");
+        }
+
+        // No Tor is at port 0 or at no address.
+        for bad in ["127.0.0.1:0", "0.0.0.0:9050", "[::]:9050"] {
+            let t = TorSettings {
+                socks: bad.parse().unwrap(),
+                only: false,
+                control: None,
+            };
+            assert!(t.validate().is_err(), "{bad}");
         }
     }
 

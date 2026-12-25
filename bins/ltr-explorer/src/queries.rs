@@ -352,6 +352,7 @@ impl Explorer {
             .node_reads
             .reserve(crate::answer_cost(tx.total_size()))?;
         let network = self.network();
+        let rules = self.next_rules()?;
         let coinbase = tx.is_coinbase();
         let mut value_in = 0u64;
         let mut vin = Vec::with_capacity(tx.inputs.len());
@@ -370,7 +371,7 @@ impl Explorer {
             if let Some((value, lock)) = self.prevout(&i.prevout, &pool)? {
                 value_in = value_in.saturating_add(value);
                 ltr_rpc::json::set(&mut v, "value", json!(value));
-                ltr_rpc::json::set(&mut v, "lock", lock_json(&lock, network));
+                ltr_rpc::json::set(&mut v, "lock", lock_json(&lock, network, rules));
             }
             vin.push(v);
         }
@@ -379,8 +380,7 @@ impl Explorer {
         for (n, o) in tx.outputs.iter().enumerate() {
             let n32 = u32::try_from(n).map_err(|_| bad("too many outputs"))?;
             value_out = value_out.saturating_add(o.value.units());
-            let mut v =
-                json!({ "n": n, "value": o.value.units(), "lock": lock_json(&o.lock, network) });
+            let mut v = json!({ "n": n, "value": o.value.units(), "lock": lock_json(&o.lock, network, rules) });
             let spent = self
                 .index
                 .output(&OutPoint::new(txid, n32))?
@@ -470,7 +470,7 @@ impl Explorer {
             .collect();
         Ok(json!({
             "address": addr.to_string(),
-            "type": lock_json(&lock, self.network()).get("type").cloned(),
+            "type": lock_json(&lock, self.network(), self.next_rules()?).get("type").cloned(),
             "balance": stats.balance,
             "received": stats.received,
             "sent": stats.sent,

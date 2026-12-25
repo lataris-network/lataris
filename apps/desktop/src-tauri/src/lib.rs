@@ -39,9 +39,11 @@ pub mod startup;
 pub mod supervisor;
 #[cfg(test)]
 mod testutil;
+pub mod tor;
 pub mod tray;
 pub mod update;
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -62,7 +64,7 @@ use tauri_plugin_deep_link::DeepLinkExt as _;
 use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt as _;
 
-use crate::config::{Mode, Network, RemoteNode, SearchPath, Settings, UiState};
+use crate::config::{Mode, Network, RemoteNode, SearchPath, Settings, TorSettings, UiState};
 use crate::native::NativeText;
 use crate::prefs::Preferences;
 use crate::process::LogLine;
@@ -218,6 +220,9 @@ struct Choice {
     /// The Ethereum servers for swaps, as `swap_esplora` (null: the network's defaults).
     #[serde(default)]
     swap_eth_rpc: Option<Vec<String>>,
+    /// Use Tor, at this address (`127.0.0.1:9050`). Absent or null: no Tor.
+    #[serde(default)]
+    tor: Option<SocketAddr>,
 }
 
 /// A remote node as the screen sends it: an empty password keeps the saved one (for the same
@@ -261,6 +266,16 @@ fn settings_from_choice(
     let swap_eth_rpc = servers(choice.swap_eth_rpc.as_ref());
     // The deployment file is set in the file only: the screen keeps what was saved.
     let swap_eth_deployment = saved.as_ref().and_then(|s| s.swap_eth_deployment.clone());
+    // The screen turns Tor on and off and gives its address; the rest of the entry is set in the
+    // file only, and kept while Tor is on.
+    let tor = choice.tor.map(|socks| {
+        let saved = saved.as_ref().and_then(|s| s.tor.as_ref());
+        TorSettings {
+            socks,
+            only: saved.is_some_and(|t| t.only),
+            control: saved.and_then(|t| t.control),
+        }
+    });
     // A development build keeps the program and web directories an operator wrote into the file;
     // a packaged app drops them, so saving here clears a refused bin_dir or web_dir.
     let (bin_dir, web_dir) = config::dev_dirs_to_keep(saved, packaged);
@@ -298,6 +313,7 @@ fn settings_from_choice(
         swap_esplora,
         swap_eth_rpc,
         swap_eth_deployment,
+        tor,
     }
 }
 
@@ -379,12 +395,13 @@ fn configure(
     choice: Choice,
 ) -> Result<(), String> {
     only_main(&webview)?;
-    let settings = settings_from_choice(
-        choice,
-        config::load(&state.settings_path).ok().flatten(),
-        &state.home,
-        state.packaged,
-    );
+    let saved = config::load(&state.settings_path);
+    let damaged = saved.is_err();
+    let mut settings =
+        settings_from_choice(choice, saved.ok().flatten(), &state.home, state.packaged);
+    if damaged && let Some(tor) = &mut settings.tor {
+        config::keep_readable_tor(&state.settings_path, tor);
+    }
     settings.validate()?;
     config::save(&state.settings_path, &settings)
         .map_err(|e| format!("cannot save {}: {e}", state.settings_path.display()))?;
@@ -847,6 +864,23 @@ fn save_diagnostics(
     Ok(Some(path.display().to_string()))
 }
 
+/// The way the update check goes out, from what [`config::load`] read: through Tor when the settings
+/// say so (`Some`), directly when they do not. Before the first settings are saved, and when they
+/// cannot be read, nobody has said whether to use Tor: then the check does not go out at all.
+fn update_route(
+    settings: Result<Option<Settings>, String>,
+) -> Result<Option<SocketAddr>, update::UpdateError> {
+    match settings {
+        Ok(Some(s)) => Ok(s.tor.map(|t| t.socks)),
+        Ok(None) => Err(update::UpdateError::NotAsked(
+            "save the settings first, which say whether to use Tor".to_owned(),
+        )),
+        Err(e) => Err(update::UpdateError::NotAsked(format!(
+            "the settings, which say whether to use Tor, cannot be read: {e}"
+        ))),
+    }
+}
+
 /// Ask for the update now, and keep the answer.
 fn run_update_check(app: &AppHandle) -> UpdateView {
     let state = app.state::<AppState>();
@@ -860,7 +894,9 @@ fn run_update_check(app: &AppHandle) -> UpdateView {
     }
     let now = now_secs();
     let logs = state.sup.logs();
-    let result = update::check(now, &state.update_store, &mut |line| {
+    // Read again before each request: Tor may be turned on while a check runs.
+    let route = || update_route(config::load(&state.settings_path));
+    let result = update::check(now, &state.update_store, &route, &mut |line| {
         logs.push(process::Source::App, line);
     });
     {
@@ -918,7 +954,9 @@ fn spawn_update_scheduler(app: AppHandle) {
                 }
                 let on = lock(&state.prefs).update_check_on(update::keys_built_in());
                 let due = lock(&state.update).schedule.due(now_secs());
-                if on && due {
+                // Not before the first set-up is saved: it says whether to use Tor.
+                let set_up = state.settings_path.exists();
+                if on && due && set_up {
                     run_update_check(&app);
                 }
             }
@@ -1731,8 +1769,67 @@ mod tests {
             accept_incoming: false,
             swap_esplora: None,
             swap_eth_rpc: None,
+            tor: None,
             remote,
         }
+    }
+
+    #[test]
+    fn the_screen_turns_tor_on_and_off_and_keeps_what_the_file_says_besides() {
+        let home = Path::new("/home/u");
+        let tor: SocketAddr = "127.0.0.1:9150".parse().unwrap();
+        let off = settings_from_choice(choice(Mode::Local, None), None, home, true);
+        assert_eq!(off.tor, None);
+        let mut c = choice(Mode::Local, None);
+        c.tor = Some(tor);
+        let on = settings_from_choice(c, Some(off), home, true);
+        let plain = TorSettings {
+            socks: tor,
+            only: false,
+            control: None,
+        };
+        assert_eq!(on.tor, Some(plain.clone()));
+        // An onion service's control port, written into the file, stays while Tor is on.
+        let mut by_hand = on;
+        by_hand.tor = Some(TorSettings {
+            control: Some("127.0.0.1:9151".parse().unwrap()),
+            ..plain.clone()
+        });
+        let mut c = choice(Mode::Local, None);
+        c.tor = Some(tor);
+        let again = settings_from_choice(c, Some(by_hand.clone()), home, true);
+        assert_eq!(again.tor, by_hand.tor);
+        let off = settings_from_choice(choice(Mode::Local, None), Some(by_hand), home, true);
+        assert_eq!(off.tor, None);
+        // What the screen sends, and what it may not.
+        let json = |tor: &str| {
+            serde_json::from_str::<Choice>(&format!(
+                r#"{{"network":"devnet","datadir":"/d","prune_mib":0,"tor":{tor}}}"#
+            ))
+        };
+        assert_eq!(json(r#""127.0.0.1:9150""#).unwrap().tor, Some(tor));
+        assert_eq!(json("null").unwrap().tor, None);
+        assert!(json(r#""localhost:9150""#).is_err(), "a name");
+    }
+
+    #[test]
+    fn the_update_check_goes_the_way_the_settings_say() {
+        let mut s = Settings::defaults(Path::new("/home/u"));
+        // Before the first settings are saved nobody has said whether to use Tor: no request.
+        assert!(matches!(
+            update_route(Ok(None)),
+            Err(update::UpdateError::NotAsked(_))
+        ));
+        assert_eq!(update_route(Ok(Some(s.clone()))), Ok(None));
+        let socks = config::default_tor_socks();
+        s.tor = Some(TorSettings {
+            socks,
+            only: false,
+            control: None,
+        });
+        assert_eq!(update_route(Ok(Some(s))), Ok(Some(socks)));
+        // Settings that cannot be read may say Tor: no request goes out.
+        assert!(update_route(Err("broken".into())).is_err());
     }
 
     fn remote_choice(password: &str) -> RemoteChoice {

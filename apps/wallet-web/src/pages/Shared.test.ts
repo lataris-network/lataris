@@ -13,7 +13,7 @@ import { SessionProvider } from "../session";
 import { defaultThreshold } from "../shared";
 import { HowStep, KeysForm, OthersStep } from "./SharedCreate";
 import { CosignActions, CosignReview, SharedSendControls } from "./SharedPay";
-import { errorText } from "./common";
+import { CompareCode, errorText } from "./common";
 import { CompareStep, DiscardKeys, SaveSetup, SetupLedger } from "./SharedParts";
 import { FileStep, RestoreCommand, restoreRefusal } from "./SharedRestore";
 import { AddKeys, mayRemove, RemoveShared } from "./SharedSettings";
@@ -86,9 +86,16 @@ describe("the comparison before the shared wallet is made", () => {
   });
 
   it("shows all 40 digits of the fingerprint, each group of four in a place of its own", () => {
-    const value = render(step(false)).match(/<code class="fingerprint-value"[^>]*>(.*?)<\/code>/)?.[1] ?? "";
+    const value = render(step(false)).match(/<code class="compare-code compare-code-large"[^>]*>(.*?)<\/code>/)?.[1] ?? "";
     expect(value.match(/<span>[0-9a-f]{4}<\/span>/g)).toHaveLength(10);
     expect(value.replace(/<[^>]*>/g, "")).toBe(GROUPS);
+  });
+
+  it("is written as every code people compare is: a vault's in the same class, in the text's size", () => {
+    const code = render(createElement(CompareCode, { value: SETUP.setup_id }));
+    expect(code).toMatch(/^<code class="compare-code" dir="ltr">/);
+    expect(code.match(/<span>[0-9a-f]{4}<\/span>/g)).toHaveLength(10);
+    expect(code.replace(/<[^>]*>/g, "")).toBe(GROUPS);
   });
 
   it("does not offer the final step before the tick", () => {

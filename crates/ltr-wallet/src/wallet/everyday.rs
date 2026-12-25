@@ -112,7 +112,7 @@ impl Wallet {
             )));
         }
         let target = SavingsKind::from_version(to.kind().version());
-        if target.is_some() && !self.savings_active() {
+        if target.is_some() && !self.savings_offered() {
             return Err(WalletError::Invalid(format!(
                 "{to}: savings addresses cannot be paid here: {}",
                 self.savings_inactive_reason()
@@ -205,7 +205,7 @@ impl Wallet {
         check_built_cap(
             limits,
             pslt.fee().unwrap_or(Amount::ZERO),
-            pslt.signed_weight().div_ceil(4),
+            pslt.signed_weight_with(self.signing_rules()).div_ceil(4),
         )?;
         Ok(pslt)
     }

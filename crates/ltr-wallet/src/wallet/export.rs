@@ -90,7 +90,9 @@ impl Wallet {
         let mut out = CSV_COLUMNS.join(",");
         out.push_str("\r\n");
         for s in self.history() {
-            if s.status == TxStatus::Dropped {
+            // Nor a claim on one of its vaults, which moves nothing in the balance the file is about.
+            let moves = s.received > Amount::ZERO || s.sent > Amount::ZERO;
+            if s.status == TxStatus::Dropped || (s.vault_claim.is_some() && !moves) {
                 continue;
             }
             let Some(rec) = self.txs.get(&s.txid) else {

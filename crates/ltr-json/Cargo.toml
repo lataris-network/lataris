@@ -15,5 +15,8 @@ ltr-consensus.workspace = true
 hex.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+ltr-consensus = { workspace = true, features = ["testkit"] }
+
 [lints]
 workspace = true

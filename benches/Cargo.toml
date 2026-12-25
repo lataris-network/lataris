@@ -42,3 +42,7 @@ harness = false
 [[bench]]
 name = "worst_case"
 harness = false
+
+[[bench]]
+name = "policy_tree"
+harness = false

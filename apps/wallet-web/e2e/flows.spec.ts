@@ -1227,7 +1227,8 @@ test("savings (regtest only): a lock to receive into, a migration planned, run i
 });
 
 test("vaults (regtest): a locked vault waits for its block; a recovery vault's sheet, imported by the owner's restored wallet; the recovery key claims after the delay", async ({ browser }) => {
-  type Vault = { id: string; kind: string; role: string; state: string; label: string; sheet_available: boolean };
+  const NOTICE_BOX = "I understand that coins in a vault could not be rescued if ML-DSA-65 were broken";
+  type Vault = { id: string; kind: string; role: string; state: string; label: string; sheet_available: boolean; pending_spends: string[] };
   type Info = { available: boolean; tip: number; vaults: Vault[] };
   const vaultsOf = async (w: typeof s.alice) => (await rpc<Info>(w, "getvaultinfo")).vaults;
   await rpc(s.alice, "lock");
@@ -1251,8 +1252,12 @@ test("vaults (regtest): a locked vault waits for its block; a recovery vault's s
   await accessible(page);
   const make = create.getByRole("button", { name: "Make the vault" });
   await expect(make).toBeDisabled();
-  await create.getByLabel("I understand").check();
+  await create.getByLabel("I understand", { exact: true }).check();
   await create.getByLabel("Wallet password").fill(NEW_PASSWORD);
+  // The notice about vault keys has a box of its own: without it no vault is made.
+  await expect(create.getByText("It does not cover vault keys yet", { exact: false })).toBeVisible();
+  await expect(make).toBeDisabled();
+  await create.getByLabel(NOTICE_BOX, { exact: true }).check();
   await make.click();
   await expect(create.getByText("The vault is made and its funding sent:", { exact: false })).toBeVisible();
   expect((await rpc<{ locked: boolean }>(s.alice, "getwalletinfo")).locked).toBe(true);
@@ -1267,8 +1272,29 @@ test("vaults (regtest): a locked vault waits for its block; a recovery vault's s
   await holiday.getByLabel("Wallet password").fill(NEW_PASSWORD);
   await holiday.getByRole("button", { name: "Close the vault" }).last().click();
   await expect(holiday.getByText("Sent:", { exact: false })).toBeVisible();
+  // Until a block takes it, the same button sends it again at a higher fee, and the plan says so.
+  const waiting = async () => (await vaultsOf(s.alice)).flatMap((v) => v.pending_spends);
+  const [first] = await waiting();
+  await expect(holiday.getByText("Pending", { exact: true })).toBeVisible();
+  await holiday.getByRole("button", { name: "Close the vault" }).click();
+  await expect(holiday.getByText("This takes the place of the payment out of this vault", { exact: false })).toBeVisible();
+  await holiday.getByLabel("Wallet password").fill(NEW_PASSWORD);
+  await holiday.getByRole("button", { name: "Close the vault" }).last().click();
+  await expect(holiday.getByText("Sent:", { exact: false })).toBeVisible();
+  const [second, ...none] = await waiting();
+  expect(none).toEqual([]);
+  expect(second).not.toBe(first);
   await mine(s, 1, s.bob.address);
   await expect(holiday.getByText("Closed", { exact: true })).toBeVisible();
+
+  // This wallet's own recovery key is given only once the same notice is confirmed.
+  const own = page.getByRole("region", { name: "Your recovery key", exact: true });
+  await own.getByLabel("Wallet password").fill(NEW_PASSWORD);
+  await expect(own.getByRole("button", { name: "Show my recovery key" })).toBeDisabled();
+  await own.getByLabel(NOTICE_BOX, { exact: true }).check();
+  await own.getByRole("button", { name: "Show my recovery key" }).click();
+  await expect(own.getByText("Recovery key fingerprint", { exact: true })).toBeVisible();
+  await expect(own.getByLabel(NOTICE_BOX, { exact: true })).toHaveCount(0);
 
   // A recovery vault named for Bob's recovery key, five blocks without movement.
   await rpc(s.bob, "unlock", { password: "bob wallet password", timeout: 600 });
@@ -1276,14 +1302,18 @@ test("vaults (regtest): a locked vault waits for its block; a recovery vault's s
   await create.getByLabel("Kind", { exact: true }).selectOption("recovery");
   await create.getByLabel("Amount (LTR)").fill("2");
   await create.getByLabel("Blocks without movement").fill("5");
-  await expect(create.getByText(/^The recovery key can claim after 5 blocks without movement \(about \d+ minutes\)$/)).toBeVisible();
+  const terms = create.getByText(/^The recovery key can claim after 5 blocks without movement \(about \d+ minutes\)$/);
+  await expect(terms).toHaveCount(1);
   await create.getByLabel("Recovery key", { exact: true }).fill(bobKey.key);
   await create.getByLabel("Name (optional)").fill("For Bob");
   await create.getByLabel("Fee rate (unit/vB)").fill("2");
   await create.getByRole("button", { name: "Check (dry run)" }).click();
   await expect(create.getByText("without the sheet, the recovery key cannot find the vault", { exact: false })).toBeVisible();
   await expect(create.getByText(bobKey.fingerprint, { exact: true })).toBeVisible();
-  await create.getByLabel("I understand").check();
+  // The terms in words under the form, and again in what is confirmed.
+  await expect(terms).toHaveCount(2);
+  await create.getByLabel("I understand", { exact: true }).check();
+  await create.getByLabel(NOTICE_BOX, { exact: true }).check();
   await create.getByLabel("Wallet password").fill(NEW_PASSWORD);
   await create.getByRole("button", { name: "Make the vault" }).click();
   // Until the sheet is saved or printed, nothing else on the page is offered; the service wrote a copy too.
@@ -1312,11 +1342,15 @@ test("vaults (regtest): a locked vault waits for its block; a recovery vault's s
   const restored = await context.newPage();
   await restored.goto(await loginLink(s.carol));
   await openPage(restored, "Overview", "Vaults");
+  // Found from the words, without the sheet: the page says what that means.
+  const noSheet = restored.getByText("This wallet does not have this vault's recovery sheet.", { exact: false });
+  await expect(noSheet).toBeVisible();
   const importer = restored.getByRole("region", { name: "Import a recovery sheet", exact: true });
   await importer.getByLabel("Or paste the sheet").fill(sheetText);
   if ((await rpc<{ locked: boolean }>(s.carol, "getwalletinfo")).locked) await importer.getByLabel("Wallet password").fill("carol's restore password");
   await importer.getByRole("button", { name: "Import", exact: true }).click();
   await expect(importer.getByText("The vault is imported. This wallet takes part as: Owner.")).toBeVisible();
+  await expect(noSheet).toHaveCount(0);
   const carolVault = await waitFor("the vault in the restored wallet", 30_000, async () => {
     const v = (await vaultsOf(s.carol)).find((x) => x.id === id);
     return v?.state === "active" ? v : undefined;
@@ -1332,6 +1366,9 @@ test("vaults (regtest): a locked vault waits for its block; a recovery vault's s
   await expect(forBob.getByText("The recovery key can claim this vault now", { exact: false })).toBeVisible();
   await waitFor("bob can claim", 30_000, async () => ((await vaultsOf(s.bob)).find((v) => v.id === id)?.state === "claimable" ? true : undefined));
   await rpc(s.bob, "spendvault", { vault: id, action: "claim", fee_rate: 2, dry_run: false });
+  // The owner is told while the claim waits for a block, and afterwards how the vault ended.
+  await expect(forBob.getByText("The holder of the recovery key is taking the coins of this vault.", { exact: false })).toBeVisible({ timeout: 30_000 });
+  await expect(forBob.getByRole("button", { name: "Renew" })).toBeVisible();
   await mine(s, 1, s.bob.address);
-  await expect(forBob.getByText("Closed", { exact: true })).toBeVisible();
+  await expect(forBob.getByText("Claimed with the recovery key", { exact: true })).toBeVisible();
 });

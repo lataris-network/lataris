@@ -26,6 +26,17 @@ export interface Settings {
   swap_esplora?: string[];
   /** The Ethereum servers the Ethereum pairs read, when the user chose them; absent: the defaults. */
   swap_eth_rpc?: string[];
+  /** The Tor everything goes through; absent: Tor is off. `only` and `control` are set in the file. */
+  tor?: { socks: string; only?: boolean; control?: string };
+}
+
+/** What the app sees of the Tor in the settings (`tor::State` in src-tauri/src/tor.rs). */
+export type TorState = "checking" | "not_found" | "found" | "connected";
+
+export interface TorView {
+  /** Its address and port, as in the settings. */
+  address: string;
+  state: TorState;
 }
 
 /** A node on another computer. The saved password never reaches this screen. */
@@ -272,6 +283,8 @@ export interface Status {
   /** Whether the offline signer's wallet directory holds a wallet. */
   cold_wallet: boolean;
   peers: Peer[];
+  /** The Tor of the settings, and whether it answers; null when Tor is off. */
+  tor: TorView | null;
   payments: Payment[];
   mining: Mining;
   link_problem: LinkProblem | null;
@@ -304,6 +317,8 @@ export interface Choice {
   swap_esplora: string[] | null;
   /** The Ethereum servers for the Ethereum pairs; null for the network's defaults, [] to turn them off. */
   swap_eth_rpc: string[] | null;
+  /** Tor's address and port; null for no Tor. */
+  tor: string | null;
   /** In the remote mode. An empty password keeps the saved one (same host, port and user only). */
   remote?: {
     host: string;

@@ -195,10 +195,15 @@ fn send_receive_and_three_block_reorg() {
         0,
         "the payment is gone"
     );
-    assert_eq!(
-        a.lock().unwrap().transaction(&tx.txid()).unwrap().status,
-        TxStatus::Dropped
-    );
+    // The new chain is past the payment's lock time, so its sender still counts on it and has it to offer
+    // the node again. Where the node refuses it, the next sync does not find it there: it is dropped.
+    let status = || a.lock().unwrap().transaction(&tx.txid()).unwrap().status;
+    assert_eq!(status(), TxStatus::Pending);
+    let due = a.lock().unwrap().take_payments_to_offer_again();
+    assert_eq!(due, std::slice::from_ref(&tx));
+    a.lock().unwrap().offered_again(&tx.txid(), true);
+    sync_ok(&a, &n);
+    assert_eq!(status(), TxStatus::Dropped);
 
     // The reorged wallet agrees exactly with a fresh restore of the same mnemonic.
     let fresh = hd(dir.path(), "fresh", &ma);

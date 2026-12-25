@@ -3,9 +3,11 @@
 
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use ltr_primitives::{Block, BlockHash, Transaction, Txid};
 
+use crate::clock::Instant;
 use crate::error::{Result, WalletError};
 use crate::wallet::{MempoolRead, Wallet};
 
@@ -21,6 +23,11 @@ pub trait ChainSource {
     fn mempool_txids(&self) -> std::result::Result<Vec<Txid>, String>;
     /// A mempool transaction (`None` if it left meanwhile).
     fn mempool_tx(&self, txid: &Txid) -> std::result::Result<Option<Transaction>, String>;
+    /// How long a sync that reads blocks again, or for the first time in a restored wallet, waits
+    /// between two looks at the mempool for spends of the vaults' coins.
+    fn mempool_pause(&self) -> Duration {
+        Duration::from_secs(30)
+    }
     /// Whether the node has caught up with the network: out of its initial block download
     /// ([OPS-1]), so its tip is recent. A restored wallet's first scan ends only at such a tip
     /// ([WAL-8]): a node still catching up (or back after a long stop, with an old tip) has not
@@ -50,6 +57,12 @@ pub struct SyncReport {
     pub found: usize,
     /// Synced height afterwards.
     pub height: Option<u32>,
+    /// Blocks the one-time vault scan read again ([`Wallet::apply_vault_scan_block`]).
+    pub vault_scanned: u32,
+    /// Vault transactions that scan found.
+    pub vault_found: usize,
+    /// The vault scan is still under way: sync again soon to go on with it.
+    pub vault_scan_pending: bool,
 }
 
 fn lock(w: &Mutex<Wallet>) -> MutexGuard<'_, Wallet> {
@@ -63,7 +76,112 @@ fn node<T>(r: std::result::Result<T, String>) -> Result<T> {
 /// Retries after a block failed to apply (the chain moved under us) before giving up.
 const MAX_RACES: u32 = 10;
 
-/// Bring the wallet to the node's tip, then refresh unconfirmed transactions. The first sync
+/// The most blocks one sync reads for the one-time vault scan, so that a sync still ends soon
+/// while a long scan is under way; the next sync goes on from there.
+pub const VAULT_SCAN_STEP: u32 = 1_000;
+
+/// What one sync does for the vaults besides following the chain.
+#[derive(Default)]
+struct VaultWork {
+    /// The one-time vault scan had its turn: once a sync, however often the wallet's tip is moved.
+    scanned: bool,
+    watch: VaultWatch,
+}
+
+/// Looks at the mempool while the wallet reads its blocks again, or a restored one for the first
+/// time ([`Wallet::look_at_vault_spends`]): that can take hours, and a claim of a vault's coins that
+/// comes meanwhile can be answered only until a block takes it.
+#[derive(Default)]
+struct VaultWatch {
+    last: Option<Instant>,
+}
+
+impl VaultWatch {
+    /// Look, if it is time to. A failure is for the sync's own calls to report.
+    fn look(&mut self, wallet: &Mutex<Wallet>, src: &(impl ChainSource + ?Sized)) {
+        if (self.last).is_some_and(|t| t.elapsed() < src.mempool_pause())
+            || !lock(wallet).watches_vault_spends()
+        {
+            return;
+        }
+        if let Err(e) = Self::read(wallet, src) {
+            tracing::debug!(error = %e, "could not look at the mempool while reading blocks again");
+        }
+        self.last = Some(Instant::now());
+    }
+
+    fn read(wallet: &Mutex<Wallet>, src: &(impl ChainSource + ?Sized)) -> Result<()> {
+        let read = lock(wallet).begin_mempool_read();
+        let present: HashSet<Txid> = node(src.mempool_txids())?.into_iter().collect();
+        let unlooked = lock(wallet).unlooked_mempool(&present);
+        let mut fetched = Vec::new();
+        let mut lost = None;
+        for txid in unlooked {
+            match node(src.mempool_tx(&txid)) {
+                Ok(tx) => fetched.extend(tx),
+                // What has come is looked at all the same, and the next look asks for the rest.
+                Err(e) => {
+                    lost = Some(e);
+                    break;
+                }
+            }
+        }
+        lock(wallet).look_at_vault_spends(read, &present, fetched)?;
+        lost.map_or(Ok(()), Err)
+    }
+}
+
+/// The vault scan failed: the wallet keeps where, for whoever shows the vaults, and the log says so
+/// once for each block it stops at.
+fn vault_scan_stopped(wallet: &Mutex<Wallet>, e: &WalletError, report: &mut SyncReport) {
+    let mut w = lock(wallet);
+    let height = w.vault_scan_next();
+    report.vault_scan_pending = height.is_some();
+    if w.note_vault_scan_stop() {
+        tracing::warn!(error = %e, ?height, "the one-time vault scan stopped; it is tried again at every sync");
+    } else {
+        tracing::debug!(error = %e, ?height, "the one-time vault scan is still stopped");
+    }
+}
+
+/// Go on with the one-time vault scan ([`Wallet::vault_scan_start`]), at most
+/// [`VAULT_SCAN_STEP`] blocks, each fetched without holding the wallet. Stops early, to go on at
+/// the next sync, when the node's block at a height is not the one the wallet synced there (a
+/// reorganisation the next sync rolls back first).
+fn vault_scan(
+    wallet: &Mutex<Wallet>,
+    src: &(impl ChainSource + ?Sized),
+    report: &mut SyncReport,
+) -> Result<()> {
+    if lock(wallet).vault_scan_start()?.is_none() {
+        return Ok(());
+    }
+    for _ in 0..VAULT_SCAN_STEP {
+        let Some(height) = lock(wallet).vault_scan_next() else {
+            break;
+        };
+        let Some(hash) = node(src.block_hash(height))? else {
+            break;
+        };
+        if lock(wallet).block_hash(height) != Some(hash) {
+            break;
+        }
+        let block = node(src.block(&hash))?;
+        let mut w = lock(wallet);
+        if w.vault_scan_next() != Some(height) || w.block_hash(height) != Some(hash) {
+            break;
+        }
+        report.vault_found += w.apply_vault_scan_block(height, hash, &block)?;
+        report.vault_scanned += 1;
+    }
+    report.vault_scan_pending = lock(wallet).vault_scan_next().is_some();
+    Ok(())
+}
+
+/// Bring the wallet to the node's tip, go on with the one-time vault scan if one is due
+/// ([`Wallet::vault_scan_start`], docs/WALLET.md "Vaults on the main network"), then refresh
+/// unconfirmed transactions; spends of a vault's coins are looked for before that while blocks are
+/// read again, and in a restored wallet's first scan ([`VaultWatch`]). The first sync
 /// that does so while the node has caught up with the network ([`ChainSource::caught_up`]) ends
 /// a restored wallet's scan ([`Wallet::finish_restore_scan`]) and a rescan
 /// ([`Wallet::finish_rescan`]).
@@ -74,9 +192,10 @@ const MAX_RACES: u32 = 10;
 /// nothing needs to be buffered).
 pub fn sync(wallet: &Mutex<Wallet>, src: &(impl ChainSource + ?Sized)) -> Result<SyncReport> {
     let mut report = SyncReport::default();
+    let mut vaults = VaultWork::default();
     // The wallet is not held while the node answers. A rescan asked for meanwhile, or another sync, moves its tip:
     // what was read for the old one is then out of date, above all that the scan is done, and the sync goes on.
-    while !settle(wallet, src, &mut report)? {}
+    while !settle(wallet, src, &mut report, &mut vaults)? {}
     Ok(report)
 }
 
@@ -87,8 +206,9 @@ fn settle(
     wallet: &Mutex<Wallet>,
     src: &(impl ChainSource + ?Sized),
     report: &mut SyncReport,
+    vaults: &mut VaultWork,
 ) -> Result<bool> {
-    let AtTip { tip, read, present } = follow(wallet, src, report)?;
+    let AtTip { tip, read, present } = follow(wallet, src, report, vaults)?;
     let unseen = lock(wallet).unseen_mempool(&present);
     let mut fetched = Vec::with_capacity(unseen.len());
     for txid in unseen {
@@ -132,11 +252,13 @@ struct AtTip {
     present: HashSet<Txid>,
 }
 
-/// Follow the chain to the node's tip.
+/// Follow the chain to the node's tip. There the one-time vault scan has its turn, before the mempool is read: the
+/// read is then not older than the scan, and knows the vaults it found.
 fn follow(
     wallet: &Mutex<Wallet>,
     src: &(impl ChainSource + ?Sized),
     report: &mut SyncReport,
+    vaults: &mut VaultWork,
 ) -> Result<AtTip> {
     if lock(wallet).is_db_sealed() {
         return Err(WalletError::DbLocked);
@@ -186,6 +308,12 @@ fn follow(
             continue;
         }
         if next > node(src.tip_height())? {
+            if !std::mem::replace(&mut vaults.scanned, true)
+                // It never holds up the rest: a failure is retried at the next sync.
+                && let Err(e) = vault_scan(wallet, src, report)
+            {
+                vault_scan_stopped(wallet, &e, report);
+            }
             // The wallet is not held while the node answers: a payment sent meanwhile is not in
             // the answer, and the wallet is told when the read began so it is not taken for
             // dropped.
@@ -203,6 +331,7 @@ fn follow(
             }
             continue;
         }
+        vaults.watch.look(wallet, src);
         let Some(hash) = node(src.block_hash(next))? else {
             continue;
         };

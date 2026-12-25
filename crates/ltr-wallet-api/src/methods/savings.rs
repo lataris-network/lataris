@@ -22,7 +22,7 @@ use super::{
 use crate::host::{Host, UnlockOrigin};
 
 /// One savings lock: its kind, version, program, encoding, its address where savings are
-/// active (`active`; [ADDR-1], ADR 0020), and where its keys are.
+/// offered (`active`; [ADDR-1], ADR 0020), and where its keys are.
 pub(super) fn lock_json(key: &SavingsKey, network: Network, active: ActiveVersions) -> Value {
     let lock = key.lock();
     json!({
@@ -72,7 +72,8 @@ pub(super) fn info(svc: &dyn Host) -> R {
         "available": reason.is_none(),
         "reason": reason,
         "network": svc.network().name(),
-        "activation_height": ltr_consensus::params(svc.network()).slh_dsa_activation,
+        "activation_height": svc.params().slh_dsa_activation,
+        "offered_from": svc.params().savings_offered_from(),
         "recommended": g.recommended_savings().map(SavingsKind::name),
         "kinds": SavingsKind::ALL.iter().map(|k| k.name()).collect::<Vec<_>>(),
         "notice": SAVINGS_NOTICE,

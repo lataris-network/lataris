@@ -45,7 +45,8 @@ function rustReasons(): Set<string> {
     "bins/ltr-walletd/src/methods.rs",
   ];
   for (const f of files) {
-    const src = read(f).split("#[cfg(test)]")[0] ?? "";
+    // Up to the tests module: a switch or a hook for tests can stand anywhere above it.
+    const src = read(f).split(/^#\[cfg\(test\)\]\nmod tests\b/m)[0] ?? "";
     for (const m of src.matchAll(/(?:with_reason|reasoned|QuoteFail::new)\(\s*"([a-z_]+)"/g)) found.add(m[1] as string);
     if (f.endsWith("wallet-api/src/methods.rs")) for (const m of src.matchAll(/Some\("([a-z_]+)"\)/g)) found.add(m[1] as string);
     for (const m of src.matchAll(/reason:\s*"([a-z_]+)"/g)) found.add(m[1] as string);

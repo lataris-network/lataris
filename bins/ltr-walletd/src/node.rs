@@ -8,7 +8,7 @@ use ltr_primitives::{Block, BlockHash, Network, Transaction, Txid, decode};
 use ltr_rpc::client::{Client, ClientError};
 use ltr_rpc::error::{INVALID_ADDRESS_OR_KEY, INVALID_PARAMETER};
 use ltr_rpc::health::STALE_TIP_SPACINGS;
-use ltr_wallet::ChainSource;
+use ltr_wallet::{ChainSource, Evicted, MAX_EVICTED, Unconfirmed};
 use serde_json::{Value, json};
 
 pub use ltr_wallet_api::node::{DEFAULT_CONF_TARGET, HeaderInfo, NodeApi};
@@ -101,6 +101,25 @@ impl NodeClient {
             .call(method, params)
             .map_err(|e| format!("{method}: {e}"))
     }
+
+    /// A mempool transaction's fee (units), virtual size, and the transactions in the mempool that
+    /// spend its outputs; `None` if the node does not hold it.
+    fn fee_and_children(&self, txid: &Txid) -> Option<(u64, u64, Vec<Txid>)> {
+        let v = self
+            .call("getmempoolentry", &[json!(txid.to_string())])
+            .ok()?;
+        let children = v
+            .get("spentby")
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |a| {
+                a.iter().filter_map(|t| parse(t, "txid").ok()).collect()
+            });
+        Some((
+            v.get("fee_units").and_then(Value::as_u64)?,
+            v.get("vsize").and_then(Value::as_u64)?,
+            children,
+        ))
+    }
 }
 
 impl NodeApi for NodeClient {
@@ -150,6 +169,42 @@ impl NodeApi for NodeClient {
             .and_then(Value::as_array)
             .is_some_and(|d| !d.is_empty());
         Some((fee, vsize, parents))
+    }
+
+    /// Asks for the block itself: what counts is that the node gives it. A height above the tip has
+    /// no block to miss.
+    fn has_block(&self, height: u32) -> Result<bool, String> {
+        let Some(hash) = self.block_hash(height)? else {
+            return Ok(true);
+        };
+        match self
+            .client
+            .call("getblock", &[json!(hash.to_string()), json!(0)])
+        {
+            Ok(_) => Ok(true),
+            Err(ClientError::Rpc { .. }) => Ok(false),
+            Err(e) => Err(format!("getblock: {e}")),
+        }
+    }
+
+    /// Follows `spentby` from `txid` to everything built on it. A replacement may evict at most
+    /// [`MAX_EVICTED`] transactions, so nothing is asked about past the first one too many. One that
+    /// left the mempool meanwhile is not evicted.
+    fn evicted(&self, txid: &Txid) -> Option<Evicted> {
+        let (fee, vsize, mut next) = self.fee_and_children(txid)?;
+        let mut evicted = Evicted::from([(*txid, Unconfirmed { fee, vsize })]);
+        while let Some(child) = next.pop() {
+            if evicted.len() > MAX_EVICTED {
+                break;
+            }
+            if !evicted.contains_key(&child)
+                && let Some((fee, vsize, children)) = self.fee_and_children(&child)
+            {
+                evicted.insert(child, Unconfirmed { fee, vsize });
+                next.extend(children);
+            }
+        }
+        Some(evicted)
     }
 
     /// The node's fee-rate estimate for confirmation within `target` blocks (units/vB).

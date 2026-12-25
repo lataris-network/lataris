@@ -2270,6 +2270,7 @@ dependencies = [
  "ltr-node",
  "ltr-primitives",
  "ltr-windows",
+ "rustix",
  "serde_json",
  "sha2 0.11.3",
  "sha3 0.12.0",

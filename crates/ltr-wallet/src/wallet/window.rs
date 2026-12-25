@@ -117,6 +117,7 @@ impl Wallet {
         }
         let mut batch = Batch::default();
         stage_meta(&mut batch, RESCAN_META.into(), None);
+        self.end_reread(&mut batch);
         self.store.commit(&batch)?;
         self.rescanning = false;
         tracing::info!("rescan complete: handing out addresses again");
@@ -196,8 +197,7 @@ impl Wallet {
             );
         }
         self.top_up(&mut batch);
-        Self::stage_rescanning(&mut batch);
-        let (removed, _) = self.stage_rollback(None, &mut batch);
+        let removed = self.begin_rescan(None, &mut batch);
         if let Err(e) = self.store.commit(&batch) {
             self.gap = before;
             return Err(e);

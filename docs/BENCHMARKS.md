@@ -2,7 +2,7 @@
 
 Criterion benchmarks in `benches/` (crate `ltr-benches`):
 ```sh
-scripts/heavy.sh cargo bench -p ltr-benches               # all; or --bench crypto / connect / transport
+scripts/heavy.sh cargo bench -p ltr-benches               # all; or --bench crypto / connect / transport / worst_case / policy_tree
 ```
 
 Measured 2026-12-05 on the reference machine: AMD Ryzen 5 5600H (6 cores, 12 threads), release
@@ -245,6 +245,71 @@ for the key) and 17 to 236 us without.
   download over many blocks (disk, memory pressure), invalid blocks (verification stops at the first bad
   signature), and the main network's own chain parameters (the rules measured are the same; its block would be
   built on a chain of 1,000-block maturity and a real proof of work, which costs one hash).
+
+## Worst-case policy-tree spends (`--bench policy_tree`, 2026-12-21)
+The ADR 0016-style question for policy-tree outputs (`0x05`: swaps, inheritance, vault delay; ADR 0019, active
+from genesis on every network): how long does the most expensive block of policy-tree spends take to verify,
+against a block of ordinary ML-DSA payments measured in the same run?
+```sh
+RAYON_NUM_THREADS=1 scripts/heavy.sh cargo bench -p ltr-benches --bench policy_tree   # one thread
+```
+
+**Machine and run:** the same model as above, an AMD Ryzen 5 5600H (6 cores, 12 threads, `sha_ni`), 13.8 GB of
+memory, Rust 1.100.1, `cargo bench` (release profile with thin LTO), one thread (`RAYON_NUM_THREADS=1`), run once
+on 2026-12-21 at 00:51 UTC. The machine was busy: other builds were queued behind the same lock and the load
+average was about 3.5 when the run began, so the spread columns are wide and some maxima are several times the
+median. The medians of the cold and signature-only columns are steady (their p25 to p75 ranges are within 1 to
+5 ms); the cache-warm column of the largest-witness block is not (see below). Each block figure is 21
+repetitions; each one-input figure 200.
+
+**What is timed.** As `worst_case`: a regtest chain of 101 blocks and a block 102 filled to main's 800,000 WU
+with real signatures, timed through `Chainstate::process_block` cold (empty signature cache) and warm, through
+`verify_tx_witnesses` over every transaction, and `check_block`. The policy-tree blocks take the limits of
+[PT-TREE] and [PT-LEAF]: a version 1 leaf (hash lock, so a 32-byte preimage too), eight path hashes (the most a
+path may have), and either one key or 16 keys all signing (the most signatures one input can demand: 16
+verifies, 9 tagged hashes for the path, and the leaf hash over its 31,295 bytes; 84,527 witness bytes, the
+largest witness a policy-tree input can have).
+
+| Block | Weight (of 800,000) | Txs, inputs | Witness bytes per input | ML-DSA verifies | **Connect, cold** (ms) | Connect, cache warm (ms) | Signature check alone (ms) | Cold, share of a 60 s interval |
+|---|---|---|---|---|---|---|---|---|
+| (a) P2PQH, 1-in-2-out | 798,217 (99.8%) | 137, 137 | 5,261 | 137 | **34.7** | 13.4 | 20.6 | 0.058% |
+| (a2) P2PQH, 4-in-1-out | 790,573 (98.8%) | 36, 144 | 5,261 | 144 | **33.0** | 20.1 | 21.7 | 0.055% |
+| (t1) tree, depth 8, 1-of-1 hash-lock leaf, 1-in-2-out | 795,517 (99.4%) | 129, 129 | 5,597 | 129 | **32.0** | 12.0 | 20.1 | 0.053% |
+| (t1x4) the same, 4-in-1-out | 792,941 (99.1%) | 34, 136 | 5,597 | 136 | **32.3** | 11.1 | 20.6 | 0.054% |
+| (t16) tree, depth 8, 16-of-16 hash-lock leaf, 1-in-2-out | 767,092 (95.9%) | 9, 9 | 84,527 | 144 | **34.1** | 56.6 (unstable) | 22.0 | 0.057% |
+
+Spread (ms): median, p25 to p75, min to max.
+
+| Block | Connect, cold | Connect, cache warm | Signature check alone |
+|---|---|---|---|
+| (a) | 34.7, 34.4 to 35.8, 32.1 to 40.4 | 13.4, 13.0 to 14.1, 11.5 to 27.4 | 20.6, 20.4 to 20.8, 20.3 to 23.9 |
+| (a2) | 33.0, 32.2 to 33.5, 30.4 to 41.0 | 20.1, 13.7 to 26.4, 8.7 to 33.3 | 21.7, 21.6 to 21.9, 21.3 to 24.6 |
+| (t1) | 32.0, 31.5 to 33.3, 30.9 to 38.8 | 12.0, 11.2 to 15.0, 10.6 to 30.4 | 20.1, 19.9 to 20.4, 19.8 to 25.3 |
+| (t1x4) | 32.3, 31.3 to 33.5, 29.3 to 53.5 | 11.1, 8.8 to 17.4, 8.4 to 36.2 | 20.6, 20.6 to 20.8, 20.4 to 22.7 |
+| (t16) | 34.1, 32.4 to 39.2, 31.7 to 85.1 | 56.6, 25.5 to 77.5, 9.9 to 109.2 | 22.0, 21.7 to 22.4, 21.6 to 24.6 |
+
+One input through the consensus path (microseconds, median, p25 to p75, min to max): a P2PQH input 148.9
+(148.8 to 149.3, 145.0 to 170.5) without the cache and 152.3 on a cache miss; the depth-8 one-key tree input
+150.3 (150.0 to 150.9, 146.4 to 167.9) and 155.1; the 16-of-16 tree input 2,408.5 (2,387.8 to 2,445.5, 2,345.2
+to 3,358.7) and 2,448.5, which is 150.5 us per signature.
+
+**What this says.**
+- **A block of policy-tree spends costs what a block of ordinary payments costs.** The worst block measured, 16-of-16
+  leaves at the deepest path, took 34.1 ms cold on one thread and 22.0 ms of signature checking, against 34.7 and
+  20.6 ms for P2PQH payments in the same run: 0.057% of the 60 s interval, the same as P2PQH within the spread.
+  The weight limit bounds the work: each signature slot carries 3,309 bytes and each key 1,953, so a full block
+  holds 129 to 144 ML-DSA verifies whatever the leaf, the same count as P2PQH (137) and 16-of-16 multisig (144).
+  The extra hashing of a tree spend (the leaf hash, eight path hashes, the preimage check, one tagged message per
+  signature) is about 1.4 us per input for a one-key leaf (150.3 against 148.9 us) and does not show at block level.
+- **A full day of worst-case blocks** (1,440) is about 1,440 x 34.1 ms = 49 s of verification on one thread, as for
+  P2PQH payments (arithmetic from the cold column).
+- **The warm figure of (t16) is not a measurement to rely on.** Its median (56.6 ms) is above its cold median and
+  its range runs from 9.9 to 109.2 ms; with nine 84 KB transactions per block the warm path's cache lookups hash
+  about 760 KB, but a spread this wide on a busy machine says more about the machine than about the code. Cold
+  is the worst case anyway (a block whose transactions no node had seen).
+- **Not measured here:** a CPU without SHA extensions (ML-DSA and the tree's tagged hashes would both be slower;
+  the tree's share is small), every core (this run is one thread only), and a quiet machine. The figures were
+  not repeated or tuned.
 
 ## Initial block download over P2P (`scripts/ibd_bench.py`, 2026-12-07)
 `python3 -I scripts/ibd_bench.py --rounds 200 --profiles default,small,default,small` on the machine above

@@ -219,11 +219,14 @@ fn parse_id(id: &str) -> std::result::Result<[u8; 16], RpcError> {
 impl SwapRuntime {
     /// The swaps of the wallet service `host` on `network`.
     pub fn new(host: Weak<dyn Host>, network: Network, config: SwapConfig) -> Self {
+        let http = config
+            .proxy
+            .map_or_else(|| UreqHttp::new(true), |p| UreqHttp::through(true, p));
         Self {
             host,
             config,
             networks: networks_for(network),
-            http: UreqHttp::new(true),
+            http,
             clock: Arc::new(SystemClock),
             live: Mutex::new(None),
             step_lock: Mutex::new(()),

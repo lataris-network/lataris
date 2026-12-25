@@ -190,56 +190,122 @@ fn reorg_across_non_matching_blocks() {
 /// is banned, and the scan goes on only on what the honest peers agree on.
 #[test]
 fn peer_with_wrong_filter_headers_is_detected() {
+    deadline(300, |dir| wrong_filter_headers(dir, None));
+}
+
+/// The same cross-check, word for word, with every connection made through a SOCKS5 proxy (Tor's
+/// place): one of the honest peers is an onion service the proxy alone can reach, by name. Every
+/// connection goes through the proxy with credentials of its own, the liar is caught as before, and
+/// no DNS seed or pinned name is looked up.
+#[test]
+fn the_filter_header_cross_check_runs_unchanged_through_a_proxy() {
+    // covers: [P2P-21] [P2P-22]
     deadline(300, |dir| {
-        let a = node(dir, "a", true);
-        let b = node(dir, "b", true);
-        b.connect(&a);
-        let reference = reference(dir);
-        let other = TestKey::new(77).lock();
-        mine_to(&a, 12, &other);
-        mine_to(&a, 1, &receive(&reference, 0));
-        mine_to(&a, 3, &other);
-        let tip = height(&a);
+        let onion = ltr_p2p::overlay::Overlay::parse(
+            "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion",
+        )
+        .unwrap();
+        wrong_filter_headers(dir, Some(onion));
+    });
+}
+
+/// [`peer_with_wrong_filter_headers_is_detected`], directly (`onion` `None`), or through a SOCKS5
+/// stand-in with node `b` reached as the onion service `onion`.
+fn wrong_filter_headers(dir: &std::path::Path, onion: Option<ltr_p2p::overlay::Overlay>) {
+    let a = node(dir, "a", true);
+    let b = node(dir, "b", true);
+    b.connect(&a);
+    let reference = reference(dir);
+    let other = TestKey::new(77).lock();
+    mine_to(&a, 12, &other);
+    mine_to(&a, 1, &receive(&reference, 0));
+    mine_to(&a, 3, &other);
+    let tip = height(&a);
+    sync_blocks(&[&a, &b], 60);
+    wait_index(&a);
+    wait_index(&b);
+    let liar = Liar::start(a.p2p_addr());
+
+    // Through the proxy, `b` is known by its onion's internal address, which nothing but the
+    // proxy can reach; the DNS seed is a name that would be looked up if anything were.
+    let proxy = onion.map(|o| Socks::start([(o.name(), b.p2p_addr())].into()));
+    let b_addr = onion.map_or(b.p2p_addr(), |o| {
+        std::net::SocketAddr::new(std::net::IpAddr::V6(o.internal_ip()), b.p2p_addr().port())
+    });
+    let routed = |cfg: &mut ltr_light::LightConfig| {
+        if let (Some(p), Some(o)) = (&proxy, onion) {
+            cfg.proxy = Some(p.addr);
+            cfg.overlays = vec![o];
+            cfg.dns_seeds = vec!["seed.invalid".into()];
+        }
+    };
+
+    let light1 = light_with(
+        &dir.join("light1"),
+        &[a.p2p_addr(), b_addr, liar.addr],
+        routed,
+    );
+    let w = restored(dir);
+    let src = source(&light1, &w);
+    sync_light(&w, &src, tip);
+    // New blocks, one at a time: the rounds about them ask every filter peer.
+    for _ in 0..3 {
+        mine_to(&a, 1, &other);
         sync_blocks(&[&a, &b], 60);
         wait_index(&a);
         wait_index(&b);
-        let liar = Liar::start(a.p2p_addr());
-
-        let light1 = light(
-            &dir.join("light1"),
-            &[a.p2p_addr(), b.p2p_addr(), liar.addr],
-        );
-        let w = restored(dir);
-        let src = source(&light1, &w);
-        sync_light(&w, &src, tip);
-        // New blocks, one at a time: the rounds about them ask every filter peer.
-        for _ in 0..3 {
-            mine_to(&a, 1, &other);
-            sync_blocks(&[&a, &b], 60);
-            wait_index(&a);
-            wait_index(&b);
-        }
-        wait_until("the liar to be banned", 120, || {
-            light1.is_banned(&liar.addr).unwrap()
-        });
-        let tip = height(&a);
-        sync_light(&w, &src, tip);
-        assert!(!light1.is_banned(&a.p2p_addr()).unwrap());
-        assert!(!light1.is_banned(&b.p2p_addr()).unwrap());
-        assert_eq!(light1.status().filter_headers, Some(tip));
-        assert_eq!(w.lock().unwrap().history().len(), 1);
-        light1.shutdown();
-
-        // One honest peer against the liar: the filter it serves does not hash to what it
-        // claimed, so it is banned, and nothing it disagreed on is taken.
-        let light2 = light(&dir.join("light2"), &[a.p2p_addr(), liar.addr]);
-        wait_until("the liar to be banned", 120, || {
-            light2.is_banned(&liar.addr).unwrap()
-        });
-        assert!(!light2.is_banned(&a.p2p_addr()).unwrap());
-        assert_eq!(light2.status().filter_headers, None);
-        light2.shutdown();
+    }
+    wait_until("the liar to be banned", 120, || {
+        light1.is_banned(&liar.addr).unwrap()
     });
+    let tip = height(&a);
+    sync_light(&w, &src, tip);
+    assert!(!light1.is_banned(&a.p2p_addr()).unwrap());
+    assert!(!light1.is_banned(&b_addr).unwrap());
+    assert_eq!(light1.status().filter_headers, Some(tip));
+    assert_eq!(w.lock().unwrap().history().len(), 1);
+    light1.shutdown();
+
+    // One honest peer against the liar: the filter it serves does not hash to what it
+    // claimed, so it is banned, and nothing it disagreed on is taken.
+    let light2 = light_with(&dir.join("light2"), &[a.p2p_addr(), liar.addr], routed);
+    wait_until("the liar to be banned", 120, || {
+        light2.is_banned(&liar.addr).unwrap()
+    });
+    assert!(!light2.is_banned(&a.p2p_addr()).unwrap());
+    assert_eq!(light2.status().filter_headers, None);
+    light2.shutdown();
+
+    if let (Some(p), Some(o)) = (proxy, onion) {
+        let seen = p.seen.lock().unwrap().clone();
+        let targets: std::collections::BTreeSet<String> =
+            seen.iter().map(|(t, _)| t.clone()).collect();
+        let want: std::collections::BTreeSet<String> = [
+            a.p2p_addr().to_string(),
+            format!("{}:{}", o.name(), b.p2p_addr().port()),
+            liar.addr.to_string(),
+        ]
+        .into();
+        assert_eq!(
+            targets, want,
+            "every peer through the proxy, the onion by name"
+        );
+        let users: std::collections::BTreeSet<&String> = seen.iter().map(|(_, u)| u).collect();
+        assert_eq!(
+            users.len(),
+            seen.len(),
+            "fresh credentials for every connection"
+        );
+        // Every connection the liar took came through the proxy: none was made directly.
+        let through = seen
+            .iter()
+            .filter(|(t, _)| *t == liar.addr.to_string())
+            .count();
+        assert_eq!(
+            liar.accepted.load(std::sync::atomic::Ordering::SeqCst),
+            through
+        );
+    }
 }
 
 /// A peer that serves no filters is used for headers but never asked for a filter (it would hang

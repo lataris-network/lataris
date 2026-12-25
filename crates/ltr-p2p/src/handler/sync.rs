@@ -557,6 +557,7 @@ impl Handler {
             ChainError::UnknownBlock(_)
             | ChainError::Storage(_)
             | ChainError::Corrupt(_)
+            | ChainError::Unjudged { .. }
             | ChainError::Pruned(_) => {
                 tracing::error!(peer = id, error = %e, "cannot process {what}");
             }

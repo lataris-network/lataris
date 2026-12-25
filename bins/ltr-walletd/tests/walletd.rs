@@ -434,17 +434,24 @@ fn walletd_end_to_end() {
     );
 
     // Reorganise blocks 100–102 away. The payment spends a coinbase that is immature below
-    // height 101, so the node cannot keep it: it is gone from B and dropped in A.
+    // height 101, so the node cannot keep it. A offers it again once the new chain is past its lock
+    // time (docs/WALLET.md, "Chain following"): B has it back, and nobody pays it again.
     let h100 = node.node.state().chain.block_hash(100).unwrap();
     node.node.invalidate_block(h100).unwrap();
-    node.mine(4, &a_addr);
+    assert_eq!(node.node.state().mempool.len(), 0);
+    node.mine(2, &a_addr);
+    a.wait_for("the payment offered again", |_| {
+        node.node.state().mempool.len() == 1
+    });
+    node.mine(2, &a_addr);
     assert_eq!(node.height(), 103);
     a.wait_synced(103);
     b.wait_synced(103);
-    a.wait_for("the payment to drop", |_| {
-        a.ok("gettransaction", &json!([txid]))["status"] == json!("dropped")
-    });
-    assert_eq!(units(&b.balances(), "total"), 0);
+    assert_eq!(
+        a.ok("gettransaction", &json!([txid]))["status"],
+        json!("confirmed")
+    );
+    assert_eq!(units(&b.balances(), "confirmed"), 1_250_000_000);
 
     // Restore from the mnemonic: same balance, same coins, same next address.
     let c = Walletd::start(&node, &tmp.path().join("c"));
@@ -610,7 +617,8 @@ fn walletd_end_to_end() {
     for x in [&a, &b, &w] {
         x.wait_synced(104);
     }
-    assert_eq!(units(&b.balances(), "confirmed"), 300_000_000);
+    let paid = 1_250_000_000 + 300_000_000;
+    assert_eq!(units(&b.balances(), "confirmed"), paid);
     w.wait_for("watch-only to match A", |i| i["balances"] == a.balances());
     assert_eq!(w.balances(), a.balances());
 
@@ -2005,9 +2013,7 @@ fn invoices_follow_payments_reorgs_and_restarts() {
     // height 101, so the node drops it, and every invoice it paid is unpaid again.
     let h100 = node.node.state().chain.block_hash(100).unwrap();
     node.node.invalidate_block(h100).unwrap();
-    node.mine(5, &a_addr);
-    assert_eq!(node.height(), 104);
-    b.wait_synced(104);
+    node.mine(1, &a_addr);
     b.wait_for("the payment to drop", |_| {
         invoice(&b, &exact["id"])["status"] == json!("unpaid")
     });
@@ -2019,6 +2025,21 @@ fn invoices_follow_payments_reorgs_and_restarts() {
             "{got}"
         );
         assert_eq!(got["txids"], json!([]));
+    }
+    // Once the new chain is past the payment's lock time A offers it again, and nobody pays twice.
+    node.mine(1, &a_addr);
+    b.wait_for("the payment offered again", |_| {
+        invoice(&b, &exact["id"])["status"] == json!("pending")
+    });
+    node.mine(1, &a_addr);
+    b.wait_synced(102);
+    for (inv, status) in [(&exact, "paid"), (&under, "underpaid"), (&over, "overpaid")] {
+        let got = invoice(&b, &inv["id"]);
+        assert_eq!(
+            (&got["status"], &got["confirmations"], &got["txids"]),
+            (&json!(status), &json!(1), &json!([txid])),
+            "{got}"
+        );
     }
     b.stop();
 }

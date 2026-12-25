@@ -251,6 +251,10 @@ fn a_torn_last_block_record_keeps_the_chain_up_to_the_block_before_it() {
         Err(ReindexError::LessWork(m)) => {
             assert!(m.contains("height 19") && m.contains("height 20"), "{m}");
             assert!(
+                !m.contains("start once without --reindex first"),
+                "no rule has a later height: {m}"
+            );
+            assert!(
                 m.contains("1 damaged") && m.contains("move chain.redb out"),
                 "{m}"
             );

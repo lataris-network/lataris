@@ -8,6 +8,7 @@ import type { Decoded, KeyBundle, RestoreShared, SharedInfo, SharedSetup, Wallet
 import { t } from "./i18n/t";
 import { type Refusal, sameJudgement } from "./signer";
 import { samePayment } from "./review";
+import { inFours } from "./text";
 
 /** The largest setup file saved and restored here: the largest call the service reads that carries every cosigner's keys
  * (`WEB_MAX_BUNDLE_BODY` in bins/ltr-walletd/src/web.rs), less what surrounds them; the desktop app saves files as large
@@ -99,7 +100,7 @@ export function pendingUnchecked(info: WalletInfo | undefined): boolean {
 
 /** A fingerprint or a key ID (40 digits) in groups of four characters, for reading aloud: `3fa9 02c1 d8e7 b456 …`. */
 export function groupFingerprint(id: string): string {
-  return (id.match(/.{1,4}/g) ?? []).join(" ");
+  return inFours(id).join(" ");
 }
 
 /** The default threshold for `n` cosigners: a majority (2 of 3, 3 of 5), never fewer than 1. */

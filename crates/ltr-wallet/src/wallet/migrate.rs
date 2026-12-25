@@ -6,6 +6,7 @@
 //! a savings lock is shown as its version and program, and the wallet pays into it itself
 //! (migration, or change of a savings spend).
 
+use ltr_consensus::WitnessRules;
 use ltr_primitives::{
     ActiveVersions, Amount, OutPoint, OutputLock, Transaction, TxIn, TxOut, Witness,
 };
@@ -18,7 +19,7 @@ use crate::coinselect::fee_for;
 use crate::derive::{KeyChain, coin_type};
 use crate::error::{Result, WalletError};
 use crate::fees::FeeLimits;
-use crate::pslt::{MAX_FEE_RATE, OutputRole, Pslt};
+use crate::pslt::{MAX_FEE_RATE, OutputRole, Pslt, strictest_rules};
 use crate::savings::{
     MAX_STANDARD_WEIGHT, SAVINGS_GAP, SavingsKey, SavingsKind, SavingsPath, derive_savings,
     weight_of,
@@ -244,51 +245,88 @@ impl Wallet {
     /// Whether this network gives versions 0x03 and 0x04 their meanings in the next block
     /// ([LOCK-6], [LOCK-7]): regtest only today.
     pub fn savings_active(&self) -> bool {
+        self.naming_rules().slh_dsa
+    }
+
+    /// The witness rules this wallet names locks by: the next block's. A wallet that follows no chain
+    /// (an offline signer) goes by those at genesis: it cannot tell whether a later height has been
+    /// reached, and below it a savings output is anyone-can-spend ([LOCK-5]), so it must not read as
+    /// a savings lock on the word of the machine that made the PSLT.
+    pub fn naming_rules(&self) -> WitnessRules {
+        let next = self.synced_height().map_or(0, |h| h.saturating_add(1));
+        self.params.witness_rules(next)
+    }
+
+    /// Whether this wallet offers savings now: hands out savings locks, pays savings addresses and
+    /// keeps change in them. From the activation height and a wait after it, both on the next block
+    /// ([`ltr_consensus::Params::savings_offered`]). A savings coin it holds can be spent as soon as
+    /// they are [active](Self::savings_active), offered or not.
+    pub fn savings_offered(&self) -> bool {
         self.params
-            .slh_dsa_active(self.synced_height().map_or(0, |h| h.saturating_add(1)))
+            .savings_offered(self.synced_height().map_or(0, |h| h.saturating_add(1)))
     }
 
     /// The savings address versions this wallet accepts and hands out (ADR 0020): 0x03 and
-    /// 0x04 where [`Self::savings_active`], none elsewhere.
+    /// 0x04 where [`Self::savings_offered`], none elsewhere.
     pub fn active_versions(&self) -> ActiveVersions {
-        ActiveVersions::savings(self.savings_active())
+        ActiveVersions::savings(self.savings_offered())
+    }
+
+    /// The witness rules this wallet sizes and signs its inputs under: the next block's. A wallet
+    /// that follows no chain (an offline signer) knows no height, so it goes by the strictest rules
+    /// its release schedules ([`strictest_rules`]): a signature made under them is valid at any
+    /// height, and without them it could never sign a savings input activated after genesis.
+    pub fn signing_rules(&self) -> WitnessRules {
+        self.synced_height().map_or_else(
+            || strictest_rules(self.params),
+            |h| self.params.witness_rules(h.saturating_add(1)),
+        )
     }
 
     /// Why savings are refused here, in words for the user.
     pub fn savings_inactive_reason(&self) -> String {
         let net = self.network().name();
+        let tip = self
+            .synced_height()
+            .map_or_else(|| "none (not synced)".to_owned(), |t| t.to_string());
+        let wait = self.params.savings_wait;
         match self.params.slh_dsa_activation {
             None => format!(
                 "P2SLH and hybrid outputs (versions 0x03 and 0x04) are not active on {net}: no \
                  activation height is set (ADR 0016; whether and when is not decided). \
                  Savings accounts work on regtest only"
             ),
+            Some(h) if wait > 0 => format!(
+                "P2SLH and hybrid outputs are active on {net} from height {h}, and wallets offer \
+                 them from height {}, {wait} blocks later, so that no short reorganisation can \
+                 take a new one back below the height, where anyone could spend it; this wallet \
+                 is at height {tip}",
+                h.saturating_add(wait)
+            ),
             Some(h) => format!(
                 "P2SLH and hybrid outputs are active on {net} from height {h}; this wallet is at \
-                 height {}",
-                self.synced_height()
-                    .map_or_else(|| "none (not synced)".to_owned(), |t| t.to_string())
+                 height {tip}"
             ),
         }
     }
 
-    /// Savings can be used now: an HD wallet on a network where they are active.
+    /// Savings can be used now: an HD wallet on a network where they are offered.
     pub fn check_savings(&self) -> Result<()> {
         if self.kind != WalletKind::Hd {
             return Err(WalletError::Invalid(
                 "only an HD wallet has savings keys: watch-only and multisig wallets do not".into(),
             ));
         }
-        if !self.savings_active() {
+        if !self.savings_offered() {
             return Err(WalletError::Invalid(self.savings_inactive_reason()));
         }
         Ok(())
     }
 
-    /// The lock this network recommends for savings: hybrid where it is active, otherwise none
+    /// The lock this network recommends for savings: hybrid where it is offered, otherwise none
     /// (P2PQH, which every coin already is).
     pub fn recommended_savings(&self) -> Option<SavingsKind> {
-        self.savings_active().then_some(SavingsKind::Hybrid)
+        self.savings_offered().then_some(SavingsKind::Hybrid)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -519,7 +557,8 @@ impl Wallet {
         kind: SavingsKind,
         seed: &[u8; 64],
     ) -> Result<bool> {
-        if self.kind != WalletKind::Hd || !pslt.savings_active() {
+        let rules = self.signing_rules();
+        if self.kind != WalletKind::Hd || !rules.slh_dsa {
             return Ok(false);
         }
         let Some(spent) = pslt.spent.get(i) else {
@@ -539,8 +578,10 @@ impl Wallet {
             return Ok(false);
         }
         match (kind, &secret.ml) {
-            (SavingsKind::P2slh, _) => pslt.sign_p2slh_input(i, &secret.slh)?,
-            (SavingsKind::Hybrid, Some(ml)) => pslt.sign_hybrid_input(i, ml, &secret.slh)?,
+            (SavingsKind::P2slh, _) => pslt.sign_p2slh_input(i, &secret.slh, rules)?,
+            (SavingsKind::Hybrid, Some(ml)) => {
+                pslt.sign_hybrid_input(i, ml, &secret.slh, rules)?;
+            }
             (SavingsKind::Hybrid, None) => return Ok(false),
         }
         Ok(true)
@@ -741,7 +782,7 @@ impl Wallet {
         )?;
         pslt.savings_paths = batch.coins.iter().map(|u| u.savings).collect();
         let fee = pslt.fee().unwrap_or(Amount::ZERO);
-        let weight = pslt.signed_weight();
+        let weight = pslt.signed_weight_with(self.signing_rules());
         if fee.units() < fee_for(weight, plan.fee_rate) || weight > MAX_STANDARD_WEIGHT {
             return Err(WalletError::Invalid(format!(
                 "internal: migration batch of weight {weight} with fee {fee}"

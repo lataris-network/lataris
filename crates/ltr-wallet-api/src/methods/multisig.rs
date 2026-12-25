@@ -12,8 +12,8 @@ use ltr_primitives::{Address, Network, OutputLock};
 use ltr_wallet::multisig::{SetupIds, bundle_key_id};
 use ltr_wallet::watchframes::{keys_from_multisig_frames, multisig_frames};
 use ltr_wallet::{
-    DEFAULT_WATCH_EXPORT, KeyChain, MultisigSetup, Wallet, WalletError, WatchKey, parse_watch_keys,
-    watch_bundle_json,
+    DEFAULT_WATCH_EXPORT, KeyChain, MultisigSetup, Wallet, WalletError, WalletKind, WatchKey,
+    parse_watch_keys, watch_bundle_json,
 };
 #[cfg(feature = "native")]
 use ltr_wallet::{Mnemonic, wallet::MultisigWords};
@@ -703,15 +703,19 @@ fn what_words(
 /// is the new setup ([`setup_json`]: its new fingerprint, for the cosigners to compare), `added` and
 /// `keys_left`; with `dry_run` the same, and nothing written. `setup_id`: the new setup's
 /// fingerprint as it was compared; another one's is refused before anything is written
-/// ([`check_setup_id`]). A browser session must give it (`setup_id_needed`), but for a dry run. Blocks
-/// already scanned are scanned again when the batch adds addresses: another device may have handed
-/// one out before.
+/// ([`check_setup_id`]). A browser session must give it (`setup_id_needed`), but for a dry run. Any
+/// other wallet than a shared one is refused (`not_multisig`). Blocks already scanned are scanned
+/// again when the batch adds addresses: another device may have handed one out before.
 pub(super) fn import_keys(svc: &dyn Host, p: &Params<'_>, own: Option<&UnlockOrigin>) -> R {
     let bundles = cosigner_bundles(svc, p, 0)?;
     let dry_run = p.opt_bool(1, "dry_run")?.unwrap_or(false);
     let expected = p.opt_str(2, "setup_id")?;
     let w = required(svc)?;
     let mut g = lock(&w);
+    // By its kind: a locked wallet with an encrypted database does not show its setup.
+    if g.kind() != WalletKind::Multisig {
+        return Err(not_multisig());
+    }
     refuse_without_unlock(&mut g, own)?;
     if dry_run {
         let before = g.multisig().map_or(0, key_count);

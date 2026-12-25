@@ -12,7 +12,7 @@ use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::wire::TimedAddr;
-use crate::{asmap, identity, io, onlynet, overlay, peer, presync, seeds};
+use crate::{asmap, identity, io, onlynet, overlay, peer, presync, seeds, torcontrol};
 
 pub use crate::handler::{BAN_SCORE, DISCOURAGE_SECS};
 
@@ -59,6 +59,8 @@ pub struct Timing {
     pub tx_batch: Duration,
     /// Retry interval for operator-added peers.
     pub retry: Duration,
+    /// The longest wait before an address that keeps failing is dialled again ([P2P-9]).
+    pub redial: Duration,
     /// Mean interval between feeler connections ([P2P-18]).
     pub feeler: Duration,
     /// How long an unchanged tip waits before one more outbound connection ([P2P-18]); `None`:
@@ -91,6 +93,7 @@ impl Default for Timing {
             tx_request: Duration::from_secs(60),
             tx_batch: Duration::from_millis(250),
             retry: Duration::from_secs(2),
+            redial: Duration::from_secs(60),
             feeler: Duration::from_secs(120),
             stale_tip: None,
             fixed_seeds_after: Duration::from_secs(60),
@@ -168,6 +171,30 @@ pub struct P2pConfig {
 }
 
 impl P2pConfig {
+    /// Add onion seeds ([P2P-23], [`seeds::onion_seeds`]) when this node can reach onion
+    /// addresses (a proxy for them, and an `--onlynet` that does not leave them out): their names
+    /// become known ([P2P-22]) and their addresses join the fixed seeds, dialled by name through
+    /// the proxy. Otherwise nothing changes.
+    pub fn add_onion_seeds(&mut self, seeds: &[(overlay::Overlay, u16)]) {
+        let reachable = self.onion_proxy.or(self.proxy).is_some()
+            && (self.onlynet.is_empty() || self.onlynet.contains(&onlynet::Reach::Onion));
+        if !reachable {
+            return;
+        }
+        for (o, port) in seeds {
+            if o.net != overlay::Net::Tor {
+                continue;
+            }
+            if !self.overlays.contains(o) {
+                self.overlays.push(*o);
+            }
+            let a = SocketAddr::new(IpAddr::V6(o.internal_ip()), *port);
+            if !self.fixed_seeds.contains(&a) {
+                self.fixed_seeds.push(a);
+            }
+        }
+    }
+
     /// Settings that cannot work together ([P2P-26], [P2P-27]), as a message for the operator.
     pub fn check(&self) -> Result<(), String> {
         use onlynet::Reach;
@@ -361,6 +388,32 @@ pub struct P2p {
     onion_local_addr: Option<SocketAddr>,
     user_agent: String,
     fingerprint: identity::Fingerprint,
+    /// The task keeping the onion service published through Tor's control port ([P2P-31]).
+    tor: Mutex<Option<tokio::task::AbortHandle>>,
+}
+
+/// The P2P service's side of the onion-service loop ([P2P-31]): each change goes to the
+/// message handler as an event, without waiting for it.
+struct TorHooks(Sender<Event>);
+
+impl torcontrol::Hooks for TorHooks {
+    fn published(&self, onion: overlay::Overlay, port: u16) {
+        let _ = self.0.send(Event::Call(Box::new(move |h: &mut Handler| {
+            h.set_tor_onion(Some((onion, port)));
+        })));
+    }
+
+    fn withdrawn(&self) {
+        let _ = self.0.send(Event::Call(Box::new(|h: &mut Handler| {
+            h.set_tor_onion(None);
+        })));
+    }
+
+    fn socks_port(&self, addr: SocketAddr) {
+        let _ = self.0.send(Event::Call(Box::new(move |h: &mut Handler| {
+            h.set_tor_socks(addr);
+        })));
+    }
 }
 
 impl P2p {
@@ -454,7 +507,47 @@ impl P2p {
             onion_local_addr,
             user_agent,
             fingerprint,
+            tor: Mutex::new(None),
         }))
+    }
+
+    /// Publish this node's onion service through Tor's control port and keep it published
+    /// ([P2P-31]): Tor's connections go to the onion listener ([P2P-27]), which must be open.
+    /// `first` is a session already authenticated (the start-up check of `--tor-only`). The
+    /// service is advertised as this node's own onion address while it is up.
+    pub fn start_tor_control(
+        &self,
+        mut cfg: torcontrol::Config,
+        first: Option<torcontrol::Session>,
+        rt: &Handle,
+    ) -> std::io::Result<()> {
+        cfg.target = self.onion_local_addr.ok_or_else(|| {
+            std::io::Error::other(
+                "an onion service through Tor's control port needs the onion listener",
+            )
+        })?;
+        let hooks = Arc::new(TorHooks(
+            self.events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        ));
+        let task = rt.spawn(torcontrol::run(cfg, first, hooks)).abort_handle();
+        if let Some(old) = self
+            .tor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(task)
+        {
+            old.abort();
+        }
+        Ok(())
+    }
+
+    /// This node's own overlay addresses as it advertises them now: `--externalip`'s, and the
+    /// onion service published through Tor's control port while it is up ([P2P-22], [P2P-31]).
+    pub fn own_overlays(&self) -> Result<Vec<(overlay::Overlay, u16)>, Stopped> {
+        self.query(|h| h.own_overlays())
     }
 
     /// This node's identity fingerprint ([P2P-16]): what other operators pin.
@@ -600,6 +693,15 @@ impl P2p {
 
     /// Disconnect everyone, save `peers.dat` and `banlist.dat`, and stop the handler thread.
     pub fn shutdown(&self) {
+        // The onion service ends with the control connection ([P2P-31]).
+        if let Some(t) = self
+            .tor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            t.abort();
+        }
         for l in [&self.listener, &self.onion_listener].into_iter().flatten() {
             l.abort();
         }
@@ -621,6 +723,49 @@ impl P2p {
 #[allow(clippy::expect_used, clippy::panic)]
 mod contained_tests {
     use super::*;
+
+    #[test]
+    fn onion_seeds_join_the_fixed_seeds_only_where_onions_can_be_reached() {
+        // covers: [P2P-23]
+        let seed = overlay::Overlay {
+            net: overlay::Net::Tor,
+            key: [4; 32],
+        };
+        let i2p = overlay::Overlay {
+            net: overlay::Net::I2p,
+            key: [5; 32],
+        };
+        let internal = SocketAddr::new(IpAddr::V6(seed.internal_ip()), 47_333);
+        let proxy: SocketAddr = "127.0.0.1:9050".parse().expect("addr");
+        // No proxy for onions, or an --onlynet without onion: nothing changes.
+        for mut c in [
+            P2pConfig::default(),
+            P2pConfig {
+                proxy: Some(proxy),
+                onlynet: vec![onlynet::Reach::Ipv4],
+                ..P2pConfig::default()
+            },
+        ] {
+            c.add_onion_seeds(&[(seed, 47_333)]);
+            assert!(c.fixed_seeds.is_empty() && c.overlays.is_empty());
+        }
+        for mut c in [
+            P2pConfig {
+                proxy: Some(proxy),
+                onlynet: vec![onlynet::Reach::Onion],
+                ..P2pConfig::default()
+            },
+            P2pConfig {
+                onion_proxy: Some(proxy),
+                ..P2pConfig::default()
+            },
+        ] {
+            c.add_onion_seeds(&[(seed, 47_333), (i2p, 1), (seed, 47_333)]);
+            assert_eq!(c.fixed_seeds, [internal]);
+            assert_eq!(c.overlays, [seed]);
+            assert!(c.check().is_ok());
+        }
+    }
 
     #[test]
     fn a_panic_on_the_handler_thread_stops_the_node() {

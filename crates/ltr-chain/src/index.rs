@@ -19,6 +19,10 @@ pub const MANUAL: u8 = 16;
 /// The block was stored and connected, and its data or undo data has since been deleted by
 /// pruning ([CHAIN-5]). [`HAVE_DATA`] stays set, so the chain above it stays linked.
 pub const PRUNED: u8 = 32;
+/// The block's witnesses were judged, when it was connected or since, by a release that records the
+/// heights of the rules it judges by ([CHAIN-8]). Set only at or above such a height; a release from
+/// before the record connects blocks without it.
+pub const JUDGED: u8 = 64;
 
 /// What the node knows about one block.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,7 +36,7 @@ pub struct BlockEntry {
     /// Cumulative work up to and including this block ([CHAIN-1]).
     pub chainwork: U256,
     /// Status bits ([`HAVE_DATA`], [`VALID`], [`FAILED`], [`FAILED_CHILD`], [`MANUAL`],
-    /// [`PRUNED`]).
+    /// [`PRUNED`], [`JUDGED`]).
     pub status: u8,
     /// Arrival order; earlier wins ties in chain selection.
     pub seq: u64,

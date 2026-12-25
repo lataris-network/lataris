@@ -2523,6 +2523,144 @@ async fn an_onion_peer_is_dialled_by_name_through_the_onion_proxy() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// [P2P-31]: the onion service through Tor's control port.
+
+/// A stand-in for Tor's control port: no authentication (loopback), and `ADD_ONION` answered with
+/// `service`. While `up` is false it closes every connection at once; `cut` closes the open
+/// ones. Every line it is sent is recorded. No Tor runs.
+struct ControlStandIn {
+    addr: SocketAddr,
+    seen: Arc<std::sync::Mutex<Vec<String>>>,
+    up: Arc<std::sync::atomic::AtomicBool>,
+    cut: Arc<tokio::sync::Notify>,
+}
+
+async fn control_stand_in(service: ltr_p2p::overlay::Overlay) -> ControlStandIn {
+    use std::sync::atomic::Ordering;
+    use tokio::io::AsyncBufReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let cut = Arc::new(tokio::sync::Notify::new());
+    let (log, is_up, cutter) = (Arc::clone(&seen), Arc::clone(&up), Arc::clone(&cut));
+    let id = service.name().trim_end_matches(".onion").to_owned();
+    tokio::spawn(async move {
+        loop {
+            let Ok((c, _)) = listener.accept().await else {
+                return;
+            };
+            if !is_up.load(Ordering::SeqCst) {
+                continue; // dropped: closed at once
+            }
+            let (log, cutter, id) = (Arc::clone(&log), Arc::clone(&cutter), id.clone());
+            tokio::spawn(async move {
+                let (rd, mut wr) = c.into_split();
+                let mut rd = tokio::io::BufReader::new(rd);
+                let key = format!("ED25519-V3:{}==", "B".repeat(86));
+                loop {
+                    let mut line = String::new();
+                    tokio::select! {
+                        r = rd.read_line(&mut line) => if r.ok()? == 0 { return Some(()) },
+                        () = cutter.notified() => return Some(()),
+                    }
+                    let line = line.trim_end().to_owned();
+                    log.lock().unwrap().push(line.clone());
+                    let answer = if line == "PROTOCOLINFO 1" {
+                        "250-PROTOCOLINFO 1\r\n250-AUTH METHODS=NULL\r\n250 OK\r\n".to_owned()
+                    } else if line == "AUTHENTICATE" {
+                        "250 OK\r\n".to_owned()
+                    } else if line.starts_with("ADD_ONION NEW:ED25519-V3 ") {
+                        format!("250-ServiceID={id}\r\n250-PrivateKey={key}\r\n250 OK\r\n")
+                    } else if line.starts_with(&format!("ADD_ONION {key} ")) {
+                        format!("250-ServiceID={id}\r\n250 OK\r\n")
+                    } else {
+                        "510 Unrecognized command\r\n".to_owned()
+                    };
+                    wr.write_all(answer.as_bytes()).await.ok()?;
+                }
+            });
+        }
+    });
+    ControlStandIn {
+        addr,
+        seen,
+        up,
+        cut,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_onion_service_tor_publishes_is_advertised_while_it_is_up() {
+    // covers: [P2P-31] [P2P-22] [P2P-27]
+    use ltr_p2p::wire::PeerAddr;
+    use std::sync::atomic::Ordering;
+    let service = onion(5);
+    let tor = control_stand_in(service).await;
+    let dir = tempfile::tempdir().unwrap();
+    let n = TestNode::start(|c| c.onion_listen = Some("127.0.0.1:0".parse().unwrap()));
+    let onion_listener = n.p2p.onion_local_addr().unwrap();
+    let mut cfg = ltr_p2p::torcontrol::Config::new(
+        tor.addr,
+        dir.path().join(ltr_p2p::torcontrol::KEY_FILE),
+        47_333,
+    );
+    cfg.timing.backoff_min = Duration::from_millis(100);
+    cfg.timing.backoff_max = Duration::from_millis(200);
+    n.p2p
+        .start_tor_control(cfg, None, &Handle::current())
+        .unwrap();
+    wait_for("the onion service", 10, || {
+        n.p2p.own_overlays().unwrap() == [(service, 47_333)]
+    })
+    .await;
+    // Tor was told to send the service's connections to the onion listener.
+    assert!(
+        tor.seen.lock().unwrap().contains(&format!(
+            "ADD_ONION NEW:ED25519-V3 Port=47333,{onion_listener}"
+        )),
+        "{:?}",
+        tor.seen.lock().unwrap()
+    );
+    // A peer arriving through the service is an onion peer and hears the name after the handshake.
+    let mut via_tor = Raw::connect([127, 0, 0, 2], onion_listener).await;
+    via_tor.handshake_addrnet().await;
+    let own = via_tor
+        .expect("addrnet", |m| match m {
+            Message::AddrV2(l) => Some(l),
+            _ => None,
+        })
+        .await;
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0].addr, PeerAddr::Overlay(service, 47_333));
+    wait_for("the onion peer", 10, || networks_of(&n) == ["onion"]).await;
+
+    // Tor goes away: the service went with the connection, and is no longer advertised.
+    tor.up.store(false, Ordering::SeqCst);
+    tor.cut.notify_waiters();
+    wait_for("the service withdrawn", 10, || {
+        n.p2p.own_overlays().unwrap().is_empty()
+    })
+    .await;
+    // Tor is back: the same service, with the saved key.
+    tor.up.store(true, Ordering::SeqCst);
+    wait_for("the service again", 10, || {
+        n.p2p.own_overlays().unwrap() == [(service, 47_333)]
+    })
+    .await;
+    let adds: Vec<String> = tor
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.starts_with("ADD_ONION"))
+        .cloned()
+        .collect();
+    assert_eq!(adds.len(), 2, "{adds:?}");
+    assert!(adds[1].starts_with("ADD_ONION ED25519-V3:"), "{adds:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
 // [P2P-23]: bootstrapping.
 
 fn outbound_peers(n: &TestNode) -> usize {
@@ -2725,6 +2863,174 @@ async fn a_dead_address_among_living_ones_is_given_up() {
     assert_eq!(worth_trying(dir.path()), [peer.addr()].into());
 }
 
+/// A listener that closes every connection at once, and how many it took.
+async fn closes_at_once(ip: &str) -> (SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let taken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&taken);
+    tokio::spawn(async move {
+        while listener.accept().await.is_ok() {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    (addr, taken)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_address_that_keeps_failing_is_dialled_ever_less_often() {
+    // covers: [P2P-9]
+    use std::sync::atomic::Ordering::SeqCst;
+    let (bad, taken) = closes_at_once("127.0.0.2").await;
+    let n = TestNode::start(|c| {
+        c.listen = None;
+        // One connection for each dial.
+        c.v2_transport = false;
+    });
+    assert!(n.p2p.add_address(bad).unwrap());
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    // After 0, 0.5, 1.5, 3.5, 7.5 and 15.5 s and up to a second more each time, not every second.
+    let dials = taken.load(SeqCst);
+    assert!((4..=6).contains(&dials), "{dials} dials in 16 s");
+
+    // Others are dialled at once meanwhile, and the first that answers ends the wait.
+    let peer = TestNode::start(|_| {});
+    let start = Instant::now();
+    assert!(n.p2p.add_address(peer.addr()).unwrap());
+    wait_for("the other address", 5, || outbound_peers(&n) >= 1).await;
+    wait_for("the end of the wait", 5, || taken.load(SeqCst) > dials).await;
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+/// A peer that completes the handshake and then sends a malformed message, each time it is dialled;
+/// and when that was.
+async fn misbehaves(ip: &str) -> (SocketAddr, Arc<std::sync::Mutex<Vec<Instant>>>) {
+    let listener = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let dialled = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = Arc::clone(&dialled);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            log.lock().unwrap().push(Instant::now());
+            tokio::spawn(async move {
+                let mut raw = Raw { stream };
+                raw.handshake().await;
+                // An empty inventory with a byte too many: length and checksum fit.
+                let mut bad = frame(MAGIC, &Message::Inv(vec![]));
+                bad.push(0);
+                let len = u32::try_from(bad.len() - 24).unwrap();
+                bad[16..20].copy_from_slice(&len.to_le_bytes());
+                let sum = ltr_crypto::hash::sha256d(&bad[24..]);
+                bad[20..24].copy_from_slice(&sum.as_bytes()[..4]);
+                let _ = raw.stream.write_all(&bad).await;
+                raw.closed_within(20).await;
+            });
+        }
+    });
+    (addr, dialled)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whoever_answers_through_a_proxy_cannot_have_an_address_discouraged() {
+    // covers: [P2P-10] [P2P-21]
+    let redial = Duration::from_secs(3);
+    let start = |proxy: Option<SocketAddr>, onion_proxy: Option<SocketAddr>| {
+        TestNode::start(|c| {
+            c.listen = None;
+            c.v2_transport = false;
+            c.proxy = proxy;
+            c.onion_proxy = onion_proxy;
+            c.timing.redial = redial;
+        })
+    };
+    // Reached directly, the address is the peer's.
+    let (bad, dialled) = misbehaves("127.0.0.2").await;
+    let n = start(None, None);
+    assert!(n.p2p.add_address(bad).unwrap());
+    wait_for("the discouragement", 10, || {
+        n.p2p.banned().unwrap().len() == 1
+    })
+    .await;
+    assert_eq!(dialled.lock().unwrap().len(), 1);
+
+    // Through a proxy it may be the exit's doing: nothing is discouraged, and the address is dialled
+    // again, but not at once, whether the node chose it or the operator did.
+    for manual in [false, true] {
+        let (bad, dialled) = misbehaves("127.0.0.3").await;
+        let n = start(Some(socks5_proxy(false).await.0), None);
+        if manual {
+            n.p2p.add_node(bad, AddNode::Add).unwrap().unwrap();
+        } else {
+            assert!(n.p2p.add_address(bad).unwrap());
+        }
+        wait_for("the second dial", 20, || dialled.lock().unwrap().len() >= 2).await;
+        let at = dialled.lock().unwrap().clone();
+        assert!(at[1] - at[0] >= redial, "{:?}", at[1] - at[0]);
+        assert_eq!(n.p2p.banned().unwrap().len(), 0);
+    }
+
+    // An onion address is its peer's key: no exit answers for it.
+    let (bad, _) = misbehaves("127.0.0.4").await;
+    let name = onion(12);
+    let (proxy, _) = socks5_names([(name.name(), bad)].into_iter().collect()).await;
+    let n = start(None, Some(proxy));
+    n.p2p.register_overlay(name).unwrap();
+    n.p2p
+        .add_node(
+            SocketAddr::new(name.internal_ip().into(), 47_573),
+            AddNode::Add,
+        )
+        .unwrap()
+        .unwrap();
+    wait_for("the discouragement of the onion address", 10, || {
+        n.p2p.banned().unwrap().len() == 1
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_discouraged_seed_is_tried_again_by_a_node_without_peers() {
+    // covers: [P2P-10] [P2P-23]
+    // As an earlier version left it: the fixed seed discouraged for what a proxy's exit did.
+    let peer = TestNode::start(|_| {});
+    let seed = peer.addr();
+    let until = ltr_node::now() + 24 * 60 * 60;
+    for banned in [false, true] {
+        let mut bans = ltr_p2p::banlist::BanList::default();
+        if banned {
+            bans.ban(seed.ip(), until);
+        } else {
+            bans.discourage(seed.ip(), until);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("regtest")).unwrap();
+        std::fs::write(
+            dir.path().join("regtest").join("banlist.dat"),
+            bans.serialize(),
+        )
+        .unwrap();
+        let proxy = socks5_proxy(false).await.0;
+        let n = TestNode::start_with(
+            |nc| nc.datadir = dir.path().to_path_buf(),
+            |c| {
+                c.listen = None;
+                c.proxy = Some(proxy);
+                c.fixed_seeds = vec![seed];
+                c.timing.fixed_seeds_after = Duration::from_millis(500);
+            },
+        );
+        if banned {
+            // The operator's own ban stays.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            assert_eq!(outbound_peers(&n), 0);
+            assert_eq!(n.p2p.banned().unwrap().len(), 1);
+        } else {
+            wait_for("the seed", 20, || outbound_peers(&n) == 1).await;
+            assert_eq!(n.p2p.banned().unwrap().len(), 0);
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_alone_looks_its_seeds_up_again() {
     // covers: [P2P-23]
@@ -2752,6 +3058,61 @@ async fn a_node_alone_looks_its_seeds_up_again() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tor_only_node_finds_its_first_peer_through_an_onion_seed_by_the_proxy_alone() {
+    // covers: [P2P-23] [OPS-2]
+    use ltr_p2p::onlynet::Reach;
+    // The onion seed (reached through the proxy by name), and clearnet seeds it must never reach.
+    let hidden = TestNode::start(|_| {});
+    let clear_seed = TestNode::start(|_| {});
+    let seed = onion(11);
+    let (proxy, seen) = socks5_names([(seed.name(), hidden.addr())].into_iter().collect()).await;
+    let lookups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counting = {
+        let lookups = Arc::clone(&lookups);
+        ltr_p2p::seeds::Resolver::new(move |host, port| {
+            lookups.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ltr_p2p::seeds::resolve(host, port)
+        })
+    };
+    // What `latarisd --tor-only` sets, with a test seed list in place of the network's (empty) one.
+    let n = TestNode::start(|c| {
+        c.listen = None;
+        c.onlynet = vec![Reach::Onion];
+        c.proxy = Some(proxy);
+        c.onion_proxy = Some(proxy);
+        c.dns_resolver = counting;
+        c.dns_seeds = vec![format!("localhost:{}", clear_seed.addr().port())];
+        c.fixed_seeds = vec![clear_seed.addr()];
+        c.timing.fixed_seeds_after = Duration::from_millis(500);
+        c.add_onion_seeds(&[(seed, 47_333)]);
+    });
+    wait_for("an outbound peer from the onion seed", 30, || {
+        outbound_peers(&n) == 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(networks_of(&n), ["onion"]);
+    let asked = seen.lock().unwrap().clone();
+    assert!(
+        !asked.is_empty() && asked.iter().all(|s| *s == seed.name()),
+        "only the onion seed, by name, through the proxy: {asked:?}"
+    );
+    assert_eq!(
+        lookups.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no DNS name looked up"
+    );
+    assert!(
+        clear_seed.p2p.peers().unwrap().is_empty(),
+        "no clearnet seed dialled"
+    );
+    // The network lists themselves are empty: no onion seed exists yet.
+    for net in [Network::Main, Network::Devnet, Network::Regtest] {
+        assert!(ltr_p2p::seeds::onion_seeds(net).is_empty(), "{net:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_dns_seed_is_looked_up_through_a_proxy() {
     // covers: [P2P-23]
     let a = TestNode::start(|_| {});
@@ -2768,6 +3129,89 @@ async fn no_dns_seed_is_looked_up_through_a_proxy() {
         "no DNS answer was added"
     );
     assert_eq!(outbound_peers(&b), 0);
+}
+
+/// Every way a node finds clearnet peers (named with `--connect`-like and `--addnode` settings, the
+/// fixed seeds, DNS seeds), each a peer of its own, as `(peers, settings, lookups)`: `lookups` counts
+/// the names asked of the system resolver's stand-in, which answers with the last peer.
+fn every_clearnet_source() -> (
+    [TestNode; 3],
+    impl Fn(&mut P2pConfig),
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let peers = [(); 3].map(|()| TestNode::start(|_| {}));
+    let [named, fixed, by_dns] = [0, 1, 2].map(|i: usize| peers[i].addr());
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&lookups);
+    let resolver = ltr_p2p::seeds::Resolver::new(move |_, _| {
+        count.fetch_add(1, Ordering::SeqCst);
+        vec![by_dns]
+    });
+    let settings = move |c: &mut P2pConfig| {
+        c.listen = None;
+        c.addnode = vec![named];
+        c.fixed_seeds = vec![fixed];
+        c.timing.fixed_seeds_after = Duration::from_millis(500);
+        c.dns_seeds = vec!["dns-seed.invalid".into()];
+        c.dns_resolver = resolver.clone();
+    };
+    (peers, settings, lookups)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_a_proxy_no_peer_seed_or_lookup_goes_around_it() {
+    // covers: [P2P-21] [P2P-23]
+    use std::sync::atomic::Ordering;
+    let reached = |t: &TestNode| !t.p2p.peers().unwrap().is_empty();
+
+    // Without a proxy the same settings reach the named peer directly and look the seed's name up:
+    // what the two cases below find missing would be seen.
+    let (peers, settings, lookups) = every_clearnet_source();
+    let direct = TestNode::start(&settings);
+    wait_for("the named peer, directly", 20, || reached(&peers[0])).await;
+    wait_for("the DNS seed looked up", 20, || {
+        lookups.load(Ordering::SeqCst) > 0
+    })
+    .await;
+    drop(direct);
+
+    // A proxy that refuses every target: each peer the node knows is asked of it, and nothing
+    // arrives anywhere, nor is a name looked up.
+    let (peers, settings, lookups) = every_clearnet_source();
+    let (proxy, seen) = socks5_proxy(true).await;
+    let n = TestNode::start(|c| {
+        settings(c);
+        c.proxy = Some(proxy);
+    });
+    wait_for("the named peer and the fixed seed asked", 40, || {
+        let seen = seen.lock().unwrap();
+        [0, 1].iter().all(|i: &usize| {
+            let a = peers[*i].addr();
+            seen.iter().any(|(t, _)| *t == a)
+        })
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!peers.iter().any(reached), "a direct connection");
+    assert_eq!(lookups.load(Ordering::SeqCst), 0, "a name was looked up");
+    assert_eq!(outbound_peers(&n), 0);
+    drop(n);
+
+    // A proxy that is off: the same, with nobody asked.
+    let (peers, settings, lookups) = every_clearnet_source();
+    let off = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let n = TestNode::start(|c| {
+        settings(c);
+        c.proxy = Some(off);
+    });
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(!peers.iter().any(reached), "a direct connection");
+    assert_eq!(lookups.load(Ordering::SeqCst), 0, "a name was looked up");
+    assert_eq!(outbound_peers(&n), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -22,6 +22,7 @@ import { usePageTitle } from "../layout";
 import { minedCoinsWait, paymentVerified } from "../network";
 import { sharedOf } from "../shared";
 import { displayLabel } from "../text";
+import { useVaultInfo, type VaultAlert, vaultAlerts } from "../vaults";
 import { useLoaded } from "../wallet";
 import { Block, QueryView } from "./common";
 import { GetTestCoins } from "./GetTestCoins";
@@ -62,7 +63,13 @@ export function StatusBadge({ tx }: { tx: HistoryTx }) {
   return <Status kind="failed">{tr("overview.dropped")}</Status>;
 }
 
+/** What the recovery key's claim took from a vault of this wallet, when that is all `tx` is to it. */
+function claimedUnits(tx: HistoryTx): number | undefined {
+  return tx.received_units === 0 && tx.sent_units === 0 ? tx.vault_claim_units : undefined;
+}
+
 export function txKind(tx: HistoryTx): string {
+  if (claimedUnits(tx) !== undefined) return tr("vaults.state_claimed");
   if (tx.coinbase) return tr("overview.mined");
   const net = tx.received_units - tx.sent_units;
   if (tx.sent_units === 0) return tr("overview.received");
@@ -120,7 +127,8 @@ export function HistoryTable({ rows, caption, captionShown = false }: { rows: Hi
           {
             header: tr("overview.amount_ltr"),
             align: "end",
-            cell: (t) => <Amount units={netUnits(t)} signed mode="ledger" ticker={false} />,
+            // A claim moved coins of a vault, not of the balance: its amount has no sign.
+            cell: (t) => <Amount units={claimedUnits(t) ?? netUnits(t)} signed={claimedUnits(t) === undefined} mode="ledger" ticker={false} />,
           },
         ]}
       />
@@ -189,6 +197,19 @@ function HealthCard({ h }: { h: WalletHealth }) {
   );
 }
 
+/** What the owner of a vault has to know now ([`vaultAlerts`]), each with the way to the vault. */
+export function VaultAlerts({ alerts }: { alerts: VaultAlert[] }) {
+  return (
+    <>
+      {alerts.map((a) => (
+        <p key={a.id} className="notice notice-warn" role="alert">
+          <strong>{a.name}</strong> {a.text} <Link to="/vaults">{tr("vaults.vaults")}</Link>
+        </p>
+      ))}
+    </>
+  );
+}
+
 export function OverviewPage() {
   usePageTitle(tr("overview.overview"));
   useTick(15_000);
@@ -197,6 +218,7 @@ export function OverviewPage() {
   const recent = useQuery({ queryKey: ["history", "recent"], queryFn: () => wallet.history(5, 0) });
   const health = useQuery({ queryKey: ["health"], queryFn: () => wallet.health() });
   const events = useQuery({ queryKey: ["events"], queryFn: () => wallet.events(20) });
+  const vaultInfo = useVaultInfo();
   const reorgs = recentReorgs(events.data ?? [], Date.now() / 1000);
   if (!info) return null;
   const b = info.balances;
@@ -221,6 +243,7 @@ export function OverviewPage() {
             {tr("overview.balances_are_complete_when_it_is")}
           </p>
         )}
+        <VaultAlerts alerts={vaultAlerts(vaultInfo.data)} />
         {sharedOf(info)?.setup_saved === false && (
           <div className="notice notice-warn">
             <p>

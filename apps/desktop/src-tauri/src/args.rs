@@ -26,14 +26,28 @@ pub fn node_args(s: &Settings, ports: Ports) -> Vec<OsString> {
         v.push("--prune".into());
         v.push(s.prune_mib.to_string().into());
     }
+    // Through Tor (docs/NODE.md, "Tor and I2P"): a clearnet listener would show the node's IP
+    // address, so with Tor other nodes connect in only through its onion service.
+    if let Some(t) = &s.tor {
+        v.push("--proxy".into());
+        v.push(t.socks.to_string().into());
+        if t.only {
+            v.push("--tor-only".into());
+        }
+        if let Some(c) = t.control {
+            v.push("--torcontrol".into());
+            v.push(c.to_string().into());
+        }
+    }
     // Other nodes may connect in: listen on every address, on the app's own P2P port (the router
     // has to forward it, which the app's Settings screen explains).
-    if s.accept_incoming {
+    if s.accept_incoming && s.tor.is_none() {
         v.push("--listen".into());
         v.push("--p2pbind".into());
         v.push("0.0.0.0".into());
     }
-    // Checked by `Settings::validate` to be plain IP addresses, so none can pass as another flag.
+    // Checked by `Settings::validate` to be IP addresses or onion names, so none can pass as another
+    // flag.
     for p in &s.peers {
         v.push("--addnode".into());
         v.push(p.into());
@@ -92,6 +106,12 @@ pub fn wallet_args(s: &Settings, ports: Ports, web_dir: &Path) -> Vec<OsString> 
     if let Some(d) = s.swap_eth_deployment_file() {
         v.push("--swap-eth-deployment".into());
         v.push(d.into_os_string());
+    }
+    // Those servers and the makers are the only ones elsewhere that the wallet service connects to
+    // (the node is this computer's, or nearby: `Settings::validate`): with Tor on, through Tor.
+    if let Some(t) = &s.tor {
+        v.push("--swap-proxy".into());
+        v.push(t.socks.to_string().into());
     }
     v
 }
@@ -170,11 +190,102 @@ mod tests {
             swap_esplora: None,
             swap_eth_rpc: None,
             swap_eth_deployment: None,
+            tor: None,
         }
     }
 
     fn strings(v: &[OsString]) -> Vec<String> {
         v.iter().map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn tor_is_off_by_default_and_passes_its_three_options_when_set() {
+        use crate::config::{Settings, TorSettings, default_tor_socks};
+        let ports = Ports::of(Network::Main);
+        let mut st = s(Network::Main, 0);
+        st.accept_incoming = true;
+        let plain = strings(&node_args(&st, ports));
+        assert!(plain.contains(&"--listen".to_owned()));
+        for flag in ["--proxy", "--tor-only", "--torcontrol"] {
+            assert!(!plain.contains(&flag.to_owned()), "{flag}");
+        }
+        // A file from before the setting, or one without it: no Tor.
+        let file: Settings =
+            serde_json::from_str(r#"{"network":"main","datadir":"/data/my ltr"}"#).unwrap();
+        assert_eq!(file.tor, None);
+        let with: Settings =
+            serde_json::from_str(r#"{"network":"main","datadir":"/data/my ltr","tor":{}}"#)
+                .unwrap();
+        assert_eq!(
+            with.tor,
+            Some(TorSettings {
+                socks: default_tor_socks(),
+                only: false,
+                control: None,
+            })
+        );
+        // Through Tor, clearnet peers too: no clearnet listener, whatever accept_incoming says.
+        st.tor = with.tor;
+        let v = strings(&node_args(&st, ports));
+        assert!(v.windows(2).any(|w| w == ["--proxy", "127.0.0.1:9050"]));
+        assert!(!v.contains(&"--listen".to_owned()) && !v.contains(&"0.0.0.0".to_owned()));
+        assert!(!v.contains(&"--tor-only".to_owned()));
+        // Tor only, with an onion service through the control port.
+        st.tor = Some(TorSettings {
+            socks: "127.0.0.1:9150".parse().unwrap(),
+            only: true,
+            control: Some("127.0.0.1:9151".parse().unwrap()),
+        });
+        assert_eq!(st.tor.as_ref().unwrap().validate(), Ok(()));
+        let v = strings(&node_args(&st, ports));
+        assert!(v.windows(2).any(|w| w == ["--proxy", "127.0.0.1:9150"]));
+        assert!(v.contains(&"--tor-only".to_owned()));
+        assert!(
+            v.windows(2)
+                .any(|w| w == ["--torcontrol", "127.0.0.1:9151"])
+        );
+        // A port of 0 is refused, and unknown fields are not taken silently.
+        st.tor = Some(TorSettings {
+            socks: "127.0.0.1:0".parse().unwrap(),
+            only: false,
+            control: None,
+        });
+        assert!(st.tor.as_ref().unwrap().validate().is_err());
+        assert!(
+            serde_json::from_str::<Settings>(
+                r#"{"network":"main","datadir":"/d","tor":{"sock":"127.0.0.1:9050"}}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn with_tor_on_no_program_is_started_without_it() {
+        for mode in [Mode::Local, Mode::Remote] {
+            let mut st = s(Network::Main, 0);
+            st.mode = mode;
+            let wallet = |st: &Settings| {
+                strings(&wallet_args(
+                    st,
+                    Ports::of(st.network),
+                    Path::new("/w/dist"),
+                ))
+            };
+            assert!(!wallet(&st).contains(&"--swap-proxy".to_owned()));
+            st.tor = Some(crate::config::TorSettings {
+                socks: "127.0.0.1:9150".parse().unwrap(),
+                only: false,
+                control: None,
+            });
+            let v = wallet(&st);
+            assert!(
+                v.windows(2)
+                    .any(|w| w == ["--swap-proxy", "127.0.0.1:9150"])
+            );
+            assert!(v.contains(&"--swap-esplora".to_owned()), "swaps stay on");
+            let v = strings(&node_args(&st, Ports::of(st.network)));
+            assert!(v.windows(2).any(|w| w == ["--proxy", "127.0.0.1:9150"]));
+        }
     }
 
     #[test]

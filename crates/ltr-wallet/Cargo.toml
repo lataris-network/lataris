@@ -47,7 +47,7 @@ ltr-windows = { workspace = true, optional = true }
 web-time = "1.1"
 
 [dev-dependencies]
-ltr-node.workspace = true
+ltr-node = { workspace = true, features = ["testkit"] }
 ltr-consensus = { workspace = true, features = ["testkit"] }
 hex.workspace = true
 proptest = "1"

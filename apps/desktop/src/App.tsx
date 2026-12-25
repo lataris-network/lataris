@@ -85,8 +85,11 @@ import {
   PaymentsCard,
   PeersCard,
   PreferencesCard,
+  TorNotice,
+  torRows,
   UpdateBanner,
   useNativeText,
+  UseTor,
 } from "./panels";
 
 const LOG_LINES = 1_500;
@@ -333,6 +336,8 @@ export function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone:
   const [tries, setTries] = useState(0);
   const [typing, setTyping] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
+  // The settings file is there and cannot be read: the form starts from the defaults.
+  const unreadable = status.problem?.kind === "settings" && !current;
   const saved: SavedRemote = { remote: current?.remote, passwordSaved: status.remote_password_saved };
   const style = pathStyleOf(status.app.os);
   const errors = checkSetup(form, d, status.prune_supported, saved, style);
@@ -409,7 +414,8 @@ export function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone:
       </div>
       <div className="setup-flow">
         <form className="form setup-form" onSubmit={submit} noValidate ref={formRef}>
-          {status.problem?.kind === "settings" && !current && <ErrorMessage title={tr("app.the_saved_settings_could_not_be")} detail={status.problem.message} />}
+          {unreadable && <ErrorMessage title={tr("app.the_saved_settings_could_not_be")} detail={status.problem?.message} />}
+          {unreadable && <p className="notice">{tr("app.tor_may_have_been_on", { use_tor: tr("panels.use_tor") })}</p>}
           <Panel number={plate()} className="setup-plate">
             <Choices legend={tr("app.how_the_app_runs")} stacked error={shown.mode}>
               {modes().map((m) => (
@@ -530,6 +536,8 @@ export function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone:
                 <AcceptIncoming
                   checked={form.acceptIncoming}
                   port={p2pPort(form.network)}
+                  tor={form.tor}
+                  onion={current?.tor?.control !== undefined}
                   onChange={(on) => set({ acceptIncoming: on })}
                 />
               </Panel>
@@ -614,6 +622,9 @@ export function Setup({ status, onDone, onCancel }: { status: AppStatus; onDone:
               </div>
             </Panel>
           )}
+          <Panel number={plate()} className="setup-plate">
+            <UseTor checked={form.tor} address={form.torAddress} remote={form.mode === "remote"} error={shown.tor} onChange={(tor) => set({ tor })} onAddress={(torAddress) => set({ torAddress })} />
+          </Panel>
           {form.mode === "cold" && (
             <p className="notice mode-note">
               <Icon name="lock" size={18} />
@@ -920,6 +931,7 @@ export function Dashboard({ status }: { status: AppStatus }) {
       <Problem status={s} />
       <UpdateBanner update={s.update} />
       <LinkNotice problem={s.link_problem} />
+      <TorNotice tor={s.tor} remote={mode === "remote"} />
       {mode !== "cold" && <BackupReminder status={s} />}
       {/* From 1024 px two columns: the height on its name plate with the one key tag, the mode's own work
           and the log on the left; the sync ledger and the programs' plate on the right. Narrower, one
@@ -1087,6 +1099,7 @@ function NodeLedger({ status: s, actions }: { status: AppStatus; actions: ReactN
           },
           { label: tr("app.data_directory"), value: <Path value={s.settings?.datadir ?? "—"} /> },
           { label: tr("app.added_peers"), value: s.settings?.peers?.length ? s.settings.peers.join(", ") : tr("app.none") },
+          ...torRows(s.tor),
         ]}
       />
     </ProgramsPlate>
@@ -1139,6 +1152,7 @@ function RemoteLedger({ status: s, actions }: { status: AppStatus; actions: Reac
           { label: tr("app.network"), value: s.settings ? networkName(s.settings.network) : "—" },
           { label: tr("app.data_directory"), value: <Path value={s.settings?.datadir ?? "—"} /> },
           { label: tr("app.node_program"), value: tr("app.not_run_in_this_mode") },
+          ...torRows(s.tor),
         ]}
       />
     </ProgramsPlate>

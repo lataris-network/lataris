@@ -258,7 +258,7 @@ impl Wallet {
     /// Whether policy-tree outputs (version 0x05) are active for the next block.
     pub fn policy_tree_active(&self) -> bool {
         self.params
-            .policy_tree_active(self.synced_height().map_or(0, |h| h.saturating_add(1)))
+            .policy_tree_active(self.followed_tip().map_or(0, |h| h.saturating_add(1)))
     }
 
     /// [`WalletError::Invalid`] unless policy-tree outputs are active for the next block.

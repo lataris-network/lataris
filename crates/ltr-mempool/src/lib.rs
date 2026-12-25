@@ -841,10 +841,11 @@ impl Mempool {
     }
 
     /// After a reorg ([POL-9]): offer `disconnected` transactions (oldest block first, in block
-    /// order) and then every current mempool transaction back, against the new tip.
+    /// order) and then every current mempool transaction back, against the new tip. Each is asked
+    /// for when the one before it was judged: a caller need not hold them all.
     pub fn resubmit_after_reorg(
         &mut self,
-        disconnected: Vec<Transaction>,
+        disconnected: impl IntoIterator<Item = Transaction>,
         chain: &impl ChainView,
         now: u64,
     ) -> Resubmitted {

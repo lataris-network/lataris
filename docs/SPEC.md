@@ -14,6 +14,9 @@ second implementation to use:
   §3–§6. The one exception is the invalid case of [BLK-13], which needs a txid collision; a unit test plants
   the coin instead. `scripts/vectors/rules_check.py`, written from this document alone, checks every vector a
   second time (all but signature verification).
+- `savings_heights.json`: spends of version 0x03 and 0x04 outputs below, at and above an activation height, and
+  without one ([LOCK-5]–[LOCK-7]), with every network's genesis hash. The heights are the vectors' own: §6.1 has
+  each network's. `rules_check.py` checks them too, signatures included.
 - `testdata/randomx/vectors.json`: RandomX-LTR known answers ([POW-4]), and `pow_oracle.json`: the RandomX-LTR
   output for every block of `rules.json`. Both come from go-randomx (`scripts/randomx_cross.sh`), an
   implementation independent of the node's; `rules_check.py` computes the key schedule ([POW-2]) itself and
@@ -246,7 +249,7 @@ Transaction (wire) =
   Data = `[version as one 5-bit value] ‖ convertbits(program, 8→5, pad)`. Versions 0x01 (P2PQH, `lt1p…`) and
   0x02 (P2PQMS, `lt1z…`) have addresses on every network. Versions 0x03 (P2SLH, `lt1r…`) and 0x04 (hybrid,
   `lt1y…`) have addresses, under the same HRPs, only on a network whose `slh_dsa_activation` is set and reached
-  by the next block ([LOCK-6], [LOCK-7]; ADR 0020, option A). A decoder that has no chain state takes that
+  by the next block ([LOCK-6], [LOCK-7]; ADR 0020, option A); wallets wait some blocks more ([WAL-12]). A decoder that has no chain state takes that
   state from its caller and rejects versions 0x03 and 0x04 unless the caller says they are active; a static
   per-network table is allowed only for an activation at genesis (for 0x03 and 0x04, regtest). Version 0x05
   (policy tree, `lt19…` on main, `tlt19…` on devnet, `rlt19…` on regtest) has an address in the same way,
@@ -407,6 +410,7 @@ The public test network, named testnet in every user interface, has the identifi
 | coinbase maturity | 1,000 (about 16.7 h) | 100 | 100 |
 | max block weight | 800,000 | 800,000 | 16,000,000 |
 | `slh_dsa_activation` ([LOCK-6], [LOCK-7]) | none (not decided, ADR 0016) | none | 0 (from genesis) |
+| wait after it before wallets offer savings ([WAL-12], not consensus) | 1,440 blocks | 2,880 blocks | 0 |
 | `policy_tree_activation` ([PT-TREE]) | 0 (from genesis, ADR 0019) | 0 (from genesis) | 0 (from genesis) |
 
 Shared: MTP window 11. Main's maturity (1,000 blocks, about 16.7 hours) and halving interval (2,100,000
@@ -579,15 +583,23 @@ checked before allocation ([SER-4]).
   something about the address: while another peer reached the same way (directly, or through the same proxy) was
   heard from within the last two ping intervals, and since the last failure counted for this address. It never counts
   when the proxy itself did not answer. So a start without a network, a proxy that is off or a long outage uses up no
-  address. The tables are saved to `peers.dat` with these counts; a file from before this rule is read with the counts
-  at zero. The name of an onion or
-  I2P address ([P2P-22]) is kept as long as an entry with its IP, on any port, is in either table: also when an
+  address. After any failure the address also waits before the node dials it by itself again: half a second, then twice
+  as long after each failure in a row, at most **60 s**; other addresses are dialled meanwhile. The wait ends with a
+  connection to it, when a seed list names it again ([P2P-23]), and for every address when the node completes a
+  handshake after it had no outbound peer. There is none when the proxy did not answer or this computer has no way to
+  the address's network. The tables are saved to `peers.dat` with these counts, without the waits; a file from before
+  this rule is read with the counts at zero. The name of an onion or I2P address ([P2P-22]) is kept as long as an entry with its IP, on any port, is in either table: also when an
   entry moves from one table to the other, and across a save and a load.
 - **[P2P-10]** Misbehaviour. Each peer has a score; reaching **100** disconnects it and **discourages** its IP for
   24 hours (inbound connections from it are refused, none are made to it). An IPv6 address is discouraged or
   banned with its whole /64, which one host usually holds. At most **10,000** discouragements are kept (past
   that, the one ending soonest is dropped) and at most **100,000** bans and discouragements in all, the most
   `banlist.dat` holds; a longer or damaged file loads the entries before the excess or the damage.
+  A peer whose IP address the node dialled through a proxy ([P2P-21]) and that proved no pinned identity
+  ([P2P-16]) is only disconnected, and its address dialled again after 60 s at the earliest: the proxy's exit may
+  have answered in its place, and could otherwise have any address refused for a day. An onion or I2P address is
+  its peer's own key, so it is discouraged as any other. When a node without an outbound peer tries its fixed seeds
+  ([P2P-23]), a discouragement of a seed's address ends, not a ban the operator set.
 
   | Offence | Score |
   |---|---|
@@ -871,6 +883,8 @@ checked before allocation ([SER-4]).
   is made through that SOCKS5 proxy (RFC 1928), never directly. Each connection authenticates with a fresh random
   username and password (RFC 1929, 32 hex characters each), so Tor's default stream isolation puts every peer on
   its own circuit. A proxy that refuses or fails leaves the connection unmade, exactly as a failed direct dial.
+  A proxy is down when nothing answers at its address, when it does not choose the offered method within a third of
+  the time a dial has, or when another program answers there; that is logged once, and once that it answers again.
   Inbound connections would reveal the node's own address, so with a proxy the node does not listen unless
   started with `--listen`. The node makes no DNS queries of its own: peers are addresses.
 - **[P2P-22]** Overlay addresses: Tor v3 onion services and I2P.
@@ -921,6 +935,11 @@ checked before allocation ([SER-4]).
   `seed2.lataris.com` and `seed3.lataris.com`: each seed server runs a node of both networks, and a node
   dials an answer on its own network's default port. Each has the seed server's own address as a fixed seed, on its own network's port, from
   `contrib/deploy/fixed-seeds.sh --network main|testnet`; a release carries the current ones. Regtest has none.
+  Each network also has a list of **onion seeds**, onion services of seed nodes: a node that can reach onion
+  addresses (a proxy for them, and no `--onlynet` that leaves out `onion`) adds them to its fixed seeds and
+  dials them by name through the proxy ([P2P-22] 4), so a `--tor-only` node ([OPS-2]) looks up no name to
+  find them. The list is empty on every network: no seed server runs an onion service yet. Until one does,
+  a Tor-only node needs `--addnode <name>.onion` for its first peer.
 - **[P2P-24]** Rebroadcast of a node's own transactions. A transaction submitted through the node's RPC
   (`sendrawtransaction`, which wallets use) joins the node's **unbroadcast set**. At random intervals of **5 to
   15 minutes** the node announces every transaction in the set again to each transaction-relaying peer. A
@@ -1001,6 +1020,31 @@ checked before allocation ([SER-4]).
   candidates left (a tie: the group whose youngest member connected last) loses its youngest member, and the new
   connection is accepted. An attacker holding many connections from one network range or AS therefore loses its
   own connections first, and cannot push out the peers that serve the node best.
+- **[P2P-31]** Onion service through Tor's control port. `--torcontrol <ip:port>` has the node ask a Tor that is
+  already running to publish its onion service, so no `torrc` is edited. The node connects to the control port,
+  sends `PROTOCOLINFO 1` and authenticates: `HASHEDPASSWORD` when given `--torpassword` or `--torpasswordfile`
+  and Tor accepts one; otherwise `SAFECOOKIE`, with the 32-byte cookie file Tor names (or `--torcookiefile`),
+  sending its own hash only after Tor's server hash has proved that the port knows the cookie; `NULL` only when it
+  is the one method Tor offers and the control port is on a loopback address. Plain `COOKIE` is never used (a
+  hostile port could name any file as its cookie). The cookie file must be a regular file; it is opened without
+  waiting and read within the reply deadline, and one that Tor names must be a full path on this computer, not a
+  network share or a device (Tor writes bytes that are not printable ASCII as `\ooo`, in octal). The node then sends `ADD_ONION` with `Port=<p2p port>,<onion
+  listener>` and no `Detach` flag, so Tor removes the service when the connection ends. The onion listener
+  ([P2P-27]) is `--onionbind` or, without it, a loopback port the system chooses; its peers are onion peers. The
+  first time, the node asks for a new `ED25519-V3` key and writes the key Tor returns to `onion_v3_private_key`
+  in its data directory, readable by its owner only, before anything is advertised; later it sends that key, so
+  the address stays the same. The key is never logged, and an answer that refuses the key or the password is
+  reported by its code alone. The service id Tor returns is used only if it is a valid
+  v3 onion name ([P2P-22] 3), and after a reconnect only if it is the one published before; it is then advertised
+  as the node's own name, as `--externalip` names are ([P2P-22] 4), until the connection ends. Without `--proxy`
+  or `--onion`, Tor's SOCKS port from `GETINFO net/listeners/socks` reaches onion addresses. Every reply line is
+  at most 4,096 bytes, every reply at most 64 lines and due within 30 s; anything else ends the connection.
+  While the service is up Tor is asked `GETINFO version` every 2 minutes, and no answer ends the connection too.
+  A connection that fails or ends is tried again after 1 s, doubling to at most 60 s, and from 1 s again only after
+  a service that stayed up for 60 s; the node runs on without the service meanwhile and logs that
+  once. With `--tor-only` ([OPS-2]) the control port must answer and authenticate before the node starts, and its SOCKS port replaces the 127.0.0.1:9050 default unless `--proxy`
+  or `--onion` is given; otherwise the node does not start. `--torcontrol` is refused with `--nolisten` and
+  with `--i2p-only`.
 
 ### §7.1 Proofs served over RPC
 
@@ -1104,7 +1148,8 @@ Identifiers are `[POL-n]`; they are tested like consensus rules.
   ancestors' fees, over their combined vsize), adding each pick together with its missing ancestors, until the
   block is full. Low-fee parents with high-fee children are therefore mined (CPFP).
 - **[POL-9]** After a reorg, transactions from disconnected blocks are offered back to the mempool, and every
-  mempool transaction is re-checked against the new tip.
+  mempool transaction is re-checked against the new tip. After one that disconnects more than **100** blocks the
+  node only re-checks its mempool: offering back what so many blocks held would keep it from everything else.
 - **[POL-10]** Signature cache. A node may remember transactions whose witnesses verified ([BLK-12]),
   keyed by `TaggedHash("LTR/sigcache", genesis_hash ‖ rules ‖ wtxid ‖ the spent outputs as TxOut encodings,
   in input order)`, where `rules` is one byte saying which witness rules applied (bit 0: [LOCK-6] and
@@ -1238,6 +1283,25 @@ Identifiers are `[POL-n]`; they are tested like consensus rules.
   An index whose last block the chain does not know is built again from genesis; damage
   in an index's own file stops the node with a message to delete that index only. A panic anywhere on the
   P2P message-handler thread also stops the node, so RPC never keeps answering with P2P dead.
+- **[CHAIN-8]** Upgrading past a rule's height. This is local policy, not consensus: it puts a node whose operator
+  installs a release after the height from which that release applies a new witness rule (§6.1) on the chain the
+  node would have followed had it been upgraded in time. (1) The chain database records those heights
+  (metadata `rule_heights`: for each rule that starts above genesis, `rule u8 ‖ height u32`, little-endian; rule 1
+  is `slh_dsa_activation`), and the index entry of a block connected at or above one of them carries status bit 64
+  (`JUDGED`), which releases from before the record do not set. (2) When the database opens, after the checks of
+  [CHAIN-7] and before any block is connected or any peer or RPC caller served, the blocks of the active chain at
+  or above such a height that lack the bit, and those at or above a height the record lacks or has only later, are
+  judged again: the witnesses of each ([BLK-12], the only check that depends on such a height) are verified under
+  the rules of its height against the outputs in its undo data. (3) The first block that fails is marked invalid
+  and the chain moved back to its parent, in one transaction, as `invalidateblock` does, and the node goes on to
+  the best chain ([CHAIN-1]). (4) The record is written last: a start that stopped on the way begins again.
+  (5) If a block to judge is pruned ([CHAIN-5]), the node judges none, changes nothing and does not start; the
+  error names the block and the remedy, a new sync from an empty `chain.redb`, `blocks/` and `indexes/`. (6) While
+  a UTXO snapshot is being validated ([CHAIN-6]), the blocks between the validated tip and the base are left to
+  background validation, which applies the present rules; an invalid block at or below the base is marked, and
+  background validation then rejects the snapshot. (7) A release without such a height reads and writes nothing of
+  this; no network has one today. A block marked invalid stays so under a later release that moves the height up,
+  until `reconsiderblock`.
 
 ## §9 Wallet (non-consensus)
 
@@ -1455,7 +1519,12 @@ Identifiers are `[WAL-n]`; they are tested like consensus rules.
   address ([ADDR-1], ADR 0020: `rlt1y…` hybrid, `rlt1r…` P2SLH on regtest), and a wallet shows it with the
   lock's version, program and encoding; it pays another wallet's savings address with that kind's dust limit
   ([POL-3]: 6,000 units P2SLH, 10,000 hybrid). Where savings are not active, a wallet hands out no savings
-  address and refuses to pay or label one, saying why. The
+  address and refuses to pay or label one, saying why. After an activation height above genesis it goes on
+  refusing for a further wait (not consensus: 1,440 blocks on main, 2,880 on devnet), so that a savings output can
+  fall below the height, where anyone may spend it, only in a reorganisation deeper than that; a savings coin it
+  holds already is spendable from the height, its change going to an ordinary address during the wait. A PSLT's
+  savings inputs are sized and signed by the rules of the next block ([LOCK-5]); a signer that follows no chain
+  goes by the strictest rules its release schedules. The
   SLH-DSA half uses a new implementation (RustCrypto `slh-dsa` 0.2.0). Vectors: `testdata/wallet/slh_derivation.json`, written and checked (`--check`) by
   `scripts/vectors/slh_wallet_ref.py`, which recomputes every key with the pure-Python references
   (`wallet_ref.py`, `slhdsa_ref.py`, `mldsa_ref.py`) and no Rust code: an independent-implementation check,
@@ -1535,15 +1604,41 @@ Identifiers are `[WAL-n]`; they are tested like consensus rules.
   A recovery key's public key does not fit in a memo, so for a recovery vault the wallet writes a **recovery
   sheet**: JSON with `format = "lataris-vault-sheet"`, `version = 1`, `network`, `kind`, `address`, `root`,
   `created_height`, `unlock_height` or `delay_blocks`, both leaves (base64 of their [PT-LEAF] bytes) and
-  `checksum` = the first 8 bytes, hex, of SHA-256 over `format ‖ 0x00 ‖ version u64 ‖ network ‖ 0x00 ‖ kind ‖
+  `checksum` = the first 20 bytes, hex, of SHA-256 over `format ‖ 0x00 ‖ version u64 ‖ network ‖ 0x00 ‖ kind ‖
   0x00 ‖ lock u32 ‖ created_height u32 ‖ owner leaf ‖ recovery leaf`. A reader refuses a sheet whose
-  checksum, root, address, network or leaf shape does not match. A recovery key is given as text
+  checksum, root, address, network or leaf shape does not match; it takes the first 8 bytes of the checksum alone,
+  which earlier versions wrote, but never writes them, and says that the sheet has only those. The fingerprint of a
+  recovery key, or of the owner's, is the first 20 bytes, hex, of the SHA-256 of the public key; people compare all 40
+  digits of it, and of a checksum. A recovery key is given as text
   `ltrkey1.<network>.<index>.<base64url public key>.<check>`, the check the first 4 bytes of SHA-256 of the
-  text before it, hex. Vault coins are kept out of the balances and out of coin selection. A signer refuses
+  text before it, hex. A wallet makes a locked vault with `h` at most 15,779,520 blocks above its tip (30
+  years of 1,440 blocks a day, 8 leap days included), never while it or its node is behind the chain, and no
+  recovery vault with a recovery key of its own; it follows any vault whose memo or sheet it
+  reads. Importing a sheet scans again from 1,440 blocks below its `created_height`, because the funding can
+  confirm below that height when the blocks up to it are replaced; it is refused, with nothing undone, when the
+  node no longer has that block, and when it reads more than 43,200 blocks again without the caller having named that
+  first block. While blocks are read again, a vault's transaction that was in a block counts as confirmed at its old
+  height until that height is read; the wallet keeps those under the meta key `treevault/reread` (the tip it had reached,
+  u32 LE, then for each its id (32) and height, u32 LE), dropped once the tip is reached again. While it reads blocks
+  again, or for the first time after a restore, it looks for spends of its vaults' coins in the mempool. Vault coins are kept out of the balances
+  and out of coin selection. A spend of a vault leaves out coinbase outputs that have not matured ([BLK-10]),
+  which anyone who mines a block can pay to a vault's address. The owner can replace ([POL-6]) every
+  unconfirmed spend of the vault's confirmed coins, whatever else it spends and whatever is built on it, the holder of
+  the recovery key only its own claims; what one replacement may not evict, or what would raise the price of the rest,
+  waits for the next: claims are answered by the value of their coins, the largest first, and those that share a
+  transaction built on them are weighed together, because a replacement pays for it once. A signer refuses
   ([WAL-4], no override) an output labelled change that pays a vault, its own included. Vaults are open on
   regtest and the testnet; on main every vault method is refused while the wallet's one switch
   (`treevault::VAULTS_ON_MAIN`) is off, and a wallet there neither derives the memo key nor reads memos (the
-  key is derived at the first unlock after the switch is on).
+  key is derived at the first unlock after the switch is on). Once it holds the key, an HD wallet on main
+  that had synced blocks without it scans for its vaults **once**, at a sync: it reads the memos of the
+  transactions it keeps that spend its coins and, only if that finds a vault, reads again its synced blocks
+  from `max(first synced height, 4,321)` (the first main block whose outputs can hold value) up to its tip,
+  the blocks it syncs during the scan included (one can spend a vault coin the scan had not reached yet),
+  keeping transactions that pay or spend a vault coin. The scan is recorded under the meta key `treevault/scan` (13
+  bytes: state 0 under way or 1 done, then `from`, `next`, `end` as u32 LE, `next` and `end` 0 when done), committed
+  with each block it reads so it resumes after a crash; a rollback to below `next` ends it; a wallet that holds the key
+  before syncing any block records it done at once. A wallet never runs it twice, and never with the switch off.
 - **[WAL-16]** Split recovery words (local). A wallet's [WAL-1] recovery words may be kept as sheets of
   SLIP-39 words (SatoshiLabs SLIP-0039, "Shamir's Secret-Sharing for Mnemonic Codes", with its English list
   of 1,024 words, SHA-256 `bcc4555340332d169718aed8bf31dd9d5248cb7da6e5d355140ef4f1e601eec3`). The shared

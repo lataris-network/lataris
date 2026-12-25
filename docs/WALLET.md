@@ -212,6 +212,12 @@ stream drops (the node restarts), the wallet reconnects every second and syncs e
 2. It applies new blocks one at a time, never holding the wallet lock during node calls.
 3. It reads the mempool. Pending transactions the node no longer has become **dropped**
    (replaced, double-spent, or invalid after a reorganisation); they come back if they reappear.
+4. It offers the node this wallet's own payments again that a reorganisation took out of a block and that the
+   node does not have, with the received payments they spend. A payment names the tip it was made at as its lock
+   time, so after a deep reorganisation no node takes it back until the new chain is as high: until then it stays
+   **pending**, its coins are not used for another payment, and nobody needs to pay it again. Offered once, it is
+   dropped if the node refuses it. A payment whose coin is gone or was spent otherwise is dropped at once. The
+   wallet in the browser does not do this: there such a payment is shown as dropped.
 
 Balances are computed from the transactions, so they are exact after any reorganisation. The
 tests check this against a fresh restore of the same mnemonic.
@@ -342,7 +348,7 @@ Results give every amount twice: `"amount": "1.50000000"` and `"amount_units": 1
 | `signpslt` | `pslt`, `allow_high_fee`? (default false) | `pslt`, `signed` (count), `complete`; refused if an output labelled change does not pay this wallet's own change (a receive address or a vault of the wallet's own is not change), or (unless `allow_high_fee`) the fee rate is above 1,000 units/vB or the fee is larger than the amount sent |
 | `combinepslt` | `pslts` (copies of one PSLT signed by different cosigners) | `pslt` with every signature, `complete` |
 | `finalizepslt` | `pslt`, `broadcast` (true) | `txid`, `hex`, `broadcast` |
-| `decodepslt` | `pslt` | `complete` (every input has the signatures it needs among those that verify), inputs (amount, address, path, `signed` (likewise, for the input), `kind`, `signatures` (those that verify), `signatures_needed` (null for a multisig input whose policy neither the PSLT nor the wallet's setup gives), and for a multisig input `multisig`: `threshold`, `cosigners` and `signed_by`, the places in setup order whose signature verifies), `signatures_missing` (valid signatures still needed over every input, null when one input's need is unknown), outputs (amount, address, payment/change role as the PSLT claims it, `kind`, and `lock` in hex when there is no address), `fee`, `network_matches`; with a wallet loaded also each output's `mine` (`change`, `receive` or null: judged by the wallet's own keys, derived again from the recovery words when unlocked) and each input's `mine`, `leaves_wallet` (the wallet's inputs less its own outputs), `sent` (what of that goes to others: less the fee, which the wallet is taken to pay), `verified` (its own outputs were checked against the recovery words), `fee_rate` (each input sized from the lock it spends, never from a witness already there) and `warnings` (why `signpslt` would refuse; another party's input and output passing through the transaction change neither figure), `refusal` (the reference signer's refusal, [SIGNER.md](SIGNER.md) section 6: `reason` one of `false_change`, `outputs_exceed_inputs`, `unsized_multisig_input`, `fee_rate_above_limit`, `fee_above_amount_sent`, `overridable` (only the two fee reasons; `allow_high_fee` on `signpslt`), and `output`, `input` or `fee_rate` where they apply; null when it would sign), and for each output it judges its own single-key change or receive output the key's `path` and its `key_index` on its chain (so a signer can show the index, [SIGNER.md](SIGNER.md) section 11). Always: the transaction's `version` and `lock_time`, each input's `sequence`, and a data-carrier output's bytes as `data` in hex, so a signer can show delays and data. `signpslt` removes a signature that does not verify from an input this wallet signs, and signs it |
+| `decodepslt` | `pslt` | `complete` (every input has the signatures it needs among those that verify), inputs (amount, address, path, `signed` (likewise, for the input), `kind`, `signatures` (those that verify), `signatures_needed` (null for a multisig input whose policy neither the PSLT nor the wallet's setup gives), and for a multisig input `multisig`: `threshold`, `cosigners` and `signed_by`, the places in setup order whose signature verifies), `signatures_missing` (valid signatures still needed over every input, null when one input's need is unknown), outputs (amount, address, payment/change role as the PSLT claims it, `kind`, and `lock` in hex when there is no address), `fee`, `network_matches`; with a wallet loaded also each output's `mine` (`change`, `receive` or null: judged by the wallet's own keys, derived again from the recovery words when unlocked) and each input's `mine`, `leaves_wallet` (the wallet's inputs less its own outputs), `sent` (what of that goes to others: less the fee, which the wallet is taken to pay), `verified` (its own outputs were checked against the recovery words), `fee_rate` (each input sized from the lock it spends, never from a witness already there) `warnings` (why `signpslt` would refuse; another party's input and output passing through the transaction change neither figure), `notices` (what to know before signing that is no refusal: an output to a savings key of this wallet where savings outputs are not protected yet, or where this wallet follows no chain and cannot tell; such an output counts as leaving the wallet, `mine` null), `refusal` (the reference signer's refusal, [SIGNER.md](SIGNER.md) section 6: `reason` one of `false_change`, `outputs_exceed_inputs`, `unsized_multisig_input`, `fee_rate_above_limit`, `fee_above_amount_sent`, `overridable` (only the two fee reasons; `allow_high_fee` on `signpslt`), and `output`, `input` or `fee_rate` where they apply; null when it would sign), and for each output it judges its own single-key change or receive output the key's `path` and its `key_index` on its chain (so a signer can show the index, [SIGNER.md](SIGNER.md) section 11). Always: the transaction's `version` and `lock_time`, each input's `sequence`, and a data-carrier output's bytes as `data` in hex, so a signer can show delays and data. `signpslt` removes a signature that does not verify from an input this wallet signs, and signs it |
 | `exportmultisigkeys` | `count`? (default 1,000, or as many as waiting keys were made with; at most 1,000 from a browser session, 100,000 otherwise), `start`? (default 0), `password`?, `frame_bytes`? | this device's multisig keys (account 1) `start..start + count` on each chain as a bundle, for the cosigners' multisig wallets, with its `key_id` and, with `frame_bytes`, its `frames`: from an HD wallet or a cosigner's shared wallet (its next batch, with `cosigner`, its place in the setup, and the `setup_id` the batch follows), unlocked; with no wallet loaded, from the keys `createmultisigkeys` made, with their `password`. A coordinator has no keys to export |
 | `importmultisigkeys` | `cosigners` (later bundles or their frames, one per cosigner, in setup order), `dry_run`?, `setup_id`? | the new setup as `createmultisig` describes it (its new `setup_id`, for the cosigners to compare), `added`, `keys_left`; a cosigner's wallet needs to be unlocked (`wallet_locked`: it checks its own keys in the batch against its words). `dry_run`: the same answer, nothing written. `setup_id`: the new fingerprint as it was compared, all 40 digits; a batch that makes another one is refused before anything is written (`setup_id_mismatch`, `setup_id_length`), and a browser session must give it (`setup_id_needed`). When blocks were scanned already, the wallet scans again from its birth height (`rescanning`), since another device may have handed out one of the new addresses before |
 | `exportmultisigsetup` | | the shared wallet's setup as a backup file: `{format: "lataris-multisig-setup", version: 1, network, threshold, setup_id, cosigners: [bundle, …]}` in setup order, public keys only; `createmultisig` takes its `threshold`, `cosigners` and `setup_id` as they are |
@@ -368,15 +374,15 @@ Results give every amount twice: `"amount": "1.50000000"` and `"amount_units": 1
 | `getwallethealth` | | `note` (a health check is not a guarantee), `checked_at`, `findings` (sentences, empty when no check found anything), `backup` (`has_words`, `last_verified`, `days_since`, `check_due`, `reminder_days`), `keys` (`receive_left`, `change_left`, `can_derive_more`, `warn_below`), `unconfirmed` (`pending`, `over_24h`: `[{txid, since, hours, outgoing}]`), `webhooks` (`enabled`, `failed`, `pending`, `failing`: counts only), `recent_reorgs` (last 7 days, as `listwalletevents`), `node` (see "Wallet health") |
 | `exporttransactions` | | the history as CSV text (see "Exporting the history") |
 | `listwalletevents` | `count`? (default 100) | newest first: `id`, `time`, `kind` (`reorg`), `fork_height`, `blocks`, `txs` (`[{txid, height_before, status, confirmations?}]`: where each stands now), `summary` |
-| `getsavingsinfo` | | `available`, `reason` (why not: the network, or a wallet without a mnemonic), `network`, `activation_height`, `recommended` (`hybrid`), `kinds`, `notice`, `coins`, `balances`, `standard_confirmed`, `locks` (handed out, newest first, each with `received` and `tx_count`), `migration` (in progress, or null). See "Savings" |
+| `getsavingsinfo` | | `available`, `reason` (why not: the network, or a wallet without a mnemonic), `network`, `activation_height`, `offered_from` (the height from which the wallet offers savings: the activation height and the wait after it), `recommended` (`hybrid`), `kinds`, `notice`, `coins`, `balances`, `standard_confirmed`, `locks` (handed out, newest first, each with `received` and `tx_count`), `migration` (in progress, or null). See "Savings" |
 | `getsavingslock` | `kind`? (`hybrid`, the default, or `p2slh`), `new`? (default false) | `kind`, `address` (ADR 0020: `rlt1y…` or `rlt1r…`), `version`, `program`, `lock` (hex encoding), `index`, `path`, `ml_path` (hybrid), `notice`: the lock to receive into, the same one until something pays it. Refused (-8) where savings are not active |
 | `migrate` | `dry_run`? (default **true**), `fee_rate`?, `batches`? (default 1, at most 100), `spacing_blocks`? (default 0), `allow_high_fee`?, `max_fee_rate`?, `max_fee`?, `cancel`? | the plan: `target`, `fee_rate`, `tip`, `continuing`, `spacing_blocks`, `batches` (`coins`, `count`, `vsize`, `input`, `fee`, `output`, `not_before`, `due`, `over_cap`), `due_now`, `skipped_dust`, `skipped_frozen`, `skipped_waiting`, `total_input`, `total_fee`, `total_output`, `notice`, `dry_run`; a run (wallet unlocked) adds `sent` (txids) and `schedule`. `cancel: true` ends a migration in progress: `cancelled`. See "Savings" |
-| `getvaultinfo` | | `available`, `reason`, `reason_code` (why not: `vaults_unavailable` on main, `vaults_not_multisig`, or policy trees not active), `network`, `main_switch` (`treevault::VAULTS_ON_MAIN`), `block_seconds`, `tip`, `wallet_kind`, `max_delay_blocks` (65,535), `vaults` (each: `id` (the root), `address`, `kind`, `role` (`owner`, `recovery`, `watch`), `label`, `state`, `unlock_height` or `delay_blocks`, `total`, `confirmed`, `pending`, `claimable_now`, `owner_can_spend`, `claimable_from`, `coins`, `sheet_available`, `txids`), `total`. See "Vaults" |
-| `createvault` | `kind` (`locked` or `recovery`), `amount`, `unlock_height` (locked) or `delay_blocks` (recovery), `recovery_key` (recovery), `fee_rate`?, `label`?, `dry_run`? (default **true**) | a dry run: `amount`, `fee`, `recovery_fingerprint`; a run (wallet unlocked) funds the vault: `txid`, `address`, `fee`, `vault`, and for a recovery vault `sheet` (as `getvaultsheet`, plus `file`: where it was written before the funding was sent, or null with no wallet directory) |
-| `spendvault` | `vault`, `action` (`close`, `renew` or `claim`), `address`? (default: a new address of this wallet; not with `renew`), `fee_rate`?, `dry_run`? (default **true**) | `action`, `coins`, `coins_left` (did not fit in one standard transaction), `coins_uneconomic` (worth less than their fee), `total`, `fee`, `amount`, `destination`; a run adds `txid` and `complete: true`, or, in a watch-only wallet, the unsigned `pslt` and `complete: false` |
-| `getvaultsheet` | `vault` | `sheet`, `text` (for a file), `file_name`, `address`, `owner_fingerprint`, `recovery_fingerprint`, `checksum` |
-| `importvaultsheet` | `sheet` (the JSON, or its text) | `vault`, `rescan_from` (the height scanned again, or null) |
-| `getvaultrecoverykey` | `new`? (default false) | `key` (`ltrkey1.…`, to give to a vault's owner), `index`, `fingerprint`, `path`: the same key until `new` (wallet unlocked) |
+| `getvaultinfo` | | `available`, `reason`, `reason_code` (why not: `vaults_unavailable` on main, `vaults_not_multisig`, or policy trees not active), `network`, `main_switch` (`treevault::VAULTS_ON_MAIN`), `block_seconds`, `tip`, `catching_up` (the wallet or its node is behind the chain, or the wallet reads blocks again: coins may be missing and no date can be worked out), `rescanning` (the wallet reads blocks again, or a restored one for the first time: it hands out no address, so a vault can be renewed, and closed only to an address that is given), `scan` (the one-time vault scan, as `getwalletinfo`'s `vault_scan`), `wallet_kind`, `max_delay_blocks` (65,535), `notice` and `notice_code` (what is said before a vault is made), `vaults` (each: `id` (the root), `address`, `kind`, `role` (`owner`, `recovery`, `watch`), `label`, `state`, `unlock_height` or `delay_blocks`, `total`, `confirmed`, `pending`, `claimable_now`, `owner_can_spend`, `claimable_from`, `coins`, `sheet_available`, `funded` (whether a block has held its coins), `spend_pending` (a payment out of it waits for a block, whoever sent it), `claim_pending` (that payment is the recovery key's claim), `claimed_by_recovery_key` (a block holds a claim of its coins), `claimed` (their value), `closed_by_owner` (the owner took coins out, in a block: a claim then took only a part), `pending_spends` (spends that wait for a block and that this wallet can replace), `txids`), `total`. `state` is `waiting_for_funds`, `funding_dropped`, `pending`, `locked`, `spendable`, `active`, `waiting`, `claimable`, `claimable_by_recovery_key` or `closed`. See "Vaults" |
+| `createvault` | `kind` (`locked` or `recovery`), `amount`, `unlock_height` (locked) or `delay_blocks` (recovery), `recovery_key` (recovery), `fee_rate`?, `label`?, `dry_run`? (default **true**), `request_id`? (as `send`: a repeat answers with the same vault and `repeated: true`, and never makes a second one) | a dry run: `amount`, `fee`, `recovery_fingerprint`; a run (wallet unlocked) funds the vault: `txid`, `address`, `fee`, `vault`, and for a recovery vault `sheet` (as `getvaultsheet`, plus `file`: where it was written before the funding was sent, or null with no wallet directory) |
+| `spendvault` | `vault`, `action` (`close`, `renew` or `claim`), `address`? (default: a new address of this wallet; not with `renew`), `fee_rate`?, `dry_run`? (default **true**), `replace`? (default false: take the place of the vault's `pending_spends`, at a higher fee), `allow_high_fee`? (default false: pay a fee above the wallet's cap; a run then needs `confirmed_fee`), `confirmed_fee`? (an amount: a run that would pay more is refused, `vault_fee_rose`), `confirmed_total`? (an amount, the plan's `total`: a run that would take less, or that finds a spend waiting which it was not asked to replace, is refused, `vault_spend_changed`) | `action`, `coins`, `coins_left` (did not fit in one standard transaction, or would have made it dearer), `claims_left` (waiting claims it does not take the place of), `claims_too_dear` (those that cost more to stop than their coins are worth), `coins_uneconomic` (worth less than their fee), `coins_immature` (block rewards that cannot be spent yet), `replaces` (the txids it takes the place of), `fee_rate` (with `replace`, at least 1 above theirs), `asked_fee_rate` and `replace` (what a run is given to come to the same), `total`, `fee`, `amount`, `destination`; a run adds `txid` and `complete: true`, or, in a watch-only wallet, the unsigned `pslt` and `complete: false` |
+| `getvaultsheet` | `vault` | `sheet`, `text` (for a file), `file_name`, `address`, `owner_fingerprint`, `recovery_fingerprint` (40 hex digits in groups of four), `checksum` (40 hex digits) |
+| `importvaultsheet` | `sheet` (the JSON, or its text), `dry_run`? (default false), `confirmed_from`? (the first block of the plan) | `vault`, `rescan_from` (the height scanned again, or null), `checksum` (the whole check code) and `short_checksum` (the sheet has only its first 16 digits, as an earlier version wrote it); a dry run changes nothing and answers with `vault_id`, `known`, `rescan_from`, `rescan_blocks`, `confirm` and the same two. Refused, with nothing changed, when it reads more than 43,200 blocks again and `confirmed_from` does not say so (`vault_sheet_reads_far`), and when the node no longer has the first block (`blocks_missing`) |
+| `getvaultrecoverykey` | `new`? (default false) | `key` (`ltrkey1.…`, to give to a vault's owner), `index`, `fingerprint` (40 hex digits in groups of four), `path`: the same key until `new` (wallet unlocked) |
 | `help`, `stop` | | |
 
 Without `fee_rate`, the node's `estimatesmartfee 6` is used (at least 1 unit/vB). A `fee_rate` above 1,000 units/vB is refused: a typo in a custom rate cannot burn the payment.
@@ -419,6 +425,9 @@ transaction and before the transaction is handed to the node. Then:
 - a malformed `request_id` is refused (-8, reason `invalid_request_id`);
 - every answer of a call with a `request_id` echoes it (`request_id`), and so does every error (`request_id` in
   its data), the errors after the payment was recorded included (those also carry its `txid`).
+
+`createvault` takes one as well ("Vaults"): the repeat answers with the vault, its sheet and its funding. An id whose
+funding the node refused, so that nothing was sent and no vault is kept, is free for another attempt.
 
 **Ask before the first payment with an id.** `getwalletinfo` answers `request_ids: true` on a service that keeps
 them. An older one (release 0.1.1 before this change: versions do not tell them apart) ignores the parameter,
@@ -860,6 +869,11 @@ which is why the wallet recommends it.
 
 - **Regtest only.** These outputs are active only where `slh_dsa_activation` is set: regtest today. On devnet
   and main every savings method is refused (-8) with the reason, and no savings key is derived or watched.
+- **A wait after the height.** On a network that activates them at a later height, the wallet hands out savings
+  locks, pays savings addresses and keeps change in savings only from a number of blocks after it (1,440 on main,
+  2,880 on the testnet, about a day each; none on regtest). Below the height such an output is anyone-can-spend, so
+  without the wait a short reorganisation across the height could take a new one. A savings coin the wallet already
+  holds can be spent during the wait; its change goes to an ordinary address.
 - **New code.** The SLH-DSA half uses RustCrypto `slh-dsa` 0.2.0, a new implementation. Not for real funds.
 - **Keys** (SPEC [WAL-12]): from the same 24 words, at `m/205'/coin'/2'/chain'/index'` (hybrid; its ML-DSA half
   at `m/204'/coin'/2'/chain'/index'`) and `m/205'/coin'/3'/chain'/index'` (P2SLH). A restore finds savings
@@ -893,7 +907,13 @@ which is why the wallet recommends it.
 - **Named only where active.** `listunspent` and `decodepslt` (and the CLI's signing review) call a version
   3 or 4 lock `p2slh` or `hybrid`, and give its address, only where these outputs are active, for a PSLT of this service's own
   network. On devnet and main such an output is `reserved`: anyone-can-spend by consensus ([LOCK-5]), not a
-  savings lock.
+  savings lock. On a network with a later activation height, "active" is judged for the next block, without the wait
+  after which savings addresses are accepted (docs/RPC.md, "Savings outputs"); a wallet that
+  follows no chain (an offline signer) cannot know the height was reached and shows such outputs as `reserved`,
+  while it still signs the savings inputs of its own keys. Where they are not active, or the wallet cannot tell, an
+  output to one of the wallet's own savings keys counts as leaving the wallet, and `notices` (the CLI: a line
+  "Note:" before it asks) says that anybody could take it before the height. An offline signer sees its real
+  savings change that way too, after the height: check the height on a computer that follows the chain.
 - **Sizes.** One signed input weighs 8,053 WU (P2SLH: a 7,856-byte signature) or 13,320 WU (hybrid), against
   5,428 for P2PQH; the wallet sizes fees on the full signatures. Wallet dust limits for new savings outputs:
   6,000 units (P2SLH) and 10,000 units (hybrid).
@@ -957,43 +977,139 @@ A vault holds at least the policy-tree dust limit (6,000 units) plus the fee of 
 heaviest branch at twice the fee rate asked for (at least 1 unit/vB); a smaller amount could never be spent
 and is refused (`vault_amount_too_small`, with `min_units`).
 
+Two more mistakes are refused when a vault is made. A locked vault opens at most 15,779,520 blocks (30 years
+with their leap days) from the tip (`vault_height_too_far`, with `max`): nobody can open it earlier, so a year or a height typed wrong would
+keep the coins from their owner. A recovery vault does not take a recovery key of the same wallet
+(`vault_recovery_key_own`, checked while the wallet is unlocked): nobody else could claim it. Terms of the other
+kind (a `recovery_key` with `locked`, an `unlock_height` with `recovery`) are refused, not left out.
+
+No vault is made while the wallet or its node is behind the chain (`wallet_not_synced`): a date becomes a height
+counted from the tip the wallet knows. The Vaults page then offers no form and shows no dates.
+
+**Vaults and shared wallets.** A shared (multisig) wallet has no vaults: it makes, follows and claims none, every
+vault method is refused there (-8, reason `vaults_not_multisig`), `getvaultinfo` says so, and no vault key is
+derived from its words. A wallet with vaults has no setup in turn: `importmultisigkeys`, `exportmultisigsetup`,
+`recordsetupsaved` and `discardmultisigwallet` are refused (-4, reason `not_multisig`), and the keys it gives for a
+shared wallet (`exportmultisigkeys`, account 1) are other keys than its vaults' (account 5). So one set of words can
+serve both, each in its own wallet, and neither signs for the other's coins. Coins go between them as to any other
+address: a vault can be closed to a shared wallet's address, and a shared wallet can pay a vault's.
+
 **The one switch.** Vaults are open on regtest and the testnet. On main, every vault method is present and
 refused (-8, reason `vaults_unavailable`) while `ltr_wallet::treevault::VAULTS_ON_MAIN` is `false`, and
 `getvaultinfo` says so (`available: false`, `main_switch: false`); the web wallet's Vaults page shows the same
 refusal. Turning vaults on for main is a change of that one constant, in a release. While it is off, a main wallet derives no memo key and reads no memo; the key is derived at the
 first unlock after vaults are turned on.
 
+**Vaults on the main network: the one-time scan.** While the switch is off, a main wallet does not follow
+vaults: if the same words made a vault elsewhere (a wallet program where vaults were open), the funding
+transaction is kept, because it spends the wallet's coins, but the vault is not learned, and payments into
+it or renewals, which touch no ordinary coin, are not kept. In the release that turns the switch on, each
+wallet makes up for this once:
+
+- *When.* At the first sync after the first unlock with the switch on: the unlock derives the memo key, and
+  the sync is where the wallet already reads blocks without holding up anything else. An unlock never waits
+  for the node.
+- *What.* First the memos of every transaction the wallet already keeps that spends its coins: every vault it
+  owns is learned there, with no block read. Only if that finds a vault, the wallet reads again the blocks it
+  synced before, from its first synced block, never below block **4,321** (the first block of the main
+  network whose outputs can hold value: the genesis output is worth 0 and blocks 1 to 4,320 pay no
+  subsidy, so no vault coin and no funding of one can be older), up to its tip. The blocks synced while
+  the scan is under way are read again too: one of them can spend a vault coin the scan had not found yet.
+- *How long.* A wallet that finds no vault reads no block: the scan ends in the same sync. A wallet with a
+  vault reads each of those blocks once, about as long as a rescan over them; it reads up to 1,000 blocks per
+  sync and `ltr-walletd` goes on at once until the end.
+- *What goes on meanwhile.* Ordinary coins, balances, addresses and payments are not touched: the scan only
+  adds vault transactions. A reorganisation below the block it has reached ends it (those blocks are synced
+  again with the vault known).
+- *After a crash.* Each block is committed with what it found and the next height (`treevault/scan` in the
+  wallet database), so the scan goes on from there at the next sync, locked or not. It runs once: a wallet
+  made or restored after the switch is on, or one that had synced no block yet, records it as done at once,
+  and its own sync reads every memo.
+- *How to see it.* `getwalletinfo` has `vault_scan`: `null` until it is recorded (always on the testnet and
+  regtest, where vaults were never off, and on main while the switch is off); `{"state": "scanning", "from",
+  "next", "end"}` while it runs (blocks `from` to `end - 1`, `next` the next one, `end` moving on with the
+  wallet's tip; progress is `(next - from) / (end - from)`); `{"state": "done", "from"}` after. The log says when it starts and ends.
+- *When the node does not have a block.* A pruned node keeps only the newest blocks. The scan stops at the first
+  block the node does not give, `stopped_at` names it, and every sync tries again. Until it is done, coins may be
+  missing from a vault, or be shown there although a block has spent them, so the Vaults page says that it is still
+  being checked and why, and marks the amounts. A node that keeps every block ends the scan.
+- *Not covered.* A watch-only wallet has no memo key: it learns a vault from its recovery sheet, and the
+  import scans again from the sheet's height itself. A recovery key's holder likewise imports the sheet. The
+  browser wallet offers no vaults and follows only its own addresses, so it has no scan. The Android app's
+  light client runs the same scan through its own block source: the blocks it asks for again make the light
+  client scan from that height with the vault's address added.
+
+**Before you make a vault.** The rescue rule for a break of ML-DSA (ADR 0015, a dormant draft) covers the
+keys of ordinary addresses only. `getvaultinfo`, `createvault` and `getvaultrecoverykey` answer with
+`notice` (the sentence below) and `notice_code` (`vault_keys_not_rescuable`), and `ltr-wallet-cli call
+createvault` and `call getvaultrecoverykey` print it first:
+
+> The rescue rule for a break of ML-DSA-65 (ADR 0015) does not cover vault keys yet: if that signature
+> scheme were ever broken, the coins in a vault, an inheritance vault included, would be frozen rather than
+> rescued, while coins at ordinary addresses could be rescued once the rule is activated.
+
+The web wallet says the same in the reader's language, chosen by `notice_code`, in both places: beside the plan of
+a new vault, and above the button that shows this wallet's recovery key. Each has a box of its own, and neither the
+vault nor the key is made until it is ticked. A notice with a code the page does not know is shown as the service
+wrote it and confirmed the same way.
+
 **Keys.** From the same 24 words, at `m/204'/coin'/5'/0'/index'` (the owner's key, one per vault) and
 `m/204'/coin'/5'/1'/index'` (recovery keys this wallet hands out). Account 5 is apart from every other key.
 A recovery key is given as text (`getvaultrecoverykey`), `ltrkey1.<network>.<index>.<public key>.<check>`:
-an address cannot be used, because it does not carry the public key. Its `fingerprint` is shown on both
-sides so the owner and the holder can compare it by eye.
+an address cannot be used, because it does not carry the public key. Its `fingerprint` (the
+first 20 bytes of the key's SHA-256: 40 hex digits in ten groups of four) is shown on both sides, so that the owner and
+the holder can compare all of it. Earlier versions showed the first 16 digits only, which are the same.
 
-**Coins are never lost.**
+**Finding a vault again.**
 
 - *From the words.* The funding transaction carries an encrypted 54-byte memo (SPEC [WAL-15]) with the vault's
-  index and terms. A restore from the words reads it from the wallet's own spends, so it finds every vault it
-  funded, both kinds, with no file. The memo key is kept in the wallet database, so a locked wallet still
+  index and terms. A restore from the words, in the desktop app or with `ltr-walletd`, reads it from the wallet's own spends,
+  so it finds every vault it funded, both kinds, with no file, and every coin anyone paid to one since. The Android app
+  and the browser wallet show no vaults. A vault whose funding by `createvault` was never confirmed has no memo in the
+  chain: coins paid to its address by hand are not found from the words, only from its recovery sheet. So the page
+  shows no address before a block has held the vault's coins (`funded`), and says of a funding that was dropped
+  (`funding_dropped`) that the vault holds nothing. The memo key is kept in the wallet database, so a locked wallet still
   recognises a vault; the owner's key is filled in at the next unlock.
 - *The recovery sheet.* A recovery key's public key does not fit in a memo. For a recovery vault the wallet
   writes a recovery sheet: JSON with both leaves, the root and address, the terms, the height it was made at
-  and a check code. It holds no secret key. `createvault` writes it to `vault-sheets/<file_name>` in the wallet
+  and a check code of 40 hex digits over all of it, which tells two sheets apart. It holds no secret key. `createvault` writes it to `vault-sheets/<file_name>` in the wallet
   directory before the funding is sent, and returns it with that path in `sheet.file`; `file_name` is
   `lataris-vault-<network>-<vault id>.json`, the whole 64-hex-digit id. The folder is made with mode 0700 and
   the file is created new with mode 0600 (on Unix), never through a link; a file already at that path is
   accepted only when it holds the same sheet, and anything else there is left as it is and refused. If the
-  file cannot be written nothing is sent and the vault is forgotten. `getvaultsheet` gives it again later. The page says plainly, before
+  file cannot be written, the node cannot be reached or it refuses the funding, nothing is sent and the vault is
+  forgotten. If the node's answer to the funding does not arrive, the funding may have been sent: the vault is kept,
+  with its sheet, and the answer says so (`vault_funding_unknown`, with `vault` and `txid`); the vault's state shows
+  the coins once the node has them. `getvaultsheet` gives the sheet again later. The page says plainly, before
   funding, that the recovery key can take the coins if they stay unmoved and that without the sheet it cannot
   find the vault, and asks for an acknowledgement; after funding it shows where the copy was written and
   offers Save and Print, and offers nothing else on the page until one of them has been used. A wallet
-  restored from the words alone cannot write the sheet again (it lacks the recovery key's public key): keep
-  the saved copy apart from the wallet, and give the recovery key's holder one.
-- *Import.* `importvaultsheet` checks the sheet (check code, root, address, network, leaves) and finds which of
+  restored from the words alone cannot write the sheet again (it lacks the recovery key's public key), and its
+  page says so beside the vault: keep the saved copy apart from the wallet, and give the recovery key's holder one.
+- *Import.* `importvaultsheet` checks the sheet (check code, root, address, network, leaves). An earlier version
+  wrote only the first 16 digits of the check code: such a sheet opens, and `short_checksum` and the page say so,
+  with the whole code beside it (`checksum`); `getvaultsheet` writes the sheet with all 40. It finds which of
   this wallet's keys it uses: the recovery key's holder imports it to claim (`role: recovery`), the owner's
   restored wallet to have the recovery leaf again (`role: owner`), and a sheet with neither key is refused
   (`vault_sheet_not_ours`) in a wallet with keys, or followed as `role: watch` in a watch-only wallet. When the
-  vault's coins may be in blocks already scanned, the wallet scans again from the sheet's height
-  (`rescan_from`).
+  vault's coins may be in blocks already scanned, the wallet scans again (`rescan_from`) from 1,440 blocks below
+  the sheet's height: that height is the tip the vault was made at, and when the blocks up to it are replaced by
+  others the funding can confirm below it. The node is asked for that block first: when it no longer has it, the
+  import is refused (`blocks_missing`, with `height`) before anything is undone. The height is the sheet's word: a
+  sheet with a very low one makes the wallet read the whole chain. So `dry_run` names the first block and the number
+  of blocks, and above 43,200 blocks (`treevault::SHEET_SCAN_UNASKED`, 30 days) the import is refused
+  (`vault_sheet_reads_far`, with `height` and `blocks`) until `confirmed_from` gives that first block; the web wallet
+  asks with a box to tick. While the wallet reads those blocks again it is `rescanning`, its balance can be lower than
+  it is, and the pages say so. A vault taken in from a sheet with a height that is too high is looked for again when
+  its right sheet is imported, unless the wallet has already found the vault's funding itself: its own coins spent,
+  with the vault's memo.
+- *While blocks are read again.* After a rescan or an import the wallet keeps what it knew of its vaults: a
+  transaction of a vault that was in a block counts as confirmed there until the wallet has read that block again. So a
+  claim confirmed long ago raises no warning, and the owner can renew as before, and close to an address that is given:
+  the wallet hands out none of its own until it is done. The mempool is looked at for spends of the vaults every 30
+  seconds meanwhile, also in a wallet restored from its words and in one that knows a vault from its sheet only, as
+  soon as it has read the vault's coins. So a new claim is seen, said, and can be answered, and a payment that lost its
+  place to one counts as dropped.
 - *Watch-only.* A watch-only wallet imports the sheet, follows the vault, and builds `spendvault` as an
   unsigned PSLT; the owner's wallet signs it with `signpslt` (vault inputs are signed with the owner's key), and
   `finalizepslt` sends it. The signer's review counts a vault input as the wallet's own exactly when its
@@ -1008,15 +1124,52 @@ sides so the owner and the holder can compare it by eye.
 - *Kept apart.* Vault coins are not in the balances and coin selection never spends one; only `spendvault`
   does, and only confirmed coins (for a claim, those that have waited the delay). A transaction that moves
   none of the wallet's ordinary coins and only touches a vault (a renewal; the owner's funding as the recovery
-  key's holder sees it) is listed with the vault (`txids`), not in the history.
+  key's holder sees it) is listed with the vault (`txids`), not in the history. The recovery key's claim is the
+  exception: the owner's history lists it, with `vault_claim` (what it took from the vault) and 0 received and sent.
 - *Many coins.* Anyone can pay a vault's address. A spend takes the coins worth more than the fee of their own
   input, largest first, as many as fit in one standard transaction (weight 400,000; about 80 vault coins);
-  `spendvault` reports `coins_left` (the same action again takes them, once the first is confirmed) and
-  `coins_uneconomic` (coins worth less than their fee at that rate, left in the vault).
+  `spendvault` reports `coins_left` (the same action again takes them) and `coins_uneconomic` (coins worth less than
+  their fee at that rate, left in the vault).
+- *Block rewards.* Anyone who mines a block can pay its reward to a vault's address, and until it matures ([BLK-10])
+  a transaction that spends it is refused whole. A spend leaves such a coin where it is and counts it in
+  `coins_immature`, so it never holds up a renewal, a close or a claim of the others; it is claimable only once it
+  has both waited and matured (`claimable_from`), and `coins[].matures_from` is the tip from which it can be spent.
+- *A spend that waits.* A renewal restarts the recovery key's delay when it is confirmed, not when it is sent, and
+  `bumpfee` does not take a vault's spend. `spendvault` with `replace` takes the place of the vault's spends that wait
+  for a block (`pending_spends`), at the rate asked for or as much above theirs as [POL-6] needs: the node is asked
+  what they and everything built on them pay, so the plan names the fee it will take. The owner can replace any of
+  them, a claim by the recovery key included, also one that spends other coins with the vault's, and can close where
+  the first spend renewed; the holder of the recovery key only its own claims. Where nothing waits, the call is
+  refused (`tx_already_confirmed`). The wallet's fee cap (`fee_too_high`) is checked in the dry run already, and
+  `allow_high_fee` lifts it, so a claim at any fee can be answered; a run then needs `confirmed_fee`, because whoever
+  sends a claim decides what outbidding it costs. While a spend waits, the web wallet offers the same buttons, its plan
+  says that it replaces the waiting payment, and the owner's card of a recovery vault says that the recovery key's wait
+  goes on until it is confirmed.
+- *Several claims.* One replacement may evict 100 transactions ([POL-6]), the children of what it replaces included. So
+  the claims are taken by the value of their coins, the largest first, as many as fit, and the fee is worked out for
+  those only: a claim of a small coin at a high rate is left out when it would make saving the others dearer by more
+  than a hundredth of what it adds. A transaction built on several claims is paid for once. Where one claim costs more
+  than its coins are worth, those that share such a transaction with it are weighed with it, and as many as leave the
+  most together are taken. What is left is reported (`claims_left`, `coins_left`), and the same call again, before a
+  block or after it, goes on with the rest and leaves its own first answer in place. Claims that cost more to stop than
+  their coins are worth, in whatever company, are counted apart (`claims_too_dear`); when there is nothing else to do
+  the call is refused (`vault_claim_too_dear`, with `fee_units` and `total_units`).
+- *Shown and sent.* A run given the plan's `fee` as `confirmed_fee` and its `total` as `confirmed_total` sends nothing
+  when it would pay more by then (`vault_fee_rose`, with `fee_units`), or when a claim came in between: when it would
+  take less, a spend waits that the plan did not know of, or no coins are left (`vault_spend_changed`, with
+  `total_units`). The web wallet always gives both, and after such a refusal plans again as a replacement, shows the new
+  amounts and says why nothing was sent.
+- *A claim.* While the recovery key's claim waits for a block, the owner's card says that the coins are being taken and
+  that renewing or closing now still keeps them. The Overview page says so too, and warns when the recovery key can
+  claim, when a renewal still waits, and when no more than a quarter of a vault's wait is left. When it can claim only a
+  part, the amount is named, and the date of the rest is still shown: coins that are left in the vault because they are
+  worth less than their fee stay claimable, whatever is renewed. After the block the
+  vault's state is "Claimed with the recovery key"; when the claim took only a part, the card gives its value instead.
 
 ```sh
 # By position. createvault: kind, amount, unlock_height, delay_blocks, recovery_key, fee_rate, label, dry_run.
-# spendvault: vault, action, address, fee_rate, dry_run. A missing value is null.
+# spendvault: vault, action, address, fee_rate, dry_run, replace, allow_high_fee, confirmed_fee, confirmed_total.
+# importvaultsheet: sheet, dry_run, confirmed_from. A missing value is null.
 ltr-wallet-cli --network regtest call getvaultrecoverykey                     # on the heir's wallet (unlocked)
 ltr-wallet-cli --network regtest call createvault locked 1 5000               # a dry run: the fee
 ltr-wallet-cli --network regtest call createvault recovery 2 null 4320 'ltrkey1.regtest.0.…' null null false
@@ -1027,9 +1180,16 @@ ltr-wallet-cli --network regtest call spendvault <vault id> claim null null fals
 
 The web wallet's **Vaults** page (under Overview) lists each vault with its kind, this wallet's role, its
 state, its terms with an approximate time, and what it holds; offers Close, Renew or Claim with a dry run
-first, with the coins it leaves in the vault (`coins_left`, `coins_uneconomic`) and, for a renewal that leaves
-any, a warning that their wait did not restart and the recovery key's holder can still claim them when it ends; makes a vault (a dry run with the fee, the warning and an "I understand" box, then the password when
-the wallet is locked); shows this wallet's recovery key; and imports a sheet from a file or pasted text.
+first, with the coins it leaves in the vault (`coins_left`, `coins_uneconomic`), a warning of the claims it does not
+stop (`claims_left`, `claims_too_dear`) and, for a renewal that leaves coins, a warning that their wait did not restart and the recovery
+key's holder can still claim them when it ends; makes a vault (a dry run with the fee and the terms in words, a block
+with its approximate date or a wait with about how long it takes, the warning about its terms and the notice about
+vault keys, each with a box to tick, then the password when the wallet is locked); sends what the dry run showed, for
+its fee, its coins and to its address, or nothing; shows this wallet's recovery key, after the same notice; and imports
+a sheet from a file or pasted text, after a question when that reads many blocks again. For a recovery vault it says to
+renew before three quarters of the wait have passed: a renewal counts once a block confirms it, and the Overview page
+warns from the same point on. It advises a new vault in place of one whose funding was dropped, and only once the
+wallet has read every block.
 Vaults are a desktop service feature: the browser wallet does not offer them, and the Android app, whose
 wallet service has the same methods, does not show the page (it has not been tested on a phone). The page is
 listed in the wallet's menu only where `getvaultinfo` answers `available: true`, so a wallet on the main
@@ -1113,6 +1273,13 @@ and refuses these methods (-32601).
   while the wallet is locked: their records are sealed with everything else.
 - Other wallets do not show the swap's Bitcoin addresses (account 7' is not one they scan). Each maker sees
   this computer's IP address, the amounts and the swap's hashes.
+- **Through Tor.** `--swap-proxy 127.0.0.1:9050` reaches the Bitcoin and Ethereum servers and the makers through
+  that SOCKS5 proxy, each by its name (nothing is looked up here) and on a circuit of its own, so they see a Tor
+  exit's address and two servers cannot link this wallet by it. A server on this computer (loopback), such as your own
+  `bitcoind`, is asked directly. While the proxy does not answer, the others are not reached at all and the error says
+  so: with a swap open, its claims and refunds wait too, so do not leave Tor off for long. `--node-url` and
+  `--webhook-url` are not swaps and do not use it. A proxy that the environment names (`ALL_PROXY`) is used for
+  neither the swaps nor the node.
 
 | Method | Params | Result |
 |---|---|---|

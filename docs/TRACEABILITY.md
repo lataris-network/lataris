@@ -34,20 +34,20 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | LOCK-2 | 2 | ptree_ref.py, rescue_ref.py, rules_check.py | 5 |
 | LOCK-3 | 3 | ptree_ref.py, rules_check.py | 7 |
 | LOCK-4 | 2 | rules_check.py | 2 |
-| LOCK-5 | 7 | rules_check.py |  |
-| LOCK-6 | 6 | rules_check.py, slhdsa_ref.py | 6 |
-| LOCK-7 | 6 | rules_check.py, slhdsa_ref.py | 4 |
+| LOCK-5 | 12 | rules_check.py |  |
+| LOCK-6 | 11 | rules_check.py, slhdsa_ref.py | 6 |
+| LOCK-7 | 12 | rules_check.py, slhdsa_ref.py | 4 |
 | PT-TREE | 15 | ptree_ref.py, rules_check.py | 7 |
 | PT-LEAF | 3 | ptree_ref.py, rules_check.py | 16 |
 | PT-HASH | 4 | ptree_ref.py, rules_check.py | 5 |
 | PT-TIME | 5 | ptree_ref.py, rules_check.py | 9 |
 | PT-SIG | 5 | ptree_ref.py, rules_check.py | 5 |
-| ADDR-1 | 6 | bech32m_ref.py, message_ref.py, rules_check.py |  |
-| SIG-1 | 2 | rules_check.py |  |
-| SIG-2 | 2 | mldsa_ref.py, rules_check.py | 6 |
+| ADDR-1 | 9 | bech32m_ref.py, message_ref.py, rules_check.py |  |
+| SIG-1 | 3 | rules_check.py |  |
+| SIG-2 | 3 | mldsa_ref.py, rules_check.py | 6 |
 | SIG-3 | 1 | ptree_ref.py, rules_check.py |  |
 | SIG-4 | 1 | mldsa_ref.py, rules_check.py |  |
-| SIG-5 | 2 | rules_check.py, slhdsa_ref.py | 2 |
+| SIG-5 | 3 | rules_check.py, slhdsa_ref.py | 2 |
 | POW-1 | 3 | rules_check.py | 3 |
 | POW-2 | 7 | consensus_ref.py, rules_check.py |  |
 | POW-3 | 6 | rules_check.py | 2 |
@@ -60,12 +60,12 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | BLK-7 | 3 | rules_check.py | 1 |
 | BLK-8 | 2 | rules_check.py | 1 |
 | BLK-9 | 2 | rules_check.py |  |
-| BLK-10 | 2 | rules_check.py | 7 |
+| BLK-10 | 3 | rules_check.py | 7 |
 | BLK-11 | 2 | rules_check.py | 2 |
 | BLK-12 | 3 | rules_check.py |  |
 | BLK-13 | 1 | rules_check.py |  |
 | SUBSIDY-1 | 2 | consensus_ref.py, rules_check.py |  |
-| CHAIN-1 | 6 | rules_check.py |  |
+| CHAIN-1 | 11 | rules_check.py |  |
 | DIFF-1 | 6 | consensus_ref.py, rules_check.py |  |
 | GEN-1 | 3 | consensus_ref.py, rules_check.py |  |
 | P2P-1 | 2 | n/a (not consensus) |  |
@@ -74,64 +74,66 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | P2P-4 | 6 | n/a (not consensus) |  |
 | P2P-5 | 4 | n/a (not consensus) |  |
 | P2P-6 | 1 | n/a (not consensus) |  |
-| P2P-7 | 3 | n/a (not consensus) |  |
+| P2P-7 | 4 | n/a (not consensus) |  |
 | P2P-8 | 3 | n/a (not consensus) |  |
 | P2P-9 | 5 | n/a (not consensus) |  |
-| P2P-10 | 2 | n/a (not consensus) |  |
+| P2P-10 | 3 | n/a (not consensus) |  |
 | P2P-11 | 4 | n/a (not consensus) |  |
 | P2P-12 | 3 | transport_ref.py |  |
 | P2P-13 | 2 | transport_ref.py |  |
 | P2P-14 | 5 | n/a (not consensus) |  |
 | P2P-15 | 2 | n/a (not consensus) |  |
 | P2P-16 | 9 | n/a (not consensus) |  |
-| P2P-17 | 2 | cmpct_ref.py |  |
+| P2P-17 | 3 | cmpct_ref.py |  |
 | P2P-18 | 1 | n/a (not consensus) |  |
 | P2P-19 | 4 | n/a (not consensus) |  |
-| P2P-20 | 4 | filter_ref.py |  |
-| P2P-21 | 1 | n/a (not consensus) |  |
-| P2P-22 | 4 | n/a (not consensus) |  |
-| P2P-23 | 4 | n/a (not consensus) |  |
+| P2P-20 | 6 | filter_ref.py |  |
+| P2P-21 | 6 | n/a (not consensus) |  |
+| P2P-22 | 9 | n/a (not consensus) |  |
+| P2P-23 | 5 | n/a (not consensus) |  |
 | P2P-24 | 1 | n/a (not consensus) |  |
 | P2P-25 | 1 | n/a (not consensus) |  |
 | P2P-26 | 6 | n/a (not consensus) |  |
 | P2P-27 | 5 | n/a (not consensus) |  |
 | P2P-28 | 4 | n/a (not consensus) |  |
 | P2P-29 | 2 | n/a (not consensus) |  |
+| P2P-31 | 4 | n/a (not consensus) |  |
 | P2P-30 | 3 | n/a (not consensus) |  |
 | RPC-1 | 2 | n/a (not consensus) |  |
 | POL-1 | 1 | n/a (not consensus) |  |
-| POL-2 | 2 | n/a (not consensus) |  |
+| POL-2 | 4 | n/a (not consensus) |  |
 | POL-3 | 4 | n/a (not consensus) |  |
-| POL-4 | 2 | n/a (not consensus) |  |
+| POL-4 | 3 | n/a (not consensus) |  |
 | POL-5 | 1 | n/a (not consensus) |  |
-| POL-6 | 5 | n/a (not consensus) |  |
+| POL-6 | 8 | n/a (not consensus) |  |
 | POL-7 | 1 | n/a (not consensus) |  |
 | POL-8 | 2 | n/a (not consensus) |  |
-| POL-9 | 2 | n/a (not consensus) |  |
-| POL-10 | 6 | n/a (not consensus) |  |
+| POL-9 | 5 | n/a (not consensus) |  |
+| POL-10 | 8 | n/a (not consensus) |  |
 | POL-11 | 2 | n/a (not consensus) |  |
 | POL-12 | 3 | n/a (not consensus) |  |
 | POL-13 | 2 | n/a (not consensus) |  |
-| CHAIN-5 | 8 | n/a (not consensus) |  |
-| CHAIN-6 | 8 | n/a (not consensus) |  |
-| CHAIN-7 | 9 | n/a (not consensus) |  |
+| CHAIN-5 | 9 | n/a (not consensus) |  |
+| CHAIN-6 | 9 | n/a (not consensus) |  |
+| CHAIN-7 | 11 | n/a (not consensus) |  |
+| CHAIN-8 | 5 | n/a (not consensus) |  |
 | WAL-1 | 2 | message_ref.py, split_ref.py, wallet_ref.py |  |
 | WAL-2 | 4 | message_ref.py, rescue_ref.py, slh_wallet_ref.py, wallet_ref.py |  |
 | WAL-3 | 3 | n/a (not consensus) |  |
-| WAL-4 | 5 | n/a (not consensus) |  |
-| WAL-5 | 5 | n/a (not consensus) |  |
+| WAL-4 | 6 | n/a (not consensus) |  |
+| WAL-5 | 6 | n/a (not consensus) |  |
 | WAL-6 | 3 | n/a (not consensus) |  |
-| WAL-7 | 7 | rescue_ref.py |  |
+| WAL-7 | 9 | rescue_ref.py |  |
 | WAL-8 | 8 | n/a (not consensus) |  |
 | WAL-9 | 2 | n/a (not consensus) |  |
 | WAL-10 | 3 | n/a (not consensus) |  |
 | WAL-11 | 4 | message_ref.py |  |
-| WAL-12 | 5 | slh_wallet_ref.py |  |
+| WAL-12 | 8 | slh_wallet_ref.py |  |
 | WAL-13 | 4 | n/a (not consensus) |  |
 | WAL-14 | 5 | n/a (not consensus) |  |
-| WAL-15 | 4 | n/a (not consensus) |  |
+| WAL-15 | 11 | n/a (not consensus) |  |
 | WAL-16 | 4 | split_ref.py |  |
 | OPS-1 | 5 | n/a (not consensus) |  |
-| OPS-2 | 2 | n/a (not consensus) |  |
+| OPS-2 | 3 | n/a (not consensus) |  |
 | OPS-3 | 3 | n/a (not consensus) |  |
 | OPS-4 | 4 | n/a (not consensus) |  |

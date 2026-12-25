@@ -267,6 +267,9 @@ pub const DISK_USAGE_TTL: Duration = Duration::from_secs(30);
 /// How long an index or background validation waits before trying again after the process ran
 /// out of file handles.
 const FILE_HANDLES_RETRY: Duration = Duration::from_secs(1);
+/// The transactions of at most this many blocks that left the chain are offered to the mempool again
+/// ([POL-9]): about as many as a coinbase takes to mature. Reading and judging them holds the node's lock.
+const MAX_REOFFERED_BLOCKS: usize = 100;
 
 /// Whether `e` is the operating system refusing a new file handle: the process's limit (`EMFILE`)
 /// or the whole system's (`ENFILE`), `ERROR_TOO_MANY_OPEN_FILES` on Windows. A shortage that
@@ -318,6 +321,19 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 impl Node {
     /// Open (or create) the node's data directory, lock it, load the chain and the saved mempool.
     pub fn open(config: NodeConfig) -> Result<Self, NodeError> {
+        let params = ltr_consensus::params(config.network);
+        Self::open_on(config, params)
+    }
+
+    /// [`Self::open`] on a private test network: `params` (`ltr_consensus::testkit::private_network`)
+    /// in place of this release's for `config.network`. Tests only: the `testkit` feature is a
+    /// dev-dependency's, so no program's build has this function.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn open_private(config: NodeConfig, params: &'static Params) -> Result<Self, NodeError> {
+        Self::open_on(config, params)
+    }
+
+    fn open_on(config: NodeConfig, params: &'static Params) -> Result<Self, NodeError> {
         config.check()?;
         if config.clock_offset != 0 {
             ops::set_clock_offset(config.clock_offset);
@@ -326,7 +342,6 @@ impl Node {
                 "the node's clock is shifted (--mocktime-offset, regtest only)"
             );
         }
-        let params = ltr_consensus::params(config.network);
         let dir = config.datadir.join(config.network.name());
         fs::create_dir_all(&dir)?;
         let lock = File::options()
@@ -1106,53 +1121,39 @@ impl Node {
         let State { chain, mempool } = st;
         let changes = chain.take_events();
         let mut out = Vec::with_capacity(changes.len());
-        let mut disconnected: Vec<Block> = Vec::new();
+        let mut disconnected: Vec<BlockHash> = Vec::new();
         for (i, change) in changes.iter().enumerate() {
-            let (hash, connected) = match change {
-                ChainEvent::Connected(h) => (*h, true),
-                ChainEvent::Disconnected(h) => (*h, false),
-            };
-            let height = chain.entry(&hash).map_or(0, |e| e.height);
-            let block = match read_changed_block(chain, &hash) {
-                Ok(Some(b)) => b,
-                // Only a shortage of file handles passes by itself: any other error costs this block's
-                // update, not those of the blocks after it.
-                Err(e) if !chain_out_of_file_handles(&e) => {
-                    tracing::error!(block = %hash, error = %e, "cannot read a block for the mempool update");
+            let hash = match change {
+                ChainEvent::Connected(h) => *h,
+                ChainEvent::Disconnected(h) => {
+                    disconnected.push(*h);
+                    let height = chain.entry(h).map_or(0, |e| e.height);
+                    out.push(NodeEvent::BlockDisconnected { hash: *h, height });
                     continue;
                 }
-                Err(e) => {
-                    tracing::error!(block = %hash, error = %e, "cannot read a block for the mempool update: it is made later");
+            };
+            let height = chain.entry(&hash).map_or(0, |e| e.height);
+            match read_for_mempool(chain, &hash) {
+                Ok(Some(block)) => {
+                    mempool.remove_for_block(&block, height);
+                    out.push(NodeEvent::BlockConnected { hash, height });
+                }
+                Ok(None) => {}
+                Err(OutOfFileHandles) => {
                     chain.return_events(changes.get(i..).unwrap_or_default().to_vec());
                     break;
                 }
-                Ok(None) => {
-                    tracing::error!(block = %hash, "no data for a block of the mempool update");
-                    continue;
-                }
-            };
-            if connected {
-                mempool.remove_for_block(&block, height);
-                out.push(NodeEvent::BlockConnected { hash, height });
-            } else {
-                disconnected.push(block);
-                out.push(NodeEvent::BlockDisconnected { hash, height });
             }
         }
         if !disconnected.is_empty() {
-            // Disconnected tip-first; re-admit oldest first so parents precede children.
-            let txs: Vec<Transaction> =
-                disconnected.into_iter().rev().flat_map(|b| b.txs).collect();
-            let r = mempool.resubmit_after_reorg(txs, chain, now());
-            tracing::info!(
-                restored = r.restored.len(),
-                kept = r.kept,
-                "mempool updated after reorg"
-            );
-            out.extend(r.restored.into_iter().map(|a| NodeEvent::TxAdded {
-                txid: a.txid,
-                wtxid: a.wtxid,
-            }));
+            let later = Self::offer_disconnected(chain, mempool, &disconnected, &mut out);
+            if !later.is_empty() {
+                // Announced with their transactions, by the call that reads them.
+                out.retain(|e| {
+                    !matches!(e, NodeEvent::BlockDisconnected { hash, .. } if later.contains(hash))
+                });
+                chain.return_events(later.into_iter().map(ChainEvent::Disconnected).collect());
+            }
         }
         let expired = mempool.expire(now());
         if !expired.is_empty() {
@@ -1162,6 +1163,52 @@ impl Node {
             );
         }
         out
+    }
+
+    /// Offer the mempool the transactions of the blocks that left the chain (`disconnected`, tip first) and
+    /// then its own again ([POL-9]). One block is in memory at a time, and past [`MAX_REOFFERED_BLOCKS`] none
+    /// is read. Returns the blocks left for the next call, tip first: from the first one that could not be
+    /// read for want of a file handle on.
+    fn offer_disconnected(
+        chain: &Chainstate,
+        mempool: &mut Mempool,
+        disconnected: &[BlockHash],
+        out: &mut Vec<NodeEvent>,
+    ) -> Vec<BlockHash> {
+        let offered = if disconnected.len() > MAX_REOFFERED_BLOCKS {
+            tracing::warn!(
+                blocks = disconnected.len(),
+                "a deep reorganisation: the transactions of the blocks left are not offered to the mempool again"
+            );
+            &[]
+        } else {
+            disconnected
+        };
+        // Disconnected tip first; offered oldest first, so that parents precede children.
+        let mut unread = 0;
+        let mut blocks = offered.iter().enumerate().rev();
+        let txs = std::iter::from_fn(|| {
+            let (i, hash) = blocks.next()?;
+            if unread > 0 {
+                return None;
+            }
+            let Ok(block) = read_for_mempool(chain, hash) else {
+                unread = i + 1;
+                return None;
+            };
+            Some(block.map_or_else(Vec::new, |b| b.txs))
+        });
+        let r = mempool.resubmit_after_reorg(txs.flatten(), chain, now());
+        tracing::info!(
+            restored = r.restored.len(),
+            kept = r.kept,
+            "mempool updated after reorg"
+        );
+        out.extend(r.restored.into_iter().map(|a| NodeEvent::TxAdded {
+            txid: a.txid,
+            wtxid: a.wtxid,
+        }));
+        offered.get(..unread).unwrap_or_default().to_vec()
     }
 
     /// Mine `count` blocks on the tip paying `payee` (meant for regtest, where a nonce is found
@@ -1228,6 +1275,32 @@ impl Node {
         }
         tracing::info!("node state saved");
         Ok(())
+    }
+}
+
+/// No file handle was left to read a block: the mempool update goes on at the next call.
+struct OutOfFileHandles;
+
+/// The block `hash` for the mempool update. Only a shortage of file handles passes by itself: any other
+/// error, or a block without data, costs this block's update (`None`), not those of the others.
+fn read_for_mempool(
+    chain: &Chainstate,
+    hash: &BlockHash,
+) -> Result<Option<Block>, OutOfFileHandles> {
+    match read_changed_block(chain, hash) {
+        Ok(Some(b)) => Ok(Some(b)),
+        Ok(None) => {
+            tracing::error!(block = %hash, "no data for a block of the mempool update");
+            Ok(None)
+        }
+        Err(e) if chain_out_of_file_handles(&e) => {
+            tracing::error!(block = %hash, error = %e, "cannot read a block for the mempool update: it is made later");
+            Err(OutOfFileHandles)
+        }
+        Err(e) => {
+            tracing::error!(block = %hash, error = %e, "cannot read a block for the mempool update");
+            Ok(None)
+        }
     }
 }
 

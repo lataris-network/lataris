@@ -1,5 +1,5 @@
 //! Node operations on real `latarisd` processes: `gethealth` ([OPS-1]), the `--tor-only` and
-//! `--i2p-only` presets ([OPS-2]), `--profile small` ([OPS-3]) and `--mocktime-offset` ([OPS-4]).
+//! `--i2p-only` presets ([OPS-2]) and the onion service through Tor's control port ([P2P-31]), `--profile small` ([OPS-3]) and `--mocktime-offset` ([OPS-4]).
 
 #![allow(
     clippy::expect_used,
@@ -297,6 +297,141 @@ fn tor_only_binds_no_clearnet_listener_and_refuses_clearnet_peers() {
     let info = node.call("getnetworkinfo", json!([]));
     assert_eq!(info["onlynet"], json!(["i2p"]));
     assert_ne!(info["localaddress"], Value::Null, "{info}");
+}
+
+/// The onion service this stand-in for Tor's control port publishes.
+const STAND_IN_ID: &str = "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad";
+
+/// The key it makes for that service (ED25519-V3, 64 bytes in base64).
+fn stand_in_key() -> String {
+    format!("ED25519-V3:{}==", "Q".repeat(86))
+}
+
+/// A stand-in for Tor's control port ([P2P-31]): no authentication (as Tor offers on loopback
+/// with neither a cookie nor a password set), one SOCKS port, and `ADD_ONION` answered with
+/// [`STAND_IN_ID`]. Every line it is sent is recorded. No Tor runs.
+fn tor_control_stand_in() -> (
+    std::net::SocketAddr,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    use std::io::{BufRead, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = std::sync::Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut wr) = c else { return };
+            let log = std::sync::Arc::clone(&log);
+            std::thread::spawn(move || {
+                let rd = std::io::BufReader::new(wr.try_clone().unwrap());
+                for line in rd.lines() {
+                    let Ok(line) = line else { return };
+                    log.lock().unwrap().push(line.clone());
+                    let answer = if line == "PROTOCOLINFO 1" {
+                        "250-PROTOCOLINFO 1\r\n250-AUTH METHODS=NULL\r\n250-VERSION Tor=\"0.4.8.13\"\r\n250 OK\r\n".to_owned()
+                    } else if line == "AUTHENTICATE" {
+                        "250 OK\r\n".to_owned()
+                    } else if line == "GETINFO net/listeners/socks" {
+                        "250-net/listeners/socks=\"127.0.0.1:9\"\r\n250 OK\r\n".to_owned()
+                    } else if line.starts_with("ADD_ONION NEW:ED25519-V3 ") {
+                        format!(
+                            "250-ServiceID={STAND_IN_ID}\r\n250-PrivateKey={}\r\n250 OK\r\n",
+                            stand_in_key()
+                        )
+                    } else if line.starts_with(&format!("ADD_ONION {} ", stand_in_key())) {
+                        format!("250-ServiceID={STAND_IN_ID}\r\n250 OK\r\n")
+                    } else {
+                        "510 Unrecognized command\r\n".to_owned()
+                    };
+                    if wr.write_all(answer.as_bytes()).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (addr, seen)
+}
+
+#[test]
+fn torcontrol_publishes_a_stable_onion_service_and_tor_only_never_starts_without_tor() {
+    // covers: [P2P-31] [OPS-2]
+    let dir = tempfile::tempdir().unwrap();
+    // --tor-only with Tor's control port unreachable: the node does not start, so it can make no
+    // connection of any kind (there is no clearnet to fall back to).
+    let closed = format!("127.0.0.1:{}", free_port());
+    refused(
+        &dir.path().join("no-tor"),
+        &[
+            "--network",
+            "regtest",
+            "--tor-only",
+            "--torcontrol",
+            &closed,
+        ],
+        "not starting",
+    );
+
+    let (control, seen) = tor_control_stand_in();
+    let control = control.to_string();
+    let mut node = start(dir.path(), "tor", &["--tor-only", "--torcontrol", &control]);
+    let info = node.call("getnetworkinfo", json!([]));
+    // No clearnet listener; Tor's SOCKS port, as its control port named it; the onion listener
+    // on loopback, where Tor was told to send the service's connections.
+    assert_eq!(info["localaddress"], Value::Null, "{info}");
+    assert_eq!(info["proxy"], json!("127.0.0.1:9"), "{info}");
+    let onion_listener: std::net::SocketAddr =
+        info["onionaddress"].as_str().unwrap().parse().unwrap();
+    assert!(onion_listener.ip().is_loopback());
+    let port = node.p2p_addr().port();
+    wait_until("the onion service to be published", 30, || {
+        node.log_text().contains("onion service published")
+    });
+    assert!(
+        seen.lock().unwrap().contains(&format!(
+            "ADD_ONION NEW:ED25519-V3 Port={port},{onion_listener}"
+        )),
+        "{:?}",
+        seen.lock().unwrap()
+    );
+    assert!(node.log_text().contains(STAND_IN_ID));
+    let key_file = node.datadir().join("regtest").join("onion_v3_private_key");
+    assert_eq!(
+        std::fs::read_to_string(&key_file).unwrap(),
+        format!("{}\n", stand_in_key())
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&key_file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // After a restart the saved key is sent back: the same onion address.
+    node.stop();
+    node.restart(&["--tor-only", "--torcontrol", &control]);
+    wait_until("the onion service to be published again", 30, || {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.starts_with("ADD_ONION "))
+            .count()
+            == 2
+    });
+    let adds: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.starts_with("ADD_ONION "))
+        .cloned()
+        .collect();
+    assert!(
+        adds[1].starts_with(&format!("ADD_ONION {} Port={port},", stand_in_key())),
+        "{adds:?}"
+    );
+    // The key itself is never logged.
+    assert!(!node.log_text().contains(&"Q".repeat(86)));
 }
 
 #[test]

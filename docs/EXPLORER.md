@@ -72,6 +72,8 @@ neither.
   a minute). The mempool view keeps following the node. The refusal clears when the node serves a block
   that passes, or returns to the explorer's tip. If a deep reorganisation is real, restart with a larger
   `--max-reorg`, or delete `explorer.redb` to rebuild the index.
+  A node upgraded after the height of a new rule can leave more than 100 blocks at its first start (SPEC
+  [CHAIN-8]): rebuild the index after such a late upgrade.
 - **Taken from the node on trust:** signatures, coinbase maturity and lock times, and which chain has
   the most work. A node that lies about these (or is on a minority chain) is shown as it is. An explorer
   that starts with an empty index takes the node's whole chain as it comes, as long as each block passes
@@ -365,7 +367,7 @@ recomputed per request.
 | `GET /api/mining?window=<30\|120\|500\|1000>` | `requested` (default 120; any other value is a 400), `window` (blocks measured: `n`, fewer near genesis, as measuring starts at block 1), `hashrate {blocks, work, seconds, hashes_per_second, estimate}` or `null`, `difficulty`, `chain_work`, `target_spacing`, `recent` (oldest first, from block 2 at the earliest: `{height, time, interval, difficulty, tx_count, sigs}`), `intervals {count, mean, median, min, max, buckets: [{label, min, max, count}]}`, `history {bucket_blocks, days, buckets: [{index, from_height, to_height, blocks, first_time, last_time, seconds, work, hashes_per_second, difficulty, txs, sigs}]}` (`days`: buckets the chain has; `buckets`: the newest 90; `work` is the work done in `seconds`) |
 | `GET /api/network?window=<30\|120\|500\|1000>` | how the blocks were spread over payout addresses, and what the explorer's node knows of other nodes (see "Insights"): `tip`, `requested` (default 120; any other value is a 400), `window` (blocks counted: `n`, fewer near genesis; block 0 is nobody's), `miners {from_height, to_height, blocks, unattributed, addresses, largest_share, half_count, top}`, `history {bucket_blocks, days, buckets: [{index, from_height, to_height, first_time, last_time, blocks, unattributed, addresses, largest_share, half_count}]}` (the newest 90 days, as `/api/mining`; a day has the figures but no list of addresses), `reorgs` (the answer of `/api/reorgs?limit=5`), `nodes` (`{available: true, known, tried, networks: {ipv4, ipv6, onion, i2p: {known, tried}}, fetched_at}` or `{available: false, reason}`; `known` is the addresses the node has heard of from other nodes, not verified and some of them out of date, `tried` the nodes it has itself connected to, a lower bound on the nodes that can be reached and no census; `reason` is `hidden` when the operator started the explorer with `--no-node-counts`). The window's `top` is at most 10 `{address, type, version, program, blocks, share}` (the lock as `/api/tx` gives it, with the count and its share); `address` is `null` for a lock with no address form. Shares are of `blocks`, three decimal places, rounded down; `half_count` is the fewest addresses that together found more than half of `blocks`, or `null` |
 | `GET /api/reorgs?limit=<n≤100>` | `recorded` (ever), `kept` (1,000), `max_reorg`, `deepest_listed`, `reorgs` (newest first: `{seq, time, fork_height, depth, blocks: [{height, hash, time}]}`; `depth` counts every block undone, `blocks` lists the first 100, highest first), `histogram` `{entries, buckets: [{min, max, count}]}`: every kept entry counted by depth in nine fixed ranges (1, 2, 3, 4–6, 7–10, 11–20, 21–50, 51–100, 101 or more, where `max` is `null`) |
-| `GET /api/outputs` | `height`, `slh_dsa_active` (versions 0x03 and 0x04 have their ADR 0016 meanings at the tip), `classes` (`[{version, type, created, unspent, spent}]`, each `{count, value}`; `type` is `p2pqh`, `p2pqms`, `p2slh` or `p2hyb` (where active), `data`, `reserved` or `malformed`), `total {created, unspent}`, `txs`, `inputs`, `signatures` |
+| `GET /api/outputs` | `height`, `slh_dsa_active` (versions 0x03 and 0x04 have their ADR 0016 meanings in the next block), `classes` (`[{version, type, created, unspent, spent}]`, each `{count, value}`; `type` is `p2pqh`, `p2pqms`, `p2slh` or `p2hyb` (where active), `data`, `reserved` or `malformed`), `total {created, unspent}`, `txs`, `inputs`, `signatures` |
 
 Block pages also carry `unclaimed`, `sigs` and `work_behind`; a confirmed transaction's `status` carries
 `work_behind`: `{hashes, blocks, at_current_rate: {seconds, hours, window} or null, estimate: true}`.
@@ -591,8 +593,8 @@ to be linkable to a particular node starts it with `--no-node-counts` (or
 figure is unchanged.
 
 **Outputs and signatures** (`/outputs`). Outputs created, spent and unspent with their values, by lock
-version: P2PQH, P2PQMS, P2SLH (0x03) and hybrid (0x04) where the network has activated ADR 0016 at the
-tip (regtest today; main and devnet have no activation height, and whether to set one is an open decision
+version: P2PQH, P2PQMS, P2SLH (0x03) and hybrid (0x04) where the network has activated ADR 0016 for the
+next block (regtest today; main and devnet have no activation height, and whether to set one is an open decision
 of ADR 0016), policy trees (0x05) where the network has activated ADR 0019 (every network, from genesis), data
 carrier, each reserved version (0x06–0xFF, 0x05 where ADR 0019 is not active, and 0x03 and 0x04 where ADR 0016
 is not active), and
@@ -600,7 +602,7 @@ malformed (which no valid block holds). Signatures are counted per input from th
 spending block's rules: one for P2PQH, the non-empty signature slots for P2PQMS, where ADR 0016 is
 active one (SLH-DSA) for P2SLH and two (ML-DSA-65 and SLH-DSA) for hybrid, none for reserved versions;
 per block, per day and in total. Transaction pages take the lock's name from the node's RPC encoding
-(`ltr-rpc`), which names 0x03 and 0x04 `p2slh` and `p2hyb` on a network that activates them.
+(`ltr-rpc`), which names 0x03 and 0x04 `p2slh` and `p2hyb` where they are active for the next block.
 
 Every response has `Content-Security-Policy: default-src 'self'; …; frame-ancestors 'none'`,
 `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. Files under `/assets/` (the web

@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ltr_crypto::Hash256;
-use ltr_primitives::HEADER_SIZE;
+use ltr_primitives::{HEADER_SIZE, Network};
 
 use crate::asert::{Anchor, next_bits};
 use crate::params::Params;
@@ -106,6 +106,35 @@ impl PowHasher for SeedSensitivePow {
         self.calls.fetch_add(1, Ordering::Relaxed);
         Ok(Self::compute(seed, header))
     }
+}
+
+/// A private test network: `network`'s parameters with savings outputs ([LOCK-6], [LOCK-7]) active from
+/// height `savings_from` (`None`: never, as in a release that sets no height), and regtest's proof of work
+/// (its limit, no retargeting) so that blocks are mined at once. The genesis block is `network`'s own, and
+/// with it every sighash ([SIG-1]) and address. Wallets offer savings from that height, without a wait:
+/// [`private_network_waiting`] has one. The parameters live until the process ends.
+///
+/// Tests only, like all of this module: a program takes its parameters from [`crate::params`], where a
+/// height is compiled in, and has no way to give another.
+pub fn private_network(network: Network, savings_from: Option<u32>) -> &'static Params {
+    private(network, savings_from, 0)
+}
+
+/// [`private_network`] with savings outputs active from height `savings_from`, where wallets wait `wait`
+/// blocks more before they offer them ([`Params::savings_wait`]).
+pub fn private_network_waiting(network: Network, savings_from: u32, wait: u32) -> &'static Params {
+    private(network, Some(savings_from), wait)
+}
+
+fn private(network: Network, savings_from: Option<u32>, wait: u32) -> &'static Params {
+    let easy = crate::params(Network::Regtest);
+    let mut p = crate::params(network).clone();
+    p.pow_limit = easy.pow_limit;
+    p.pow_limit_bits = easy.pow_limit_bits;
+    p.no_retarget = true;
+    p.slh_dsa_activation = savings_from;
+    p.savings_wait = wait;
+    Box::leak(Box::new(p))
 }
 
 /// A deterministic test key.

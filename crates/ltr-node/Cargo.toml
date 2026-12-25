@@ -9,6 +9,10 @@ repository.workspace = true
 homepage.workspace = true
 publish = false
 
+[features]
+# `Node::open_private`, a node on a private test network. Only dev-dependencies turn it on.
+testkit = []
+
 [dependencies]
 ltr-crypto.workspace = true
 ltr-primitives.workspace = true

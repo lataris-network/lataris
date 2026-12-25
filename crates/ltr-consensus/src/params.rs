@@ -99,6 +99,12 @@ pub struct Params {
     /// ([LOCK-5]). Whether and when main activates them is not decided (ADR 0016); until then
     /// main and devnet are `None` and regtest activates them at genesis.
     pub slh_dsa_activation: Option<u32>,
+    /// How many blocks after [`Self::slh_dsa_activation`] wallets wait before they offer, hand out or
+    /// pay savings outputs ([WAL-12], not consensus): below the height such an output is
+    /// anyone-can-spend, so one made just after it could be taken by a reorganisation that moves it
+    /// below. The wait makes that reorganisation at least this deep. 0 where they are active from
+    /// genesis, below which there is nothing.
+    pub savings_wait: u32,
     /// The first height at which version 0x05 outputs with a 32-byte program are policy trees
     /// ([PT-TREE], ADR 0019); `None`: never, they stay reserved ([LOCK-5]). Every network activates
     /// them at genesis: swaps, inheritance and vault delays work from the first block.
@@ -202,6 +208,7 @@ struct NetDef {
     launch_half_life: u64,
     launch_until: u32,
     slh_dsa_activation: Option<u32>,
+    savings_wait: u32,
     policy_tree_activation: Option<u32>,
     light_window: u32,
     /// [`Params::minimum_chain_work`] as little-endian 64-bit limbs.
@@ -239,6 +246,8 @@ const fn def(network: Network) -> NetDef {
             launch_until: 43_200,
             // ADR 0016: activation at genesis or by a later soft fork is not decided; not active.
             slh_dsa_activation: None,
+            // About a day of blocks after a height, if one is ever set.
+            savings_wait: 1_440,
             // ADR 0019: the policy tree (swaps' hash and time locks) from genesis.
             policy_tree_activation: Some(0),
             // An hour of blocks (docs/LIGHT.md).
@@ -272,6 +281,8 @@ const fn def(network: Network) -> NetDef {
             launch_half_life: 1_800,
             launch_until: 0,
             slh_dsa_activation: None,
+            // About a day of 30-second blocks, as on main.
+            savings_wait: 2_880,
             // ADR 0019: the policy tree from genesis, as on main (the testnet starts a new chain).
             policy_tree_activation: Some(0),
             // An hour of 30-second blocks.
@@ -301,6 +312,7 @@ const fn def(network: Network) -> NetDef {
             launch_until: 0,
             // ADR 0016's outputs, active from genesis so they can be tested end to end.
             slh_dsa_activation: Some(0),
+            savings_wait: 0,
             // ADR 0019's policy tree, active from genesis so swaps can be tested end to end.
             policy_tree_activation: Some(0),
             light_window: 6,
@@ -375,6 +387,7 @@ fn build(network: Network) -> Params {
         genesis_hash,
         minimum_chain_work: U256::from_limbs(d.minimum_chain_work),
         slh_dsa_activation: d.slh_dsa_activation,
+        savings_wait: d.savings_wait,
         policy_tree_activation: d.policy_tree_activation,
         light_window: d.light_window,
         // No light checkpoint on any network yet: a release adds one once its chain is long
@@ -446,6 +459,20 @@ impl Params {
         self.slh_dsa_activation.is_some_and(|start| height >= start)
     }
 
+    /// The first height for whose block wallets offer and pay savings outputs ([WAL-12]): the
+    /// activation height and the wait after it ([`Self::savings_wait`]). `None`: never.
+    pub fn savings_offered_from(&self) -> Option<u32> {
+        self.slh_dsa_activation
+            .map(|start| start.saturating_add(self.savings_wait))
+    }
+
+    /// Whether wallets offer and pay savings outputs in a transaction for the block at `height`.
+    /// Spending one needs only [`Self::slh_dsa_active`]: a coin can always be moved away.
+    pub fn savings_offered(&self, height: u32) -> bool {
+        self.savings_offered_from()
+            .is_some_and(|start| height >= start)
+    }
+
     /// Whether policy-tree outputs ([PT-TREE]) are active in a block at `height`.
     pub fn policy_tree_active(&self, height: u32) -> bool {
         self.policy_tree_activation
@@ -458,6 +485,24 @@ impl Params {
             slh_dsa: self.slh_dsa_active(height),
             policy_tree: self.policy_tree_active(height),
         }
+    }
+
+    /// The witness rules that start at a height above genesis, each as its bit in
+    /// [`WitnessRules::bits`] and that height: those a node can have connected blocks without, having
+    /// run a release that did not know the height ([CHAIN-8]). Without the rules active from genesis,
+    /// which every release has.
+    pub fn scheduled_rules(&self) -> impl Iterator<Item = (u8, u32)> {
+        // Named here so that a new rule does not compile until it is in the list below.
+        let WitnessRules {
+            slh_dsa: _,
+            policy_tree: _,
+        } = WitnessRules::BASE;
+        [
+            (1, self.slh_dsa_activation),
+            (2, self.policy_tree_activation),
+        ]
+        .into_iter()
+        .filter_map(|(rule, from)| from.filter(|h| *h > 0).map(|h| (rule, h)))
     }
 
     /// The trusted snapshot whose base block is `hash` ([CHAIN-6]), if any.
@@ -722,6 +767,29 @@ mod tests {
     }
 
     #[test]
+    fn savings_are_offered_only_after_a_wait_past_their_activation() {
+        // covers: [WAL-12] (not consensus: the block at the height already enforces [LOCK-6], [LOCK-7])
+        for (n, wait, from) in [
+            (Network::Main, 1_440, None),
+            (Network::Devnet, 2_880, None),
+            (Network::Regtest, 0, Some(0)),
+        ] {
+            let p = params(n);
+            assert_eq!((p.savings_wait, p.savings_offered_from()), (wait, from));
+            assert_eq!(p.savings_offered(0), from.is_some(), "{n}");
+            assert_eq!(p.savings_offered(u32::MAX), from.is_some(), "{n}");
+            // With a height, as a later soft fork would set.
+            let mut later = p.clone();
+            later.slh_dsa_activation = Some(500);
+            assert_eq!(later.savings_offered_from(), Some(500 + wait));
+            assert!(!later.savings_offered(499 + wait) && later.savings_offered(500 + wait));
+            assert!(later.slh_dsa_active(500));
+            later.slh_dsa_activation = Some(u32::MAX);
+            assert_eq!(later.savings_offered_from(), Some(u32::MAX));
+        }
+    }
+
+    #[test]
     fn policy_tree_is_active_from_genesis_on_every_network() {
         // covers: [PT-TREE] [LOCK-5] (ADR 0019: version 0x05 is a policy tree from genesis on main,
         // the public testnet (devnet) and regtest)
@@ -756,6 +824,28 @@ mod tests {
         assert!(!later.witness_rules(20_159).policy_tree);
         assert!(later.witness_rules(20_160).policy_tree);
         assert_eq!(later.witness_rules(0), WitnessRules::BASE);
+    }
+
+    #[test]
+    fn scheduled_rules_are_those_that_start_above_genesis() {
+        // covers: [CHAIN-8]
+        // No network has one today, so no node judges a stored block again.
+        for n in Network::ALL {
+            assert_eq!(params(n).scheduled_rules().count(), 0, "{n}");
+        }
+        let mut p = params(Network::Devnet).clone();
+        p.slh_dsa_activation = Some(500);
+        assert_eq!(p.scheduled_rules().collect::<Vec<_>>(), [(1, 500)]);
+        p.policy_tree_activation = Some(900);
+        assert_eq!(
+            p.scheduled_rules().collect::<Vec<_>>(),
+            [(1, 500), (2, 900)]
+        );
+        // Each is named by its bit of the rules it changes.
+        for (rule, from) in p.scheduled_rules().collect::<Vec<_>>() {
+            let (below, at) = (p.witness_rules(from - 1), p.witness_rules(from));
+            assert_eq!(below.bits() ^ at.bits(), rule);
+        }
     }
 
     #[test]

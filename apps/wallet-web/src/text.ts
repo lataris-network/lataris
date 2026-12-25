@@ -19,3 +19,8 @@ export function displayLabel(s: string | null | undefined): string | null {
   const v = s == null ? "" : displayText(s);
   return v === "" ? null : v;
 }
+
+/** A fingerprint or a check code in groups of four digits, as it is shown and read aloud. */
+export function inFours(code: string): string[] {
+  return code.replace(/\s/g, "").match(/.{1,4}/g) ?? [];
+}

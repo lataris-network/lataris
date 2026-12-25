@@ -14,6 +14,11 @@
 //!   no redirect followed, the `User-Agent` [`USER_AGENT`], no cookie, no compression, no other
 //!   header that tells users apart, at most [`MAX_BODY`] bytes per file, a timeout per request and
 //!   one for the whole check;
+//! - with Tor on in the settings, all of it through Tor's SOCKS5 proxy, with credentials made up for
+//!   this check (a Tor circuit of its own); `lataris.com` is then looked up by Tor, not here, and a
+//!   proxy that does not answer is an error, never a direct request. The settings are read again right
+//!   before each request, and before the first ones are saved none is made. No proxy that the
+//!   environment names is used;
 //! - **accepted** only when SSH signatures (SSHSIG, `ssh-keygen -Y sign -n lataris-update`) in the
 //!   namespace [`SIGNATURE_NAMESPACE`] exactly, over the exact bytes fetched, verify for at least
 //!   [`MIN_SIGNERS`] **distinct** ed25519 keys the app trusts. A key counts once however many names
@@ -59,6 +64,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -162,6 +168,8 @@ impl Serialize for Version {
 pub enum UpdateError {
     /// The file could not be fetched (no network, a timeout, an error status).
     Network(String),
+    /// Nothing was asked: it is not known whether to use Tor.
+    NotAsked(String),
     /// The file came, and is not accepted: too few valid signatures, a malformed file, a bad
     /// version.
     Rejected(String),
@@ -171,6 +179,7 @@ impl fmt::Display for UpdateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Network(m) => write!(f, "cannot reach the update file: {m}"),
+            Self::NotAsked(m) => write!(f, "the update file was not asked for: {m}"),
             Self::Rejected(m) => write!(f, "the update file is not accepted: {m}"),
         }
     }
@@ -250,13 +259,15 @@ pub fn notice(running: Version, built: Option<u64>, version: Version, date: u64)
 
 /// Ask whether a version newer than this app exists. `now` is the time in Unix seconds, for the
 /// file's date. `store` is the file of the next signer keys ([`SIGNERS_FILE`] in the app's own
-/// directory); `log` receives what the app log should keep.
+/// directory); `route` gives the proxy to go through, if any, and is asked right before each request;
+/// `log` receives what the app log should keep.
 ///
 /// `Ok(None)`: nothing to announce, or this build has no release keys (nothing is fetched then).
 /// `Ok(Some(n))`: a signed, newer version, or a corrected build of this one ([`notice`]).
 pub fn check(
     now: u64,
     store: &Path,
+    route: &Route<'_>,
     log: &mut dyn FnMut(&str),
 ) -> Result<Option<Notice>, UpdateError> {
     let signers = signer_lines();
@@ -264,7 +275,7 @@ pub fn check(
         return Ok(None);
     }
     check_with(
-        &mut Https::new(),
+        &mut Https::new(route),
         now,
         current(),
         build_epoch(),
@@ -298,14 +309,43 @@ trait Fetch {
 /// The real fetcher: HTTPS only, through rustls with ring and the bundled Mozilla roots; no
 /// redirect is followed, no cookie kept, no compression asked for; the `User-Agent` is
 /// [`USER_AGENT`]; a body is read up to [`MAX_BODY`] bytes; each request may take
-/// [`REQUEST_TIMEOUT`] and all of them together [`CHECK_TIME_LIMIT`].
-struct Https {
-    agent: ureq::Agent,
+/// [`REQUEST_TIMEOUT`] and all of them together [`CHECK_TIME_LIMIT`]. Where `route` names a SOCKS5
+/// proxy (Tor's), the connection goes through it, the server asked for by name.
+struct Https<'a> {
+    route: &'a Route<'a>,
     until: Instant,
+    /// The client for the last route, kept for the check's one circuit.
+    agent: Option<(Option<SocketAddr>, ureq::Agent)>,
 }
 
-impl Https {
-    fn new() -> Self {
+/// The proxy the next request goes through, `None` for a direct one, or why there is to be none.
+pub type Route<'a> = dyn Fn() -> Result<Option<SocketAddr>, UpdateError> + 'a;
+
+/// The SOCKS5 proxy at `addr` as ureq takes it: `socks5h` leaves the lookup to the proxy, and the
+/// username and password, made up here, give this check a Tor circuit of its own.
+fn socks(addr: SocketAddr) -> Result<ureq::Proxy, UpdateError> {
+    let no = |why: &str| UpdateError::Network(format!("the proxy at {addr}: {why}"));
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|_| no("no system randomness"))?;
+    let id = u128::from_be_bytes(b);
+    ureq::Proxy::new(&format!("socks5h://{id:032x}:{id:032x}@{addr}")).map_err(|_| no("not usable"))
+}
+
+impl<'a> Https<'a> {
+    fn new(route: &'a Route<'a>) -> Self {
+        Self {
+            route,
+            until: Instant::now() + CHECK_TIME_LIMIT,
+            agent: None,
+        }
+    }
+
+    /// The client that goes through `proxy`, or directly; never through a proxy that only the
+    /// environment names.
+    fn agent(&mut self, proxy: Option<SocketAddr>) -> Result<ureq::Agent, UpdateError> {
+        if let Some((_, agent)) = self.agent.as_ref().filter(|(p, _)| *p == proxy) {
+            return Ok(agent.clone());
+        }
         let tls = TlsConfig::builder()
             .provider(TlsProvider::Rustls)
             .root_certs(RootCerts::WebPki)
@@ -317,17 +357,33 @@ impl Https {
             .http_status_as_error(false)
             .user_agent(USER_AGENT)
             .timeout_global(Some(REQUEST_TIMEOUT))
+            .proxy(proxy.map(socks).transpose()?)
             .tls_config(tls)
             .build()
             .new_agent();
-        Self {
-            agent,
-            until: Instant::now() + CHECK_TIME_LIMIT,
-        }
+        self.agent = Some((proxy, agent.clone()));
+        Ok(agent)
     }
 }
 
-impl Fetch for Https {
+/// `e`, of a request through `proxy`, in the app's own words; it names the proxy. No connection at all
+/// means the proxy is off: what the proxy says of the server is an error of another kind.
+fn error(e: ureq::Error, proxy: Option<SocketAddr>) -> UpdateError {
+    let off = match &e {
+        ureq::Error::Io(e) => e.kind() == io::ErrorKind::ConnectionRefused,
+        ureq::Error::ConnectionFailed => true,
+        _ => false,
+    };
+    match proxy {
+        Some(addr) if off => UpdateError::Network(format!(
+            "Tor was not found at {addr}, and nothing is asked without it"
+        )),
+        Some(addr) => UpdateError::Network(format!("{}, through Tor at {addr}", network(e))),
+        None => UpdateError::Network(network(e)),
+    }
+}
+
+impl Fetch for Https<'_> {
     fn get(&mut self, url: &str) -> Result<Vec<u8>, UpdateError> {
         let left = self.until.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -336,14 +392,15 @@ impl Fetch for Https {
                 CHECK_TIME_LIMIT.as_secs()
             )));
         }
+        let proxy = (self.route)()?;
         let mut response = self
-            .agent
+            .agent(proxy)?
             .get(url)
             .config()
             .timeout_global(Some(left.min(REQUEST_TIMEOUT)))
             .build()
             .call()
-            .map_err(network)?;
+            .map_err(|e| error(e, proxy))?;
         let status = response.status().as_u16();
         if status != 200 {
             return Err(UpdateError::Network(format!("HTTP status {status}")));
@@ -353,7 +410,7 @@ impl Fetch for Https {
             .with_config()
             .limit(MAX_BODY as u64)
             .read_to_vec()
-            .map_err(network)
+            .map_err(|e| error(e, proxy))
     }
 }
 
@@ -372,8 +429,8 @@ fn tls_crypto() -> Arc<rustls::crypto::CryptoProvider> {
 
 /// A network error in the app's own words: nothing the server sent (a certificate's names, a
 /// redirect's address) reaches the log or the screen.
-fn network(e: ureq::Error) -> UpdateError {
-    UpdateError::Network(match e {
+fn network(e: ureq::Error) -> String {
+    match e {
         ureq::Error::StatusCode(code) => format!("HTTP status {code}"),
         ureq::Error::Timeout(_) => "no answer in time".to_owned(),
         ureq::Error::HostNotFound => "the name lataris.com was not found".to_owned(),
@@ -385,7 +442,7 @@ fn network(e: ureq::Error) -> UpdateError {
             "the secure connection (TLS) failed".to_owned()
         }
         _ => "the request failed".to_owned(),
-    })
+    }
 }
 
 /// A release key the update check trusts: the name its signature file carries, and the key.
@@ -955,6 +1012,123 @@ mod tests {
     }
 
     #[test]
+    fn with_tor_on_the_check_asks_tor_for_the_server_by_name_and_nobody_else() {
+        let (tor, asked) = crate::tor::tests::stand_in();
+        for _ in 0..2 {
+            let route = || Ok(Some(tor));
+            let e = Https::new(&route).get(LATEST_URL).unwrap_err().to_string();
+            // Tor answered and could not reach the server: that is not "Tor was not found".
+            assert!(!e.contains("Tor was not found"), "{e}");
+            assert!(e.contains(&format!("through Tor at {tor}")), "{e}");
+        }
+        let asked = asked.lock().unwrap().clone();
+        let targets: Vec<&str> = asked.iter().map(|a| a.0.as_str()).collect();
+        assert_eq!(targets, ["lataris.com:443", "lataris.com:443"]);
+        // Each check has a circuit of its own.
+        assert_ne!(asked[0].1, asked[1].1);
+    }
+
+    #[test]
+    fn a_proxy_in_the_environment_is_never_used() {
+        const NAME: &str = "update::tests::a_proxy_in_the_environment_is_never_used";
+        // The test runs itself again with a proxy in its environment.
+        if std::env::var_os("ALL_PROXY").is_none() {
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME])
+                .env("ALL_PROXY", "http://127.0.0.1:9")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&run.stdout);
+            assert!(run.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let usual = ureq::Agent::new_with_defaults();
+        assert!(usual.config().proxy().is_some(), "ureq by itself takes it");
+        let route = || Ok(None);
+        let mut https = Https::new(&route);
+        assert!(https.agent(None).unwrap().config().proxy().is_none());
+        // With Tor on, the settings' address and not the environment's.
+        let tor = "127.0.0.1:9050".parse().unwrap();
+        let agent = https.agent(Some(tor)).unwrap();
+        let proxy = agent.config().proxy().unwrap();
+        assert_eq!((proxy.host(), proxy.port()), ("127.0.0.1", 9050));
+    }
+
+    #[test]
+    fn with_tor_on_and_off_the_check_says_so_and_asks_nobody() {
+        let off = crate::tor::tests::nothing_there();
+        let route = || Ok(Some(off));
+        let mut https = Https::new(&route);
+        // An address a direct request would reach.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let near = format!("https://{}/latest.json", l.local_addr().unwrap());
+        for url in [LATEST_URL, near.as_str()] {
+            let e = https.get(url).unwrap_err().to_string();
+            assert!(
+                e.contains("Tor was not found") && e.contains(&off.to_string()),
+                "{e}"
+            );
+        }
+        assert!(l.accept().is_err(), "a direct request");
+    }
+
+    #[test]
+    fn every_error_through_the_proxy_names_it() {
+        use std::io::{Read as _, Write as _};
+        // Another program at Tor's address: a web server, one that closes, a proxy without usernames,
+        // and one that says nothing (the request's time runs out).
+        for reply in [
+            Some(&b"HTTP/1.1 400 Bad Request\r\n\r\n"[..]),
+            Some(b""),
+            Some(&[5, 0xff]),
+            None,
+        ] {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap();
+            std::thread::spawn(move || {
+                let mut silent = Vec::new();
+                for mut c in l.incoming().flatten() {
+                    if let Some(reply) = reply {
+                        let _ = c.read(&mut [0u8; 4]);
+                        let _ = c.write_all(reply);
+                    } else {
+                        silent.push(c);
+                    }
+                }
+            });
+            let route = || Ok(Some(addr));
+            let mut https = Https::new(&route);
+            https.until = Instant::now() + Duration::from_secs(2);
+            let e = https.get(LATEST_URL).unwrap_err().to_string();
+            assert!(e.contains(&addr.to_string()), "{reply:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn the_settings_are_asked_before_each_request() {
+        // The first request goes through Tor; then Tor is turned off, then the settings are gone.
+        let (tor, asked) = crate::tor::tests::stand_in();
+        let answers = std::cell::RefCell::new(vec![
+            Err(UpdateError::NotAsked("no settings".to_owned())),
+            Ok(None),
+            Ok(Some(tor)),
+        ]);
+        let route = || answers.borrow_mut().pop().unwrap();
+        let mut https = Https::new(&route);
+        // Refused before any connection when it is direct.
+        let url = "http://127.0.0.1:9/latest.json";
+        assert!(https.get(LATEST_URL).is_err());
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert!(https.get(url).is_err());
+        assert_eq!(
+            https.get(LATEST_URL),
+            Err(UpdateError::NotAsked("no settings".to_owned()))
+        );
+        assert_eq!(asked.lock().unwrap().len(), 1);
+    }
+
+    #[test]
     fn versions_are_three_plain_numbers() {
         assert_eq!(
             v("0.1.0"),
@@ -1018,7 +1192,10 @@ mod tests {
         } else {
             let dir = TempDir::new("update-no-keys");
             let store = dir.path().join(SIGNERS_FILE);
-            assert_eq!(check(1_700_000_000, &store, &mut |_| {}), Ok(None));
+            assert_eq!(
+                check(1_700_000_000, &store, &|| Ok(None), &mut |_| {}),
+                Ok(None)
+            );
             assert!(signer_lines().is_empty());
             assert!(!store.exists());
         }
@@ -1037,7 +1214,7 @@ mod tests {
     fn the_real_fetcher_refuses_plain_http() {
         // Refused before any connection is made (and 127.0.0.1's discard port besides).
         assert_eq!(
-            Https::new().get("http://127.0.0.1:9/latest.json"),
+            Https::new(&|| Ok(None)).get("http://127.0.0.1:9/latest.json"),
             Err(UpdateError::Network(
                 "an address other than https://".to_owned()
             ))
@@ -1050,7 +1227,7 @@ mod tests {
     #[ignore = "network: one GET of LATEST_URL or LTR_UPDATE_TEST_URL"]
     fn the_real_fetcher_reaches_a_website_over_https() {
         let url = std::env::var("LTR_UPDATE_TEST_URL").unwrap_or_else(|_| LATEST_URL.to_owned());
-        match Https::new().get(&url) {
+        match Https::new(&|| Ok(None)).get(&url) {
             Ok(body) => assert!(!body.is_empty() && body.len() <= MAX_BODY),
             // An HTTP status means TLS worked: the certificate was checked against the roots.
             Err(UpdateError::Network(m)) => assert!(m.starts_with("HTTP status"), "{m}"),

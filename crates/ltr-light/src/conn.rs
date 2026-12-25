@@ -12,6 +12,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use ltr_p2p::identity::{self, AuthError, Fingerprint};
+use ltr_p2p::socks5::{self, Target};
 use ltr_p2p::transport::{
     Initiator, InitiatorSecrets, LEN_BLOCK, PacketCipher, REPLY_LEN, TAG_LEN, TransportError,
 };
@@ -47,6 +48,13 @@ pub enum ConnError {
         /// Why.
         error: ltr_primitives::DecodeError,
     },
+}
+
+impl ConnError {
+    /// Whether the proxy itself is down ([`socks5::ProxyDown`]), rather than the peer.
+    pub fn proxy_down(&self) -> bool {
+        matches!(self, Self::Io(e) if socks5::proxy_down(e))
+    }
 }
 
 /// Which transport a connection speaks.
@@ -261,6 +269,35 @@ pub fn dial(
     pin: Option<&Fingerprint>,
     timeout: Duration,
 ) -> Result<(Reader, Writer, Version, Transport), ConnError> {
+    dial_via(addr, &Route::Direct, network, ours, v2, pin, timeout)
+}
+
+/// How a connection reaches its peer ([P2P-21], [P2P-22]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// A direct TCP connection.
+    Direct,
+    /// Through the SOCKS5 proxy at the address, asked for the target: an IP as it is, an onion
+    /// name by name (the proxy resolves it; nothing is looked up here). Every connection, the v1
+    /// reconnect after a refused v2 hello included, sends fresh credentials, so Tor gives it a
+    /// circuit of its own.
+    Proxy(SocketAddr, Target),
+    /// No way to reach it: an onion address without a proxy.
+    Unreachable,
+}
+
+/// [`dial`] by `route`. The peer is known by `addr` (for an onion peer, its internal address)
+/// whatever the route: everything after the TCP connection is the same.
+#[allow(clippy::too_many_arguments)] // `dial`'s settings and the route
+pub fn dial_via(
+    addr: SocketAddr,
+    route: &Route,
+    network: Network,
+    ours: &Version,
+    v2: bool,
+    pin: Option<&Fingerprint>,
+    timeout: Duration,
+) -> Result<(Reader, Writer, Version, Transport), ConnError> {
     if pin.is_some() && !v2 {
         return Err(ConnError::Handshake(
             "a pinned peer needs the v2 transport ([P2P-16])".into(),
@@ -277,7 +314,25 @@ pub fn dial(
     };
     let connect = || -> Result<TcpStream, ConnError> {
         let t = left()?;
-        let s = TcpStream::connect_timeout(&addr, t)?;
+        let s = match route {
+            Route::Direct => TcpStream::connect_timeout(&addr, t)?,
+            Route::Proxy(proxy, target) => {
+                let (user, pass) = socks5::fresh_credentials();
+                socks5::connect_blocking(
+                    *proxy,
+                    target,
+                    Some((user.as_bytes(), pass.as_bytes())),
+                    t,
+                )?
+            }
+            Route::Unreachable => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "an onion address needs a proxy",
+                )
+                .into());
+            }
+        };
         s.set_nodelay(true)?;
         s.set_read_timeout(Some(t))?;
         s.set_write_timeout(Some(t))?;

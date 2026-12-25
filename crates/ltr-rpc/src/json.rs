@@ -3,6 +3,7 @@
 //! `ltr-json` and are re-exported here.
 
 use ltr_chain::{BlockEntry, Chainstate};
+use ltr_consensus::WitnessRules;
 use ltr_mempool::{Mempool, MempoolEntry};
 use ltr_node::mining::BlockTemplate;
 use ltr_primitives::encode::Encode;
@@ -10,6 +11,13 @@ use ltr_primitives::{Block, Network};
 use serde_json::{Value, json};
 
 pub use ltr_json::json::{bits_hex, lock_json, put_amount, set, target_hex, tx_json};
+
+/// The witness rules of the block after `chain`'s tip, by which locks are named ([`lock_json`]).
+pub fn next_rules(chain: &Chainstate) -> WitnessRules {
+    chain
+        .params()
+        .witness_rules(chain.height().saturating_add(1))
+}
 
 /// A block header with chain context.
 pub fn header_json(e: &BlockEntry, chain: &Chainstate) -> Value {
@@ -55,7 +63,12 @@ pub fn block_json(block: &Block, e: &BlockEntry, chain: &Chainstate, verbosity: 
     set(&mut v, "weight", json!(block.weight()));
     let network = chain.params().network;
     let txs: Value = if verbosity >= 2 {
-        block.txs.iter().map(|t| tx_json(t, network)).collect()
+        let rules = next_rules(chain);
+        block
+            .txs
+            .iter()
+            .map(|t| tx_json(t, network, rules))
+            .collect()
     } else {
         block
             .txs

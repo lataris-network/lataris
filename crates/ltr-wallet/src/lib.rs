@@ -62,10 +62,13 @@ pub use wallet::{
     check_new_password, first_receive_address, parse_watch_keys, watch_bundle_json,
 };
 pub use wallet::{
+    Evicted, MAX_EVICTED, NewVault, Unconfirmed, VaultAction, VaultCoin, VaultScan, VaultSpend,
+    VaultSpendOptions, VaultState,
+};
+pub use wallet::{
     MAX_MIGRATION_BATCHES, MIGRATION_PRIVACY_NOTICE, MigrationBatch, MigrationOptions,
     MigrationPlan, MigrationSchedule, SAVINGS_NOTICE, SavingsBalances,
 };
-pub use wallet::{NewVault, VaultAction, VaultCoin, VaultSpend, VaultState};
 
 /// The genesis hash of `network`, which every PSLT commits to ([WAL-4]).
 pub fn genesis_hash(network: ltr_primitives::Network) -> ltr_primitives::BlockHash {

@@ -33,7 +33,8 @@ sha2 = "0.11"
 sha3 = "0.12"
 thiserror.workspace = true
 tracing.workspace = true
-ureq = { workspace = true, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+# `socks-proxy`: `UreqHttp::through` (Tor); it adds no dependency.
+ureq = { workspace = true, features = ["rustls-no-provider", "rustls-webpki-roots", "socks-proxy"] }
 zeroize = { version = "1.8", features = ["zeroize_derive"] }
 
 [dev-dependencies]

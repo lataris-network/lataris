@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use ltr_primitives::Network;
 
+use crate::overlay::{Net, Overlay, parse_peer};
+
 /// The seed nodes of main and of the testnet (the devnet network run in public, `docs/TESTNET.md`).
 /// Each name's A and AAAA records are the address of one seed server the project runs
 /// (`contrib/deploy/README.md`), which runs a node of each network: a main node answers on 47333, a
@@ -59,6 +61,32 @@ fn fixed_seed_entries(network: Network) -> &'static [&'static str] {
             // seed3.lataris.com: 169.58.90.29, listed above
         ],
         Network::Regtest => &[],
+    }
+}
+
+/// The onion seeds of `network` ([P2P-23]): onion services of seed nodes, with their ports, for
+/// a node that reaches onion addresses (`--tor-only`, or a proxy for onions without an
+/// `--onlynet` that leaves them out). They join the fixed seeds ([`fixed_seeds`]) and are dialled
+/// by name through the proxy, so finding them looks up no DNS name.
+///
+/// **Empty on every network**: no seed server runs an onion service yet. Until one does, a
+/// Tor-only node is given its first peer with `--addnode <name>.onion` (`docs/NODE.md`). An
+/// entry is `"<56 base32>.onion"` or `"<56 base32>.onion:<port>"` (the network's P2P port when
+/// none is given), and the tests below hold each to a valid v3 onion name.
+pub fn onion_seeds(network: Network) -> Vec<(Overlay, u16)> {
+    onion_seed_entries(network)
+        .iter()
+        .filter_map(|s| parse_peer(s, network.default_p2p_port()).map(|(o, a)| (o, a.port())))
+        .filter(|(o, _)| o.net == Net::Tor)
+        .collect()
+}
+
+/// The onion seeds of `network` as written.
+#[rustfmt::skip]
+const fn onion_seed_entries(network: Network) -> &'static [&'static str] {
+    match network {
+        // None yet: the seed servers have no onion services.
+        Network::Main | Network::Devnet | Network::Regtest => &[],
     }
 }
 
@@ -169,6 +197,21 @@ mod tests {
                 assert!(public, "{n:?}: {s} is not a public address");
                 assert_eq!(s.port(), n.default_p2p_port(), "{n:?}: {s}");
                 assert!(seen.insert(s), "{n:?}: {s} twice");
+            }
+        }
+    }
+
+    #[test]
+    fn there_are_no_onion_seeds_yet_and_every_entry_would_be_a_v3_name() {
+        // covers: [P2P-23]
+        // The seed servers have no onion services: nothing is listed, on any network. An entry
+        // added later must parse, or it would be dropped without a word.
+        for n in [Network::Main, Network::Devnet, Network::Regtest] {
+            assert_eq!(onion_seed_entries(n).len(), 0, "{n:?}: no onion seeds yet");
+            assert_eq!(onion_seeds(n).len(), onion_seed_entries(n).len(), "{n:?}");
+            for e in onion_seed_entries(n) {
+                let (o, _) = parse_peer(e, n.default_p2p_port()).expect("a v3 onion name");
+                assert_eq!(o.net, Net::Tor, "{e}");
             }
         }
     }

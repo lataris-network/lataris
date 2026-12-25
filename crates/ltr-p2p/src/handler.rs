@@ -201,11 +201,28 @@ pub(crate) struct Handler {
     live_inbound: Arc<AtomicUsize>,
     /// What all inbound peers together may have unprocessed ([P2P-11]).
     inbound_budget: Arc<io::RecvBudget>,
+    /// The onion service published through Tor's control port and its port, while it is up
+    /// ([P2P-31]).
+    tor_onion: Option<(Overlay, u16)>,
+    /// Tor's SOCKS port as its control port named it, for onion addresses when no proxy was
+    /// given ([P2P-31]).
+    tor_socks: Option<SocketAddr>,
+    /// The proxies that did not answer at the last dial through them ([P2P-21]), each said once.
+    proxies_down: HashSet<SocketAddr>,
 }
 
 /// Unix seconds.
 fn unix() -> u64 {
     ltr_node::now()
+}
+
+/// Whether the failed connection `e` never left this computer, which has no way to the address's
+/// network: trying again costs nothing and nobody notices.
+fn never_left(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::NetworkUnreachable | std::io::ErrorKind::NetworkDown
+    )
 }
 
 /// `theirs - ours` in seconds, clamped to the `i64` range ([OPS-1]).
@@ -351,6 +368,9 @@ impl Handler {
             limits,
             live_inbound,
             inbound_budget: io::RecvBudget::new(config_inbound_budget, inbound_sockets),
+            tor_onion: None,
+            tor_socks: None,
+            proxies_down: HashSet::new(),
         }
     }
 
@@ -437,12 +457,16 @@ impl Handler {
             Event::Dialed { addr, kind, result } => {
                 self.dialing.remove(&addr);
                 match result {
-                    Ok(stream) => self.on_outbound(stream, addr, kind),
+                    Ok(stream) => {
+                        self.note_proxy(&addr, None);
+                        self.on_outbound(stream, addr, kind);
+                    }
                     Err(e) => {
+                        self.note_proxy(&addr, Some(&e));
                         tracing::debug!(%addr, error = %e, "connect failed");
                         // A proxy that is down says nothing about the address ([P2P-9]).
                         if kind.is_automatic_outbound() && !crate::socks5::proxy_down(&e) {
-                            self.dial_failed(&addr);
+                            self.dial_failed(&addr, !never_left(&e));
                         }
                     }
                 }
@@ -819,8 +843,12 @@ impl Handler {
             if p.send_overflow {
                 p.score = p.score.saturating_add(SEND_OVERFLOW_SCORE);
                 if p.score >= BAN_SCORE && !p.onion_inbound {
-                    self.bans
-                        .discourage(p.addr.ip(), unix().saturating_add(DISCOURAGE_SECS));
+                    if self.behind_an_exit(&p) {
+                        self.hold_off(p.addr);
+                    } else {
+                        self.bans
+                            .discourage(p.addr.ip(), unix().saturating_add(DISCOURAGE_SECS));
+                    }
                 }
             }
             if p.kind != ConnKind::Inbound && p.handshake_done {
@@ -829,7 +857,7 @@ impl Handler {
                     *last = (*last).max(p.last_recv);
                 }
             } else if p.kind.is_automatic_outbound() {
-                self.dial_failed(&p.addr);
+                self.dial_failed(&p.addr, true);
             }
             self.total_sent = self.total_sent.saturating_add(p.bytes_sent);
             tracing::info!(
@@ -937,6 +965,13 @@ impl Handler {
                 "no outbound peer: trying the fixed seeds"
             );
             let seeds = self.config.fixed_seeds.clone();
+            // [P2P-10]: a seed may be discouraged for what another did in its place, through a proxy (an
+            // earlier version noted that too) or on the way to it.
+            for s in &seeds {
+                if self.bans.forgive(s.ip()) {
+                    tracing::info!(seed = %s, "the seed is no longer discouraged");
+                }
+            }
             self.add_seed_addresses(&seeds);
         }
     }
@@ -1020,10 +1055,37 @@ impl Handler {
         self.addrman.register(o);
     }
 
-    /// The proxy for addresses of overlay network `net`, if any ([P2P-22] 4).
+    /// The onion service Tor published for this node, or `None` once it is withdrawn ([P2P-31]).
+    pub(crate) fn set_tor_onion(&mut self, onion: Option<(Overlay, u16)>) {
+        self.tor_onion = onion;
+    }
+
+    /// Tor's SOCKS port, as its control port named it ([P2P-31]).
+    pub(crate) fn set_tor_socks(&mut self, addr: SocketAddr) {
+        self.tor_socks = Some(addr);
+    }
+
+    /// This node's own overlay addresses: `--externalip`'s, then the onion service published
+    /// through Tor's control port while it is up ([P2P-22] 4, [P2P-31]).
+    pub(crate) fn own_overlays(&self) -> Vec<(Overlay, u16)> {
+        let mut own = self.config.external.clone();
+        if let Some(t) = self.tor_onion
+            && !own.contains(&t)
+        {
+            own.push(t);
+        }
+        own
+    }
+
+    /// The proxy for addresses of overlay network `net`, if any ([P2P-22] 4): the operator's,
+    /// else Tor's SOCKS port as its control port named it ([P2P-31]).
     fn overlay_proxy(&self, net: crate::overlay::Net) -> Option<SocketAddr> {
         match net {
-            crate::overlay::Net::Tor => self.config.onion_proxy.or(self.config.proxy),
+            crate::overlay::Net::Tor => self
+                .config
+                .onion_proxy
+                .or(self.config.proxy)
+                .or(self.tor_socks),
             crate::overlay::Net::I2p => self.config.i2p_proxy,
         }
     }
@@ -1088,8 +1150,13 @@ impl Handler {
 
     /// [P2P-9]: an automatic connection to `addr` failed, or ended before its handshake. It counts
     /// against the address only while another peer reached the same way is heard from: otherwise the
-    /// failure may be this node's own network, or its proxy's, and says nothing.
-    fn dial_failed(&mut self, addr: &SocketAddr) {
+    /// failure may be this node's own network, or its proxy's, and says nothing. Either way the address
+    /// waits before it is dialled again, unless nothing had `left` this computer.
+    fn dial_failed(&mut self, addr: &SocketAddr, left: bool) {
+        if left {
+            self.addrman
+                .wait(addr, Instant::now(), self.config.timing.redial);
+        }
         let Some(way) = self.way(addr) else { return };
         let same = |w: Way| w == way || (way == Way::Local && w == Way::Direct);
         let heard = self
@@ -1110,6 +1177,24 @@ impl Handler {
         let recent = self.config.timing.ping_interval * 2;
         if let Some(heard) = heard.filter(|t| now.duration_since(*t) <= recent) {
             self.addrman.failed(addr, now, heard);
+        }
+    }
+
+    /// After a dial of `addr` that went through a proxy: say in the log, once, that the proxy is
+    /// down, and once that it answers again ([P2P-21]): every other result, a failure too, came after
+    /// the proxy had answered as one. Every dial meanwhile fails with it; none is made around it.
+    fn note_proxy(&mut self, addr: &SocketAddr, failed: Option<&std::io::Error>) {
+        let io::Route::Proxy(proxy, _) = self.dial_route(*addr) else {
+            return;
+        };
+        match failed.filter(|e| crate::socks5::proxy_down(e)) {
+            Some(e) if self.proxies_down.insert(proxy) => {
+                tracing::warn!(error = %e, "no outbound connection until the proxy answers (none is made without it)");
+            }
+            None if self.proxies_down.remove(&proxy) => {
+                tracing::info!(%proxy, "the proxy answers again");
+            }
+            _ => {}
         }
     }
 
@@ -1193,6 +1278,7 @@ impl Handler {
                     || connected.contains(a)
                     || dialing.contains_key(a)
                     || bans.is_banned(a.ip(), unix_now)
+                    || am.waits(a, now)
                     || own.is_some_and(|o| {
                         o.port() == a.port() && (o.ip() == a.ip() || a.ip().is_loopback())
                     })
@@ -1312,20 +1398,49 @@ impl Handler {
 
     // ---- misbehaviour ------------------------------------------------------------------------
 
+    /// Whether `p` may be the exit of a proxy instead of the peer whose IP address this node asked
+    /// for ([P2P-10]): dialled through the proxy, and no pinned identity proved. An overlay's address
+    /// is its peer's own key, so whoever answers there is the peer.
+    fn behind_an_exit(&self, p: &Peer) -> bool {
+        p.kind != ConnKind::Inbound
+            && self.config.proxy.is_some()
+            && crate::overlay::internal_net(&p.addr.ip()).is_none()
+            && !p.authenticated
+    }
+
+    /// Do not dial `addr` again before the longest wait is over ([P2P-9]), automatic or manual.
+    fn hold_off(&mut self, addr: SocketAddr) {
+        let until = Instant::now() + self.config.timing.redial;
+        self.addrman.hold_off(&addr, until);
+        for a in self.added.iter_mut().filter(|a| a.addr == addr) {
+            a.next_try = until;
+        }
+    }
+
     /// Add `score` to a peer's misbehaviour; at [`BAN_SCORE`] disconnect it and discourage its
-    /// IP for a day ([P2P-10]).
+    /// IP for a day, where the IP is known to be the peer's ([P2P-10]).
     fn misbehave(&mut self, id: PeerId, score: u32, why: &str) {
         let Some(p) = self.peers.get_mut(&id) else {
             return;
         };
         p.score = p.score.saturating_add(score);
         tracing::info!(peer = id, addr = %p.addr, score = p.score, added = score, why, "misbehaviour");
-        if p.score >= BAN_SCORE && p.onion_inbound {
+        if p.score < BAN_SCORE {
+            return;
+        }
+        let addr = p.addr;
+        if p.onion_inbound {
             // [P2P-27]: the address is the Tor daemon's; discouraging it would refuse every onion
             // peer and every local one. The peer is only disconnected.
             p.drop_with("misbehaviour (onion peer: disconnected, not discouraged)");
-        } else if p.score >= BAN_SCORE {
-            let ip = p.addr.ip();
+        } else if self.peers.get(&id).is_some_and(|p| self.behind_an_exit(p)) {
+            // One exit could otherwise have any peer's address refused for a day, a seed's too.
+            self.hold_off(addr);
+            if let Some(p) = self.peers.get_mut(&id) {
+                p.drop_with("misbehaviour (through a proxy: disconnected, not discouraged)");
+            }
+        } else {
+            let ip = addr.ip();
             self.bans
                 .discourage(ip, unix().saturating_add(DISCOURAGE_SECS));
             self.drop_ip(ip, "discouraged");
@@ -1693,19 +1808,26 @@ impl Handler {
         }
         if kind != ConnKind::Inbound {
             self.addrman.good(&addr, now);
+            // The first one after a time without any: the network is back ([P2P-9]).
+            let alone = !self
+                .peers
+                .values()
+                .any(|p| p.id != id && p.handshake_done && p.kind != ConnKind::Inbound);
+            if alone {
+                self.addrman.end_waits();
+            }
         }
         // [P2P-22] 4: this node's own overlay addresses, to peers that read addrnet and reached
         // it over that overlay or from loopback; never to a clearnet peer, which would learn
         // which IP runs the onion service.
         let services = self.local_services();
-        if !self.config.external.is_empty()
+        let own_names = self.own_overlays();
+        if !own_names.is_empty()
             && let Some(p) = self.peers.get_mut(&id)
             && p.wants_addrv2
             && p.kind.relays()
         {
-            let own: Vec<TimedAddr2> = self
-                .config
-                .external
+            let own: Vec<TimedAddr2> = own_names
                 .iter()
                 .filter(|(o, _)| crate::overlay::may_hear_own(o.net, &p.addr.ip(), p.onion_inbound))
                 .map(|(o, port)| TimedAddr2 {

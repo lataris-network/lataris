@@ -1216,23 +1216,30 @@ textarea.mono {
   max-inline-size: 11rem;
 }
 
-/* A shared wallet (pages/Shared*.tsx): the setup's fingerprint, large, in ten groups of four of one width, five to a
-   line, so that two lines are read aloud over a call; and the lists of cosigners' keys. */
+/* A code people compare digit by digit (CompareCode in pages/common.tsx: a shared wallet's fingerprint, a vault's
+   recovery key and check code): 40 digits in ten groups of four of one width, five to a line, so that two lines are
+   compared, or read aloud over a call, one after the other. */
+.compare-code {
+  display: inline-grid;
+  grid-template-columns: repeat(5, 4ch);
+  gap: 0.2em 1ch;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+}
+/* The one thing to compare on its page. 24 characters to a line: the size that fits them on the narrowest phone, up to
+   2rem. */
+.compare-code-large {
+  gap: 0.35em 1ch;
+  font-size: clamp(1rem, 0.45rem + 2.8vw, 2rem);
+  line-height: 1.3;
+}
+
+/* A shared wallet (pages/Shared*.tsx): the setup's fingerprint under its label, and the lists of cosigners' keys. */
 .fingerprint {
   display: grid;
   gap: var(--s-2);
   margin: 0;
-}
-.fingerprint-value {
-  display: grid;
-  grid-template-columns: repeat(5, 4ch);
-  justify-content: start;
-  gap: 0.35em 1ch;
-  font-family: var(--font-mono);
-  /* 24 characters to a line: the size that fits them on the narrowest phone, up to 2rem. */
-  font-size: clamp(1rem, 0.45rem + 2.8vw, 2rem);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.3;
 }
 .key-id {
   font-family: var(--font-mono);

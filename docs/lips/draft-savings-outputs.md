@@ -12,7 +12,7 @@
 **Nothing in this document is a rule of Lataris until the owner approves an activation height.** Until then,
 on main and on the public testnet (devnet), versions 0x03 and 0x04 stay reserved ([LOCK-5]): valid and
 anyone-can-spend by consensus, non-standard, and never created by wallets. This draft describes the code as it
-is at commit `09c8b59`.
+was at commit `09c8b59`, and since then the gaps listed as closed under "Not yet built or tested".
 
 ## Motivation
 Every coin on main is locked by ML-DSA-65 ([LOCK-2], [LOCK-3], [PT-SIG]). If lattice signatures, or their
@@ -69,8 +69,9 @@ Policy, addresses and wallet (non-consensus, already gated on activation in the 
 - **[POL-2]** P2SLH and hybrid outputs and inputs with a 32-byte program become standard where active for the
   next block. **[POL-3]** dust limits: 6,000 units (P2SLH) and 10,000 units (hybrid).
 - **[ADDR-1]** `lt1r…` (P2SLH) and `lt1y…` (hybrid) on main, `tlt1r…` and `tlt1y…` on the testnet, accepted only
-  where `slh_dsa_activation` is set and reached by the next block. Decoders without chain state accept them only
-  when their caller says savings are active.
+  where `slh_dsa_activation` is set and reached by the next block; wallets wait `G` blocks more ([WAL-12]).
+  Decoders without chain state accept them only when their caller says savings are active, which the caller reads
+  from its node (`getblockchaininfo`, `savings.address_versions`).
 - **[WAL-12]** savings keys at purpose 205' (and 204' for the ML-DSA half of a hybrid lock); **[WAL-4]** the PSLT
   records for savings inputs.
 
@@ -105,12 +106,16 @@ activation on main, once it has been.
 - **Height-aware everywhere consensus needs it.** Block connection, the mempool (next block), the signature
   cache, the explorer (`bins/ltr-explorer/src/index.rs`) and the swap engine pass the height. ADR 0016's note
   that the rules were found from the genesis hash only, "sound only for an activation at genesis or never", is
-  out of date for these paths. The wallet's PSLT code is not: see "Not yet built or tested", 1.
+  out of date for these paths. The wallet sizes and signs by the rules of the next block too
+  (`Wallet::signing_rules`), and the node and the explorer name locks by them.
 - **No signalling.** No consensus rule reads the block header's version since [BLK-1] was withdrawn; every
   template carries `BLOCK_VERSION = 1` (`crates/ltr-node/src/mining.rs`). There are no version bits and no
   coinbase marker, so miner readiness cannot be read from the chain today.
-- **No activation state over the node's RPC.** `getblockchaininfo` reports no soft-fork state. The wallet
-  service reports `activation_height` in `getsavingsinfo`.
+- **A wait in the wallet.** `savings_wait` in the same parameters, not consensus: the wallet hands out and pays
+  savings outputs only from `G` blocks after the height (1,440 on main, 2,880 on the testnet, 0 on regtest).
+- **The activation state over the RPC.** `getblockchaininfo` reports `savings` (docs/RPC.md, "Savings outputs"):
+  the height, whether the next block is at or above it, the height wallets offer savings from, and the address
+  versions to accept now. The wallet service reports the two heights in `getsavingsinfo`.
 - **What old nodes do** (any release with `slh_dsa_activation = None`): versions 0x03 and 0x04 are reserved
   ([LOCK-5]). They accept every block that creates or spends such outputs, whether or not the spend meets
   [LOCK-6] or [LOCK-7]. They do not relay or mine transactions that create or spend them ([POL-2]: "output
@@ -121,10 +126,33 @@ activation on main, once it has been.
   software released today does with a savings address"), so an old wallet cannot pay a savings output. Old
   wallets never derive savings keys and do not see savings coins as theirs.
 
+- **An old node after a block that breaks the new rules.** It accepts such a block and passes it on. An upgraded
+  node that receives it from the old one refuses it, disconnects the old node and refuses its address for a day
+  ([P2P-10]). The old node follows the upgraded chain once that has more work, through any peer that has not
+  refused it. Tested over real connections in `crates/ltr-p2p/tests/savings_activation.rs`.
+- **A node upgraded after the height** judges the blocks from the height on again when it first starts, before it
+  serves anyone, and leaves a block that breaks the new rules, with those on it, for its parent ([CHAIN-8]). At
+  the worst case measured (38.2 ms for a full block, docs/BENCHMARKS.md) that is 55 s for each day it was late.
+  Payments confirmed only on the chain it leaves are unconfirmed again. Such a payment names the tip it was made
+  at as its lock time ([TX-8]), so no node takes it back before the new chain is as high: until then the
+  desktop and Android wallets show their own as pending, and then offer them to the node again (docs/WALLET.md,
+  "Chain following"). The wallet in the browser shows them as dropped. A pruned node that no longer has all
+  those blocks does not start and says that it must sync again from peers: with `--prune` that can be the case
+  from two days after the height.
+- **What a deep rollback costs.** The node reads the blocks it leaves one at a time. Their coin changes stay in
+  memory until they are written together with the new tip, in one write, so that a crash leaves the old chain or
+  the new one, never half of one: about 200 bytes for each coin the blocks created or spent, some 120 MB for each
+  day of full blocks (1,440 blocks of 137 inputs and 274 outputs; worked out from the size of an entry, not
+  measured). The transactions of up to 100 left blocks are offered to the mempool again, one block at a time; those
+  of a deeper rollback are not, and the log says so ([POL-9]). Whoever made one can send it again, as the wallet
+  does by itself for its own.
+- **An explorer behind such a node** undoes at most 100 blocks by itself (`--max-reorg`) and then stops at the old
+  tip, with the reason on every page: rebuild its index after a late upgrade (docs/EXPLORER.md).
+
 ## Deployment plan (proposed)
 Every number in this section is a proposal.
-1. **Close the gaps** listed under "Not yet built or tested" that block a main activation (1 to 5, 11 to 15),
-   on regtest and in tests, before any height is set.
+1. **Close the gaps** listed under "Not yet built or tested" that block a main activation (1 to 5, 11 to 15; open
+   today: 13 and 14), on regtest and in tests, before any height is set.
 2. **Testnet release.** A node release that sets `H_test`, at least two weeks after the release (40,320 blocks
    at 30 s). The release notes name the height and what changes for miners and wallets.
 3. **Testnet observation, at least four weeks after `H_test`** (80,640 blocks). Observe and record:
@@ -145,14 +173,16 @@ Every number in this section is a proposal.
    - **Miners and pools** run the release on the node that builds their templates (`ltr-pool` and every
      template source), and do not mine transactions handed to them outside their node's mempool.
    - **Exchanges and integrators** upgrade their nodes, so that their view of confirmed coins is the
-     upgraded nodes' view. Nothing else changes for them; to pay savings addresses they follow
+     upgraded nodes' view, and do so before the height: a node upgraded later corrects its chain by itself, but
+     until then it may have shown payments that this chain loses (see "A node upgraded after the height" above).
+     Nothing else changes for them; to pay savings addresses they follow
      `docs/EXCHANGES.md` (versions 3 and 4 only where active, per-kind dust limits).
    - **Wallet users** need do nothing; savings stay hidden until the wallet's node is past the height.
    - **Adoption** is measured outside consensus: the share of reachable nodes on the release (peer user
      agents), and written confirmation from the pools that produce most blocks. Without such confirmation the
      height is moved by a new release before it is reached.
 6. **At and after `H_main`:** watch that public nodes agree on the tip, that no block is refused, and that the
-   first savings spends confirm. Wallets offer savings only from `H_main + G` (proposal: `G` = 1,440 blocks
+   first savings spends confirm. Wallets offer savings only from `H_main + G` (`savings_wait`: 1,440 blocks
    on main, about a day; 2,880 on the testnet), so that a savings output can be stolen only by a
    reorganisation more than `G` blocks deep that moves its creation and a spend below the height.
 
@@ -160,6 +190,13 @@ Every number in this section is a proposal.
 must take that release before the height, or the network splits there if a block breaks the rules. After the
 height there is no clean undo: dropping the rule would make every savings coin anyone-can-spend to the nodes
 that drop it, and enforcing nodes would refuse their blocks.
+
+**Postponing.** A release that moves the height up is a plain release only while no node has reached the old
+height. A node that has, and refused a block for the rules, keeps the block marked as invalid under the later
+release too: a start judges again what was accepted ([CHAIN-8]), never what was refused. It stays off the chain the
+others follow until its operator runs `reconsiderblock <hash>` for that block. So postponing at or after the
+height needs an instruction to operators, with the hash of each refused block, not a release alone. The same holds
+for a release that sets the parameter back to `None`.
 
 ## Risks
 - **Old nodes and miners.** After the height, a block that spends a savings output without valid signatures is
@@ -174,12 +211,14 @@ that drop it, and enforcing nodes would refuse their blocks.
   Bech32m library could build one, and a miner could include it (ADR 0020). At the height, such outputs become
   locked to their program, or frozen if the program is not 32 bytes.
 - **Reorganisation across the height.** A savings output created just after the height can be taken by a
-  reorganisation that moves its creation and an empty-witness spend below the height. Today the wallet offers
-  savings as soon as its next block is at the height; the proposed wait `G` is not built.
+  reorganisation that moves its creation and an empty-witness spend below the height. The wallet's wait `G`
+  makes that reorganisation at least `G` blocks deep. Other software that makes savings outputs has to wait by
+  itself; the node reports the height to wait for (`savings.offered_from`) and does not enforce it.
 - **Wallet behaviour before and after.** Before: savings methods are refused with the reason, no savings
   address is handed out or paid, and no savings key is derived. As soon as a release with a height is
   installed, the wallet derives savings keys (at least 20: 5 per kind and chain) at every unlock, even before the
-  height. After: the desktop wallet and the Android app (both run `ltr-walletd`) offer savings, the Android
+  height. From the height the wallet can spend a savings coin it holds; from `G` blocks later it offers savings:
+  the desktop wallet and the Android app (both run `ltr-walletd`) offer savings, the Android
   app untested on a device; the browser wallet, external signers and watch-only wallets have none. A restore finds savings coins only within
   5 unused keys per kind and chain ([WAL-12]).
 - **Block weight and fees.** A signed P2SLH input weighs 8,053 WU and a hybrid input 13,320 WU, against 5,428
@@ -202,50 +241,84 @@ that drop it, and enforcing nodes would refuse their blocks.
   (docs/KNOWN_ISSUES.md rates this "high (where active)").
 
 ## Not yet built or tested for a main activation
-Code:
-1. **PSLT activation check is genesis-only.** `Pslt::savings_active` (`crates/ltr-wallet/src/pslt.rs`) uses
-   `WitnessRules::for_genesis`, the rules at height 0. With a height above 0 it answers false at every height
-   on main and the testnet: `check_savings_lock` refuses to sign a savings input, `signed_weight` sizes savings
-   inputs as empty witnesses (fees too low), and the wallet's signing paths (`crates/ltr-wallet/src/wallet.rs`,
-   `crates/ltr-wallet/src/wallet/migrate.rs`) skip savings inputs. Savings could not be spent on main after
-   activation until this follows the next block's height.
-2. **The node's lock names ignore the height.** `lock_json` (`crates/ltr-json/src/json.rs`), used by the node's
-   RPC, names 0x03 and 0x04 `p2slh` and `p2hyb` whenever a height is set, at every height: below the height it
-   would call anyone-can-spend outputs savings locks.
-3. **The wallet service without a loaded wallet** accepts savings addresses only when the activation is at
-   genesis (`active_versions`, `crates/ltr-wallet-api/src/methods.rs`): with a later height it keeps refusing
-   them after the height (safe, but wrong).
-4. **No RPC reports the activation state**, so the SDKs and the faucet page, which take it from their caller,
-   have no source for it (ADR 0020, "Not decided" 7).
-5. **No wait after the height** (`G` above): the wallet's gate is "next block at or above the height".
-6. **Texts that say regtest only:** `SAVINGS_NOTICE` ("Not for real funds") and `savings_inactive_reason`
-   ("Savings accounts work on regtest only") in `crates/ltr-wallet/src/wallet/migrate.rs`, the web wallet's
-   strings, docs/WALLET.md, docs/CRYPTOGRAPHY.md, docs/EXCHANGES.md, docs/SIGNER.md, docs/KNOWN_ISSUES.md and
-   the SPEC sentences listed above.
-7. **Who pays savings addresses:** payment links and invoices, the node RPC, the explorer search, the faucet,
-   the miner and the pool refuse them on every network (ADR 0020, "Not decided" 6).
-8. **Missing wallets:** the browser wallet has no savings; external signers do not implement SLH-DSA keys
-   (docs/SIGNER.md); watch-only wallets cannot make savings locks without a key bundle that carries the SLH
-   seeds (ADR 0020, "Not decided" 8).
-9. **No readiness marker** for miners and no tool that measures adoption.
-10. **Restore gap** of 5 unused savings keys unchanged (ADR 0020, "Not decided" 5).
+The numbers stay as they were when the list was written, since other parts of this draft use them.
 
-Tests and measurements:
+Closed, each with its tests:
 
-11. **No height-activation test for savings.** `crates/ltr-chain/tests/activation.rs` covers the policy tree
-    only. Missing for 0x03 and 0x04: a block at `H − 1` with an empty-witness spend accepted and one at `H`
-    refused; a reorganisation across `H`; the mempool at the boundary; the signature cache across it; the
-    wallet's gate and PSLT signing flipping at `H`.
-12. **No vectors outside regtest.** The 15 savings steps of `testdata/consensus/rules.json` run on regtest
-    with activation at 0. None uses the main or testnet genesis hash, none a later height, and
-    `scripts/vectors/rules_check.py` has one constant `SLH_DSA_ACTIVATION = 0` (the policy tree has a
-    per-network table and cross-network `tree_spends` entries; savings have neither).
-13. **Verification on a CPU without SHA extensions** (ADR 0016, [POL-2], docs/BENCHMARKS.md "Not measured").
-14. **Signing and key-generation time on phones** and low-end desktops; the Android app's Savings page on a
-    real device.
-15. **No mixed-version test:** no test runs old and new releases together across an activation height (relay,
-    compact-block reconstruction, no bans, both following the chain).
-16. **No review of the `slh-dsa` crate's code** beyond the result checks above.
+- **1. The PSLT code follows the height.** The wallet sizes and signs savings inputs by the witness rules of the
+  next block (`Pslt::signed_weight_with`, `Wallet::signing_rules`), no longer by those of genesis. A signer that
+  follows no chain knows no height and goes by the strictest rules its release schedules: a signature made under
+  them is valid at any height. It names outputs by the rules at genesis, so that one below the height, which
+  anyone can spend, never reads as a savings lock to it. The check before signing counts an output to the wallet's
+  own savings key as leaving the wallet below the height, and in a signer that knows no height, with a notice that
+  says why. `crates/ltr-wallet/src/wallet/savings_height.rs`
+  (`a_savings_coin_is_sized_signed_and_spent_after_a_later_activation`,
+  `an_output_to_an_own_savings_key_is_the_wallets_only_from_the_height_on`,
+  `a_wallet_that_follows_no_chain_signs_under_the_rules_its_release_schedules`),
+  `crates/ltr-wallet/src/pslt.rs` (`savings_inputs_records_sizes_and_signatures`).
+- **2. Lock names follow the height.** `lock_json` and `tx_json` take the rules of the next block, in the node,
+  the wallet service and the explorer: below the height 0x03 and 0x04 are `reserved`.
+  `crates/ltr-json/src/json.rs` (`versions_3_and_4_are_named_only_where_they_are_active`),
+  `crates/ltr-rpc/src/tests.rs` (`savings_locks_are_named_by_the_rules_of_the_next_block`).
+- **3. The wallet service without a loaded wallet** asks its node for the height, only where one is set.
+  `crates/ltr-wallet-api/src/methods/savings_height.rs`
+  (`without_a_wallet_savings_addresses_are_accepted_from_the_nodes_height`).
+- **4. The node reports the activation state** in `getblockchaininfo` (docs/RPC.md, "Savings outputs"); a caller of
+  the SDKs passes `savings.address_versions` as the active versions. `crates/ltr-rpc/src/tests.rs`
+  (`the_node_reports_whether_savings_outputs_are_active`).
+- **5. The wait `G`** is `Params::savings_wait`, not consensus. `crates/ltr-consensus/src/params.rs`
+  (`savings_are_offered_only_after_a_wait_past_their_activation`),
+  `crates/ltr-wallet/src/wallet/savings_height.rs`
+  (`savings_are_offered_only_after_the_wait_and_can_be_spent_during_it`).
+- **11. Height-activation tests for savings.** `crates/ltr-chain/tests/savings_activation.rs`: the block before, at
+  and after the height, a program of the wrong length, a reorganisation across the height, the signature cache, a
+  restart next to it, a node upgraded after it. `crates/ltr-node/src/tests/savings_height.rs`: the mempool at the
+  border, through a reorganisation and a restart. `crates/ltr-wallet/src/wallet/savings_height.rs`: the wallet's
+  gate and signing in both directions.
+- **12. Vectors outside regtest.** `testdata/consensus/savings_heights.json`: spends of both versions on the main,
+  devnet and regtest genesis, below, at and above a height that is a test's number only, and without one.
+  Written by `crates/ltr-chain/examples/savings_height_vectors.rs`, replayed by
+  `crates/ltr-chain/tests/savings_height_vectors.rs`, decided again by `scripts/vectors/rules_check.py`.
+- **15. Old and new nodes together.** `crates/ltr-p2p/tests/savings_activation.rs`, over real connections: relay by
+  each node's own rules, a block with a savings spend reaching an old node with only the missing transaction
+  sent, no scores or bans, an old node's block taken by the new ones, a spend without signatures, and an old node
+  upgraded after that. The old node is today's code with no height, as every release on main and the testnet: a
+  released program cannot be given one, and on regtest it activates at genesis.
+- **17. A node upgraded after the height** finds by itself a block it already has that breaks the new rules
+  ([CHAIN-8]). `crates/ltr-chain/tests/savings_activation.rs`
+  (`a_node_upgraded_after_the_height_judges_the_blocks_from_it_on_again`),
+  `crates/ltr-chain/src/chainstate/judge_tests.rs`: each block judged once, a failure of every storage call on the
+  way, a release from before the height in between, a moved height, a pruned node, a UTXO snapshot (also with a
+  restart before its rejection), damaged undo data, a malformed record, and nothing read or written on a network
+  without a height. `crates/ltr-wallet/src/wallet/savings_height/late.rs`: a node with both indexes, its saved
+  mempool and a wallet, upgraded after a theft that was paid on twice, ends with the UTXO set, indexes and filters
+  of a node upgraded in time, and the wallet with the coins of one restored there.
+
+These tests run on private networks (`ltr_consensus::testkit::private_network`): another network's genesis with a
+height of the test's own. The function is behind the `testkit` feature, which only dev-dependencies turn on, so no
+program can be built or configured with such a height.
+
+Open, code:
+
+- **6. Texts that say regtest only:** `SAVINGS_NOTICE` ("Not for real funds") and `savings_inactive_reason`
+  ("Savings accounts work on regtest only") in `crates/ltr-wallet/src/wallet/migrate.rs`, the web wallet's
+  strings, docs/WALLET.md, docs/CRYPTOGRAPHY.md, docs/EXCHANGES.md, docs/SIGNER.md, docs/KNOWN_ISSUES.md and
+  the SPEC sentences listed above.
+- **7. Who pays savings addresses:** payment links and invoices, the node RPC, the explorer search, the faucet,
+  the miner and the pool refuse them on every network (ADR 0020, "Not decided" 6).
+- **8. Missing wallets:** the browser wallet has no savings; external signers do not implement SLH-DSA keys
+  (docs/SIGNER.md); watch-only wallets cannot make savings locks without a key bundle that carries the SLH
+  seeds (ADR 0020, "Not decided" 8).
+- **9. No readiness marker** for miners and no tool that measures adoption.
+- **10. Restore gap** of 5 unused savings keys unchanged (ADR 0020, "Not decided" 5).
+
+Open, measurements:
+
+- **13. Verification on a CPU without SHA extensions** (ADR 0016, [POL-2], docs/BENCHMARKS.md "Not measured").
+- **14. Signing and key-generation time on phones** and low-end desktops; the Android app's Savings page on a
+  real device.
+- **16. The `slh-dsa` crate's code** has been checked by its results only, as above; nobody has read it through for
+  this project.
 
 ## Backwards compatibility
 A soft fork: every block valid under [LOCK-6] and [LOCK-7] is valid under [LOCK-5], so old nodes accept the
@@ -256,7 +329,7 @@ unchanged. After the height, an old node can be shown a chain that spends saving
 running the release is the only protection.
 
 ## Test vectors
-What exists today (all regtest, activation at genesis):
+What exists today (regtest with the activation at genesis, but for the last entry):
 - `testdata/acvp/slh-dsa-sha2-128s.json`: NIST ACVP (10 keyGen, 28 sigGen, 28 sigVer), checked by the Rust
   crate's tests and by `scripts/vectors/slhdsa_ref.py` (plain Python from FIPS 205).
 - `testdata/consensus/rules.json`, scenario `main`, steps 161 to 175: creation of P2SLH, hybrid and a 31-byte
@@ -274,7 +347,7 @@ What exists today (all regtest, activation at genesis):
   `crates/ltr-wallet/tests/savings.rs`, `crates/ltr-wallet/tests/light_hooks.rs`, the explorer tests.
 - Fuzzing: `fuzz/fuzz_targets/slh_witness.rs` and `address.rs`.
 
-To add before the LIP is `Proposed`: the vectors of gap 12 and the tests of gap 11.
+- `testdata/consensus/savings_heights.json` and the height tests of gaps 11, 12 and 15: see the list above.
 
 ## Security considerations
 - **Theft before activation and across it:** see "Risks". The defences are policy (no relay, no wallet
@@ -294,12 +367,14 @@ The rules, policy, addresses and wallet are implemented and active on regtest: `
 `crates/ltr-consensus/src/validation.rs` and `params.rs`, `crates/ltr-chain/src/chainstate.rs`,
 `crates/ltr-mempool/src/policy.rs`, `crates/ltr-primitives/src/address.rs`, `crates/ltr-wallet/src/savings.rs`,
 `crates/ltr-wallet/src/wallet/migrate.rs`, `crates/ltr-wallet/src/pslt.rs`. Activation on main or the testnet
-is a change of `slh_dsa_activation` in `params.rs` once the gaps above are closed; no branch does that yet.
+is a change of `slh_dsa_activation` in `params.rs` once the gaps above that block it are closed; no branch does
+that yet.
 
 ## Open questions
 1. `H_test` and `H_main` (the owner's decision), and the notice periods proposed above (two weeks for the
    testnet, eight for main, four weeks of testnet observation).
-2. The wallet's wait `G` after the height, and whether the wallet, the node, or both enforce it.
+2. The length of the wallet's wait `G` after the height (built: about a day), and whether the node's relay policy
+   should wait too. Today only the wallet does.
 3. How miner readiness is shown: written confirmation from pools, peer user agents, or an informational
    header-version bit (no consensus rule reads the version, so setting a bit is valid, but nothing sets or
    reads one today).

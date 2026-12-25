@@ -9,12 +9,15 @@ import { describe, expect, it } from "vitest";
 import type { Status } from "../api";
 import { ColdSigner, Dashboard, Review, Setup } from "../App";
 import { AboutDialog } from "../panels";
-import { base, cold, coldNoWallet, failed, firstRun, imported, remote, watchOnly } from "../fixtures";
+import { base, cold, coldNoWallet, failed, firstRun, imported, remote, throughTor, watchOnly } from "../fixtures";
 import { reviewProblems } from "../model";
 import { en } from "./en";
 import { setLanguage } from "./t";
 
 const noop = () => {};
+
+/** Tor on, and off where it should be, with the node on another computer. */
+const remoteThroughTor: Status = { ...remote, settings: remote.settings && { ...remote.settings, tor: { socks: "127.0.0.1:9050" } }, tor: throughTor("not_found").tor };
 
 function screens(status: Status): Record<string, () => ReactElement> {
   return {
@@ -22,6 +25,13 @@ function screens(status: Status): Record<string, () => ReactElement> {
     settings: () => <Setup status={status} onDone={noop} onCancel={noop} />,
     dashboard: () => <Dashboard status={status} />,
     remote: () => <Dashboard status={remote} />,
+    tor_settings: () => <Setup status={throughTor("connected")} onDone={noop} onCancel={noop} />,
+    tor_connected: () => <Dashboard status={throughTor("connected")} />,
+    tor_not_found: () => <Dashboard status={throughTor("not_found")} />,
+    tor_remote_settings: () => <Setup status={remoteThroughTor} onDone={noop} onCancel={noop} />,
+    tor_remote_not_found: () => <Dashboard status={remoteThroughTor} />,
+    tor_found: () => <Dashboard status={throughTor("found")} />,
+    tor_checking: () => <Dashboard status={throughTor("checking")} />,
     watch_only: () => <Dashboard status={watchOnly} />,
     problem: () => <Dashboard status={failed} />,
     cold: () => <Dashboard status={cold} />,
@@ -95,4 +105,67 @@ describe("every screen in every language", () => {
       });
     });
   }
+});
+
+describe("Tor on the screens", () => {
+  const screen = (make: () => ReactElement) => render("en", make);
+  const settings = (status: Status) => screen(() => <Setup status={status} onDone={noop} onCancel={noop} />);
+  const dashboard = (status: Status) => screen(() => <Dashboard status={status} />);
+
+  it("is off on a first run and asks for its address only when it is on", () => {
+    const first = screen(() => <Setup status={firstRun} onDone={noop} />);
+    expect(first).toContain(en["panels.use_tor"]);
+    expect(first).not.toContain('id="tor-address"');
+    const on = settings(throughTor("connected"));
+    expect(on).toContain('id="tor-address"');
+    expect(on).toContain('value="127.0.0.1:9050"');
+  });
+
+  it("says that no node can connect in, in place of the steps to forward the port", () => {
+    const status = throughTor("connected");
+    expect(settings(status)).toContain(en["panels.tor_no_incoming"]);
+    expect(settings(status)).not.toContain(en["panels.forward_title"]);
+    const off = { ...status, tor: null, settings: status.settings && { ...status.settings, tor: undefined } };
+    expect(settings(off)).not.toContain(en["panels.tor_no_incoming"]);
+    expect(settings(off)).toContain(en["panels.forward_title"]);
+  });
+
+  it("says who can connect in when the node has an onion service of its own", () => {
+    const status = throughTor("connected");
+    const onion = settings({ ...status, settings: status.settings && { ...status.settings, tor: { socks: "127.0.0.1:9050", control: "127.0.0.1:9051" } } });
+    expect(onion).toContain(en["panels.tor_onion_incoming"]);
+    expect(onion).not.toContain(en["panels.tor_no_incoming"]);
+    expect(onion).not.toContain(en["panels.forward_title"]);
+  });
+
+  it("says that Tor may have been on when the settings file cannot be read", () => {
+    const words = "may have said to use Tor. If you used it, turn on “Use Tor” below";
+    const first = (status: Status) => screen(() => <Setup status={status} onDone={noop} />);
+    expect(first(firstRun)).not.toContain(words);
+    const damaged = first({ ...firstRun, problem: { kind: "settings", message: "settings.json is not valid", log_tail: [] } });
+    expect(damaged).toContain("settings.json is not valid");
+    expect(damaged).toContain(words);
+  });
+
+  it("shows its state on the dashboard, and what to do when it is not found", () => {
+    expect(dashboard(base)).not.toContain(en["model.tor_connected"]);
+    expect(dashboard(throughTor("connected"))).toContain(en["model.tor_connected"]);
+    expect(dashboard(throughTor("connected"))).not.toContain(en["panels.tor_not_found_help"]);
+    const missing = dashboard(throughTor("not_found"));
+    expect(missing).toContain(en["model.tor_not_found"]);
+    expect(missing).toContain("Tor does not answer at 127.0.0.1:9050");
+    expect(missing).toContain(en["panels.tor_not_found_help"]);
+    expect(missing).not.toContain(en["model.tor_connected"]);
+  });
+
+  it("says that a node on another computer goes on as before, on both screens and only for one", () => {
+    const words = en["panels.tor_remote_node"];
+    expect(settings(remoteThroughTor)).toContain(words);
+    expect(dashboard(remoteThroughTor)).toContain(words);
+    // Before Tor is turned on too: the form says it with the choice.
+    expect(settings(remote)).toContain(words);
+    expect(dashboard(remote)).not.toContain(words);
+    expect(settings(throughTor("not_found"))).not.toContain(words);
+    expect(dashboard(throughTor("not_found"))).not.toContain(words);
+  });
 });

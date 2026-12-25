@@ -4,7 +4,7 @@
 
 use ltr_json::ClientError;
 use ltr_primitives::{BlockHash, Network, Transaction, Txid};
-use ltr_wallet::ChainSource;
+use ltr_wallet::{ChainSource, Evicted, Unconfirmed};
 
 /// Confirmation target used when a caller gives no fee rate.
 pub const DEFAULT_CONF_TARGET: u32 = 6;
@@ -26,6 +26,21 @@ pub trait NodeApi: ChainSource + Send + Sync {
     /// A mempool transaction's fee (units), virtual size, and whether it has unconfirmed
     /// parents; `None` if the node does not hold it.
     fn mempool_entry(&self, txid: &Txid) -> Option<(u64, u64, bool)>;
+    /// What a replacement of the unconfirmed transaction `txid` evicts ([POL-6]): the transaction and
+    /// everything built on it, each with its fee and size. `None` if the node does not hold it or
+    /// cannot say (a light client). The default knows no children, for a node that does not name
+    /// them.
+    fn evicted(&self, txid: &Txid) -> Option<Evicted> {
+        let (fee, vsize, _) = self.mempool_entry(txid)?;
+        Some(Evicted::from([(*txid, Unconfirmed { fee, vsize })]))
+    }
+    /// Whether the node can still give the block at `height` of its chain: a pruned node keeps only
+    /// the newest blocks. An error means that the node did not answer. The default says yes, for a
+    /// node that fetches blocks from others (a light client).
+    fn has_block(&self, height: u32) -> Result<bool, String> {
+        let _ = height;
+        Ok(true)
+    }
     /// The chain's height as far as the node knows it now, answered at once: a new wallet's birth
     /// height (`createwallet`). It is never above the network chain's real height (a wallet born
     /// above it would skip blocks that may pay it); a lower answer, or `None` (birth 0), only makes

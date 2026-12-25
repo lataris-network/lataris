@@ -796,6 +796,103 @@ where a page that "knows" or "learns" something read oddly: it now "gets" the st
 and every other text with a long unbroken run; a text was taken only when it equals the old one with all spaces removed.
 `catalogue.test.ts` refuses a run of ten or more syllables.
 
+### The notice before a vault is made (2026-12-24)
+Two keys of the wallet's catalogue, `vaults.notice_keys_not_rescuable` and `vaults.notice_keys_not_rescuable_confirm`, in
+the twelve other languages: what the rescue rule does not cover, and the sentence its box is ticked under. "Rescue rule",
+"broken" and "frozen" are the website's words of its Cryptography page in each language; ML-DSA-65 stays as written.
+
+**Check:** a fresh `gpt-6-luna` call per language, both texts, asking for a back-translation and any change of meaning.
+Seven languages had nothing flagged or a proposal equal to the text (es, pt-BR, fr, zh-CN, ja, tr, sq). Applied: Russian "in vaults of
+both kinds" for "in a vault of either of the two kinds"; the conditional of the box's sentence in Korean and Arabic (the
+Arabic with the wallet's own word for a vault). Declined: German plural "in Tresoren" (the English says "a vault");
+Italian "violato" for "rotto" (the website says "rotto", and "schema" is masculine) with another word for the vault.
+
+Arabic showed that a figure inside a hyphenated Latin name ("ML-DSA-65") was set apart as a number of its own, which
+moves it to the other side of the name in a right-to-left line. `isolateNumbers` (`apps/ui-kit/src/i18n/bidi.ts`) now
+leaves such a name whole.
+
+Six more keys the same day: `vaults.coins_immature`, `vaults.sheet_missing`, `err.vault_height_too_far`,
+`err.vault_recovery_key_own`, `err.vault_funding_unknown` and `err.vault_coins_immature`, one fresh call per language.
+Nine languages had nothing flagged (es, pt-BR, fr, de, tr, ko, ru, ar, sq). Applied: Chinese 花费 for "spend", the word
+of the other vault texts, in two of them. Declined: Japanese (the proposal equalled the text); Chinese without 请, the
+catalogue's form of an instruction; Italian "di questo foglio" and "di quella persona", which add words where the
+sentence is already clear.
+
+One more key on 2026-12-25, `err.vaults_not_multisig`, for a shared wallet that is asked for a vault, with each language's
+own words for the two. It was read once against the English in all twelve; no fresh `gpt-6-luna` call was made for it.
+
+`vaults.replaces_waiting`, checked the same way: ten languages unchanged. Spanish was worded again, because the higher
+fee could be read as the waiting payment's. Declined: Italian "questa Casseforti", a plural after a singular.
+`vaults.spend_waits`, on the vault's card: eight languages unchanged. Spanish and Brazilian Portuguese now say that
+the wait goes on, not that it is counted; Russian says "пока платёж не будет подтверждён"; Arabic names the payment
+again, because the replacement could be read as the wait's. Declined: the capital letters of page titles inside a
+sentence, Italian "Casseforti" for one vault, and Russian "продлите", because the button says "Обновить".
+
+### Claims, dropped fundings and the vault scan (2026-12-24)
+Fifteen new keys in the twelve other languages (`vaults.state_funding_dropped`, `vaults.state_claimed`, `vaults.claim_waits`,
+`vaults.wait_ends_soon`, `vaults.renew_this_often`, `vaults.short_wait`, `vaults.funding_dropped`,
+`vaults.do_not_pay_the_address`, `vaults.in_the_vault_checking`, `vaults.sent_dropped`, `vaults.catching_up`,
+`vaults.scan_running`, `vaults.scan_stopped`, `err.vault_fee_rose`, `err.blocks_missing`) and seven whose English says more
+now (`vaults.a_vault_is_found_again_from`, `vaults.warning_recovery`, `vaults.replaces_waiting`,
+`vaults.the_recovery_keys_holder_finds_it`, `vaults.give_this_key_to_the_owner`, `vaults.the_wallet_looks_for_the_vaults`,
+`err.vault_sheet_unavailable`).
+
+Two languages had one word for two things. Brazilian Portuguese used "resgatar" for a claim by the recovery key and for
+the rescue rule: a claim is now "reivindicar", in every vault text. Turkish used "kurtarma" for recovery and for the
+rescue: the two texts about the rescue rule now say "geri kazanma"; the recovery key, words and sheet keep "kurtarma".
+
+**Check:** a fresh `gpt-6-luna` call per language with all 22 texts, a back-translation and any change of meaning, and a
+second one on what was changed after it. Applied: French "tant que ... n'est pas terminée" for "d'ici la fin"; German
+"mit dem Inhaber" for "mit dieser Person"; Turkish names the payment that is dropped and the person who is named; Russian
+"claimed with the help of the key", and "may be inexact" for "cannot be taken as final" (Albanian likewise "not
+certain"); Arabic "this often" for "at this rate"; Chinese compares the fee with the one shown before; Japanese says that
+the holder is taking the coins, not asking for them; Korean 취소 for "dropped", the word of the transaction page.
+Declined: the capital letters of a term inside a sentence, as before; another word for a vault's funding where the
+catalogue already says "deposit" (es, pt-BR, de, it, tr, zh-CN, ja); "rejected" for the French "abandonné" and "cancelled"
+for the Albanian "hequr", because the history page uses those words for a dropped transaction; Turkish "kurtarılamaz" for the
+rescue, the word the change removes; "içe aktarın", the catalogue's word for an import; "its holder" where the English
+says "the recovery key can claim it".
+
+### What a vault's spend leaves, and a sheet that reads far back (2026-12-24)
+Nine new keys in the twelve other languages (`vaults.make_a_new_vault`, `vaults.claims_left`, `vaults.replace_costs_more`,
+`vaults.taken_with_the_recovery_key`, `vaults.sheet_reads_again`, `vaults.sheet_reads_far`,
+`vaults.read_these_blocks_again`, `err.vault_spend_changed`, `err.vault_sheet_reads_far`) and three whose English changed:
+`vaults.renew_this_often` names a margin, `vaults.coins_left` no longer says to wait for a block, and
+`vaults.do_not_pay_the_address` gave its last sentence to `vaults.make_a_new_vault`.
+
+**Check:** a fresh `gpt-6-luna` call per language with all twelve texts, a back-translation and any change of meaning, and
+a second one on what was changed after it. French and German had nothing flagged. Applied: Spanish "queda muy atrás";
+Italian names the operation that is confirmed; Albanian "far in the past" for "far behind"; Arabic, a noun as the label;
+Japanese names what is sent; Korean says that the coins are other than those shown before. Declined: "recovery key" for
+the recovery words (pt-BR), which the English means; the polite plural on a box (tr, sq), because the other boxes have the
+singular; Chinese without 已, and Japanese and Korean without the word for an amount, because the label stands before one;
+Japanese 有効 and Korean 확정, the catalogue's words for "counts" and "confirm"; Russian without the coins, because "claims"
+alone reads as complaints.
+
+### A vault's next date, claims too dear to stop, and codes of 40 digits (2026-12-24)
+Eight new keys in the twelve other languages (`vaults.the_recovery_key_can_claim_now_renew`, `vaults.part_claimable_now`,
+`vaults.part_claimable_now_renew`, `vaults.claim_waits_renew`, `vaults.spend_waits_renew`, `vaults.claims_too_dear`,
+`vaults.sheet_has_a_short_code`, `err.vault_claim_too_dear`) and one whose English changed:
+`vaults.the_recovery_keys_holder_finds_it` says to compare all 40 digits. The texts that end in `_renew` are the sentences of
+the keys without it, less the advice to close the vault. A "digit" of a code is one place of a hexadecimal number, letters
+included: "Stelle", "hane", "знак", "خانة", "位", "桁", "자리".
+
+**Check:** a fresh `gpt-6-luna` call per language with all nine texts, a back-translation and any change of meaning, and a
+second one on what was changed after it (a third for one text in ja and zh-CN). Applied: closing the vault stands apart
+from restarting the wait (ko, and likewise ja and tr); Chinese and Japanese order the parts of `vaults.claims_too_dear`
+anew; Korean "the cost of stopping"; Albanian "out of a total of", and "all 40 digits" for "the 40 digits". Declined: the
+capital letters of a term inside a sentence, as before (es, fr, it); "cannot stop" for "does not stop"; Brazilian
+Portuguese "interromper" for "impedir", the word of `vaults.claims_left`; Russian "предъявить требование" for "забрать", the
+catalogue's word for a claim, and "цифра" for "знак", because the codes have letters too; Spanish without the comma before
+"o ciérrala"; and proposals on the parts of `vaults.the_recovery_keys_holder_finds_it` that did not change.
+
+### Vaults in a shared wallet (2026-12-24)
+One text changed in all 13 languages: `err.vaults_not_multisig` says "shared wallet", the name the screens give a multisig
+wallet, where it said "multisig wallet". Only that noun changed, to the word of `err.not_multisig`, which the check of the
+shared wallet's texts covers.
+
+**Check:** none by a second model yet: the calls were over their limit until 2026-12-26.
+
 ### Website: shared wallets and the pay page (2026-12-24)
 
 The Wallets page gained a section on shared wallets and one on the pay page (`wallets.shared.*`, `wallets.pay.*`,

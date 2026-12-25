@@ -34,7 +34,8 @@ The node serves one HTTP endpoint on loopback (default RPC ports: main 47332, te
 regtest 47532; see `Network::default_rpc_port`). Every request needs HTTP Basic auth:
 
 - **Cookie (default):** at start the node writes `__cookie__:<64 hex>` to
-  `<datadir>/<network>/.cookie` with mode 0600 and deletes it on exit. Clients read it.
+  `<datadir>/<network>/.cookie` with mode 0600 and deletes it on exit. Clients read it. Lataris programs
+  connect to the node directly: a proxy that the environment names (`ALL_PROXY`) never gets the credentials.
 - **Fixed credentials:** `--rpcuser` and `--rpcpassword` (or `LTR_RPCUSER` and `LTR_RPCPASSWORD`),
   instead of the cookie. An empty password is never accepted: nobody signs in with it. Prefer the
   environment variable or `lataris.toml` (mode 0600) to the command line, which every user of the
@@ -140,14 +141,15 @@ Amounts appear as an exact decimal string (`"value": "50.00000000"`) and an inte
 base units (`"value_units": 5000000000`). Fee rates are in units per virtual byte.
 
 An output's lock is shown as `{"version", "type", "program", "address"?}`. `type` is `data`, `p2pqh`, `p2pqms`,
-`p2slh` or `p2hyb` (versions 3 and 4, named only on a network that activates them: regtest today), `p2pt` (a
-policy tree, version 5, [PT-TREE]: named only on a network that has activated it, which every network does at
-genesis), `reserved` (anyone can spend it, [LOCK-5]) or
-`malformed`. The explorer names the same classes.
+`p2slh` or `p2hyb` (versions 3 and 4), `p2pt` (a policy tree, version 5, [PT-TREE]), `reserved` (anyone can
+spend it, [LOCK-5]) or `malformed`. Versions 3, 4 and 5 are named by the rules of the next block, the first that
+could spend the output: below the network's activation height, and where it has none, they are `reserved`. Today
+versions 3 and 4 are active on regtest only, version 5 on every network from genesis. The explorer names the same
+classes by the same rule.
 
 | Method | Params | Result |
 |---|---|---|
-| `getblockchaininfo` | | chain, blocks, headers (best header height), bestblockhash, bits, target, nextbits, time, mediantime, chainwork, genesishash, pow (the proof-of-work engine of this process: `"RandomX-LTR"`, SPEC [POW-4]), pow_key (the RandomX key of the next block, SPEC [POW-2]), initialblockdownload (SPEC [OPS-1]: the tip is more than 24 hours older than the node's clock or has less work than the network's minimum; once false it stays false until restart; it turns false when a tip change or the start gives a recent tip with enough work, whether or not anyone asked then), pruned (SPEC [CHAIN-5]: true when the node prunes or has pruned, and while a UTXO snapshot's blocks below its base are not all validated), pruneheight (when pruned: every block from this height to the tip is stored), prune_target_size (bytes, when `--prune` is on), snapshot (SPEC [CHAIN-6], only while a loaded snapshot is being validated: `{status: "assumed-valid snapshot, background validation in progress", base_hash, base_height, validated_height, progress}`) |
+| `getblockchaininfo` | | chain, blocks, headers (best header height), bestblockhash, bits, target, nextbits, time, mediantime, chainwork, genesishash, pow (the proof-of-work engine of this process: `"RandomX-LTR"`, SPEC [POW-4]), pow_key (the RandomX key of the next block, SPEC [POW-2]), savings (whether savings outputs, versions 3 and 4, are active: see "Savings outputs" below), initialblockdownload (SPEC [OPS-1]: the tip is more than 24 hours older than the node's clock or has less work than the network's minimum; once false it stays false until restart; it turns false when a tip change or the start gives a recent tip with enough work, whether or not anyone asked then), pruned (SPEC [CHAIN-5]: true when the node prunes or has pruned, and while a UTXO snapshot's blocks below its base are not all validated), pruneheight (when pruned: every block from this height to the tip is stored), prune_target_size (bytes, when `--prune` is on), snapshot (SPEC [CHAIN-6], only while a loaded snapshot is being validated: `{status: "assumed-valid snapshot, background validation in progress", base_hash, base_height, validated_height, progress}`) |
 | `getbestblockhash` / `getblockcount` | | tip hash / height |
 | `getblockhash` | height | hash on the active chain |
 | `getblockheader` | hash, verbose=true | header JSON (confirmations −1 off the active chain) or hex |
@@ -212,6 +214,30 @@ again.
 
 An id that is not two integers is error -8. `ltr-miner` keeps one long-poll open at all times; its HTTP timeout
 (90 s) is longer than the node's 60 s.
+
+### Savings outputs (ADR 0016, ADR 0020)
+Output versions 3 (P2SLH) and 4 (hybrid) are savings outputs only from the network's activation height; below
+it, and on a network without one, they are reserved and anyone can spend them ([LOCK-5]). `getblockchaininfo`
+reports the state in `savings`:
+
+| Field | |
+|---|---|
+| `activation_height` | the height compiled into this release, or `null`: none. Today `0` on regtest, `null` on main and the testnet |
+| `active` | whether the next block is at or above it |
+| `offered_from` | the height from which wallets hand out and pay savings outputs, or `null`: the activation height and a wait after it (SPEC [WAL-12]: 1,440 blocks on main, 2,880 on the testnet, none on regtest), so that no short reorganisation can take a new one back below the height |
+| `address_versions` | the savings address versions to accept for the next block: `[3, 4]` from `offered_from`, else `[]` |
+
+During the wait (`active` is true, `address_versions` still `[]`) two kinds of answer differ on purpose. What shows an
+output that exists names it by the rules that protect it now: `decoderawtransaction` here, `listunspent` and
+`decodepslt` of the wallet service, and the explorer give its savings address. What judges an address somebody is
+about to pay refuses it until the wait is over: `validateaddress` of both services, payments and invoices, since a
+short reorganisation could still take a new output back below the height. The address shown is the one that becomes
+valid at `offered_from`.
+
+A program that decodes addresses itself has no chain state: it passes `address_versions` as the active versions
+of its decoder (`activeVersions` in the TypeScript SDK, `active_versions` in the Python and Rust ones), and reads
+it again as the chain grows, since a reorganisation across the height can take it back to `[]`. It is the state of
+this node: take it from your own.
 
 ### Network (SPEC §7)
 Addresses are `ip:port`. A bare IP means the network's P2P port: main 47333, testnet (devnet) 47433,
@@ -286,6 +312,7 @@ is added with its sentence in all thirteen catalogues.
 | `invoice_amount_out_of_range` | -8 | `dust` (units) |
 | `amount_invalid`, `no_recipients`, `invalid_pslt`, `invalid_words` | -8 | |
 | `wallet_not_synced`, `node_unreachable`, `storage_error` | -8, -1 | `wallet_not_synced` also while a restored, new watch-only or multisig wallet, or a rescan, has not finished its scan: no address and no invoice until then |
+| `blocks_missing` | -8: the wallet would have to read the chain again from a block the node no longer has (a pruned node); nothing was changed | `height` |
 | `tx_rejected`, `tx_already_confirmed` | the node's -25, -26, -27 | |
 | `rate_limited` | -32003 | |
 | `method_not_allowed`, `answer_too_large` | -32001, -32002 | |
@@ -295,7 +322,7 @@ is added with its sentence in all thirteen catalogues.
 | `watch_export_invalid`, `watch_export_wrong_network` | -4: `decodewatchframes`, and `createwatchonly` or `importwatchkeys` given the `LTRW/` frames of a watch-only export ([SIGNER.md](SIGNER.md) section 11) | |
 | `multisig_cosigner_count`, `multisig_threshold`, `multisig_keys_missing`, `multisig_bundle_count`, `multisig_key_invalid`, `multisig_key_twice`, `multisig_key_differs`, `multisig_key_gap`, `multisig_key_repeated`, `multisig_not_a_cosigner`, `multisig_own_key_differs` | -8, `createmultisig` and `importmultisigkeys` (docs/WALLET.md, "Shared wallets") | `cosigner` (its place in the setup, from 0) where one cosigner's keys are at fault; `max` (`multisig_cosigner_count`); `cosigners` (`multisig_threshold`, `multisig_bundle_count`); `given` (`multisig_bundle_count`); `from` (`multisig_key_gap`) |
 | `setup_id_mismatch`, `setup_id_length`, `cosigner_keys_needed`, `setup_id_needed` | -8, `createmultisig`, `importmultisigkeys` and `discardmultisigwallet` (a `setup_id` that is not the setup's; one that has not 40 digits; a browser asking for a coordinator; a browser writing a setup without the `setup_id` the cosigners compared) | `setup_id`, `expected` (`setup_id_mismatch`); `digits`, `needed` (`setup_id_length`) |
-| `multisig_keys_exist`, `no_multisig_keys`, `not_multisig` | -4: this device's cosigner keys already wait for their wallet (`createmultisigkeys`, and any call that would make another wallet); none wait (`discardmultisigkeys`, and `createmultisig` with `own_keys` when they were set aside meanwhile); not a shared wallet (`exportmultisigsetup`, `recordsetupsaved`, `discardmultisigwallet`) | |
+| `multisig_keys_exist`, `no_multisig_keys`, `not_multisig` | -4: this device's cosigner keys already wait for their wallet (`createmultisigkeys`, and any call that would make another wallet); none wait (`discardmultisigkeys`, and `createmultisig` with `own_keys` when they were set aside meanwhile); not a shared wallet (`importmultisigkeys`, `exportmultisigsetup`, `recordsetupsaved`, `discardmultisigwallet`) | |
 | `wallet_has_history` | -4, `discardmultisigwallet`: a payment has reached the shared wallet | |
 | `invoice_shared_wallet`, `shared_keys_used_up` | -4, a shared wallet: `createinvoice` (each cosigner's device counts the addresses on its own, so one address could belong to two invoices); every address is used until every cosigner's next keys are added (`importmultisigkeys`) | |
 | `share_unknown_word` | -8: a sheet of split recovery words ([WALLET.md](WALLET.md), "Split recovery words") | `share` (the sheet's number in the order given), `position` (the word's) |
@@ -309,14 +336,17 @@ is added with its sentence in all thirteen catalogues.
 | `shares_iteration_exponent` | -8: a set made by another SLIP-39 tool with an iteration exponent above the limit the service reads | `exponent`, `max` |
 | `split_parameters` | -8 | `threshold`, `count`, `max` |
 | `no_recovery_words` | -8: `splitrecoverywords`, `checkrecoverysheets` in a shared (multisig) or watch-only wallet | |
-| `vaults_unavailable`, `vaults_not_multisig`, `vault_*` | -8, the vault methods (docs/WALLET.md, "Vaults") | `max` (`vault_delay_out_of_range`), `tip` (`vault_height_passed`), `height` (`vault_locked`, `vault_not_claimable_yet`), `min_units` (`vault_amount_too_small`) |
+| `vaults_unavailable`, `vaults_not_multisig`, `vault_*` | -8, the vault methods (docs/WALLET.md, "Vaults") | `max` (`vault_delay_out_of_range`), `max` (`vault_height_too_far`), `tip` (`vault_height_passed`), `height` (`vault_locked`, `vault_not_claimable_yet`, `vault_coins_immature`), `min_units` (`vault_amount_too_small`), `fee_units` (`vault_fee_rose`), `total_units` (`vault_spend_changed`), `fee_units` and `total_units` (`vault_claim_too_dear`), `height` and `blocks` (`vault_sheet_reads_far`) |
+| `vault_funding_unknown` | -1: `createvault`, when the node's answer to the funding did not arrive (it may have been sent; the vault is kept) | `vault`, `txid` |
 | `swap_*` | the swap methods | `getswapquotes` rows in `errors` also carry `reason` (and `min_units`, `max_units` for `swap_amount_range`) |
 
 The vault reasons are `vault_unknown`, `vault_height_out_of_range`, `vault_delay_out_of_range`, `vault_height_passed`,
 `vault_recovery_key_missing`, `vault_recovery_key_invalid`, `vault_recovery_key_network`, `vault_not_owner`,
 `vault_renew_locked`, `vault_not_recovery`, `vault_sheet_needed`, `vault_locked`, `vault_not_claimable_yet`,
 `vault_unconfirmed`, `vault_empty`, `vault_sheet_invalid`, `vault_sheet_network`, `vault_sheet_not_ours`,
-`vault_sheet_unavailable` and `vault_amount_too_small`.
+`vault_sheet_unavailable`, `vault_amount_too_small`, `vault_height_too_far`, `vault_recovery_key_own`,
+`vault_coins_immature`, `vault_fee_rose`, `vault_spend_changed`, `vault_claim_too_dear`, `vault_sheet_reads_far` and
+`vault_funding_unknown`.
 The swap reasons are `swap_quote_expired`, `swap_not_signed`, `swap_quote_other_network`, `swap_terms_differ`,
 `swap_exists`, `swap_maker_paused`, `swap_pair_not_traded`, `swap_amount_range`, `swap_quote_mismatch`,
 `swap_fees_exceed`, `swap_chain_stale`, `swap_maker_unknown`, `swap_maker_identity`, `swap_maker_url_invalid`,

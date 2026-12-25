@@ -114,6 +114,8 @@ D2, R. The maker signs terms from it, the taker bounds them by it (`bounded`, `b
 ## In the apps
 `ltr-walletd` (the desktop app's wallet service, and the Android app's in-process one) runs the taker's side
 for its wallet: `--swap-esplora` (two or more) or `--swap-bitcoind` for Bitcoin, its own node for Lataris.
+`--swap-proxy` sends all of it but the servers on this computer through Tor (docs/WALLET.md, "Swaps"; the desktop
+app's "Use Tor" sets it), and then a swap's deadlines need Tor to answer as well as the servers.
 The desktop app gives the testnet's wallet service two Bitcoin signet Esplora servers by default
 (`https://mempool.space/signet/api` and `https://blockstream.info/signet/api`, different operators); the user can
 change them in Settings and restore the defaults (docs/DESKTOP.md, "Swaps"). Regtest and main have no default.

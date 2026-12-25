@@ -55,6 +55,12 @@ import {
   outputVerdict,
   parsePeers,
   peerOk,
+  onionPeerOk,
+  isNearHost,
+  torAddressOk,
+  torText,
+  TOR_ADDRESS,
+  TOR_BROWSER_ADDRESS,
   percent,
   plainHttpOverNetwork,
   REMINDER_SNOOZE_SECS,
@@ -460,6 +466,57 @@ describe("modes in the form", () => {
     expect(watchOnlyWallet({ loaded: true, kind: null })).toBe("other");
   });
 
+  it("uses Tor only when it is turned on, at an address and not a name", () => {
+    expect(form).toMatchObject({ tor: false, torAddress: TOR_ADDRESS });
+    expect(choiceFromForm(form).tor).toBeNull();
+    // An address typed and then turned off is not checked and not sent.
+    expect(checkSetup({ ...form, torAddress: "nonsense" }, d, true).tor).toBeUndefined();
+    for (const good of [TOR_ADDRESS, TOR_BROWSER_ADDRESS, "[::1]:9050", "192.168.1.2:9050"]) {
+      expect(torAddressOk(good), good).toBe(true);
+      expect(checkSetup({ ...form, tor: true, torAddress: ` ${good} ` }, d, true).tor, good).toBeUndefined();
+    }
+    for (const bad of ["", "127.0.0.1", "127.0.0.1:", "127.0.0.1:0", "127.0.0.1:70000", "localhost:9050", "::1", "0.0.0.0:9050", "[::]:9050", "socks5://127.0.0.1:9050"]) {
+      expect(torAddressOk(bad), bad).toBe(false);
+      expect(checkSetup({ ...form, tor: true, torAddress: bad }, d, true).tor, bad).toBeTruthy();
+    }
+    // Every mode sends it: the update check runs in each.
+    for (const mode of ["local", "remote", "cold"] as const) expect(choiceFromForm({ ...form, mode, tor: true, torAddress: " 127.0.0.1:9150 " }).tor).toBe("127.0.0.1:9150");
+    // The saved address comes back into the form.
+    const saved = initialForm({ network: "main", datadir: "/d", prune_mib: 0, tor: { socks: "127.0.0.1:9150", only: false } }, d);
+    expect(saved).toMatchObject({ tor: true, torAddress: "127.0.0.1:9150" });
+  });
+
+  it("takes an onion peer with Tor on only", () => {
+    const onion = "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion";
+    for (const peers of [onion, `${onion}:47333`, `${onion} 203.0.113.5:47333`]) {
+      expect(checkSetup({ ...form, peers }, d, true).peers, peers).toBeTruthy();
+      expect(checkSetup({ ...form, peers, tor: true }, d, true).peers, peers).toBeUndefined();
+    }
+    for (const bad of ["short.onion", `${onion}:0`, `x${onion}`, "seed.example"]) expect(onionPeerOk(bad), bad).toBe(false);
+  });
+
+  it("wants a remote node nearby with Tor on", () => {
+    const remote = { ...form, mode: "remote" as const, remotePort: "47432", remoteAuth: "cookie" as const, remoteUnderstood: true };
+    for (const near of ["localhost", "127.0.0.1", "::1", "10.0.0.2", "172.16.0.1", "172.31.255.1", "192.168.1.20", "169.254.1.1", "fd12:3456::1", "fe80::1"]) {
+      expect(isNearHost(near), near).toBe(true);
+      expect(checkSetup({ ...remote, remoteHost: near, tor: true }, d, true).remoteHost, near).toBeUndefined();
+    }
+    for (const far of ["203.0.113.5", "172.32.0.1", "192.169.1.1", "2001:db8::1", "node.example.org", "mynode"]) {
+      expect(isNearHost(far), far).toBe(false);
+      expect(checkSetup({ ...remote, remoteHost: far, tor: true }, d, true).remoteHost, far).toBeTruthy();
+      expect(checkSetup({ ...remote, remoteHost: far }, d, true).remoteHost, far).toBeUndefined();
+    }
+  });
+
+  it("calls itself connected through Tor only in that state", () => {
+    expect((["checking", "not_found", "found", "connected"] as const).map((s) => torText(s))).toEqual([
+      { label: "Looking for Tor", tone: "muted" },
+      { label: "Tor not found", tone: "danger" },
+      { label: "Tor found", tone: "info" },
+      { label: "Connected through Tor", tone: "ok" },
+    ]);
+  });
+
   it("sends only what each mode uses", () => {
     expect(choiceFromForm({ ...form, network: "devnet", peers: "127.0.0.1:47433", pruned: true, pruneMib: "4000" })).toEqual({
       network: "devnet",
@@ -471,13 +528,14 @@ describe("modes in the form", () => {
       accept_incoming: false,
       swap_esplora: null,
       swap_eth_rpc: null,
+      tor: null,
     });
     // Accepting incoming connections is for the app's own node only.
     expect(choiceFromForm({ ...form, acceptIncoming: true }).accept_incoming).toBe(true);
     expect(choiceFromForm({ ...form, mode: "cold", acceptIncoming: true }).accept_incoming).toBe(false);
     expect(choiceFromForm({ ...remote, acceptIncoming: true }).accept_incoming).toBe(false);
     const cold = choiceFromForm({ ...form, mode: "cold", watchOnly: true, peers: "10.0.0.1", pruned: true });
-    expect(cold).toEqual({ network: "main", datadir: "~/.lataris-desktop", mode: "cold", watch_only: false, prune_mib: 0, peers: [], accept_incoming: false, swap_esplora: null, swap_eth_rpc: null });
+    expect(cold).toEqual({ network: "main", datadir: "~/.lataris-desktop", mode: "cold", watch_only: false, prune_mib: 0, peers: [], accept_incoming: false, swap_esplora: null, swap_eth_rpc: null, tor: null });
     expect(choiceFromForm({ ...remote, remoteHost: " 10.0.0.2 " }).remote).toEqual({
       host: "10.0.0.2",
       rpc_port: 47432,

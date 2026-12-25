@@ -166,6 +166,8 @@ export type HistoryTx = {
   pre_restore_address?: boolean;
   /** The label this wallet keeps for the transaction, if any. */
   label?: string;
+  /** What the recovery key's claim took from a vault of this wallet, which is no part of its balance. */
+  vault_claim_units?: number;
 } & Amounts<"received" | "sent">;
 
 /**

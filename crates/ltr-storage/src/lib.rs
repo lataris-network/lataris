@@ -678,6 +678,9 @@ pub const META_SNAPSHOT_VALIDATED: &str = "snapshot_validated";
 /// Metadata key of the snapshots that failed background validation ([CHAIN-6]): never loaded
 /// again into this data directory.
 pub const META_SNAPSHOT_REJECTED: &str = "snapshot_rejected";
+/// Metadata key of the heights of scheduled rules the active chain was judged under ([CHAIN-8]);
+/// absent on a network without one.
+pub const META_RULE_HEIGHTS: &str = "rule_heights";
 /// Metadata key of the storage format version. Its value is the version as u32 little-endian,
 /// the only value stored without a checksum.
 pub const META_VERSION: &str = "version";

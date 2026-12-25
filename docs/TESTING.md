@@ -123,12 +123,15 @@ with a `// covers: [RULE-N]` comment, which `scripts/trace.py` reads.
 ## Consensus vectors and the Python reference
 `testdata/consensus/rules.json` holds valid and invalid blocks and addresses for every consensus rule;
 `crates/ltr-chain/tests/rule_vectors.rs` replays them and requires both a valid and an invalid vector per rule.
+`savings_heights.json` holds spends of savings outputs below, at and above an activation height (a test's number,
+not a proposal) on every network's genesis; `crates/ltr-chain/tests/savings_height_vectors.rs` replays it.
 `testdata/` also holds the primitive encodings, ASERT and subsidy schedules, the ACVP cases of ML-DSA-65,
 ML-KEM-768 and SLH-DSA, the P2P handshake, compact-block and filter vectors, and the wallet's derivation,
 message and rescue vectors.
 
 `scripts/vectors/` is a second implementation in plain Python, written from the SPEC alone and sharing no code
-with the node: `rules_check.py` judges every block of `rules.json` and must reach the Rust verdict and tip;
+with the node: `rules_check.py` judges every block of `rules.json`, and every spend of `savings_heights.json`, and must reach the
+Rust verdict and tip;
 `mldsa_ref.py` is an ML-DSA-65 verifier written from FIPS 204, checked against the ACVP cases; the other
 `*_ref.py` files check the encodings, addresses, transport, filters, compact blocks and wallet formats.
 

@@ -9,13 +9,15 @@
 //! and is disconnected.
 
 use std::collections::{HashMap, VecDeque};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ltr_p2p::overlay::{Overlay, internal_net};
+use ltr_p2p::socks5::Target;
 use ltr_primitives::{Block, BlockHash, BlockHeader, Transaction, Wtxid};
 
 use crate::conn::{self, Writer};
@@ -70,6 +72,8 @@ struct Snapshot {
 struct Shared {
     state: Mutex<Snapshot>,
     changed: Condvar,
+    /// Why nothing goes through the proxy ([`Light::proxy_error`]).
+    proxy_error: Mutex<Option<String>>,
 }
 
 impl Shared {
@@ -83,6 +87,23 @@ impl Shared {
         g.stopped = stopped;
         drop(g);
         self.changed.notify_all();
+    }
+
+    /// After a dial through the proxy: `down` is why the proxy itself did not answer, `None` when it
+    /// did (whatever became of the peer). Said in the log when it changes.
+    fn note_proxy(&self, down: Option<String>) {
+        let mut now = self
+            .proxy_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match (&*now, &down) {
+            (None, Some(e)) => {
+                tracing::warn!(error = %e, "no connection until the proxy answers (none is made without it)");
+            }
+            (Some(_), None) => tracing::info!("the proxy answers again"),
+            _ => {}
+        }
+        *now = down;
     }
 }
 
@@ -151,15 +172,26 @@ impl Light {
             .filter(|p| p.literal(port).is_none())
             .map(|p| (p.host.clone(), p.fingerprint))
             .collect();
-        if cfg.connect.is_empty() && !(cfg.dns_seeds.is_empty() && pinned_names.is_empty()) {
+        // Through a proxy no name is looked up on this device ([P2P-21]): the lookup would leave
+        // outside the proxy and tell the resolver that this device runs a Lataris wallet.
+        if cfg.proxy.is_some() && !(cfg.dns_seeds.is_empty() && pinned_names.is_empty()) {
+            tracing::info!(
+                "connections go through a proxy: no DNS seed or pinned seed name is looked up"
+            );
+        }
+        if cfg.proxy.is_none()
+            && cfg.connect.is_empty()
+            && !(cfg.dns_seeds.is_empty() && pinned_names.is_empty())
+        {
             let seeds = cfg.dns_seeds.clone();
+            let resolver = cfg.resolver.clone();
             let tx = tx.clone();
             std::thread::Builder::new()
                 .name("ltr-light-dns".into())
                 .spawn(move || {
                     let mut looked_up: HashMap<String, Vec<SocketAddr>> = HashMap::new();
                     for (host, fp) in pinned_names {
-                        let found = ltr_p2p::seeds::resolve(&host, port);
+                        let found = resolver.resolve(&host, port);
                         tracing::debug!(%host, found = found.len(), "pinned seed");
                         let pinned = found.iter().map(|a| (*a, fp)).collect();
                         if tx.send(Cmd::Input(Input::Pinned(pinned))).is_err() {
@@ -170,7 +202,7 @@ impl Light {
                     for host in seeds {
                         let found = looked_up
                             .remove(&host)
-                            .unwrap_or_else(|| ltr_p2p::seeds::resolve(&host, port));
+                            .unwrap_or_else(|| resolver.resolve(&host, port));
                         tracing::debug!(%host, found = found.len(), "DNS seed");
                         if tx.send(Cmd::Input(Input::Addresses(found))).is_err() {
                             return;
@@ -181,6 +213,7 @@ impl Light {
         }
         let run = Runner {
             engine,
+            names: cfg.onion_names(),
             tx: tx.clone(),
             shared: Arc::clone(&shared),
             peers: HashMap::new(),
@@ -229,6 +262,17 @@ impl Light {
     /// Where the client stands.
     pub fn status(&self) -> Status {
         self.shared.lock().status.clone()
+    }
+
+    /// With [`LightConfig::proxy`]: why the proxy did not answer at the last dial, `None` once it
+    /// does (or without a proxy). While it is down the client has no way out: it connects to
+    /// nobody, and never directly ([P2P-21]).
+    pub fn proxy_error(&self) -> Option<String> {
+        self.shared
+            .proxy_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Wait until `pred` holds for the status, at most `timeout`.
@@ -414,9 +458,29 @@ impl Drop for Light {
     }
 }
 
+/// How `addr` is reached ([P2P-21], [P2P-22]): through `proxy` if there is one (an onion
+/// address by its name in `names`), directly otherwise; an onion address without a proxy, or
+/// without a known name, not at all.
+fn route(
+    proxy: Option<SocketAddr>,
+    names: &HashMap<IpAddr, Overlay>,
+    addr: SocketAddr,
+) -> conn::Route {
+    match (internal_net(&addr.ip()), proxy) {
+        (Some(_), Some(p)) => names.get(&addr.ip()).map_or(conn::Route::Unreachable, |o| {
+            conn::Route::Proxy(p, Target::Host(o.name(), addr.port()))
+        }),
+        (Some(_), None) => conn::Route::Unreachable,
+        (None, Some(p)) => conn::Route::Proxy(p, Target::Ip(addr)),
+        (None, None) => conn::Route::Direct,
+    }
+}
+
 /// The engine thread's state.
 struct Runner {
     engine: Engine,
+    /// The onion services it may dial, by internal address ([`LightConfig::onion_names`]).
+    names: HashMap<IpAddr, Overlay>,
     tx: Sender<Cmd>,
     shared: Arc<Shared>,
     peers: HashMap<PeerId, PeerOut>,
@@ -584,14 +648,31 @@ impl Runner {
         let tx = self.tx.clone();
         let network = self.cfg.network;
         let v2 = self.cfg.v2;
+        let route = route(self.cfg.proxy, &self.names, addr);
         // A pinned seed's address must prove its identity ([P2P-16]).
         let pin = self.engine.pin_of(&addr);
+        let shared = Arc::clone(&self.shared);
+        let dialled = move || {
+            let r = conn::dial_via(addr, &route, network, &ours, v2, pin.as_ref(), DIAL_TIMEOUT);
+            if matches!(route, conn::Route::Proxy(..)) {
+                shared.note_proxy(
+                    r.as_ref()
+                        .err()
+                        .filter(|e| e.proxy_down())
+                        .map(ToString::to_string),
+                );
+            }
+            r
+        };
         let spawned = std::thread::Builder::new()
             .name(format!("ltr-light-peer-{id}"))
             .spawn(
-                move || match conn::dial(addr, network, &ours, v2, pin.as_ref(), DIAL_TIMEOUT) {
+                move || match dialled() {
                     Err(e) => {
-                        if pin.is_some() {
+                        if e.proxy_down() {
+                            // Said once, by `note_proxy`: the peer did nothing wrong.
+                            tracing::debug!(%addr, error = %e, "dial failed");
+                        } else if pin.is_some() {
                             tracing::warn!(%addr, error = %e, "a pinned seed did not prove its identity");
                         } else {
                             tracing::debug!(%addr, error = %e, "dial failed");
@@ -662,6 +743,282 @@ mod tests {
     const NET: Network = Network::Regtest;
     /// No test here may take longer: a hang fails fast instead of holding the build lock.
     const DEADLINE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn every_route_goes_through_the_proxy_and_an_onion_only_by_its_name() {
+        // covers: [P2P-21] [P2P-22]
+        let o = Overlay::parse("duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion")
+            .unwrap();
+        let onion = SocketAddr::new(IpAddr::V6(o.internal_ip()), 47_333);
+        let ip: SocketAddr = "198.51.100.7:47333".parse().unwrap();
+        let proxy: SocketAddr = "127.0.0.1:9050".parse().unwrap();
+        let names: HashMap<IpAddr, Overlay> = [(onion.ip(), o)].into();
+        assert_eq!(route(None, &names, ip), conn::Route::Direct);
+        assert_eq!(route(None, &names, onion), conn::Route::Unreachable);
+        assert_eq!(
+            route(Some(proxy), &names, ip),
+            conn::Route::Proxy(proxy, Target::Ip(ip))
+        );
+        assert_eq!(
+            route(Some(proxy), &names, onion),
+            conn::Route::Proxy(proxy, Target::Host(o.name(), 47_333))
+        );
+        // An internal address with no known name is never sent anywhere.
+        assert_eq!(
+            route(Some(proxy), &HashMap::new(), onion),
+            conn::Route::Unreachable
+        );
+        // The names come from `overlays` and the pinned onion seeds.
+        let mut cfg = LightConfig::new(Network::Regtest, "/nonexistent");
+        cfg.overlays = vec![o];
+        assert_eq!(cfg.onion_names(), names);
+        cfg.overlays.clear();
+        cfg.pinned = vec![crate::pins::parse_entry(&o.name(), &"ab".repeat(32)).unwrap()];
+        let pinned = cfg.onion_names();
+        assert_eq!(pinned.get(&onion.ip()).map(Overlay::name), Some(o.name()));
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Nothing leaves outside the proxy ([P2P-21], docs/LIGHT.md "Through Tor")
+    // -----------------------------------------------------------------------------------------
+
+    /// A CONNECT a stand-in proxy was sent: the target, and the username that came with it.
+    type Asked = (String, Vec<u8>);
+
+    /// A SOCKS5 stand-in in Tor's place: takes any username and password, notes each target, and
+    /// refuses to connect to it, so that nothing at all leaves this test.
+    fn stand_in() -> (SocketAddr, Arc<Mutex<Vec<Asked>>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { return };
+                let seen = Arc::clone(&seen);
+                std::thread::spawn(move || -> std::io::Result<()> {
+                    let mut take = |n: usize| -> std::io::Result<Vec<u8>> {
+                        let mut b = vec![0u8; n];
+                        c.read_exact(&mut b)?;
+                        Ok(b)
+                    };
+                    assert_eq!(take(3)?, [5, 1, 2], "username and password, nothing else");
+                    let mut w = c.try_clone()?;
+                    w.write_all(&[5, 2])?;
+                    let mut take = |n: usize| -> std::io::Result<Vec<u8>> {
+                        let mut b = vec![0u8; n];
+                        c.read_exact(&mut b)?;
+                        Ok(b)
+                    };
+                    let n = take(2)?[1];
+                    let user = take(n.into())?;
+                    let n = take(1)?[0];
+                    take(n.into())?;
+                    w.write_all(&[1, 0])?;
+                    let host = match take(4)?[3] {
+                        1 => std::net::Ipv4Addr::from(<[u8; 4]>::try_from(take(4)?).unwrap())
+                            .to_string(),
+                        3 => {
+                            let n = take(1)?[0];
+                            String::from_utf8(take(n.into())?).unwrap()
+                        }
+                        other => panic!("address type {other}"),
+                    };
+                    let port = u16::from_be_bytes(take(2)?.try_into().unwrap());
+                    seen.lock().unwrap().push((format!("{host}:{port}"), user));
+                    w.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0])
+                });
+            }
+        });
+        (addr, asked)
+    }
+
+    /// A peer that must never be reached directly: its address and the connections it got.
+    fn trap() -> (SocketAddr, Arc<AtomicUsize>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let h = Arc::clone(&hits);
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(_) = c else { return };
+                h.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        (addr, hits)
+    }
+
+    /// Everything a light client may contact, each its own [`trap`], and the names it looks up.
+    struct Outside {
+        cfg: LightConfig,
+        /// The traps by what they stand for.
+        traps: Vec<(&'static str, SocketAddr, Arc<AtomicUsize>)>,
+        lookups: Arc<Mutex<Vec<String>>>,
+        /// The onion peer, as the proxy must be asked for it.
+        onion: String,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Outside {
+        /// With every kind of peer but the fixed seeds (`fixed` false), or with the fixed seeds and
+        /// DNS seeds alone, which are used when there is nothing else.
+        fn new(fixed: bool) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = LightConfig::new(NET, dir.path());
+            let mut traps = Vec::new();
+            let mut set = |what| {
+                let (addr, hits) = trap();
+                traps.push((what, addr, hits));
+                addr
+            };
+            let o =
+                Overlay::parse("duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion")
+                    .unwrap();
+            cfg.dns_seeds = vec!["dns-seed.invalid".into()];
+            if fixed {
+                cfg.fixed_seeds = vec![set("fixed seed")];
+            } else {
+                cfg.addnode = vec![
+                    set("addnode"),
+                    SocketAddr::new(IpAddr::V6(o.internal_ip()), 47_333),
+                ];
+                cfg.overlays = vec![o];
+                cfg.pinned = vec![
+                    PinnedSeed::new(set("pinned address").to_string(), [7; 32]),
+                    PinnedSeed::new("pinned-seed.invalid", [8; 32]),
+                ];
+            }
+            // What the names would lead to, if they were looked up.
+            let by_dns = set("address from DNS");
+            let lookups = Arc::new(Mutex::new(Vec::new()));
+            let l = Arc::clone(&lookups);
+            cfg.resolver = ltr_p2p::seeds::Resolver::new(move |host, _| {
+                l.lock().unwrap().push(host.to_owned());
+                vec![by_dns]
+            });
+            Self {
+                cfg,
+                traps,
+                lookups,
+                onion: format!("{}:47333", o.name()),
+                _dir: dir,
+            }
+        }
+
+        fn untouched(&self) {
+            for (what, addr, hits) in &self.traps {
+                assert_eq!(
+                    hits.load(Ordering::SeqCst),
+                    0,
+                    "{what} {addr}: a direct connection"
+                );
+            }
+            assert_eq!(*self.lookups.lock().unwrap(), Vec::<String>::new());
+        }
+    }
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < end, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn without_a_proxy_the_traps_are_reached_and_the_names_looked_up() {
+        // The control of the two tests below: the same settings, without a proxy, do connect to the
+        // traps and do look the names up.
+        within(|| {
+            for fixed in [false, true] {
+                let out = Outside::new(fixed);
+                let light = Light::start(out.cfg.clone()).unwrap();
+                until("every trap reached", || {
+                    out.traps
+                        .iter()
+                        // The fixed seeds and the addresses from DNS race: either may be first.
+                        .filter(|t| !fixed || t.0 != "fixed seed")
+                        .all(|t| t.2.load(Ordering::SeqCst) > 0)
+                });
+                let looked_up = out.lookups.lock().unwrap().clone();
+                assert!(
+                    looked_up.contains(&"dns-seed.invalid".to_owned()),
+                    "{looked_up:?}"
+                );
+                assert_eq!(
+                    looked_up.contains(&"pinned-seed.invalid".to_owned()),
+                    !fixed
+                );
+                assert_eq!(light.proxy_error(), None);
+            }
+        });
+    }
+
+    #[test]
+    fn with_a_proxy_no_connection_and_no_lookup_leaves_outside_it() {
+        // covers: [P2P-21] [P2P-22]
+        within(|| {
+            for fixed in [false, true] {
+                let mut out = Outside::new(fixed);
+                let (proxy, asked) = stand_in();
+                out.cfg.proxy = Some(proxy);
+                let light = Light::start(out.cfg.clone()).unwrap();
+                // Every peer it knows by address (not the one only DNS would give) and the onion
+                // service, by its name, are asked of the proxy.
+                let mut want: Vec<String> = out
+                    .traps
+                    .iter()
+                    .filter(|t| t.0 != "address from DNS")
+                    .map(|t| t.1.to_string())
+                    .collect();
+                if !fixed {
+                    want.push(out.onion.clone());
+                }
+                until("every peer asked of the proxy", || {
+                    let asked = asked.lock().unwrap();
+                    want.iter().all(|w| asked.iter().any(|(t, _)| t == w))
+                });
+                // Time enough for anything else to go out.
+                std::thread::sleep(Duration::from_secs(1));
+                out.untouched();
+                let asked = asked.lock().unwrap().clone();
+                assert!(asked.iter().all(|(t, _)| want.contains(t)), "{asked:?}");
+                // Each connection has credentials of its own: a Tor circuit of its own.
+                let users: std::collections::HashSet<&Vec<u8>> =
+                    asked.iter().map(|(_, u)| u).collect();
+                assert_eq!(users.len(), asked.len(), "{asked:?}");
+                // The proxy answers: that it reached nobody is not the proxy being down.
+                assert_eq!(light.proxy_error(), None);
+                assert_eq!(light.status().peers, 0);
+            }
+        });
+    }
+
+    #[test]
+    fn a_proxy_that_is_off_is_an_error_and_never_a_direct_connection() {
+        // covers: [P2P-21]
+        within(|| {
+            for fixed in [false, true] {
+                let mut out = Outside::new(fixed);
+                // Nothing listens at the port of a listener just closed.
+                let off = TcpListener::bind("127.0.0.1:0")
+                    .unwrap()
+                    .local_addr()
+                    .unwrap();
+                out.cfg.proxy = Some(off);
+                let light = Light::start(out.cfg.clone()).unwrap();
+                until("the error", || light.proxy_error().is_some());
+                let e = light.proxy_error().unwrap();
+                assert!(
+                    e.contains(&off.to_string()) && e.contains("SOCKS5 proxy"),
+                    "{e}"
+                );
+                std::thread::sleep(Duration::from_secs(2));
+                out.untouched();
+                assert_eq!(light.status().peers, 0);
+            }
+        });
+    }
 
     fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
         let (tx, rx) = mpsc::channel();

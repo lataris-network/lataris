@@ -23,7 +23,7 @@ use ltr_storage::{ChainDb, Coins, META_BEST_BLOCK, META_SNAPSHOT_REJECTED, Stora
 
 use super::{Chainstate, Result, outpoint_key};
 use crate::error::ChainError;
-use crate::index::{BlockEntry, FAILED, FAILED_CHILD, MANUAL, VALID};
+use crate::index::{BlockEntry, FAILED, FAILED_CHILD, JUDGED, MANUAL, VALID};
 use crate::snapshot::{CoinReader, SnapshotError, SnapshotHeader};
 
 /// Coins written to the staging table per transaction while a snapshot file is read.
@@ -538,7 +538,7 @@ impl Chainstate {
             // Written before anything in memory changes, as in `connect`.
             let mut entry = entry.clone();
             entry.undo_pos = Some(self.append_undo(&undo)?);
-            entry.status |= VALID;
+            entry.status |= VALID | self.judged_mark(next);
             self.persist(&entry)?;
             self.index.insert(hash, entry);
             let flush_every = self.config.flush_every_blocks;
@@ -622,7 +622,7 @@ impl Chainstate {
             .map(|e| {
                 let mut n = e.clone();
                 n.undo_pos = None;
-                n.status &= !VALID;
+                n.status &= !(VALID | JUDGED);
                 (n.hash, n)
             })
             .collect();

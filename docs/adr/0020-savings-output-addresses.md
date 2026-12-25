@@ -254,8 +254,9 @@ answer only if savings are meant never to be paid by anyone but their holder.
 6. Whether invoices and `lataris:` links may carry savings addresses, and whether the faucet, miner and
    pool pay them.
 7. With a later soft fork: how stateless decoders (the SDKs, the faucet page) learn the activation
-   state. The draft above proposes a caller-supplied flag that is false by default; the node RPC that
-   reports the state is not designed.
+   state. The draft above proposes a caller-supplied flag that is false by default. Built since: the
+   SDKs take the flag, and the node reports the state in `getblockchaininfo` (docs/RPC.md, "Savings
+   outputs"), whose `savings.address_versions` is its value. The faucet page still takes no savings address.
 8. Watch-only wallets: an SLH-DSA public key needs the secret seeds to compute ([WAL-12]), so a watch-only
    wallet cannot make savings addresses without a key bundle ([WAL-6]) that carries them.
 

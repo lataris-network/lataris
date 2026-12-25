@@ -112,6 +112,7 @@ pub fn config(network: Network) -> SwapConfig {
         makers: Vec::new(),
         step_every: DEFAULT_STEP,
         lataris_fee_estimates: true,
+        proxy: None,
     }
 }
 

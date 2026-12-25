@@ -23,6 +23,7 @@ import type {
   Settings,
   UpdateView,
   WalletSummary,
+  TorState,
 } from "./api";
 import { ago, decimal, language, num, span, spanRange, t } from "./i18n/t";
 
@@ -72,6 +73,11 @@ export const LOCAL_DEVNET_PEER = "127.0.0.1:47433";
 /** The example address of the peers field on main: an address of the documentation range (RFC 5737) on main's
  * P2P port. */
 export const MAIN_PEER_EXAMPLE = "203.0.113.5:47333";
+
+/** Where Tor usually listens (`default_tor_socks` in src-tauri/src/config.rs). */
+export const TOR_ADDRESS = "127.0.0.1:9050";
+/** Where Tor Browser's own Tor listens while it is open. */
+export const TOR_BROWSER_ADDRESS = "127.0.0.1:9150";
 
 /** The peers typed into the form, separated by spaces or commas. */
 export function parsePeers(text: string): string[] {
@@ -131,6 +137,17 @@ export function peerOk(p: string): boolean {
   const v6 = /^\[([0-9a-f:.]+)\]:(\d+)$/i.exec(p);
   if (v6) return (v6[1] ?? "").includes(":") && portOk(v6[2]);
   return /^[0-9a-f:.]+$/i.test(p) && (p.match(/:/g)?.length ?? 0) >= 2;
+}
+
+/** An onion service's name, with or without a port (`is_onion_peer` in src-tauri/src/config.rs): a peer only Tor reaches. */
+export function onionPeerOk(p: string): boolean {
+  const m = /^[a-z2-7]{56}\.onion(?::(\d+))?$/i.exec(p);
+  return m !== null && portOk(m[1]);
+}
+
+/** Tor's address as the app takes it: an IP address and a port (`[v6]:port` for IPv6), not a name. */
+export function torAddressOk(a: string): boolean {
+  return peerOk(a) && /^(?:[\d.]+|\[.+\]):\d+$/.test(a) && !/^(?:0\.0\.0\.0|\[[0:]+\]):/.test(a);
 }
 
 /** The smallest prune target on `network`: main's and the testnet's are the same (SPEC [CHAIN-5]). */
@@ -211,6 +228,23 @@ export function isLoopbackHost(host: string): boolean {
 }
 
 /**
+ * Whether `host` is this computer or an address of a private network (`RemoteNode::is_near` in
+ * src-tauri/src/config.rs). With Tor on, a remote node must be: the wallet service does not reach it through
+ * Tor. A name would have to be looked up, so only `localhost` counts.
+ */
+export function isNearHost(host: string): boolean {
+  if (isLoopbackHost(host)) return true;
+  const h = host.trim();
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (v4) {
+    const [a = 0, b = 0, c = 0, d = 0] = v4.slice(1).map(Number);
+    return [a, b, c, d].every((o) => o <= 255) && (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254));
+  }
+  const first = ipv6Groups(h)?.[0];
+  return first !== undefined && ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80);
+}
+
+/**
  * Whether the wallet would reach a remote node across the network unencrypted: ltr-walletd's node client
  * speaks plain HTTP only (`RemoteNode::url` in src-tauri/src/config.rs), so that is every node not on this
  * computer. The node's RPC password or cookie and the wallet's addresses then travel as plain text, and
@@ -245,6 +279,9 @@ export interface SetupForm {
   swapEsplora: string | null;
   /** The Ethereum servers for the Ethereum pairs, the same way. */
   swapEthRpc: string | null;
+  /** Use Tor, at `torAddress`. */
+  tor: boolean;
+  torAddress: string;
 }
 
 /** The form for the current settings (or the defaults). */
@@ -269,6 +306,8 @@ export function initialForm(current: Settings | null, d: Defaults): SetupForm {
     acceptIncoming: current?.accept_incoming ?? false,
     swapEsplora: current?.swap_esplora ? current.swap_esplora.join(" ") : null,
     swapEthRpc: current?.swap_eth_rpc ? current.swap_eth_rpc.join(" ") : null,
+    tor: current?.tor !== undefined,
+    torAddress: current?.tor?.socks ?? TOR_ADDRESS,
   };
 }
 
@@ -310,6 +349,7 @@ export interface SetupErrors {
   peers?: string;
   swap?: string;
   swapEth?: string;
+  tor?: string;
   mode?: string;
   remoteHost?: string;
   remotePort?: string;
@@ -431,6 +471,7 @@ function checkRemote(f: SetupForm, saved: SavedRemote, errors: SetupErrors, styl
   const host = f.remoteHost.trim();
   if (!host) errors.remoteHost = t("model.enter_the_node_s_address");
   else if (!hostOk(host)) errors.remoteHost = t("model.host_is_not_a_host_name", { host });
+  else if (f.tor && !isNearHost(host)) errors.remoteHost = t("model.with_tor_the_node_must_be_near");
   const port = f.remotePort.trim();
   if (!portOk(port) || port === "") errors.remotePort = t("model.enter_the_node_s_rpc_port");
   if (f.remoteAuth === "cookie") {
@@ -465,6 +506,8 @@ export function checkSetup(
     const problem = pathProblem(dir, style);
     if (problem) errors.datadir = pathText(problem, style, "folder", dir);
   }
+  const tor = f.torAddress.trim();
+  if (f.tor && !torAddressOk(tor)) errors.tor = t("model.bad_is_not_an_ip_address", { bad: tor, LOCAL_DEVNET_PEER: TOR_ADDRESS });
   // The wallet service reads Bitcoin for swaps in the local and remote modes; the offline signer runs none.
   if (f.mode !== "cold") {
     const servers = parseSwapServers(swapServersText(f, d));
@@ -481,7 +524,7 @@ export function checkSetup(
   // Peers and pruning belong to the app's own node; the other modes run none.
   if (f.mode !== "local") return errors;
   const peers = parsePeers(f.peers);
-  const bad = peers.find((p) => !peerOk(p));
+  const bad = peers.find((p) => !peerOk(p) && !(f.tor && onionPeerOk(p)));
   if (bad !== undefined) errors.peers = t("model.bad_is_not_an_ip_address", { bad, LOCAL_DEVNET_PEER });
   else if (peers.length > MAX_PEERS) errors.peers = t("model.at_most_max_peers_peers", { MAX_PEERS, count: MAX_PEERS });
   if (f.pruned) {
@@ -497,6 +540,20 @@ export function checkSetup(
 
 export function hasErrors(e: SetupErrors): boolean {
   return Object.values(e).some(Boolean);
+}
+
+/** What the screen says of Tor (`TorView`). */
+export function torText(state: TorState): { label: string; tone: Tone } {
+  switch (state) {
+    case "checking":
+      return { label: t("model.tor_checking"), tone: "muted" };
+    case "not_found":
+      return { label: t("model.tor_not_found"), tone: "danger" };
+    case "found":
+      return { label: t("model.tor_found"), tone: "info" };
+    case "connected":
+      return { label: t("model.tor_connected"), tone: "ok" };
+  }
 }
 
 export const phases = (): Record<Phase, { label: string; tone: Tone }> => ({
@@ -595,6 +652,7 @@ export function choiceFromForm(f: SetupForm): import("./api").Choice {
     // The user's own list (also an empty one), or null for the network's defaults.
     swap_esplora: f.swapEsplora === null ? null : parseSwapServers(f.swapEsplora),
     swap_eth_rpc: f.swapEthRpc === null ? null : parseSwapServers(f.swapEthRpc),
+    tor: f.tor ? f.torAddress.trim() : null,
   };
   if (f.mode === "local")
     return {

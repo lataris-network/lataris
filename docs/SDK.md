@@ -47,7 +47,9 @@ Versions 3 (P2SLH, `lt1r…`) and 4 (hybrid, `lt1y…`) have addresses, but `par
 `active_versions=(3, 4)`). By default no savings version is active, and such an address is refused with
 reason `inactive`; a version the options cannot name (anything but 3, 4 and 5, besides 1 and 2) is refused
 with `version`. `encodeAddress` writes every kind. The SDK never decides by itself that savings outputs
-are active: that is a fact of the network the caller must know. The address vectors in
+are active: that is a fact of the network the caller must know, and `getblockchaininfo` of the caller's own node
+reports it: `savings.address_versions` is the list to pass (`docs/RPC.md`, "Savings outputs"; `raw.savings` in the
+TypeScript and Rust SDKs' result). The address vectors in
 `vectors/wal8.json` carry an optional `active_versions` list per vector.
 
 ## Policy-tree addresses (ADR 0019)

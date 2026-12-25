@@ -233,9 +233,41 @@ pub struct PsltReview {
     /// says when a restore with the default address window may not find it (docs/SIGNER.md,
     /// section 11).
     pub own_paths: Vec<Option<KeyPath>>,
+    /// Outputs that pay one of this wallet's own savings keys where, for all it knows, the savings
+    /// rules are not in force yet: anybody could spend them ([LOCK-5]), so they count as leaving
+    /// the wallet ([`Self::notices`]).
+    pub open_savings: Vec<usize>,
+    /// For the words about [`Self::open_savings`]: the height the savings rules apply from in this
+    /// release, and whether the wallet knows the chain's (an offline signer does not).
+    pub savings_height: (Option<u32>, bool),
 }
 
 impl PsltReview {
+    /// What the signer should know before it signs, though it is no reason to refuse: for each of
+    /// [`Self::open_savings`], who could take it.
+    pub fn notices(&self) -> Vec<String> {
+        let (from, known) = self.savings_height;
+        let from = from.map_or_else(|| "a later height".to_owned(), |h| format!("height {h}"));
+        let text = |i: &usize| {
+            if known {
+                format!(
+                    "output {i} pays a savings key of this wallet, but savings outputs are \
+                     protected only from {from} on, which the chain has not reached: until then \
+                     anybody can take it. It counts as leaving this wallet"
+                )
+            } else {
+                format!(
+                    "output {i} pays a savings key of this wallet. This signer follows no chain, \
+                     so it cannot tell whether the chain has reached {from}, from which on savings \
+                     outputs are protected: from then on the output is this wallet's own, before \
+                     that anybody can take it. It counts as leaving this wallet here; check the \
+                     chain's height elsewhere before you sign"
+                )
+            }
+        };
+        self.open_savings.iter().map(text).collect()
+    }
+
     /// The fee rate in units per vB, rounded up.
     pub fn fee_rate(&self) -> Option<u64> {
         let vsize = self.signed_weight.div_ceil(4).max(1);
@@ -452,12 +484,6 @@ impl Pslt {
         (t.root().as_ref().map(Hash256::as_bytes) == Some(program)).then_some(t)
     }
 
-    /// Whether this PSLT's network gives versions 0x03 and 0x04 their meanings ([LOCK-6],
-    /// [LOCK-7]): regtest today.
-    pub fn savings_active(&self) -> bool {
-        WitnessRules::for_genesis(self.genesis).slh_dsa
-    }
-
     /// Sum of spent values.
     pub fn input_value(&self) -> Option<Amount> {
         Amount::checked_sum(self.spent.iter().map(|o| o.value))
@@ -477,9 +503,10 @@ impl Pslt {
     /// and signatures have fixed sizes). Each input is sized from the lock it spends, whatever
     /// witness the PSLT already carries (review finding M4: an unverified witness of any size
     /// must not move the fee rate a signer checks). A multisig input counts once its policy is
-    /// known; a P2SLH or hybrid input where those outputs are active ([LOCK-6], [LOCK-7]).
-    pub fn signed_weight(&self) -> u64 {
-        let active = self.savings_active();
+    /// known; a P2SLH or hybrid input where the witness `rules` of the block the transaction is for
+    /// (the node's next block) make it one ([LOCK-6], [LOCK-7]): below their activation height it is
+    /// spent with an empty witness ([LOCK-5]).
+    pub fn signed_weight_with(&self, rules: WitnessRules) -> u64 {
         let mut tx = self.tx.clone();
         for (i, (input, spent)) in tx.inputs.iter_mut().zip(&self.spent).enumerate() {
             input.witness = match spent.lock.kind() {
@@ -496,13 +523,20 @@ impl Pslt {
                 LockKind::Reserved => match self.tree_input(i) {
                     Some(t) => tree_witness_template(&t),
                     None => SavingsKind::from_version(spent.lock.version)
-                        .filter(|_| active)
+                        .filter(|_| rules.slh_dsa)
                         .map_or_else(|| Witness(Vec::new()), witness_template),
                 },
                 LockKind::DataCarrier(_) | LockKind::Malformed => Witness(Vec::new()),
             };
         }
         tx.weight()
+    }
+
+    /// [`Self::signed_weight_with`] under the strictest rules of this PSLT's network, for a caller
+    /// that knows no height: every activation its release schedules, as [`Self::finalize`] checks
+    /// them. The size of a spend that is valid at any height.
+    pub fn signed_weight(&self) -> u64 {
+        self.signed_weight_with(self.strictest_rules())
     }
 
     /// The multisig inputs whose policy is not known (no record, no policy as the witness's first
@@ -758,11 +792,18 @@ impl Pslt {
         Ok(())
     }
 
-    /// Sign input `i`, which spends a P2SLH output of `slh` ([LOCK-6]): witness `[pk, sig]`.
-    /// Signing is hedged ([SIG-5]) and takes a fraction of a second.
-    pub fn sign_p2slh_input(&mut self, i: usize, slh: &SlhSecretKey) -> Result<()> {
+    /// Sign input `i`, which spends a P2SLH output of `slh` ([LOCK-6]): witness `[pk, sig]`, under
+    /// the witness `rules` of the block the transaction is for (the node's next block), and only
+    /// where they make the output a P2SLH one. Signing is hedged ([SIG-5]) and takes a fraction of a
+    /// second.
+    pub fn sign_p2slh_input(
+        &mut self,
+        i: usize,
+        slh: &SlhSecretKey,
+        rules: WitnessRules,
+    ) -> Result<()> {
         let pk = slh.public_key();
-        self.check_savings_lock(i, &OutputLock::p2slh(&pk))?;
+        self.check_savings_lock(i, &OutputLock::p2slh(&pk), rules)?;
         let msg = self.sighash(i)?;
         let sig = slh
             .sign(msg.as_bytes(), TX_SIGNING_CONTEXT)
@@ -774,15 +815,17 @@ impl Pslt {
     }
 
     /// Sign input `i`, which spends a hybrid output of `ml` and `slh` ([LOCK-7]): both keys sign
-    /// the same sighash, witness `[pk_ml, pk_slh, sig_ml, sig_slh]`.
+    /// the same sighash, witness `[pk_ml, pk_slh, sig_ml, sig_slh]`, under `rules` as in
+    /// [`Self::sign_p2slh_input`].
     pub fn sign_hybrid_input(
         &mut self,
         i: usize,
         ml: &SecretKey,
         slh: &SlhSecretKey,
+        rules: WitnessRules,
     ) -> Result<()> {
         let (pk_ml, pk_slh) = (ml.public_key(), slh.public_key());
-        self.check_savings_lock(i, &OutputLock::p2hyb(&pk_ml, &pk_slh))?;
+        self.check_savings_lock(i, &OutputLock::p2hyb(&pk_ml, &pk_slh), rules)?;
         let msg = self.sighash(i)?;
         let sig_ml = ml
             .sign(msg.as_bytes(), TX_SIGNING_CONTEXT)
@@ -801,8 +844,8 @@ impl Pslt {
         )
     }
 
-    /// Input `i` spends exactly `lock`, on a network where it means a savings lock.
-    fn check_savings_lock(&self, i: usize, lock: &OutputLock) -> Result<()> {
+    /// Input `i` spends exactly `lock`, under `rules` that make it a savings lock.
+    fn check_savings_lock(&self, i: usize, lock: &OutputLock, rules: WitnessRules) -> Result<()> {
         let spent = self
             .spent
             .get(i)
@@ -810,9 +853,10 @@ impl Pslt {
         if spent.lock != *lock {
             return Err(pslt_err(format!("input {i} is not locked to this key")));
         }
-        if !self.savings_active() {
+        if !rules.slh_dsa {
             return Err(pslt_err(
-                "P2SLH and hybrid outputs are not active on this PSLT's network (ADR 0016)",
+                "P2SLH and hybrid outputs are not active for the next block on this PSLT's network \
+                 (ADR 0016)",
             ));
         }
         Ok(())
@@ -1645,7 +1689,8 @@ mod tests {
             f
         };
         let mut f = make(Network::Regtest);
-        assert!(f.savings_active());
+        let active = regtest_rules();
+        assert!(active.slh_dsa);
         // The record round-trips, after the policy record's type (1) and before unknown ones.
         let mut with_unknown = f.clone();
         with_unknown.unknown.inputs[0] = vec![(9, b"later".to_vec())];
@@ -1671,27 +1716,39 @@ mod tests {
             f.sign_hybrid_input(
                 0,
                 &derive_key(&seed, &path.ml_path().unwrap()),
-                &derive_savings(&seed, &SavingsPath { index: 1, ..path }).slh
+                &derive_savings(&seed, &SavingsPath { index: 1, ..path }).slh,
+                active
             )
             .is_err(),
             "the wrong SLH-DSA key is refused"
         );
         assert!(
-            f.sign_p2slh_input(0, &secret.slh).is_err(),
+            f.sign_p2slh_input(0, &secret.slh, active).is_err(),
             "not a P2SLH input"
         );
-        f.sign_hybrid_input(0, ml, &secret.slh).unwrap();
+        assert_eq!(f.signed_weight_with(active), estimate);
+        f.sign_hybrid_input(0, ml, &secret.slh, active).unwrap();
         assert!(f.is_complete());
         let done = f.finalize().unwrap();
         assert_eq!(done.weight(), estimate);
         assert_eq!(done.inputs[0].witness.items().len(), 4);
 
-        // Where the outputs are not active (devnet, main), nothing is sized or signed as savings.
+        // Where this release sets no height (devnet, main), nothing is sized or signed as savings.
         let mut d = make(Network::Devnet);
-        assert!(!d.savings_active());
+        let never = strictest_rules(ltr_consensus::params(Network::Devnet));
+        assert!(!never.slh_dsa);
         assert_eq!(d.signed_weight(), tx.weight());
-        let err = d.sign_hybrid_input(0, ml, &secret.slh).unwrap_err();
+        let err = d.sign_hybrid_input(0, ml, &secret.slh, never).unwrap_err();
         assert!(err.to_string().contains("not active"), "{err}");
+        // Where a later height activates them, the block's rules decide, not the genesis hash: below
+        // the height the input is still anyone-can-spend ([LOCK-5]); at it, it is sized and signed.
+        let later = ltr_consensus::testkit::private_network(Network::Devnet, Some(500));
+        let (before, at) = (later.witness_rules(499), later.witness_rules(500));
+        assert_eq!(d.signed_weight_with(before), tx.weight());
+        assert!(d.sign_hybrid_input(0, ml, &secret.slh, before).is_err());
+        assert_eq!(d.signed_weight_with(at), estimate);
+        d.sign_hybrid_input(0, ml, &secret.slh, at).unwrap();
+        assert_eq!(d.finalize_with(at, &[]).unwrap().weight(), estimate);
 
         // A savings path on an input of another kind, or of the other savings kind, is refused.
         let (mut p2pqh, _, _) = setup();
@@ -1974,6 +2031,8 @@ mod tests {
                     unsized_inputs: Vec::new(),
                     verified: true,
                     own_paths: Vec::new(),
+                    open_savings: Vec::new(),
+                    savings_height: (None, true),
                 }
             };
         // A false change label wins over everything, and no override lifts it.

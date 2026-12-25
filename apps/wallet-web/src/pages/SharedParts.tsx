@@ -3,7 +3,7 @@
 // the setup file to save, and a way to start over with new keys.
 import { CopyButton, Field, Hash, Icon, inDesktopApp, Ledger, useAnnounce } from "@ltr/ui-kit";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ChangeEvent, Fragment, useId, useRef, useState } from "react";
+import { type ChangeEvent, useId, useRef, useState } from "react";
 import { AnimatedQr } from "../animated-qr";
 import { type SharedSetup, wallet, type WalletInfo } from "../api";
 import { FrameCollector, framesIn, WATCH_FRAME_PREFIX } from "../frames";
@@ -11,7 +11,7 @@ import { t } from "../i18n/t";
 import { cameraAvailable, QrScanner } from "../scan";
 import { useSession } from "../session";
 import { checkCommand, type FilePlace, groupFingerprint, MAX_KEY_FILE_BYTES, readBundle, saveSetupFile, saveTextFile } from "../shared";
-import { errorText } from "./common";
+import { CompareCode, errorText } from "./common";
 
 /** A cosigner's keys as the page holds them before the service reads them: a key file, or the frames of one. */
 export interface CosignerEntry {
@@ -25,24 +25,12 @@ export interface CosignerEntry {
   value: unknown;
 }
 
-/**
- * The fingerprint of a setup, all its 40 digits: large, in ten groups of four of one width, five to a line, so that it
- * can be read aloud over a call line by line. The groups stay apart as text too (copied, or read by a screen reader).
- */
+/** The fingerprint of a setup, all its 40 digits, large, under its label ([`CompareCode`]). */
 export function Fingerprint({ id, label }: { id: string; label: string }) {
   return (
     <p className="fingerprint" role="group" aria-label={label}>
       <span className="label">{label}</span>
-      <code className="fingerprint-value" dir="ltr">
-        {groupFingerprint(id)
-          .split(" ")
-          .map((g, i) => (
-            <Fragment key={i}>
-              {i > 0 && " "}
-              <span>{g}</span>
-            </Fragment>
-          ))}
-      </code>
+      <CompareCode value={id} large />
     </p>
   );
 }

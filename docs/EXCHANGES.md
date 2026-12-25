@@ -35,7 +35,8 @@ Ports (main / devnet / regtest): node RPC 47332 / 47432 / 47532; wallet service 
 - **Refuse every version without an address.** A generic Bech32m address library accepts versions 0 to 16;
   Lataris addresses do not. If your code decodes with such a library, accept versions 1 and 2 only, and 3
   and 4 only where savings outputs are active on that network (the SDKs refuse them unless you pass
-  `activeVersions` / `active_versions`; the wallet service decides from its node). A version-3 or 4 output
+  `activeVersions` / `active_versions`, whose value your node reports as `savings.address_versions` in
+  `getblockchaininfo`; the wallet service decides from its node). A version-3 or 4 output
   where savings are not active is anyone-can-spend by consensus ([LOCK-5]); nodes refuse to relay it
   ([POL-2]), but a miner could include it.
 - **Paying a savings address**, once savings are active on the network: the output's dust limit is that of

@@ -97,6 +97,12 @@ impl BanList {
         }
     }
 
+    /// Lift a discouragement of `ip` (its /64 for IPv6), not an operator's ban; true if there was one.
+    pub fn forgive(&mut self, ip: IpAddr) -> bool {
+        let key = ban_key(ip);
+        self.bans.get(&key).is_some_and(|b| b.discouraged) && self.bans.remove(&key).is_some()
+    }
+
     /// Lift the ban on `ip` (its /64 for IPv6); true if there was one.
     pub fn unban(&mut self, ip: IpAddr) -> bool {
         self.bans.remove(&ban_key(ip)).is_some()
@@ -227,6 +233,19 @@ mod tests {
             .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
         b.ban(a, 100);
         assert!(!b.is_banned("10.0.0.2".parse().unwrap_or(a), 0));
+    }
+
+    #[test]
+    fn a_discouragement_is_forgiven_and_an_operator_s_ban_is_not() {
+        // covers: [P2P-10]
+        let (a, b): (IpAddr, IpAddr) = ("1.2.3.4".parse().unwrap(), "5.6.7.8".parse().unwrap());
+        let mut list = BanList::default();
+        list.discourage(a, 100);
+        list.discourage(b, 100);
+        list.ban(b, 50);
+        assert!(list.forgive(a) && !list.is_banned(a, 0));
+        assert!(!list.forgive(a), "there is none any more");
+        assert!(!list.forgive(b) && list.is_banned(b, 0));
     }
 
     #[test]

@@ -9,6 +9,8 @@ use super::*;
 use ltr_consensus::testkit::{TestKey, sign_p2pqh, spend};
 use ltr_primitives::{OutPoint, TxOut};
 
+mod savings_height;
+
 fn open(dir: &Path) -> Node {
     Node::open(NodeConfig::new(dir, Network::Regtest)).expect("open")
 }
@@ -822,6 +824,97 @@ fn a_mempool_update_that_cannot_read_its_block_is_made_later() {
         events.try_recv().expect("event"),
         NodeEvent::BlockConnected { hash, height: 102 }
     );
+}
+
+/// The transactions of up to [`MAX_REOFFERED_BLOCKS`] blocks that left the chain go back into the mempool;
+/// after a deeper reorganisation none does, and what the mempool held itself is judged again as ever. Every
+/// block is announced either way.
+#[test]
+fn a_deep_reorganisation_offers_no_abandoned_transaction_again() {
+    // covers: [POL-9]
+    let dir = tempfile::tempdir().expect("tmp");
+    let key = TestKey::new(1);
+    let node = open(dir.path());
+    node.generate(150, &key.lock(), 1_000_000)
+        .expect("generate");
+    let mined = pay(&node, &key, coinbase_out(&node, 1), 10_000);
+    node.submit_tx(mined.clone()).expect("accept");
+    node.generate(1, &key.lock(), 1_000_000).expect("mine"); // in block 151
+    let blocks = u32::try_from(MAX_REOFFERED_BLOCKS).expect("small");
+    node.generate(blocks - 1, &key.lock(), 1_000_000)
+        .expect("generate");
+    let waiting = pay(&node, &key, coinbase_out(&node, 2), 10_000);
+    node.submit_tx(waiting.clone()).expect("accept");
+    let held = |txs: &[&Transaction]| {
+        let st = node.state();
+        assert_eq!(st.mempool.len(), txs.len());
+        txs.iter().all(|t| st.mempool.get(&t.txid()).is_some())
+    };
+    let at_limit = node.state().chain.block_hash(151).expect("height");
+    node.invalidate_block(at_limit).expect("invalidate");
+    assert!(held(&[&mined, &waiting]), "100 blocks: both are offered");
+    node.reconsider_block(at_limit).expect("reconsider");
+    assert!(held(&[&waiting]), "mined again");
+
+    node.generate(1, &key.lock(), 1_000_000).expect("generate"); // with `waiting`
+    let held_now = pay(&node, &key, coinbase_out(&node, 3), 10_000);
+    node.submit_tx(held_now.clone()).expect("accept");
+    let one_more = node.state().chain.block_hash(151).expect("height");
+    let mut events = node.subscribe();
+    node.invalidate_block(one_more).expect("invalidate");
+    assert!(held(&[&held_now]), "101 blocks: only what the mempool held");
+    let mut announced = 0;
+    while let Ok(e) = events.try_recv() {
+        announced += usize::from(matches!(e, NodeEvent::BlockDisconnected { .. }));
+    }
+    assert_eq!(announced, MAX_REOFFERED_BLOCKS + 1);
+}
+
+/// The abandoned blocks are read one at a time, oldest first. Where no file handle is left for one, those
+/// from it on wait for the next call, announced and offered then; a block that can never be read costs its
+/// own transactions only.
+#[test]
+fn an_abandoned_block_that_cannot_be_read_is_offered_later() {
+    // covers: [POL-9] [CHAIN-7]
+    let dir = tempfile::tempdir().expect("tmp");
+    let key = TestKey::new(1);
+    let node = open(dir.path());
+    node.generate(110, &key.lock(), 1_000_000)
+        .expect("generate");
+    let txs: Vec<Transaction> = (1..=2)
+        .map(|h| {
+            let tx = pay(&node, &key, coinbase_out(&node, h), 10_000);
+            node.submit_tx(tx.clone()).expect("accept");
+            node.generate(1, &key.lock(), 1_000_000).expect("mine");
+            tx
+        })
+        .collect();
+    let first = node.state().chain.block_hash(111).expect("height");
+    for (code, held) in [(out_of_file_handles_codes()[0], 0), (5, 1)] {
+        let mut events = node.subscribe();
+        let mut announced = || {
+            let mut heights = Vec::new();
+            while let Ok(e) = events.try_recv() {
+                if let NodeEvent::BlockDisconnected { height, .. } = e {
+                    heights.push(height);
+                }
+            }
+            heights
+        };
+        READ_FAILS_WITH.with(|f| f.set(Some(code)));
+        node.invalidate_block(first).expect("invalidate");
+        assert_eq!(node.state().mempool.len(), held, "error {code}");
+        if held == 0 {
+            assert_eq!(announced(), Vec::<u32>::new());
+            node.background_validation_step(1).expect("step");
+            assert_eq!(node.state().mempool.len(), 2);
+        } else {
+            assert!(node.state().mempool.get(&txs[1].txid()).is_some());
+        }
+        assert_eq!(announced(), [112, 111]);
+        node.reconsider_block(first).expect("reconsider");
+        assert!(node.state().mempool.is_empty(), "both are mined again");
+    }
 }
 
 /// Submit `tx`, with `race` happening once its signatures are verified.

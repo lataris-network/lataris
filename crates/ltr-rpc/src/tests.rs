@@ -8,7 +8,9 @@
 )]
 
 use super::*;
-use ltr_consensus::testkit::{TestKey, sign_p2pqh, spend};
+use ltr_consensus::testkit::{
+    TestKey, TestSlhKey, private_network, private_network_waiting, sign_p2pqh, spend,
+};
 use ltr_node::NodeConfig;
 use ltr_primitives::encode::Encode;
 use ltr_primitives::{Address, Network, OutPoint, TxOut};
@@ -40,7 +42,20 @@ async fn start_limited(
     auth: Auth,
     limits: ServeLimits,
 ) -> Server {
-    let node = Arc::new(Node::open(config).expect("node"));
+    serve(dir, Node::open(config).expect("node"), auth, limits).await
+}
+
+/// A server on a private test network.
+async fn start_private(params: &'static ltr_consensus::Params) -> Server {
+    let dir = tempfile::tempdir().expect("tmp");
+    let config = NodeConfig::new(dir.path(), params.network);
+    let node = Node::open_private(config, params).expect("node");
+    let auth = Auth::user_password("u", "p");
+    serve(dir, node, auth, ServeLimits::default()).await
+}
+
+async fn serve(dir: tempfile::TempDir, node: Node, auth: Auth, limits: ServeLimits) -> Server {
+    let node = Arc::new(node);
     let auth = Arc::new(auth);
     let app = router_with(
         Arc::clone(&node),
@@ -252,6 +267,70 @@ async fn rpc_end_to_end() {
     ok(&s, "reconsiderblock", json!([tip])).await;
     assert_eq!(ok(&s, "getblockcount", json!([])).await, 102);
     assert_eq!(ok(&s, "getrawmempool", json!([])).await, json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn savings_locks_are_named_by_the_rules_of_the_next_block() {
+    // covers: [LOCK-5] [LOCK-6] [LOCK-7]
+    // Savings outputs active from height 5; two made at heights 1 and 2, when anyone may spend them.
+    let s = start_private(private_network(Network::Regtest, Some(5))).await;
+    let slh = TestSlhKey::new(1);
+    let locks = [slh.lock(), slh.hybrid_lock(&TestKey::new(1))];
+    for lock in &locks {
+        s.node.generate(1, lock, 1_000_000).unwrap();
+    }
+    let any = TestKey::new(2).lock();
+    s.node.generate(1, &any, 1_000_000).unwrap();
+    for names in [["reserved"; 2], ["p2slh", "p2hyb"]] {
+        // Tip 3, then 4: the next block is the last one before the height, then the one at it.
+        for (height, name) in [1, 2].into_iter().zip(names) {
+            let block = ok(&s, "getblockhash", json!([height])).await;
+            let full = ok(&s, "getblock", json!([block, 2])).await;
+            let shown = &full["tx"][0]["vout"][0]["lock"]["type"];
+            assert_eq!(shown, name, "getblock at height {height}");
+            let txid = &full["tx"][0]["txid"];
+            let raw = ok(&s, "getrawtransaction", json!([txid, true, block])).await;
+            assert_eq!(raw["vout"][0]["lock"]["type"], name);
+            let decoded = ok(&s, "decoderawtransaction", json!([raw["hex"]])).await;
+            assert_eq!(decoded["vout"][0]["lock"]["type"], name);
+            let coin = ok(&s, "gettxout", json!([txid, 0])).await;
+            assert_eq!(coin["lock"]["type"], name);
+        }
+        s.node.generate(1, &any, 1_000_000).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_node_reports_whether_savings_outputs_are_active() {
+    // covers: [ADDR-1] [LOCK-6] [LOCK-7]
+    let any = TestKey::new(1).lock();
+    // A height of 3 and a wait of 2: tip by tip from 1, for the block after it.
+    let later = start_private(private_network_waiting(Network::Regtest, 3, 2)).await;
+    for (active, versions) in [
+        (false, json!([])),
+        (true, json!([])),
+        (true, json!([])),
+        (true, json!([3, 4])),
+    ] {
+        later.node.generate(1, &any, 1_000_000).unwrap();
+        assert_eq!(
+            ok(&later, "getblockchaininfo", json!([])).await["savings"],
+            json!({
+                "activation_height": 3, "active": active, "offered_from": 5,
+                "address_versions": versions,
+            })
+        );
+    }
+    // No height, as on main and the testnet: never.
+    let never = start_private(private_network(Network::Regtest, None)).await;
+    never.node.generate(6, &any, 1_000_000).unwrap();
+    assert_eq!(
+        ok(&never, "getblockchaininfo", json!([])).await["savings"],
+        json!({
+            "activation_height": null, "active": false, "offered_from": null,
+            "address_versions": [],
+        })
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

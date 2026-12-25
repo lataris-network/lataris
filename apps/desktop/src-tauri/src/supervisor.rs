@@ -39,6 +39,7 @@ use crate::peers::{self, PeerView};
 use crate::ports;
 use crate::process::{self, Logs, Proc, Source, StopPolicy, Stopped};
 use crate::rpc::{self, Client, Identity};
+use crate::tor;
 
 /// What the app's windows can do; the Tauri layer implements it, tests use a fake.
 pub trait Ui: Send + 'static {
@@ -245,6 +246,8 @@ pub struct Status {
     pub cold_wallet: bool,
     /// The connected peers.
     pub peers: Vec<PeerView>,
+    /// The Tor the settings name, and whether it answers (none: Tor is off).
+    pub tor: Option<tor::View>,
     /// The wallet's newest payments.
     pub payments: Vec<Payment>,
     /// "Mine testnet coins".
@@ -319,6 +322,7 @@ impl Status {
             cli: None,
             cold_wallet: false,
             peers: Vec::new(),
+            tor: None,
             payments: Vec::new(),
             mining: MiningView::default(),
             link_problem: None,
@@ -506,6 +510,7 @@ impl Supervisor {
             stage: Stage::Idle,
             stage_since: Instant::now(),
             last_poll: None,
+            node_answers: false,
             last_wallet_poll: None,
             last_health_poll: None,
             last_unsettled: None,
@@ -532,6 +537,7 @@ impl Supervisor {
             miner_file: MinerFile::Ready,
             miner_seen: false,
             miner_refused: None,
+            tor: None,
             caught_up: false,
         };
         // Whether the latarisd that would run offers --prune, for the first-run screen.
@@ -742,6 +748,8 @@ struct Worker {
     stage: Stage,
     stage_since: Instant,
     last_poll: Option<Instant>,
+    /// Whether the node answered when it was last asked for its height and peers.
+    node_answers: bool,
     last_wallet_poll: Option<Instant>,
     last_health_poll: Option<Instant>,
     /// The last reason logged for a port not confirmed yet (see [`Worker::confirmed`]).
@@ -786,6 +794,8 @@ struct Worker {
     miner_seen: bool,
     /// Why the last file the person chose was not taken, until they choose again or start mining.
     miner_refused: Option<MinerFile>,
+    /// Asks the Tor of the settings whether it answers (none: Tor is off).
+    tor: Option<tor::Watch>,
     /// Whether the node has caught up with a peer (the network figures and the launch period are
     /// read from a chain that is complete).
     caught_up: bool,
@@ -1135,6 +1145,7 @@ impl Worker {
         self.mine_failures = 0;
         self.mine_retry_at = None;
         self.mine_address = None;
+        self.tor = None;
         self.report = MinerReport::default();
         self.net_rate = None;
         self.caught_up = false;
@@ -1143,6 +1154,8 @@ impl Worker {
         self.watcher.reset();
         self.update(|s| {
             s.settings = Some(settings.clone());
+            // Of the Tor of the settings before, if any: `look_at_tor` starts again.
+            s.tor = None;
             s.problem = None;
             s.mining = MiningView::default();
             s.peers.clear();
@@ -1176,6 +1189,7 @@ impl Worker {
         if let Err(e) = settings
             .validate()
             .and_then(|()| config::refuse_dev_settings(&self.env.search, &settings))
+            .and_then(|()| config::refuse_ways_past_tor(&settings))
         {
             return self.fail(ProblemKind::Settings, e, None);
         }
@@ -1353,6 +1367,7 @@ impl Worker {
         reason = "one look at everything, read top to bottom"
     )]
     fn tick(&mut self) {
+        self.look_at_tor();
         if self.stage == Stage::Cold {
             self.refresh_cold();
             return;
@@ -1510,6 +1525,56 @@ impl Worker {
         self.update(|s| s.step = step);
     }
 
+    /// Whether the Tor of the settings answers, for the screen; a change goes to the log.
+    fn look_at_tor(&mut self) {
+        // The offline signer connects to nothing, through Tor or otherwise.
+        let socks = self
+            .settings
+            .as_ref()
+            .filter(|s| s.mode != Mode::Cold)
+            .and_then(|s| s.tor.as_ref())
+            .map(|t| t.socks);
+        let Some(socks) = socks else {
+            if self.tor.take().is_some() {
+                self.update(|s| s.tor = None);
+            }
+            return;
+        };
+        if self.tor.as_ref().is_none_or(|w| w.addr() != socks) {
+            self.tor = Some(tor::Watch::new(socks));
+        }
+        let every = self.env.poll;
+        let answers = self.tor.as_mut().and_then(|w| w.look(every));
+        let before = lock(&self.status).tor.clone();
+        let found = |v: &tor::View| !matches!(v.state, tor::State::Checking | tor::State::NotFound);
+        // The last known peers say nothing once the node has stopped or no longer answers. A height
+        // is known of a peer once its handshake is done.
+        let runs = self.node.as_mut().is_some_and(|n| n.exited().is_none());
+        let has_peer = runs
+            && self.node_answers
+            && lock(&self.status)
+                .chain
+                .as_ref()
+                .is_some_and(|c| c.peer_height.is_some());
+        let view = tor::View {
+            address: socks.to_string(),
+            state: tor::state(answers, has_peer),
+        };
+        if before.as_ref() == Some(&view) {
+            return;
+        }
+        match answers {
+            Some(true) if !before.as_ref().is_some_and(found) => {
+                self.log(&format!("Tor answers at {socks}"));
+            }
+            Some(false) => self.log(&format!(
+                "Tor was not found at {socks}: nothing connects until it answers"
+            )),
+            _ => {}
+        }
+        self.update(|s| s.tor = Some(view));
+    }
+
     /// Ask the node for its height and peers (every `poll`, or now with `now`); true if it
     /// answered.
     fn poll_chain(&mut self, now: bool) -> bool {
@@ -1524,7 +1589,9 @@ impl Worker {
             return false;
         };
         self.last_poll = Some(Instant::now());
-        let Ok(info) = c.call("getblockchaininfo", &json!([])) else {
+        let info = c.call("getblockchaininfo", &json!([]));
+        self.node_answers = info.is_ok();
+        let Ok(info) = info else {
             return false;
         };
         let mut peer_list = Vec::new();
@@ -2265,6 +2332,7 @@ impl Worker {
     fn stop_children(&mut self) {
         self.mine_wanted = false;
         self.stop_miner();
+        self.node_answers = false;
         // A child whose port is not confirmed as its own gets no RPC `stop`: SIGTERM instead.
         let wallet_client = self.stop_client(Child::Wallet);
         let node_client = self.stop_client(Child::Node);
@@ -2661,6 +2729,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
             swap_esplora: None,
             swap_eth_rpc: None,
             swap_eth_deployment: None,
+            tor: None,
         };
         let env = Env {
             search: SearchPath::default(),
@@ -2785,6 +2854,208 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
             "{ran}"
         );
         assert_eq!(ran.lines().count(), 3, "{ran}");
+        drop(f.dir);
+    }
+
+    static TOR_PORTS: std::sync::LazyLock<Ports> = std::sync::LazyLock::new(free_ports);
+
+    #[test]
+    fn with_tor_on_both_programs_get_its_address_and_the_screen_its_state() {
+        need_python();
+        let f = fixture("tor", |_| *TOR_PORTS);
+        let (tor, _) = tor::tests::stand_in();
+        let mut settings = f.settings.clone();
+        let with = |socks| {
+            Some(config::TorSettings {
+                socks,
+                only: false,
+                control: None,
+            })
+        };
+        settings.tor = with(tor);
+        let sup = Supervisor::launch(
+            f.env.clone(),
+            Box::new(FakeUi::default()),
+            Some(settings.clone()),
+            None,
+            &settings,
+        );
+        let state = |s: &Status, want| s.tor.as_ref().is_some_and(|t| t.state == want);
+        let s = wait_until(&sup, "connected through Tor", |s| {
+            state(s, tor::State::Connected)
+        });
+        assert_eq!(s.tor.unwrap().address, tor.to_string());
+        wait_until(&sup, "running", |s| s.phase == Phase::Running);
+        let data = &settings.datadir;
+        for (program, flag) in [("latarisd", "--proxy"), ("ltr-walletd", "--swap-proxy")] {
+            let argv = read(&data.join(format!("{program}.argv")));
+            assert!(argv.contains(&format!("{flag}\n{tor}\n")), "{argv}");
+        }
+
+        // Tor is not where the settings say: the screen says so, although the node still answers.
+        let nowhere = tor::tests::nothing_there();
+        settings.tor = with(nowhere);
+        sup.start(settings.clone());
+        let s = wait_until(&sup, "Tor not found", |s| state(s, tor::State::NotFound));
+        assert_eq!(s.tor.unwrap().address, nowhere.to_string());
+        let said = sup.logs().after(0, 10_000);
+        assert!(
+            said.iter()
+                .any(|l| l.text.contains(&format!("Tor was not found at {nowhere}"))),
+            "the log says so"
+        );
+
+        // Off again: no state, and the programs run without it.
+        settings.tor = None;
+        sup.start(settings.clone());
+        wait_until(&sup, "running without Tor", |s| {
+            s.phase == Phase::Running && s.tor.is_none()
+        });
+        assert!(!read(&data.join("latarisd.argv")).contains("--proxy"));
+        assert!(!read(&data.join("ltr-walletd.argv")).contains("--swap-proxy"));
+        assert!(sup.quit(Duration::from_secs(30)));
+        drop(f.dir);
+    }
+
+    static TOR_FILE_PORTS: std::sync::LazyLock<Ports> = std::sync::LazyLock::new(free_ports);
+    static TOR_STILL_PORTS: std::sync::LazyLock<Ports> = std::sync::LazyLock::new(free_ports);
+    static TOR_DEAD_PORTS: std::sync::LazyLock<Ports> = std::sync::LazyLock::new(free_ports);
+    static TOR_OFF_PORTS: std::sync::LazyLock<Ports> = std::sync::LazyLock::new(free_ports);
+
+    /// The fixture's settings with Tor on at a stand-in, launched and connected through it.
+    fn connected_through_tor(f: &Fixture) -> (Supervisor, Settings) {
+        let mut settings = f.settings.clone();
+        settings.tor = Some(config::TorSettings {
+            socks: tor::tests::stand_in().0,
+            only: false,
+            control: None,
+        });
+        let sup = Supervisor::launch(
+            f.env.clone(),
+            Box::new(FakeUi::default()),
+            Some(settings.clone()),
+            None,
+            &settings,
+        );
+        wait_until(&sup, "running and connected", |s| {
+            s.phase == Phase::Running && says_connected(s)
+        });
+        (sup, settings)
+    }
+
+    fn says_connected(s: &Status) -> bool {
+        s.tor
+            .as_ref()
+            .is_some_and(|t| t.state == tor::State::Connected)
+    }
+
+    /// Send `signal` to the program `pid`, one the test started.
+    fn signal(pid: u32, signal: &str) {
+        let sent = Command::new("kill")
+            .args([signal, &pid.to_string()])
+            .status();
+        assert!(sent.unwrap().success());
+    }
+
+    #[test]
+    fn with_tor_on_a_file_that_leads_the_node_past_it_stops_the_start() {
+        need_python();
+        let f = fixture("tor-file", |_| *TOR_FILE_PORTS);
+        let mut settings = f.settings.clone();
+        settings.tor = Some(config::TorSettings {
+            socks: tor::tests::stand_in().0,
+            only: false,
+            control: None,
+        });
+        std::fs::create_dir_all(&settings.datadir).unwrap();
+        std::fs::set_permissions(&settings.datadir, std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        let file = settings.datadir.join("lataris.toml");
+        std::fs::write(&file, "listen = true\n").unwrap();
+        let sup = Supervisor::launch(
+            f.env.clone(),
+            Box::new(FakeUi::default()),
+            Some(settings.clone()),
+            None,
+            &settings,
+        );
+        let s = wait_until(&sup, "the failure", |s| s.phase == Phase::Failed);
+        let p = s.problem.unwrap();
+        assert_eq!(p.kind, ProblemKind::Settings);
+        assert!(
+            p.message.contains("lataris.toml sets listen,"),
+            "{}",
+            p.message
+        );
+        assert!(s.node.pid.is_none() && s.wallet.pid.is_none());
+        let ran = settings.datadir.join("latarisd.argv");
+        assert!(!ran.exists(), "the node was started");
+
+        // Without that line the same settings start.
+        std::fs::write(&file, "maxconnections = 40\n").unwrap();
+        sup.start(settings);
+        wait_until(&sup, "running", |s| s.phase == Phase::Running);
+        assert!(ran.exists());
+        assert!(sup.quit(Duration::from_secs(30)));
+        drop(f.dir);
+    }
+
+    #[test]
+    fn a_node_that_no_longer_answers_is_not_connected_through_tor() {
+        need_python();
+        let f = fixture("tor-still", |_| *TOR_STILL_PORTS);
+        let (sup, _) = connected_through_tor(&f);
+        // It runs on and its port is open, but nothing comes back.
+        let pid = sup.status().node.pid.unwrap();
+        signal(pid, "-STOP");
+        let s = wait_until(&sup, "Tor alone", |s| !says_connected(s));
+        signal(pid, "-CONT");
+        assert_eq!(s.tor.unwrap().state, tor::State::Found);
+        assert!(s.node.running && s.node.pid == Some(pid), "the node runs");
+        wait_until(&sup, "connected again", says_connected);
+        assert!(sup.quit(Duration::from_secs(30)));
+        drop(f.dir);
+    }
+
+    #[test]
+    fn a_node_that_has_stopped_is_not_connected_through_tor() {
+        need_python();
+        let mut f = fixture("tor-dead", |_| *TOR_DEAD_PORTS);
+        f.env.max_restarts = 0;
+        let (sup, _) = connected_through_tor(&f);
+        signal(sup.status().node.pid.unwrap(), "-9");
+        wait_until(&sup, "the failure", |s| s.phase == Phase::Failed);
+        wait_until(&sup, "Tor alone", |s| {
+            s.tor.as_ref().is_some_and(|t| t.state == tor::State::Found)
+        });
+        let end = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < end {
+            assert!(!says_connected(&sup.status()));
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(sup.quit(Duration::from_secs(30)));
+        drop(f.dir);
+    }
+
+    #[test]
+    fn with_tor_turned_off_the_screen_never_says_connected_through_it() {
+        need_python();
+        let f = fixture("tor-off", |_| *TOR_OFF_PORTS);
+        let (sup, mut settings) = connected_through_tor(&f);
+        settings.tor = None;
+        sup.start(settings);
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let s = sup.status();
+            let off = s.settings.as_ref().is_some_and(|x| x.tor.is_none());
+            assert!(!(off && says_connected(&s)), "{s:?}");
+            if off && s.phase == Phase::Running {
+                break;
+            }
+            assert!(Instant::now() < end, "never running: {s:?}");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(sup.quit(Duration::from_secs(30)));
         drop(f.dir);
     }
 

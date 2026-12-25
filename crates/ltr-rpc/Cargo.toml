@@ -40,6 +40,7 @@ ltr-windows.workspace = true
 
 [dev-dependencies]
 ltr-consensus = { workspace = true, features = ["testkit"] }
+ltr-node = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
 

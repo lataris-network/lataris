@@ -14,6 +14,7 @@ use ltr_mempool::MempoolError;
 use ltr_node::{ChangeCount, Node, NodeError, mining, now};
 use ltr_p2p::P2p;
 use ltr_primitives::encode::Encode;
+use ltr_primitives::lock::{VERSION_P2HYB, VERSION_P2SLH};
 use ltr_primitives::{
     Address, Amount, Block, BlockHash, Network, OutPoint, Transaction, Txid, decode,
 };
@@ -25,7 +26,7 @@ use crate::error::{
     RpcError, VERIFY_ALREADY_IN_CHAIN, VERIFY_ERROR, VERIFY_REJECTED,
 };
 use crate::json::{
-    bits_hex, block_json, header_json, lock_json, mempool_entry_json, set, target_hex,
+    bits_hex, block_json, header_json, lock_json, mempool_entry_json, next_rules, set, target_hex,
     template_json, tx_json,
 };
 
@@ -238,7 +239,11 @@ pub fn call(
         "gethealth" => Ok(crate::health::check(node, p2p).to_json()),
         "decoderawtransaction" => {
             let tx = decode_tx(&p.hex(0, "hexstring")?)?;
-            Ok(tx_json(&tx, node.network()))
+            Ok(tx_json(
+                &tx,
+                node.network(),
+                next_rules(&node.state().chain),
+            ))
         }
         "sendrawtransaction" => send_raw_transaction(node, &p),
         "gettxout" => get_tx_out(node, &p),
@@ -297,7 +302,7 @@ pub fn call(
             let (rate, source) = node.estimate_fee(target);
             Ok(json!({ "feerate": rate, "unit": "units/vB", "blocks": target, "source": source }))
         }
-        "validateaddress" => Ok(validate_address(p.str(0, "address")?, node.network())),
+        "validateaddress" => Ok(validate_address(node, p.str(0, "address")?)),
         "verifymessage" => message::verify_message(node.network(), &p),
         "invalidateblock" => {
             let hash: BlockHash = p.parse(0, "blockhash")?;
@@ -455,6 +460,24 @@ pub(crate) fn progress(done: u32, of: u32) -> String {
     format!("{}.{:04}", per_10k / 10_000, per_10k % 10_000)
 }
 
+/// `getblockchaininfo.savings`: from which height savings outputs ([LOCK-6], [LOCK-7]) are active,
+/// whether they are in the block at `next`, from which height wallets offer and pay them ([WAL-12]),
+/// and the address versions ([ADDR-1]) to accept at `next` by that: what a caller of the SDKs passes
+/// as the active versions, as they know no height of their own.
+fn savings_state(p: &ltr_consensus::Params, next: u32) -> Value {
+    let versions: &[u8] = if p.savings_offered(next) {
+        &[VERSION_P2SLH, VERSION_P2HYB]
+    } else {
+        &[]
+    };
+    json!({
+        "activation_height": p.slh_dsa_activation,
+        "active": p.slh_dsa_active(next),
+        "offered_from": p.savings_offered_from(),
+        "address_versions": versions,
+    })
+}
+
 fn blockchain_info(node: &Node) -> Value {
     // Before the lock: it takes the node lock itself.
     let ibd = node.is_initial_block_download();
@@ -478,6 +501,7 @@ fn blockchain_info(node: &Node) -> Value {
         // [POW-4]: the engine checking proof of work in this process, and the key of the next block ([POW-2]).
         "pow": ltr_consensus::pow::engine().map_or("none", |e| e.name()),
         "pow_key": c.seed_for_child(tip).map(|k| k.to_string()),
+        "savings": savings_state(node.params(), tip.height.saturating_add(1)),
     });
     // [CHAIN-5]: the lowest height from which every block up to the tip is stored.
     let pruned = c.is_pruning() || c.has_pruned();
@@ -570,15 +594,16 @@ fn get_raw_transaction(node: &Node, p: &Params<'_>) -> R {
         None
     };
     let network = node.network();
-    if given.is_none()
-        && let Some(e) = node.state().mempool.get(&txid)
-    {
-        if !verbose {
-            return Ok(json!(hex::encode(e.tx.encode())));
+    if given.is_none() {
+        let st = node.state();
+        if let Some(e) = st.mempool.get(&txid) {
+            if !verbose {
+                return Ok(json!(hex::encode(e.tx.encode())));
+            }
+            let mut v = tx_json(&e.tx, network, next_rules(&st.chain));
+            set(&mut v, "confirmations", json!(0));
+            return Ok(v);
         }
-        let mut v = tx_json(&e.tx, network);
-        set(&mut v, "confirmations", json!(0));
-        return Ok(v);
     }
     // Not in the mempool: the given block, or the one the transaction index knows.
     let hash = match (given, node.txindex()) {
@@ -618,7 +643,7 @@ fn get_raw_transaction(node: &Node, p: &Params<'_>) -> R {
     if !verbose {
         return Ok(json!(hex::encode(tx.encode())));
     }
-    let mut v = tx_json(tx, network);
+    let mut v = tx_json(tx, network, next_rules(&st.chain));
     set(&mut v, "blockhash", json!(hash.to_string()));
     set(&mut v, "blockheight", json!(e.height));
     set(&mut v, "blocktime", json!(e.header.time));
@@ -778,6 +803,7 @@ fn get_tx_out(node: &Node, p: &Params<'_>) -> R {
     let op = OutPoint::new(txid, vout);
     let st = node.state();
     let network = node.network();
+    let rules = next_rules(&st.chain);
     let best = st.chain.tip().hash.to_string();
     if include_mempool {
         if st.mempool.spender(&op).is_some() {
@@ -786,7 +812,7 @@ fn get_tx_out(node: &Node, p: &Params<'_>) -> R {
         if let Some(out) = st.mempool.output(&op) {
             return Ok(json!({
                 "bestblock": best, "confirmations": 0, "value": out.value.to_string(),
-                "value_units": out.value.units(), "lock": lock_json(&out.lock, network), "coinbase": false,
+                "value_units": out.value.units(), "lock": lock_json(&out.lock, network, rules), "coinbase": false,
             }));
         }
     }
@@ -796,7 +822,7 @@ fn get_tx_out(node: &Node, p: &Params<'_>) -> R {
             "confirmations": st.chain.height().saturating_sub(c.height) + 1,
             "value": c.output.value.to_string(),
             "value_units": c.output.value.units(),
-            "lock": lock_json(&c.output.lock, network),
+            "lock": lock_json(&c.output.lock, network, rules),
             "coinbase": c.is_coinbase,
             "height": c.height,
         })),
@@ -906,13 +932,14 @@ fn generate(node: &Node, p: &Params<'_>) -> R {
     }
 }
 
-fn validate_address(s: &str, network: Network) -> Value {
+fn validate_address(node: &Node, s: &str) -> Value {
+    let network = node.network();
     match Address::parse_for(s, network) {
         Ok(a) => json!({
             "isvalid": true,
             "address": a.to_string(),
             "network": network.name(),
-            "lock": lock_json(&a.lock(), network),
+            "lock": lock_json(&a.lock(), network, next_rules(&node.state().chain)),
         }),
         Err(e) => json!({ "isvalid": false, "error": e.to_string() }),
     }

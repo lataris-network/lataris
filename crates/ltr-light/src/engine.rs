@@ -31,6 +31,7 @@ use ltr_consensus::Params;
 use ltr_consensus::pow::U256;
 use ltr_crypto::Hash256;
 use ltr_p2p::identity::Fingerprint;
+use ltr_p2p::overlay::Overlay;
 use ltr_p2p::wire::{
     CFCHECKPT_INTERVAL, FilterRange, Inv, InvKind, MAX_HEADERS, Message, PROTOCOL_VERSION,
     SERVICE_FILTERS, SERVICE_NETWORK, Version,
@@ -120,6 +121,9 @@ pub struct LightConfig {
     pub addnode: Vec<SocketAddr>,
     /// Host names looked up for addresses ([P2P-23]).
     pub dns_seeds: Vec<String>,
+    /// How `dns_seeds` and pinned names are looked up: the system resolver by default. Never asked
+    /// with `proxy` set.
+    pub resolver: ltr_p2p::seeds::Resolver,
     /// Addresses tried when nothing else answers ([P2P-23]).
     pub fixed_seeds: Vec<SocketAddr>,
     /// Seeds that must prove their node's identity ([P2P-16], [`crate::pins`]): a connection to
@@ -162,6 +166,41 @@ pub struct LightConfig {
     /// Follow the header chain only: no filter headers, filters or blocks are asked for, and nothing
     /// is scanned (a miner, which needs the tip and nothing a wallet needs). Off by default.
     pub headers_only: bool,
+    /// Make every connection through this SOCKS5 proxy, such as Tor's or Orbot's
+    /// `127.0.0.1:9050` ([P2P-21]). IP addresses are asked of the proxy as they are and onion
+    /// names by name, each connection with fresh credentials (a Tor circuit of its own), and no
+    /// name is looked up on this device: DNS seeds and pinned seeds given by DNS name are skipped,
+    /// and the client starts from pinned addresses, `connect`/`addnode` and the fixed seeds. A
+    /// proxy that does not answer means no connection at all, never a direct one
+    /// ([`Light::proxy_error`](crate::Light::proxy_error) says so).
+    /// Nothing else changes: the filter headers are still cross-checked across
+    /// `min_filter_peers` peers of distinct network groups, by their own addresses, where all onion
+    /// services together are one group ([`crate::addrbook::netgroup`]). `None` (the default):
+    /// direct connections.
+    pub proxy: Option<SocketAddr>,
+    /// Onion services among `connect` and `addnode`, given there by their internal addresses
+    /// ([P2P-22] 5), so that they can be dialled by name through `proxy`. Pinned onion seeds
+    /// ([`crate::pins::PinnedSeed::onion`]) need not be listed.
+    pub overlays: Vec<Overlay>,
+}
+
+impl LightConfig {
+    /// The onion services the client can dial by name, by internal address: `overlays` and the
+    /// pinned onion seeds.
+    pub fn onion_names(&self) -> std::collections::HashMap<std::net::IpAddr, Overlay> {
+        let port = self.network.default_p2p_port();
+        self.overlays
+            .iter()
+            .copied()
+            .chain(
+                self.pinned
+                    .iter()
+                    .filter_map(|p| p.onion(port).map(|(o, _)| o)),
+            )
+            .filter(|o| o.net == ltr_p2p::overlay::Net::Tor)
+            .map(|o| (std::net::IpAddr::V6(o.internal_ip()), o))
+            .collect()
+    }
 }
 
 impl LightConfig {
@@ -174,6 +213,7 @@ impl LightConfig {
             connect: Vec::new(),
             addnode: Vec::new(),
             dns_seeds: ltr_p2p::seeds::dns_seeds(network),
+            resolver: ltr_p2p::seeds::Resolver::default(),
             fixed_seeds: ltr_p2p::seeds::fixed_seeds(network),
             pinned: crate::pins::pinned_seeds(network),
             max_peers: 8,
@@ -191,6 +231,8 @@ impl LightConfig {
             scan_checkpoint: scan_checkpoint(network),
             user_agent: concat!("/lataris-light:", env!("CARGO_PKG_VERSION"), "/").into(),
             headers_only: false,
+            proxy: None,
+            overlays: Vec::new(),
         }
     }
 }

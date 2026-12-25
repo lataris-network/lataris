@@ -1,9 +1,10 @@
 import { Amount, BoxNumber, Card, CopyButton, ErrorMessage, Field, Figure, Hash, Ledger, Loading, passwordInput, withNetworkNames } from "@ltr/ui-kit";
 import type { UseQueryResult } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useId, useState } from "react";
+import { type FormEvent, Fragment, type ReactNode, useId, useState } from "react";
 import { ApiError, Code } from "../api";
 import { failureText } from "../errorreason";
 import { QrCode } from "../qr";
+import { inFours } from "../text";
 import { t } from "../i18n/t";
 
 /** What to tell people about a failure (the service's own words, with the test network called testnet). */
@@ -28,6 +29,24 @@ export function QueryView<T>({
   if (query.isPending) return <Loading what={what} />;
   if (query.isError) return <ErrorMessage title={t("common.could_not_load_the_what", { what })} detail={errorText(query.error)} />;
   return <>{children(query.data)}</>;
+}
+
+/**
+ * A code of 40 digits that people compare digit by digit (a shared wallet's fingerprint, a vault's recovery key or check
+ * code): ten groups of four of one width, five to a line. The groups stay apart as text too (copied, or read by a screen
+ * reader). `large` where it is the one thing to compare, and to read aloud over a call.
+ */
+export function CompareCode({ value, large = false }: { value: string; large?: boolean }) {
+  return (
+    <code className={`compare-code${large ? " compare-code-large" : ""}`} dir="ltr">
+      {inFours(value).map((group, i) => (
+        <Fragment key={i}>
+          {i > 0 && " "}
+          <span>{group}</span>
+        </Fragment>
+      ))}
+    </code>
+  );
 }
 
 export const MIN_PASSWORD = 10;

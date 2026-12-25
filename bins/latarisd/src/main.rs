@@ -228,6 +228,41 @@ struct Args {
     /// `HiddenServicePort` here. Every peer arriving on it is an onion peer (SPEC [P2P-27]).
     #[arg(long, env = "LTR_ONIONBIND", value_name = "IP:PORT")]
     onionbind: Option<SocketAddr>,
+    /// Publish this node's onion service through Tor's control port at this address, such as
+    /// 127.0.0.1:9051 (SPEC [P2P-31]): Tor makes the service and its key on first use, the key is
+    /// kept in `<datadir>/<network>/onion_v3_private_key` (owner-only) so the address stays the same,
+    /// and the address is advertised as this node's own. Connections arrive on `--onionbind`, or on
+    /// a loopback port of the node's choosing. Without Tor the node runs on without the service
+    /// and keeps trying; with `--tor-only` it does not start.
+    #[arg(long, env = "LTR_TORCONTROL", value_name = "IP:PORT", conflicts_with_all = ["i2p_only", "nolisten"])]
+    torcontrol: Option<SocketAddr>,
+    /// The password of Tor's control port (`HashedControlPassword`), for `--torcontrol`. Other
+    /// users of the machine can read a command line: prefer `--torpasswordfile`.
+    #[arg(
+        long,
+        env = "LTR_TORPASSWORD",
+        hide_env_values = true,
+        requires = "torcontrol",
+        conflicts_with = "torpasswordfile"
+    )]
+    torpassword: Option<String>,
+    /// A file whose first line is the password of Tor's control port, for `--torcontrol`.
+    #[arg(
+        long,
+        env = "LTR_TORPASSWORDFILE",
+        value_name = "FILE",
+        requires = "torcontrol"
+    )]
+    torpasswordfile: Option<PathBuf>,
+    /// Tor's authentication cookie file, for `--torcontrol`, when the one Tor names cannot be
+    /// read here (Tor in another container).
+    #[arg(
+        long,
+        env = "LTR_TORCOOKIEFILE",
+        value_name = "FILE",
+        requires = "torcontrol"
+    )]
+    torcookiefile: Option<PathBuf>,
     /// Map IP prefixes to AS numbers from this file (SPEC [P2P-28]): peers are then grouped by
     /// autonomous system rather than by /16 or /32. Format in `docs/SPEC.md` [P2P-28].
     #[arg(long, env = "LTR_ASMAP", value_name = "FILE")]
@@ -549,7 +584,16 @@ fn p2p_config(args: &Args) -> Result<ltr_p2p::P2pConfig, BoxError> {
         overlays,
         external,
         v2_transport: args.v2transport,
-        onion_listen: if args.nolisten { None } else { args.onionbind },
+        // [P2P-31]: the onion service's connections need the onion listener; without
+        // --onionbind it takes a loopback port of the system's choosing.
+        onion_listen: if args.nolisten {
+            None
+        } else {
+            args.onionbind.or_else(|| {
+                args.torcontrol
+                    .map(|_| SocketAddr::from(([127, 0, 0, 1], 0)))
+            })
+        },
         asmap,
         // [OPS-2]: a preset looks up no DNS seed (it would leave the machine outside the proxy).
         dns_seeds: if args.noseeds || only.is_some() {
@@ -570,6 +614,11 @@ fn p2p_config(args: &Args) -> Result<ltr_p2p::P2pConfig, BoxError> {
         onlynet,
         ..ltr_p2p::P2pConfig::default()
     };
+    // [P2P-23]: onion seeds, where onion addresses can be reached (none are listed yet).
+    let mut config = config;
+    if !args.noseeds {
+        config.add_onion_seeds(&ltr_p2p::seeds::onion_seeds(args.network));
+    }
     if let Some(only) = only {
         // [OPS-2]: the P2P listener of a preset is only ever a loopback one.
         if !args.p2pbind.is_loopback() {
@@ -617,6 +666,78 @@ fn p2p_config(args: &Args) -> Result<ltr_p2p::P2pConfig, BoxError> {
         config.check()?;
     }
     Ok(config)
+}
+
+/// The settings of `--torcontrol` ([P2P-31]), the key kept in `dir` (the node's data directory);
+/// `None` without `--torcontrol`.
+fn tor_control(
+    args: &Args,
+    dir: &std::path::Path,
+) -> Result<Option<ltr_p2p::torcontrol::Config>, BoxError> {
+    let Some(control) = args.torcontrol else {
+        return Ok(None);
+    };
+    let mut c = ltr_p2p::torcontrol::Config::new(
+        control,
+        dir.join(ltr_p2p::torcontrol::KEY_FILE),
+        args.p2pport
+            .unwrap_or_else(|| args.network.default_p2p_port()),
+    );
+    match (&args.torpassword, &args.torpasswordfile) {
+        (Some(p), _) => c.set_password(p),
+        (None, Some(f)) => {
+            let text = std::fs::read_to_string(f)
+                .map_err(|e| format!("--torpasswordfile {}: {e}", f.display()))?;
+            let first = text.lines().next().unwrap_or_default();
+            if first.is_empty() {
+                return Err(
+                    format!("--torpasswordfile {}: the first line is empty", f.display()).into(),
+                );
+            }
+            c.set_password(first);
+        }
+        (None, None) => {}
+    }
+    c.cookie_file.clone_from(&args.torcookiefile);
+    // Tor's SOCKS port is asked for only when the operator named none.
+    c.find_socks = args.proxy.is_none() && args.onion.is_none();
+    Ok(Some(c))
+}
+
+/// [P2P-31], [OPS-2]: with `--tor-only`, Tor's control port must answer before anything starts
+/// (there is no clearnet to fall back to), and without `--proxy` or `--onion` its SOCKS port
+/// replaces the 127.0.0.1:9050 default. The session is kept for the onion service. Without
+/// `--tor-only` nothing is asked here: the node starts and keeps trying in the background.
+async fn tor_start(
+    args: &Args,
+    tor: Option<&ltr_p2p::torcontrol::Config>,
+    p2p: &mut ltr_p2p::P2pConfig,
+) -> Result<Option<ltr_p2p::torcontrol::Session>, BoxError> {
+    let (Some(tor), Some(OverlayOnly::Tor)) = (tor, OverlayOnly::of(args)) else {
+        return Ok(None);
+    };
+    let refuse = |e: &dyn std::fmt::Display| {
+        format!(
+            "--tor-only with --torcontrol {}: {e}; not starting (a Tor-only node has no clearnet to fall back to)",
+            tor.control
+        )
+    };
+    let mut session = ltr_p2p::torcontrol::Session::connect(tor)
+        .await
+        .map_err(|e| refuse(&e))?;
+    if tor.find_socks {
+        let socks = session
+            .socks_ports()
+            .await
+            .map_err(|e| refuse(&e))?
+            .first()
+            .copied()
+            .ok_or_else(|| refuse(&"Tor has no SOCKS port (SocksPort in its torrc)"))?;
+        tracing::info!(%socks, "Tor's SOCKS port, from its control port");
+        p2p.proxy = Some(socks);
+        p2p.onion_proxy = Some(socks);
+    }
+    Ok(Some(session))
 }
 
 /// Lower-case hex, for log lines.
@@ -756,6 +877,10 @@ async fn run(args: Args) -> Result<(), BoxError> {
     for u in auth.users() {
         tracing::info!(user = u.name(), role = %u.role(), "RPC user");
     }
+    // [P2P-31]: --tor-only with --torcontrol refuses to start without Tor.
+    let tor = tor_control(&args, node.dir())?;
+    let mut p2p_config = p2p_config;
+    let tor_session = tor_start(&args, tor.as_ref(), &mut p2p_config).await?;
     let p2p = match ltr_p2p::P2p::start(
         Arc::clone(&node),
         p2p_config.clone(),
@@ -770,6 +895,14 @@ async fn run(args: Args) -> Result<(), BoxError> {
             return Err(format!("cannot start p2p{at}: {e}").into());
         }
     };
+    if let Some(t) = tor
+        && let Err(e) = p2p.start_tor_control(t, tor_session, &tokio::runtime::Handle::current())
+    {
+        let p = Arc::clone(&p2p);
+        let _ = tokio::task::spawn_blocking(move || p.shutdown()).await;
+        auth.remove_cookie();
+        return Err(format!("--torcontrol: {e}").into());
+    }
     let stop = Arc::new(Notify::new());
     let app = ltr_rpc::router(
         Arc::clone(&node),
@@ -1177,6 +1310,114 @@ mod tests {
         ])
         .expect("onion listener");
         assert_eq!((c.listen, c.external.len()), (None, 1));
+    }
+
+    #[test]
+    fn torcontrol_opens_a_loopback_onion_listener_and_reads_its_password() {
+        // covers: [P2P-31]
+        let c = preset(&["--torcontrol=127.0.0.1:9051"]).expect("torcontrol");
+        assert_eq!(c.onion_listen, Some("127.0.0.1:0".parse().unwrap()));
+        let c = preset(&["--torcontrol=127.0.0.1:9051", "--onionbind=127.0.0.1:47334"])
+            .expect("given listener");
+        assert_eq!(c.onion_listen, Some("127.0.0.1:47334".parse().unwrap()));
+        let c = preset(&["--tor-only", "--torcontrol=127.0.0.1:9051"]).expect("tor-only");
+        assert_eq!(
+            (c.listen, c.onion_listen),
+            (None, Some("127.0.0.1:0".parse().unwrap()))
+        );
+        assert!(preset(&[]).expect("defaults").onion_listen.is_none());
+        for bad in [
+            &["--torcontrol=127.0.0.1:9051", "--nolisten"][..],
+            &["--torcontrol=127.0.0.1:9051", "--i2p-only"],
+            &["--torpassword=x"],
+            &["--torpasswordfile=/x"],
+            &["--torcookiefile=/x"],
+            &[
+                "--torcontrol=127.0.0.1:9051",
+                "--torpassword=x",
+                "--torpasswordfile=/x",
+            ],
+            &["--torcontrol=localhost:9051"],
+        ] {
+            assert!(preset(bad).is_err(), "{bad:?}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let tor = |args: &[&str]| {
+            let mut v = vec![
+                "latarisd",
+                "--network=regtest",
+                "--torcontrol=127.0.0.1:9051",
+            ];
+            v.extend_from_slice(args);
+            tor_control(&Args::try_parse_from(v).unwrap(), dir.path())
+                .map(|c| c.expect("configured"))
+                .map_err(|e| e.to_string())
+        };
+        let c = tor(&[]).unwrap();
+        assert_eq!(c.key_file, dir.path().join(ltr_p2p::torcontrol::KEY_FILE));
+        assert_eq!(c.virtual_port, Network::Regtest.default_p2p_port());
+        assert!(c.password.is_none() && c.find_socks);
+        // The password is never shown.
+        assert!(!format!("{:?}", tor(&["--torpassword=s3cret"]).unwrap()).contains("s3cret"));
+        let file = dir.path().join("torpw");
+        std::fs::write(&file, "first line\nsecond\n").unwrap();
+        let c = tor(&["--torpasswordfile", file.to_str().unwrap()]).unwrap();
+        assert_eq!(
+            c.password.as_deref().map(String::as_str),
+            Some("first line")
+        );
+        std::fs::write(&file, "\n").unwrap();
+        let e = tor(&["--torpasswordfile", file.to_str().unwrap()]).unwrap_err();
+        assert!(e.contains("empty"), "{e}");
+        let e = tor(&["--torpasswordfile=/nonexistent/torpw"]).unwrap_err();
+        assert!(e.contains("--torpasswordfile"), "{e}");
+        // An operator's proxy is kept: Tor is not asked for its SOCKS port.
+        assert!(!tor(&["--onion=127.0.0.1:9150"]).unwrap().find_socks);
+        assert!(!tor(&["--proxy=127.0.0.1:9150"]).unwrap().find_socks);
+        assert_eq!(tor(&["--p2pport=47999"]).unwrap().virtual_port, 47_999);
+        let none = Args::try_parse_from(["latarisd"]).unwrap();
+        assert!(tor_control(&none, dir.path()).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn tor_only_with_torcontrol_and_no_tor_refuses_to_start() {
+        // covers: [P2P-31] [OPS-2]
+        // Nothing listens on the control port.
+        let closed = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let control = format!("--torcontrol={closed}");
+        let args = Args::try_parse_from(["latarisd", "--network=regtest", "--tor-only", &control])
+            .unwrap();
+        let tor = tor_control(&args, dir.path()).unwrap();
+        let mut p2p = p2p_config(&args).unwrap();
+        let before = (p2p.proxy, p2p.onion_proxy, p2p.listen);
+        let e = tor_start(&args, tor.as_ref(), &mut p2p)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("not starting") && e.contains("--tor-only"),
+            "{e}"
+        );
+        assert_eq!(
+            (p2p.proxy, p2p.onion_proxy, p2p.listen),
+            before,
+            "nothing changed"
+        );
+        // Without --tor-only nothing is asked at start: the node starts, and keeps trying.
+        let args = Args::try_parse_from(["latarisd", "--network=regtest", &control]).unwrap();
+        let tor = tor_control(&args, dir.path()).unwrap();
+        let mut p2p = p2p_config(&args).unwrap();
+        assert!(
+            tor_start(&args, tor.as_ref(), &mut p2p)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

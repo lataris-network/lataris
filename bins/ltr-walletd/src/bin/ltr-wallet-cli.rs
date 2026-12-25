@@ -51,6 +51,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
+use ltr_consensus::WitnessRules;
 use ltr_primitives::Network;
 use ltr_rpc::client::{Client, ClientError, param};
 use ltr_wallet::{
@@ -687,6 +688,18 @@ const PASSWORD_METHODS: &[&str] = &[
     "splitrecoverywords",
     "unlock",
 ];
+
+/// Methods that make a vault or hand a key to someone else's (an inheritance vault): before them
+/// the command line says what the rescue rule does not cover ([`vault_notice`]).
+const VAULT_METHODS: &[&str] = &["createvault", "getvaultrecoverykey"];
+
+/// What `ltr-wallet-cli call <method>` prints first for `method`: the vault notice
+/// ([`ltr_wallet::treevault::VAULT_NOTICE`]) before a vault method, else nothing.
+fn vault_notice(method: &str) -> Option<String> {
+    VAULT_METHODS
+        .contains(&method)
+        .then(|| format!("notice: {}", ltr_wallet::treevault::VAULT_NOTICE))
+}
 
 /// The first line of `text` without its line end, if it is not empty.
 fn first_line(text: &str) -> Option<&str> {
@@ -1432,7 +1445,10 @@ fn review_and_sign(
             .map_err(|e| e.to_string())?;
     }
     let review = w.review_pslt(f);
-    eprintln!("Signing:\n{}", pretty(&pslt_json(f, net, Some(&review))));
+    eprintln!(
+        "Signing:\n{}",
+        pretty(&pslt_json(f, net, w.naming_rules(), Some(&review)))
+    );
     if let Some(why) = review.refusal(allow_high_fee) {
         return Err(format!("not signed: {why}"));
     }
@@ -1448,6 +1464,9 @@ fn review_and_sign(
             " Its own outputs are checked against its recovery words when it signs."
         }
     );
+    for notice in review.notices() {
+        eprintln!("Note: {notice}.");
+    }
     if !yes && !confirm("Sign? [y/N] ", "pass --yes to sign without asking")? {
         return Err("not signed".into());
     }
@@ -1455,7 +1474,8 @@ fn review_and_sign(
         .map_err(|e| e.to_string())
 }
 
-/// What `decode` shows of this wallet: which outputs pay it. An encrypted database ([WAL-13])
+/// What `decode` shows of this wallet: which outputs pay it, with the witness rules it names
+/// locks by ([`Wallet::naming_rules`]). An encrypted database ([WAL-13])
 /// is unlocked for it when a password is at hand (and locked again); without one the outputs
 /// are not matched, and the user is told, rather than every output shown as external.
 fn review_for_decode(
@@ -1463,13 +1483,13 @@ fn review_for_decode(
     dir: &Path,
     net: Network,
     f: &Pslt,
-) -> Fallible<Option<PsltReview>> {
+) -> Fallible<Option<(WitnessRules, PsltReview)>> {
     if !Wallet::exists(dir) {
         return Ok(None);
     }
     let mut w = open(args, dir, net)?;
     if !w.is_db_sealed() {
-        return Ok(Some(w.review_pslt(f)));
+        return Ok(Some((w.naming_rules(), w.review_pslt(f))));
     }
     let pw = match password(args) {
         Ok(pw) => pw,
@@ -1481,9 +1501,9 @@ fn review_for_decode(
         }
     };
     w.unlock(&pw, None).map_err(|e| e.to_string())?;
-    let review = w.review_pslt(f);
+    let shown = (w.naming_rules(), w.review_pslt(f));
     w.lock();
-    Ok(Some(review))
+    Ok(Some(shown))
 }
 
 /// Ask on the terminal (not standard input, which may carry the PSLT); true for "y" or "yes".
@@ -2125,6 +2145,9 @@ fn run(args: &Args) -> Fallible<Option<String>> {
                      ltr-wallet-cli changepassword"
                 );
             }
+            if let Some(notice) = vault_notice(method) {
+                eprintln!("{notice}");
+            }
             match call(args, rpcconnect, *rpcport, *rpcwait, method, params)? {
                 Value::Null => None,
                 Value::String(s) => Some(s),
@@ -2224,8 +2247,13 @@ fn run(args: &Args) -> Fallible<Option<String>> {
         Command::Decode { pslt } => {
             let f = pslt_arg(pslt)?;
             // With a wallet here, also show which outputs really pay it.
-            let review = review_for_decode(args, &walletdir(args)?, net, &f)?;
-            Ok(Some(pretty(&pslt_json(&f, net, review.as_ref()))))
+            let wallet = review_for_decode(args, &walletdir(args)?, net, &f)?;
+            let (rules, review) = match &wallet {
+                Some((rules, review)) => (*rules, Some(review)),
+                // No wallet and no node: no height is known here.
+                None => (ltr_consensus::params(net).witness_rules(0), None),
+            };
+            Ok(Some(pretty(&pslt_json(&f, net, rules, review))))
         }
         Command::Invoice(cmd) => invoice(args, cmd),
         Command::Send(a) => send(args, a),
@@ -2298,7 +2326,20 @@ fn main() -> ExitCode {
 mod tests {
     use clap::Parser;
 
-    use super::{Args, Command, PASSWORD_METHODS, may_prompt, passwords_from, sheet_lines};
+    use super::{
+        Args, Command, PASSWORD_METHODS, may_prompt, passwords_from, sheet_lines, vault_notice,
+    };
+
+    #[test]
+    fn the_command_line_says_what_the_rescue_rule_does_not_cover_before_a_vault() {
+        // covers: [WAL-15]
+        for m in ["createvault", "getvaultrecoverykey"] {
+            let n = vault_notice(m).unwrap();
+            assert!(n.contains(ltr_wallet::treevault::VAULT_NOTICE), "{m}");
+            assert!(n.contains("ADR 0015") && n.contains("frozen"), "{n}");
+        }
+        assert_eq!(vault_notice("getbalances"), None);
+    }
 
     #[test]
     fn a_new_password_is_never_an_argument() {

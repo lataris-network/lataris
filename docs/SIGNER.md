@@ -99,6 +99,13 @@ This is the check that stops a compromised online machine from labelling the att
   multisig setup, the P2PQMS program of one of its own setup's policies ([WAL-4], [WAL-7]). Every other output
   **leaves the wallet**.
 - A signer MUST refuse a PSLT that labels as change an output that does not pay it. **There is no override.**
+- **Savings outputs (versions 0x03 and 0x04)** protect a coin only from the height that activates them on the
+  network ([LOCK-6], [LOCK-7]); before it anybody can spend one ([LOCK-5]), also one that carries the signer's own
+  savings key. Where they are not in force, such an output leaves the wallet, and a change label on it is refused.
+  A signer that follows no chain cannot know the height. The reference then counts the output as leaving the wallet
+  and says why, but does not refuse a change label on an own savings **change** key: after the height that is the
+  change of every savings payment (`PsltReview::notices`, `crates/ltr-wallet/src/pslt.rs`). On a network without a
+  height it derives no savings keys, and such an output is somebody else's.
 - **Stateless devices (proposal).** A desktop wallet knows its keys from its key pool; a device that keeps
   only the seed must derive a key to recognise it, and outputs carry no key hint in [WAL-4]. Until SPEC has
   one, a device SHOULD search the change chain (`change' = 1`) of its account from index 0 up to a limit it

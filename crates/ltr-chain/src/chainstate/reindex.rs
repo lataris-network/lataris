@@ -57,8 +57,9 @@ const FLUSH_EVERY: u32 = 1_000;
 /// How often progress is logged.
 const LOG_EVERY: Duration = Duration::from_secs(5);
 
-/// What an operator whose data directory cannot be reindexed does instead.
-const DELETE_AND_SYNC: &str = "stop the node, delete chain.redb, blocks/ and indexes/ in its \
+/// What an operator whose data directory cannot be reindexed, or lacks blocks to judge again
+/// ([CHAIN-8]), does instead.
+pub(crate) const DELETE_AND_SYNC: &str = "stop the node, delete chain.redb, blocks/ and indexes/ in its \
      data directory and start it again (without --reindex) to sync from peers";
 
 /// Why a reindex did not finish.
@@ -194,7 +195,7 @@ pub fn reindex(
     let (report, work_done) = rebuild(&work, params, config, now, progress)?;
     if let Some(old) = old_best.filter(|old| work_done < old.chainwork) {
         fs::remove_dir_all(&work)?;
-        return Err(ReindexError::LessWork(less_work(&report, &old)));
+        return Err(ReindexError::LessWork(less_work(&report, &old, params)));
     }
     write_marker(&work)?;
     finish_pending(dir)?;
@@ -260,15 +261,24 @@ struct OldBest {
     chainwork: U256,
 }
 
-/// Why the rebuilt chain is refused: both heights and the damage found.
-fn less_work(report: &ReindexReport, old: &OldBest) -> String {
+/// Why the rebuilt chain is refused: both heights and the damage found, and, where this release has a
+/// rule with a later height, the ordinary start that settles it if the old database never knew the rule
+/// ([CHAIN-8]).
+fn less_work(report: &ReindexReport, old: &OldBest, params: &Params) -> String {
+    let upgraded = if params.scheduled_rules().next().is_some() {
+        "If this is the first start of a new release, start once without --reindex first: the node \
+         then leaves the stored blocks that break a rule of the new release by itself, and a reindex \
+         after that ends where it does. "
+    } else {
+        ""
+    };
     format!(
         "the chain rebuilt from the block files ends at height {} ({}), with less work than the \
          chain the old chain.redb had validated, which reached height {} ({}). Found in the block \
          files: {} damaged records or unreadable parts, {} stored blocks whose parent is not in \
          them, {} blocks rejected (invalid, or with a time too far ahead of this computer's clock: \
          check the clock). The old chain.redb, blocks/ and indexes/ are unchanged and the rebuild \
-         was deleted. To get the missing blocks from peers, {DELETE_AND_SYNC}. To accept the \
+         was deleted. {upgraded}To get the missing blocks from peers, {DELETE_AND_SYNC}. To accept the \
          shorter chain, move chain.redb out of the data directory (keep it) and start once with \
          --reindex again: with no old database to compare with, the block files decide alone",
         report.height,

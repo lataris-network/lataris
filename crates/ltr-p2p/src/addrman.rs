@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::asmap::Asmap;
 use crate::onlynet::Reach;
@@ -32,6 +32,9 @@ pub const NEW_BUCKETS_PER_SOURCE: u64 = 32;
 /// Tried buckets one address group can reach.
 pub const TRIED_BUCKETS_PER_GROUP: u64 = 8;
 
+/// The wait after the first failed connection to an address ([P2P-9]): the node looks for one to dial
+/// once a second.
+const FIRST_WAIT: Duration = Duration::from_millis(500);
 const DAY: u64 = 24 * 60 * 60;
 const FILE_MAGIC: &[u8; 8] = b"LTRPEER3";
 /// The earlier formats, still read: 2 is the same layout, but its attempts were counted for every
@@ -171,10 +174,20 @@ struct Entry {
     attempts: u32,
     /// When a failure was last counted; not saved.
     last_counted: Option<Instant>,
+    /// Failed connections in a row, whatever they say about the address, and when the next one may be
+    /// made ([`AddrMan::wait`]); not saved.
+    in_a_row: u32,
+    not_before: Option<Instant>,
     tried: bool,
 }
 
 impl Entry {
+    /// No wait before the next connection.
+    const fn may_be_dialled(&mut self) {
+        self.in_a_row = 0;
+        self.not_before = None;
+    }
+
     /// Not worth keeping or trying ([P2P-9]).
     fn is_terrible(&self, now: u64) -> bool {
         if self.last_try != 0 && now.saturating_sub(self.last_try) < 60 {
@@ -228,6 +241,8 @@ impl Decode for Entry {
             last_success: r.u64()?,
             attempts: r.u32()?,
             last_counted: None,
+            in_a_row: 0,
+            not_before: None,
             tried: match r.u8()? {
                 0 => false,
                 1 => true,
@@ -586,6 +601,8 @@ impl AddrMan {
             last_success: 0,
             attempts: 0,
             last_counted: None,
+            in_a_row: 0,
+            not_before: None,
             tried: false,
         };
         let pos = self.new_pos(&entry.addr, &entry.source_group);
@@ -593,13 +610,14 @@ impl AddrMan {
     }
 
     /// Learn a seed's address ([P2P-23]), as its own source; true if it was new and kept. One already
-    /// known is worth trying again, however often it failed before.
+    /// known is worth trying again, at once and however often it failed before.
     pub fn add_seed(&mut self, a: &TimedAddr, now: u64) -> bool {
         if self.add(a, &a.addr.ip(), now) {
             return true;
         }
         if let Some((e, _)) = self.entries.get_mut(&a.addr) {
             e.attempts = 0;
+            e.may_be_dialled();
         }
         false
     }
@@ -625,6 +643,40 @@ impl AddrMan {
         }
     }
 
+    /// The connection to `addr` failed at `at`: the next one waits, [`FIRST_WAIT`] and then twice as
+    /// long after each failure in a row, at most `most` ([P2P-9]).
+    pub fn wait(&mut self, addr: &SocketAddr, at: Instant, most: Duration) {
+        if let Some((e, _)) = self.entries.get_mut(addr) {
+            let wait = FIRST_WAIT.saturating_mul(1 << e.in_a_row.min(16)).min(most);
+            e.in_a_row = e.in_a_row.saturating_add(1);
+            e.not_before = at.checked_add(wait);
+        }
+    }
+
+    /// The peer at `addr` misbehaved, and nothing proves that it is the one the address belongs to
+    /// ([P2P-10]): the next connection waits until `until`.
+    pub fn hold_off(&mut self, addr: &SocketAddr, until: Instant) {
+        if let Some((e, _)) = self.entries.get_mut(addr) {
+            e.in_a_row = u32::MAX;
+            e.not_before = Some(until);
+        }
+    }
+
+    /// Whether `addr` still waits at `now` before it is dialled again ([`AddrMan::wait`]).
+    pub fn waits(&self, addr: &SocketAddr, now: Instant) -> bool {
+        self.entries
+            .get(addr)
+            .and_then(|(e, _)| e.not_before)
+            .is_some_and(|t| now < t)
+    }
+
+    /// The node is connected again after it had nobody: what failed meanwhile waits no longer.
+    pub fn end_waits(&mut self) {
+        for (e, _) in self.entries.values_mut() {
+            e.may_be_dialled();
+        }
+    }
+
     /// A handshake with `addr` completed: move it to the tried table.
     pub fn good(&mut self, addr: &SocketAddr, now: u64) {
         let Some(mut entry) = self.detach(addr) else {
@@ -635,6 +687,7 @@ impl AddrMan {
         entry.time = now;
         entry.attempts = 0;
         entry.last_counted = None;
+        entry.may_be_dialled();
         entry.tried = true;
         let pos = self.tried_pos(addr);
         // A tried slot's occupant goes back to the new table to make room; its name goes only if it
@@ -1477,6 +1530,49 @@ mod tests {
         assert_eq!(count(&am), 0);
         am.failed(&a.addr, at(301), at(299));
         assert_eq!(count(&am), 1);
+    }
+
+    #[test]
+    fn an_address_that_keeps_failing_waits_ever_longer() {
+        // covers: [P2P-9]
+        let mut am = AddrMan::new([4; 32]);
+        let (a, b) = (ta([1, 2, 3, 4], 5), ta([5, 6, 7, 8], 5));
+        am.add(&a, &ip([9, 9, 9, 9]), NOW);
+        am.add(&b, &ip([9, 9, 9, 9]), NOW);
+        let most = Duration::from_secs(60);
+        let mut at = Instant::now();
+        let mut waits = Vec::new();
+        for _ in 0..40 {
+            assert!(!am.waits(&a.addr, at));
+            am.wait(&a.addr, at, most);
+            // In half seconds, to the first at which it may be dialled.
+            let wait = (0..=121u32)
+                .find(|n| !am.waits(&a.addr, at + Duration::from_millis(500) * *n))
+                .unwrap();
+            waits.push(wait);
+            at += Duration::from_millis(500) * wait;
+        }
+        assert_eq!(waits[..9], [1, 2, 4, 8, 16, 32, 64, 120, 120]);
+        assert!(waits[9..].iter().all(|w| *w == 120));
+        assert!(!am.waits(&b.addr, at), "another address does not wait");
+
+        // Each of these ends the wait, and the next one is short again.
+        let ends: [fn(&mut AddrMan, &TimedAddr); 3] = [
+            |am, a| am.good(&a.addr, NOW),
+            |am, a| assert!(!am.add_seed(a, NOW)),
+            |am, _| am.end_waits(),
+        ];
+        for end in ends {
+            am.wait(&a.addr, at, most);
+            assert!(am.waits(&a.addr, at + Duration::from_secs(59)));
+            end(&mut am, &a);
+            assert!(!am.waits(&a.addr, at));
+            am.wait(&a.addr, at, most);
+            assert!(!am.waits(&a.addr, at + FIRST_WAIT));
+            for _ in 0..10 {
+                am.wait(&a.addr, at, most);
+            }
+        }
     }
 
     #[test]

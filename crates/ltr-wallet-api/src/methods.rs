@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use ltr_consensus::WitnessRules;
 use ltr_json::ClientError;
 use ltr_json::error::{
     INVALID_ADDRESS_OR_KEY, INVALID_PARAMETER, METHOD_NOT_FOUND, MISC_ERROR, RpcError,
@@ -294,17 +295,37 @@ pub fn required(svc: &dyn Host) -> Result<std::sync::Arc<Mutex<Wallet>>, RpcErro
     })
 }
 
-/// The savings address versions accepted here (ADR 0020): the loaded wallet's (active at its
-/// next block); without a wallet, active only on a network that activates them at genesis.
+/// The savings address versions accepted here (ADR 0020): the loaded wallet's (offered at its
+/// next block); without a wallet, those offered at the node's next block. A node that cannot say
+/// its height counts as one at genesis: it is asked only where a later height is set.
 fn active_versions(svc: &dyn Host) -> ActiveVersions {
-    svc.wallet().map_or_else(
-        || {
-            ActiveVersions::savings(
-                ltr_consensus::params(svc.network()).slh_dsa_activation == Some(0),
-            )
-        },
-        |w| lock(&w).active_versions(),
-    )
+    if let Some(w) = svc.wallet() {
+        return lock(&w).active_versions();
+    }
+    let p = svc.params();
+    let next = if p.savings_offered_from().is_some_and(|start| start > 0) {
+        svc.node().known_height().map_or(0, |h| h.saturating_add(1))
+    } else {
+        0
+    };
+    ActiveVersions::savings(p.savings_offered(next))
+}
+
+/// The witness rules a PSLT's locks are named by: the loaded wallet's ([`Wallet::naming_rules`]);
+/// without a wallet, the next block's at the node's height, or, where no height is known, those at
+/// genesis, so that an output nobody's key protects yet never reads as a savings lock. The node is
+/// asked only where a rule has a later height, as in [`active_versions`].
+fn pslt_rules(svc: &dyn Host) -> WitnessRules {
+    if let Some(w) = svc.wallet() {
+        return lock(&w).naming_rules();
+    }
+    let p = svc.params();
+    let next = if p.scheduled_rules().next().is_some() {
+        svc.node().known_height().map_or(0, |h| h.saturating_add(1))
+    } else {
+        0
+    };
+    p.witness_rules(next)
 }
 
 fn address(svc: &dyn Host, s: &str) -> Result<Address, RpcError> {
@@ -765,7 +786,12 @@ pub fn call_as(svc: &dyn Host, method: &str, params: &Value, own: Option<&Unlock
                 }
                 None => (f, None),
             };
-            Ok(pslt_json(&f, svc.network(), review.as_ref()))
+            Ok(pslt_json(
+                &f,
+                svc.network(),
+                pslt_rules(svc),
+                review.as_ref(),
+            ))
         }
         "exportwatchkeys" => {
             let count = p
@@ -813,6 +839,11 @@ pub fn call_as(svc: &dyn Host, method: &str, params: &Value, own: Option<&Unlock
                 })
                 .transpose()?;
             let w = required(svc)?;
+            let from = lock(&w).birth_height();
+            // A node that does not answer now is asked by the sync, as ever.
+            if matches!(svc.node().has_block(from), Ok(false)) {
+                return Err(blocks_missing(from));
+            }
             let window = svc.rescan(&w, gap, own).map_err(|e| wallet_err(&e))?;
             let mut g = lock(&w);
             let [receive, change] = g.info().pool;
@@ -889,6 +920,10 @@ pub fn wallet_info(svc: &dyn Host) -> Value {
         "restore_scanning": g.restore_scanning(),
         "words_unchecked": g.unchecked_since_create(),
         "rescanning": g.rescanning(),
+        // The one-time vault scan (docs/WALLET.md, "Vaults on the main network"): null until it
+        // is recorded; while it runs, blocks `from` to `end - 1` are read again, `next` is the
+        // next one, and `stopped_at` is that one when the node did not give it.
+        "vault_scan": vaults::scan_json(&g),
         "pre_restore_receive_end": g.pre_restore_receive_end(),
         "encrypted_db": info.encrypted_db,
         "db_locked": info.db_locked,
@@ -1308,12 +1343,19 @@ fn get_transaction(svc: &dyn Host, p: &Params<'_>) -> R {
         "hex",
         json!(hex::encode(ltr_primitives::encode::Encode::encode(&rec.tx))),
     );
-    set(&mut v, "decoded", tx_json(&rec.tx, svc.network()));
+    set(
+        &mut v,
+        "decoded",
+        tx_json(&rec.tx, svc.network(), g.naming_rules()),
+    );
     if let Some(s) = g.history().into_iter().find(|s| s.txid == txid) {
         put_amount(&mut v, "received", s.received);
         put_amount(&mut v, "sent", s.sent);
         if let Some(fee) = s.fee {
             put_amount(&mut v, "fee", fee);
+        }
+        if let Some(claim) = s.vault_claim {
+            put_amount(&mut v, "vault_claim", claim);
         }
     }
     if g.pays_pre_restore_address(&rec.tx) {
@@ -1324,31 +1366,66 @@ fn get_transaction(svc: &dyn Host, p: &Params<'_>) -> R {
     Ok(v)
 }
 
-/// Broadcast `tx` and record it in the wallet.
-fn broadcast(svc: &dyn Host, w: &Mutex<Wallet>, tx: &Transaction) -> Result<Txid, RpcError> {
+/// The refusal to read the chain again from block `from` when the node
+/// ([`crate::node::NodeApi::has_block`]) no longer has that block: nothing was changed.
+fn blocks_missing(from: u32) -> RpcError {
+    wallet_err(
+        &WalletError::reasoned(
+            "blocks_missing",
+            format!(
+                "this reads the chain again from block {from}, which the node no longer has: \
+                 connect the wallet to a node that keeps every block; nothing was changed"
+            ),
+        )
+        .with_arg("height", u64::from(from)),
+    )
+}
+
+/// Why [`broadcast_or_why`] did not end well.
+enum NotSent {
+    /// The node answered and refused the transaction: it was not sent.
+    Refused(RpcError),
+    /// Whether it was sent is not known (the node's answer did not arrive, or the light client had
+    /// no peer yet and may still send it), or it was sent and could not be recorded.
+    Unknown(RpcError),
+}
+
+/// Broadcast `tx` and record it in the wallet; a failure says whether the node refused it.
+fn broadcast_or_why(svc: &dyn Host, w: &Mutex<Wallet>, tx: &Transaction) -> Result<Txid, NotSent> {
     let sent = svc.node().broadcast(tx);
     // Taken or refused, the broadcast of a payment recorded beforehand has ended: the wallet's
     // next mempool read decides whether the node has it.
     lock(w).broadcast_ended(&tx.txid());
-    let txid = sent.map_err(node_err)?;
+    let txid = sent.map_err(|e| match e {
+        ClientError::Rpc { .. } => NotSent::Refused(node_err(e)),
+        ClientError::Connection(_) => NotSent::Unknown(node_err(e)),
+    })?;
     let mut g = lock(w);
     if g.is_relevant(tx) {
-        g.record_sent(tx).map_err(|e| wallet_err(&e))?;
+        g.record_sent(tx)
+            .map_err(|e| NotSent::Unknown(wallet_err(&e)))?;
     }
     drop(g);
     svc.wake();
     Ok(txid)
 }
 
+/// Broadcast `tx` and record it in the wallet.
+fn broadcast(svc: &dyn Host, w: &Mutex<Wallet>, tx: &Transaction) -> Result<Txid, RpcError> {
+    broadcast_or_why(svc, w, tx).map_err(|e| match e {
+        NotSent::Refused(e) | NotSent::Unknown(e) => e,
+    })
+}
+
 /// The longest `request_id`.
 pub const MAX_REQUEST_ID: usize = 64;
 
-/// A payment's `request_id` (`send`, `sendmany`, `sendall`; finding X-1): the caller's name for
-/// this one payment, so a repeat after a timeout pays once. Kept with the payment in the wallet
-/// database, with a hash of the other parameters as the caller gave them.
+/// A payment's `request_id` (`send`, `sendmany`, `sendall`, `createvault`; finding X-1): the
+/// caller's name for this one payment, so a repeat after a timeout pays once. Kept with the payment
+/// in the wallet database, with a hash of the other parameters as the caller gave them.
 pub(crate) struct PaymentRequest {
     id: String,
-    /// `send`, `sendmany` or `sendall`.
+    /// `send`, `sendmany`, `sendall` or `createvault`.
     method: String,
     /// The method and its other parameters, canonical JSON.
     params: Vec<u8>,
@@ -1475,6 +1552,22 @@ impl PaymentRequest {
         Ok(Some(v))
     }
 
+    /// The id itself.
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// `answer` with the id in it: `request_id` of a result, or in an error's data.
+    pub(crate) fn echo(&self, answer: R) -> R {
+        match answer {
+            Ok(mut v) => {
+                set(&mut v, "request_id", json!(self.id));
+                Ok(v)
+            }
+            Err(e) => Err(e.with_data("request_id", json!(self.id))),
+        }
+    }
+
     /// Record `tx`, about to be broadcast, under this id, with the transaction itself, in one
     /// commit.
     pub(crate) fn record(&self, g: &mut Wallet, tx: &Transaction) -> Result<(), RpcError> {
@@ -1560,13 +1653,9 @@ fn payment(svc: &dyn Host, method: &str, params: &Value) -> R {
             _ => everyday::send_all(svc, &p, Some((&w, request))),
         }
     })();
-    match (answer, request) {
-        (Ok(mut v), Some(r)) => {
-            set(&mut v, "request_id", json!(r.id));
-            Ok(v)
-        }
-        (Err(e), Some(r)) => Err(e.with_data("request_id", json!(r.id))),
-        (answer, None) => answer,
+    match &request {
+        Some(r) => r.echo(answer),
+        None => answer,
     }
 }
 
@@ -1927,11 +2016,16 @@ impl SignatureCount {
 
 /// What an PSLT spends and pays, for review before signing. With a `review` from the signing
 /// wallet, each output also says whether it really pays this wallet (`mine`), and `warnings`
-/// lists why the wallet would refuse to sign. Savings locks are named only where the PSLT's own
-/// network, which must be `net`, makes them active from genesis ([`Pslt::savings_active`]).
-pub fn pslt_json(f: &Pslt, net: Network, review: Option<&PsltReview>) -> Value {
+/// lists why the wallet would refuse to sign. Savings locks are named only where the witness
+/// `rules` of the block it is for make them savings locks, and the PSLT's own network is `net`.
+pub fn pslt_json(
+    f: &Pslt,
+    net: Network,
+    rules: WitnessRules,
+    review: Option<&PsltReview>,
+) -> Value {
     let network_matches = f.genesis == ltr_wallet::genesis_hash(net);
-    let savings_active = network_matches && f.savings_active();
+    let savings_active = network_matches && rules.slh_dsa;
     let active = ActiveVersions::savings(savings_active);
     let signed = SignatureCount::of(f);
     let inputs: Vec<Value> = f
@@ -2032,6 +2126,8 @@ pub fn pslt_json(f: &Pslt, net: Network, review: Option<&PsltReview>) -> Value {
         set(&mut v, "fee_rate", json!(r.fee_rate()));
         let warnings: Vec<String> = r.refusal(false).into_iter().collect();
         set(&mut v, "warnings", json!(warnings));
+        // What to know before signing that is no refusal: any `warnings` means `signpslt` refuses.
+        set(&mut v, "notices", json!(r.notices()));
         // The same refusal by name, for a screen in its own language, and whether only a separate,
         // deliberate override (`signpslt` with `allow_high_fee`) lifts it (docs/SIGNER.md, section 6).
         set(
@@ -2043,9 +2139,14 @@ pub fn pslt_json(f: &Pslt, net: Network, review: Option<&PsltReview>) -> Value {
     v
 }
 
+// With the other tests: a page's test reads this file up to the first of them (errorreason.test.ts).
+#[cfg(test)]
+mod savings_height;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ltr_consensus::testkit::private_network;
 
     #[test]
     fn a_raised_rate_never_overflows_on_a_lying_node() {
@@ -2213,21 +2314,31 @@ mod tests {
         // covers: [LOCK-5] [WAL-12]
         // On main and devnet version 0x04 is reserved (anyone-can-spend): a review must not call
         // it a hybrid savings lock.
+        let next = |n: Network| ltr_consensus::params(n).witness_rules(1);
         for net in [Network::Main, Network::Devnet] {
-            let v = pslt_json(&pslt_paying_version_4(net), net, None);
+            let v = pslt_json(&pslt_paying_version_4(net), net, next(net), None);
             assert_eq!(v["outputs"][0]["kind"], json!("reserved"), "{net:?}: {v}");
             assert_eq!(v["inputs"][0]["kind"], json!("p2pqh"));
         }
         let v = pslt_json(
             &pslt_paying_version_4(Network::Regtest),
             Network::Regtest,
+            next(Network::Regtest),
             None,
         );
         assert_eq!(v["outputs"][0]["kind"], json!("hybrid"), "{v}");
+        // From a later height on, by the rules of the block the PSLT is for.
+        let later = private_network(Network::Devnet, Some(500));
+        for (height, kind) in [(499, "reserved"), (500, "hybrid")] {
+            let f = pslt_paying_version_4(Network::Devnet);
+            let v = pslt_json(&f, Network::Devnet, later.witness_rules(height), None);
+            assert_eq!(v["outputs"][0]["kind"], json!(kind), "at {height}: {v}");
+        }
         // A regtest PSLT shown by a service on main: not active there.
         let v = pslt_json(
             &pslt_paying_version_4(Network::Regtest),
             Network::Main,
+            next(Network::Regtest),
             None,
         );
         assert_eq!(v["network_matches"], json!(false));

@@ -24,8 +24,8 @@ use ltr_primitives::{
 use ltr_wallet::file::KdfParams;
 use ltr_wallet::wallet::{BACKUP_REMINDER_SECS, CSV_COLUMNS, STUCK_PAYMENT_SECS, WalletEventKind};
 use ltr_wallet::{
-    ChainSource, KeyChain, Mnemonic, TxStatus, Wallet, WalletError, WalletOptions, WatchKey, sync,
-    verify_message,
+    ChainSource, CoinControl, KeyChain, Mnemonic, SpendOptions, TxStatus, Wallet, WalletError,
+    WalletOptions, WatchKey, sync, verify_message,
 };
 
 const NET: Network = Network::Regtest;
@@ -109,6 +109,169 @@ fn pay(w: &Mutex<Wallet>, n: &Node, to: &Address, units: u64) -> Transaction {
     n.submit_tx(tx.clone()).unwrap();
     g.record_sent(&tx).unwrap();
     tx
+}
+
+/// The status `w` shows for `tx`.
+fn status(w: &Mutex<Wallet>, tx: &Transaction) -> TxStatus {
+    let txid = tx.txid();
+    let g = w.lock().unwrap();
+    let found = g.history().into_iter().find(|s| s.txid == txid);
+    found.unwrap().status
+}
+
+/// The payments `w` offers the node again now.
+fn offered(w: &Mutex<Wallet>) -> Vec<Txid> {
+    let txs = w.lock().unwrap().take_payments_to_offer_again();
+    txs.iter().map(Transaction::txid).collect()
+}
+
+/// A payment names the tip it was made at as its lock time ([TX-8]): after a deeper reorganisation the node
+/// cannot take it back into its mempool until the new chain is as high. It stays pending in the wallet that
+/// made it, with the received payment it spends, and is offered to the node again then; a payment only
+/// received is dropped as before.
+#[test]
+fn own_payments_a_reorganisation_took_out_are_offered_again_at_their_lock_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let n = node(dir.path());
+    let [a, b, c] = [("a", 1), ("b", 2), ("c", 3)].map(|(name, seed)| hd(dir.path(), name, seed));
+    let address = |w: &Mutex<Wallet>| w.lock().unwrap().new_address(KeyChain::Receive).unwrap();
+    n.generate(101, &address(&a).lock(), 1_000_000).unwrap();
+    n.generate(9, &other(), 1_000_000).unwrap();
+    sync_ok(&a, &n);
+    let first = pay(&a, &n, &address(&b), 10 * COIN);
+    n.generate(1, &other(), 1_000_000).unwrap();
+    sync_ok(&b, &n);
+    let second = pay(&b, &n, &address(&c), 4 * COIN);
+    n.generate(1, &other(), 1_000_000).unwrap();
+    for w in [&a, &b, &c] {
+        sync_ok(w, &n);
+    }
+    assert_eq!((first.lock_time, second.lock_time), (110, 111));
+
+    // Blocks 105..=112 go, and both payments with them: the node has neither.
+    let elsewhere = TestKey::new(201).lock();
+    let h105 = n.state().chain.block_hash(105).unwrap();
+    n.invalidate_block(h105).unwrap();
+    for blocks in [0, 5] {
+        n.generate(blocks, &elsewhere, 1_000_000).unwrap();
+        assert!(n.state().mempool.is_empty());
+        for w in [&a, &b, &c] {
+            sync_ok(w, &n);
+            assert!(offered(w).is_empty(), "no lock time is reached");
+        }
+        assert_eq!(status(&a, &first), TxStatus::Pending);
+        assert_eq!(status(&b, &first), TxStatus::Pending);
+        assert_eq!(status(&b, &second), TxStatus::Pending);
+        assert_eq!(status(&c, &second), TxStatus::Dropped, "only received");
+    }
+    let spent = first.inputs[0].prevout;
+    let free = |w: &Mutex<Wallet>| {
+        w.lock()
+            .unwrap()
+            .utxos()
+            .iter()
+            .any(|u| u.outpoint == spent)
+    };
+    assert!(!free(&a), "no other payment is built with its coins");
+
+    // At 110 the first one can be mined in the next block, the second one cannot yet.
+    n.generate(1, &other(), 1_000_000).unwrap();
+    for w in [&a, &b] {
+        sync_ok(w, &n);
+        assert_eq!(offered(w), [first.txid()]);
+    }
+    n.submit_tx(first.clone()).unwrap();
+    for w in [&a, &b] {
+        w.lock().unwrap().offered_again(&first.txid(), true);
+        sync_ok(w, &n);
+        assert_eq!(status(w, &first), TxStatus::Pending);
+        assert!(offered(w).is_empty(), "offered once");
+    }
+    n.generate(1, &other(), 1_000_000).unwrap();
+    for w in [&a, &b] {
+        sync_ok(w, &n);
+        assert!(matches!(
+            status(w, &first),
+            TxStatus::Confirmed { height: 111, .. }
+        ));
+    }
+
+    // Then the second: offered until the node was reached, and dropped once the node refused it.
+    for answered in [false, true] {
+        assert_eq!(offered(&b), [second.txid()], "answered {answered}");
+        b.lock().unwrap().offered_again(&second.txid(), answered);
+        sync_ok(&b, &n);
+    }
+    assert_eq!(status(&b, &second), TxStatus::Dropped);
+    assert_eq!(offered(&b), []);
+
+    // A second reorganisation takes the first out again: offered once more.
+    let h108 = n.state().chain.block_hash(108).unwrap();
+    n.invalidate_block(h108).unwrap();
+    sync_ok(&a, &n);
+    assert_eq!(status(&a, &first), TxStatus::Pending);
+    n.generate(3, &TestKey::new(202).lock(), 1_000_000).unwrap();
+    sync_ok(&a, &n);
+    assert_eq!(offered(&a), [first.txid()]);
+}
+
+/// What a reorganisation makes impossible is dropped at once, not offered: a payment whose coin was made in a
+/// block that is gone, and one whose coin another payment of the same wallet has spent since.
+#[test]
+fn a_payment_that_lost_its_coin_in_a_reorganisation_is_not_offered_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let n = node(dir.path());
+    let a = hd(dir.path(), "a", 1);
+    let own = a.lock().unwrap().new_address(KeyChain::Receive).unwrap();
+    let to = Address::from_lock(&other(), NET).unwrap();
+    n.generate(120, &own.lock(), 1_000_000).unwrap();
+    sync_ok(&a, &n);
+    let coin = |height: u32| {
+        let hash = n.state().chain.block_hash(height).unwrap();
+        let block = n.state().chain.read_block(&hash).unwrap().unwrap();
+        OutPoint::new(block.txs[0].txid(), 0)
+    };
+    let spend = |w: &Mutex<Wallet>, coin: OutPoint, units: u64| {
+        let mut g = w.lock().unwrap();
+        let options = SpendOptions {
+            coins: CoinControl {
+                inputs: vec![coin],
+                spend_only: true,
+            },
+            ..SpendOptions::default()
+        };
+        let mut f = g
+            .create_pslt_with(&[(to, Amount::from_units(units))], 2, &options)
+            .unwrap();
+        g.sign_pslt(&mut f).unwrap();
+        let tx = f.finalize().unwrap();
+        n.submit_tx(tx.clone()).unwrap();
+        g.record_sent(&tx).unwrap();
+        tx
+    };
+    let (early, late) = (coin(1), coin(15));
+    let paid = spend(&a, early, COIN);
+    let lost = spend(&a, late, COIN);
+    n.generate(1, &other(), 1_000_000).unwrap();
+    sync_ok(&a, &n);
+
+    let h10 = n.state().chain.block_hash(10).unwrap();
+    n.invalidate_block(h10).unwrap();
+    n.generate(95, &TestKey::new(201).lock(), 1_000_000)
+        .unwrap(); // to 104: below the lock time of both, 120
+    sync_ok(&a, &n);
+    assert_eq!(status(&a, &paid), TxStatus::Pending);
+    assert_eq!(status(&a, &lost), TxStatus::Dropped, "its coin is gone");
+
+    // The same wallet on another device pays with the first one's coin.
+    let copy = hd(dir.path(), "copy", 1);
+    copy.lock().unwrap().new_address(KeyChain::Receive).unwrap();
+    sync_ok(&copy, &n);
+    let instead = spend(&copy, early, 2 * COIN);
+    sync_ok(&a, &n);
+    assert_eq!(status(&a, &instead), TxStatus::Pending);
+    assert_eq!(status(&a, &paid), TxStatus::Dropped);
+    assert_eq!(offered(&a), []);
 }
 
 #[test]

@@ -27,6 +27,7 @@ LOCAL_POLICY = {
     "CHAIN-5": "pruning: which block files a node keeps is its own choice",
     "CHAIN-6": "UTXO snapshots: which UTXO set a node starts from is its own choice; background validation re-checks it",
     "CHAIN-7": "storage integrity: when a node stops trusting its own data directory is its own choice",
+    "CHAIN-8": "upgrading past a rule's height: when a node judges its stored blocks again is its own choice",
 }
 # Consensus rules the Python reference does not check yet, and why.
 KNOWN_GAPS = {

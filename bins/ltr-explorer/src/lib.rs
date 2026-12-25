@@ -825,6 +825,12 @@ impl Explorer {
         self.params.network
     }
 
+    /// The witness rules of the block after the index's tip, by which locks are named.
+    pub(crate) fn next_rules(&self) -> Result<ltr_consensus::WitnessRules> {
+        let next = self.index.tip()?.map_or(0, |(h, _)| h.saturating_add(1));
+        Ok(self.params.witness_rules(next))
+    }
+
     /// The mempool as last seen.
     pub fn mempool(&self) -> Arc<MempoolView> {
         self.mempool_read().0
