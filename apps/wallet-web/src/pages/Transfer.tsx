@@ -10,6 +10,7 @@ import { cameraAvailable, QrScanner } from "../scan";
 import { useLoaded } from "../wallet";
 import { errorText, type PaymentLine, PaymentLedger, Section } from "./common";
 import { t } from "../i18n/t";
+import { SavingsNotices } from "../savingsNotice";
 
 /** Show a payment (PSLT) as an animated QR code for another device to read. */
 function ShowPayment({ initial }: { initial: string }) {
@@ -244,6 +245,7 @@ function ReadPayment() {
               </ul>
             </div>
           )}
+          <SavingsNotices decoded={result.decoded} />
           <PaymentLedger
             lines={numbered(t("transfer.pays"), away)}
             rest={[

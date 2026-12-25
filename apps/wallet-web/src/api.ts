@@ -373,6 +373,9 @@ export type Decoded = {
   /** Why this wallet would refuse to sign it as it is (SPEC [WAL-4]), from its own review; any warning
    * means it will refuse. */
   warnings?: string[];
+  /** What to know before signing that is no refusal, by name (`notices` says the same in English): an older
+   * wallet service sends none. `output` counts from 0; `known` false: a signer that follows no chain. */
+  notice_items?: { kind: "savings_not_active"; output: number; from: number | null; known: boolean }[];
 } & Amounts<"fee"> &
   /** With a wallet: `sent` is its own money going to others (not its change, not the fee); `leaves_wallet`
    * is its inputs less its own outputs (`sent` and the fee it pays). */

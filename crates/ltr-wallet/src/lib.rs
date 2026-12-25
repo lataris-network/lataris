@@ -43,7 +43,8 @@ pub use mnemonic::Mnemonic;
 pub use multisig::{MULTISIG_ACCOUNT, MultisigSetup};
 pub use payreq::{Invoice, InvoiceState, InvoiceStatus, PaymentUri};
 pub use pslt::{
-    Destination, MAX_FEE_RATE, OutputRole, Pslt, PsltReview, Refusal, TreeInput, UnknownRecords,
+    Destination, MAX_FEE_RATE, OutputRole, Pslt, PsltReview, Refusal, SavingsNotice, TreeInput,
+    UnknownRecords,
 };
 pub use savings::{SavingsKey, SavingsKind, SavingsPath};
 pub use store::{TxRecord, TxStatus};

@@ -242,14 +242,42 @@ pub struct PsltReview {
     pub savings_height: (Option<u32>, bool),
 }
 
+/// One of [`PsltReview::notices`] by its parts, for a screen that words it in its own language: an output
+/// that pays a savings key of this wallet where savings outputs are not, or are not known to be, protected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SavingsNotice {
+    /// The output's place in the transaction.
+    pub output: usize,
+    /// The height the savings rules apply from in this release, if it sets one.
+    pub from: Option<u32>,
+    /// `true`: the wallet follows the chain and knows that height is not reached; `false`: it follows no
+    /// chain (an offline signer) and cannot tell.
+    pub known: bool,
+}
+
 impl PsltReview {
+    /// [`Self::notices`] by their parts, one for each, in the same order.
+    pub fn savings_notices(&self) -> Vec<SavingsNotice> {
+        let (from, known) = self.savings_height;
+        self.open_savings
+            .iter()
+            .map(|&output| SavingsNotice {
+                output,
+                from,
+                known,
+            })
+            .collect()
+    }
+
     /// What the signer should know before it signs, though it is no reason to refuse: for each of
     /// [`Self::open_savings`], who could take it.
     pub fn notices(&self) -> Vec<String> {
-        let (from, known) = self.savings_height;
-        let from = from.map_or_else(|| "a later height".to_owned(), |h| format!("height {h}"));
-        let text = |i: &usize| {
-            if known {
+        let text = |n: SavingsNotice| {
+            let i = n.output;
+            let from = n
+                .from
+                .map_or_else(|| "a later height".to_owned(), |h| format!("height {h}"));
+            if n.known {
                 format!(
                     "output {i} pays a savings key of this wallet, but savings outputs are \
                      protected only from {from} on, which the chain has not reached: until then \
@@ -265,7 +293,7 @@ impl PsltReview {
                 )
             }
         };
-        self.open_savings.iter().map(text).collect()
+        self.savings_notices().into_iter().map(text).collect()
     }
 
     /// The fee rate in units per vB, rounded up.

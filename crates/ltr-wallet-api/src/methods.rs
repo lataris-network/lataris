@@ -1971,6 +1971,11 @@ fn refusal_json(k: ltr_wallet::Refusal) -> Value {
     o
 }
 
+/// A notice by name, as [`refusal_json`] gives a refusal.
+fn notice_json(n: ltr_wallet::SavingsNotice) -> Value {
+    json!({ "kind": "savings_not_active", "output": n.output, "from": n.from, "known": n.known })
+}
+
 /// The signatures of a PSLT that verify (review finding M4: a witness that is only there is no
 /// signature), counted input by input against what each needs.
 struct SignatureCount {
@@ -2128,6 +2133,9 @@ pub fn pslt_json(
         set(&mut v, "warnings", json!(warnings));
         // What to know before signing that is no refusal: any `warnings` means `signpslt` refuses.
         set(&mut v, "notices", json!(r.notices()));
+        // The same notices by name, one for each, for a screen in its own language.
+        let items: Vec<Value> = r.savings_notices().into_iter().map(notice_json).collect();
+        set(&mut v, "notice_items", json!(items));
         // The same refusal by name, for a screen in its own language, and whether only a separate,
         // deliberate override (`signpslt` with `allow_high_fee`) lifts it (docs/SIGNER.md, section 6).
         set(
@@ -2349,6 +2357,36 @@ mod tests {
         };
         assert_eq!(lock_kind(&lock, false), "reserved");
         assert_eq!(lock_kind(&lock, true), "p2slh");
+    }
+
+    /// `decodepslt` gives each notice by name too, in the order of the sentences.
+    #[test]
+    fn a_notice_is_given_by_name_beside_its_sentence() {
+        // covers: [WAL-12]
+        let f = pslt_paying_version_4(Network::Devnet);
+        let rules = ltr_consensus::params(Network::Devnet).witness_rules(1);
+        for (from, known) in [(Some(500), true), (Some(500), false), (None, true)] {
+            let review = PsltReview {
+                destinations: Vec::new(),
+                false_change: Vec::new(),
+                own_inputs: Vec::new(),
+                leaves_wallet: Amount::ZERO,
+                sent_away: Amount::ZERO,
+                fee: None,
+                signed_weight: 4,
+                unsized_inputs: Vec::new(),
+                verified: true,
+                own_paths: Vec::new(),
+                open_savings: vec![0, 2],
+                savings_height: (from, known),
+            };
+            let v = pslt_json(&f, Network::Devnet, rules, Some(&review));
+            let item = |output: usize| json!({ "kind": "savings_not_active", "output": output, "from": from, "known": known });
+            assert_eq!(v["notice_items"], json!([item(0), item(2)]), "{v}");
+            assert_eq!(v["notices"], json!(review.notices()), "{v}");
+        }
+        let v = pslt_json(&f, Network::Devnet, rules, None);
+        assert_eq!(v.get("notice_items"), None, "{v}");
     }
 
     #[test]

@@ -705,6 +705,7 @@ export const ko: Readonly<Record<string, string>> = {
   "download.first.testnet": "[테스트넷](/testnet)에서 **테스트 코인 받기**를 누르면 파우셋에서 {amount} LTR 코인을 보내며, 약 1분 안에 도착합니다. 테스트넷 코인은 가치가 없습니다.",
   "wallets.lede": "키는 내 컴퓨터에 머뭅니다. 그곳에서 지갑 서비스가 실행되고, 그 위에 웹 지갑과 명령줄이 있습니다. 모든 키는 24개 복구 단어에서 나옵니다.",
   "wallets.desktop.title": "데스크톱 앱",
+  "wallets.desktop.tor": "**Tor 사용**을 켜면(설정에 있으며 기본값은 꺼짐), 앱 자체 노드와 앱의 스왑, 업데이트 확인은 이미 실행 중인 Tor 프로그램을 거칩니다. Tor 프로그램이 응답하지 않으면 그중 어느 것도 직접 연결하지 않습니다.",
 
   "wallets.web.title": "웹 지갑: 소액용",
   "wallets.web.p1": "웹 지갑은 브라우저에서 실행됩니다. 메인 네트워크용 [wallet.lataris.com에서 열기](url:wallet) 또는 테스트넷의 테스트 코인용 [testnet-wallet.lataris.com](url:testnetwallet)을 이용하세요. 또한 `ltr-walletd`가 사용자 컴퓨터의 루프백에서 제공하고 일회용 링크로 로그인하는 지갑을 사용할 수도 있습니다. 소액의 일상적인 금액에 사용하세요. 더 큰 금액은 오프라인이나 멀티시그로 보관하세요.",
@@ -796,6 +797,7 @@ export const ko: Readonly<Record<string, string>> = {
   "wallets.multisig.p2": "출력은 N개 서명 중 M개를 요구할 수 있으며 N은 최대 16입니다. 명령줄에서 멀티시그 지갑은 임계값과, 공동 서명자마다 합의한 순서의 키 묶음 하나입니다. 키를 갖지 않는 코디네이터가 될 수도 있습니다. 코디네이터는 PSLT를 만들고 서명된 사본을 결합합니다. 각 공동 서명자는 자신의 설정으로 잔돈을 알아보므로, 코디네이터는 잔돈을 다른 곳으로 돌릴 수 없습니다. 같은 키를 두 번 나열한 설정은 거부됩니다.",
   "node.lede": "Lataris를 내 컴퓨터에서 실행하세요. 데스크톱 앱이나 명령줄의 노드로 가능합니다. 노드는 모든 블록과 모든 결제를 스스로 규칙에 따라 검사합니다.",
   "node.desktop.title": "데스크톱 앱 다운로드",
+  "node.desktop.tor": "앱 자체 노드를 이미 실행 중인 Tor 프로그램을 거쳐 실행하려면 설정에서 **Tor 사용**을 켜세요. 기본값은 꺼짐입니다.",
 
   "node.networks.title": "네트워크",
   "node.networks.caption": "세 네트워크",
@@ -856,6 +858,7 @@ export const ko: Readonly<Record<string, string>> = {
   "node.privacy.proxy": "`--proxy 127.0.0.1:9050`은 모든 아웃바운드 연결을 Tor(또는 다른 SOCKS5 프록시)로 보내며 피어마다 회로 하나를 씁니다. 그 뒤 `--listen`을 추가하지 않으면 노드는 수신을 중단합니다.",
   "node.privacy.names": "어니언과 I2P 피어는 이름으로 동작하며(`--addnode <name>.onion`), 각 프록시에는 `--onion`과 `--i2pproxy`를 씁니다.",
   "node.privacy.inbound": "**Tor를 통한 인바운드:** `--onionbind 127.0.0.1:<port>`는 어니언 서비스가 가리킬 두 번째 P2P 리스너를 엽니다. 그 피어는 어니언 피어로 계산되고 IP 차단과 따로 관리되며, `--externalip <name>.onion`이 서비스를 알립니다.",
+  "node.privacy.torcontrol": "`--torcontrol 127.0.0.1:9051`을 지정하면 노드가 이미 실행 중인 Tor 프로그램의 제어 포트를 통해 자체 어니언 서비스를 설정합니다. 어니언 주소는 다시 시작해도 그대로입니다.",
   "node.privacy.onlynet": "`--onlynet onion`(반복 가능: `ipv4`, `ipv6`, `onion`, `i2p`)은 해당 네트워크에만 연결합니다. 시드, `--addnode`, 자동 연결 모두 해당하며, IPv4나 IPv6가 허용되지 않으면 DNS 조회도 하지 않습니다. 클리어넷 리스너는 닫지 않습니다. Tor 전용 노드에는 `--tor-only`를 사용하세요. 이는 Tor의 SOCKS5 포트를 통한 `--onlynet onion`으로, 클리어넷 리스너와 DNS 조회가 없고, 클리어넷 `--addnode`나 `--connect`가 있으면 시작을 거부합니다. `--i2p-only`는 I2P에서 같은 일을 합니다.",
   "node.privacy.asmap": "`--asmap <file>`은 피어를 주소 접두사가 아니라 자율 시스템별로 묶어, 한 제공자의 주소가 차지하는 슬롯이 줄어듭니다. 접두사 목록은 SHA-256 체크섬과 함께 직접 제공합니다.",
   "node.privacy.deploy": "테스트넷의 공개 서비스를 직접 운영하려면 [테스트넷](/testnet#deploy)을 참고하세요.",
@@ -1094,6 +1097,8 @@ export const ko: Readonly<Record<string, string>> = {
   "faq.keeps.faucet": "**파우셋**은 한도를 적용하기 위해 24시간 동안 주소별 및 클라이언트 네트워크별(IPv4 주소 또는 IPv6 /64) 요청 횟수를 보관합니다.",
   "faq.keeps.wallet": "[wallet.lataris.com](url:wallet) 및 [testnet-wallet.lataris.com](url:testnetwallet)을 지원하는 **지갑 서비스**는 웹 지갑이 코인과 내역을 확인하도록 요청한 주소를 봅니다. 해당 요청의 로그는 보관하지 않습니다.",
   "faq.keeps.language": "**언어 힌트**는 로컬 파일에서 방문자 주소의 국가를 조회하며 아무것도 보관하지 않습니다. [IP Geolocation by DB-IP](https://db-ip.com) (CC BY 4.0).",
+  "faq.ip.q": "네트워크에서 제 IP 주소가 보입니까?",
+  "faq.ip.a": "노드가 Tor 프로그램을 거치지 않으면, 노드가 연결하는 피어에게 IP 주소가 보입니다. 데스크톱 앱에서는 설정의 **Tor 사용**(기본값은 꺼짐)이 앱 자체 노드를 이미 실행 중인 Tor 프로그램을 거치게 합니다. 명령줄은 [노드 실행](/run-a-node#privacy)을 참조하세요. Tor 프로그램을 통해 연결되는 피어에게는 IP 주소가 보이지 않으며, 사용 중인 네트워크에는 Tor 쪽 연결이 보입니다. Tor 프로그램은 전송되는 내용을 숨기지 않습니다. 모든 결제는 체인에 공개되고, 피어는 노드가 가장 먼저 보내는 거래와 노드가 온라인인 시간을 봅니다. 휴대전화 앱에는 Tor 설정이 없습니다.",
   "faq.updates.q": "데스크톱 앱은 업데이트를 확인합니까?",
   "faq.updates.a": "하루에 한 번 lataris.com에 요청해 최신 버전을 표시하는 작은 서명 파일을 가져옵니다. 요청에는 쿠키가 포함되지 않으며 일반 User-Agent를 사용하고, 사용자의 주소, 키, 식별자 등은 전송되지 않습니다. 새 버전이나 사용 중인 버전의 수정된 빌드가 있으면 앱에 [다운로드 페이지](/download)로 연결되는 알림이 표시됩니다. 앱은 업데이트를 직접 설치하지 않습니다. 앱의 설정에서 업데이트 확인을 끄십시오.",
   "faq.report.q": "보안 문제를 어떻게 보고합니까?",

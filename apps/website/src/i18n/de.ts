@@ -705,6 +705,7 @@ export const de: Readonly<Record<string, string>> = {
   "download.first.testnet": "Im [Testnetz](/testnet) sendet **Test-Coins holen** Ihnen {amount} LTR vom Faucet; sie kommen in etwa einer Minute an. Testnetz-Coins haben keinen Wert.",
   "wallets.lede": "Ihre Schlüssel bleiben auf Ihrem eigenen Computer. Dort läuft ein Wallet-Dienst, mit einer Web-Wallet und einer Kommandozeile obendrauf. Jeder Schlüssel stammt aus 24 Wiederherstellungswörtern.",
   "wallets.desktop.title": "Die Desktop-App",
+  "wallets.desktop.tor": "Ist **Tor verwenden** eingeschaltet (in den Einstellungen, standardmäßig aus), laufen der eigene Node der App, ihre Swaps und ihre Suche nach Updates über ein Tor, das bereits läuft. Antwortet Tor nicht, verbindet sich nichts davon direkt.",
 
   "wallets.web.title": "Die Web-Wallet: für kleine Beträge",
   "wallets.web.p1": "Die Web-Wallet läuft in Ihrem Browser. [Öffnen Sie sie auf wallet.lataris.com](url:wallet) für das Hauptnetz oder auf [testnet-wallet.lataris.com](url:testnetwallet) für Test-Coins im Testnetz. Sie können auch die Wallet verwenden, die `ltr-walletd` auf Ihrer eigenen Maschine über Loopback bereitstellt und bei der Sie sich mit einem Einmal-Link anmelden. Nutzen Sie sie für kleine, alltägliche Beträge. Größere Beträge bewahren Sie offline oder in Multisig auf.",
@@ -796,6 +797,7 @@ export const de: Readonly<Record<string, string>> = {
   "wallets.multisig.p2": "Ein Output kann M von N Signaturen verlangen, mit N bis zu 16. Auf der Kommandozeile ist eine Multisig-Wallet ein Schwellenwert und ein Schlüsselbündel pro Mitunterzeichner, in vereinbarter Reihenfolge. Sie kann auch ein Koordinator sein, der keinen Schlüssel hält: Er baut das PSLT und kombiniert die signierten Kopien. Jeder Mitunterzeichner erkennt sein Wechselgeld anhand seiner eigenen Einrichtung, sodass ein Koordinator es nicht umleiten kann. Eine Einrichtung, die einen Schlüssel zweimal auflistet, wird abgelehnt.",
   "node.lede": "Betreiben Sie Lataris auf Ihrem eigenen Computer: die Desktop-App oder den Node von der Kommandozeile. Ein Node prüft jeden Block und jede Zahlung selbst anhand der Regeln.",
   "node.desktop.title": "Die Desktop-App herunterladen",
+  "node.desktop.tor": "Um den eigenen Node der App über ein Tor zu betreiben, das bereits läuft, schalten Sie in den Einstellungen **Tor verwenden** ein; es ist standardmäßig aus.",
 
   "node.networks.title": "Netzwerke",
   "node.networks.caption": "Die drei Netzwerke",
@@ -856,6 +858,7 @@ export const de: Readonly<Record<string, string>> = {
   "node.privacy.proxy": "`--proxy 127.0.0.1:9050` leitet jede ausgehende Verbindung über Tor (oder einen anderen SOCKS5-Proxy), ein Circuit pro Peer. Der Node hört dann nicht mehr zu, es sei denn, Sie fügen `--listen` hinzu.",
   "node.privacy.names": "Onion- und I2P-Peers funktionieren über den Namen (`--addnode <name>.onion`), mit `--onion` und `--i2pproxy` für ihre Proxys.",
   "node.privacy.inbound": "**Eingehend über Tor:** `--onionbind 127.0.0.1:<port>` öffnet einen zweiten P2P-Listener, auf den Ihr Onion-Dienst zeigt. Seine Peers zählen als Onion-Peers, getrennt von IP-Sperren, und `--externalip <name>.onion` kündigt den Dienst an.",
+  "node.privacy.torcontrol": "`--torcontrol 127.0.0.1:9051` lässt den Node seinen eigenen Onion-Dienst über den Control-Port eines bereits laufenden Tor einrichten. Die Onion-Adresse bleibt von einem Start zum nächsten dieselbe.",
   "node.privacy.onlynet": "`--onlynet onion` (wiederholbar: `ipv4`, `ipv6`, `onion`, `i2p`) wählt nur diese Netzwerke an: Seeds, `--addnode` und automatische Verbindungen gleichermaßen, ohne DNS-Abfrage, sofern nicht IPv4 oder IPv6 erlaubt ist. Es schließt den Clearnet-Listener nicht: für einen reinen Tor-Node nutzen Sie `--tor-only`, das ist `--onlynet onion` über den SOCKS5-Port von Tor ohne Clearnet-Listener, ohne DNS-Abfragen und mit Startverweigerung bei einem Clearnet-`--addnode` oder -`--connect`; `--i2p-only` tut dasselbe auf I2P.",
   "node.privacy.asmap": "`--asmap <file>` gruppiert Peers nach autonomem System statt nach Adresspräfix, sodass die Adressen eines Anbieters weniger Plätze belegen. Sie liefern die Präfixliste mit einer SHA-256-Prüfsumme.",
   "node.privacy.deploy": "Wenn Sie die öffentlichen Dienste des Testnetzes selbst betreiben möchten, siehe [Testnetz](/testnet#deploy).",
@@ -1104,6 +1107,8 @@ export const de: Readonly<Record<string, string>> = {
   "faq.keeps.faucet": "**Der Faucet** speichert über 24 Stunden die Anzahl der Ansprüche für jede Adresse und jedes Client-Netzwerk (eine IPv4-Adresse oder ein IPv6-/64-Präfix), um seine Limits durchzusetzen.",
   "faq.keeps.wallet": "**Der Wallet-Dienst** hinter [wallet.lataris.com](url:wallet) und [testnet-wallet.lataris.com](url:testnetwallet) sieht die Adressen, nach denen eine Web-Wallet fragt, um mit ihren Coins und ihrem Verlauf zu antworten. Er speichert keine Protokolle dieser Anfragen.",
   "faq.keeps.language": "**Der Sprachhinweis** ermittelt das Land zur Adresse eines Besuchers anhand einer lokalen Datei und speichert nichts. [IP-Geolokalisierung von DB-IP](https://db-ip.com) (CC BY 4.0).",
+  "faq.ip.q": "Sieht das Netzwerk meine IP-Adresse?",
+  "faq.ip.a": "Die Peers, mit denen sich Ihr Node verbindet, sehen Ihre IP-Adresse, es sei denn, der Node geht über Tor. In der Desktop-App leitet **Tor verwenden** in den Einstellungen (standardmäßig aus) den eigenen Node der App über ein Tor, das bereits läuft; für die Kommandozeile siehe [Einen Node betreiben](/run-a-node#privacy). Über Tor erreichte Peers sehen Ihre IP-Adresse nicht, und das Netzwerk, in dem Sie sich befinden, sieht Verbindungen zu Tor. Tor verbirgt nicht, was gesendet wird: Jede Zahlung ist in der Chain öffentlich, und Peers sehen die Transaktionen, die Ihr Node zuerst sendet, und die Zeiten, zu denen er online ist. Die Telefon-Apps haben keine Tor-Einstellung.",
   "faq.updates.q": "Sucht die Desktop-App nach Updates?",
   "faq.updates.a": "Einmal täglich fragt sie lataris.com nach einer kleinen signierten Datei, die die neueste Version angibt. Die Anfrage enthält weder ein Cookie noch persönliche Daten, sondern nur einen allgemeinen User-Agent: keine Adresse, keinen Schlüssel und keine Kennung. Wenn eine neuere Version oder ein korrigierter Build Ihrer eigenen Version verfügbar ist, zeigt die App einen Hinweis mit einem Link zur [Download-Seite](/download) an; sie installiert niemals selbst etwas. Deaktivieren Sie die Prüfung in den Einstellungen der App.",
   "faq.report.q": "Wie melde ich ein Sicherheitsproblem?",

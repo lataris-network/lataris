@@ -83,6 +83,7 @@ export const qas = (x: I18n): Qa[] => [
       </>
     ),
   },
+  { id: "ip", q: x.t("faq.ip.q"), a: <p>{x.rich("faq.ip.a")}</p> },
   { id: "updates", q: x.t("faq.updates.q"), a: <p>{x.rich("faq.updates.a")}</p> },
   { id: "report", q: x.t("faq.report.q"), a: <p>{x.rich("faq.report.a")}</p> },
   { id: "code", q: x.t("faq.code.q"), a: <p>{x.rich("faq.code.a")}</p> },

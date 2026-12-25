@@ -7,7 +7,7 @@ export function WalletsPage() {
   const x = useI18n();
   return (
     <Page path="/wallets" lede={x.t("wallets.lede")}>
-      <DesktopDownload title={x.t("wallets.desktop.title")} />
+      <DesktopDownload title={x.t("wallets.desktop.title")} item={x.rich("wallets.desktop.tor")} />
 
       <Section id="web" title={x.t("wallets.web.title")}>
         <p>{x.rich("wallets.web.p1")}</p>

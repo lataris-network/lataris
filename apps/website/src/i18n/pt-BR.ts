@@ -705,6 +705,7 @@ export const ptBR: Readonly<Record<string, string>> = {
   "download.first.testnet": "Na [rede de teste](/testnet), **Obter moedas de teste** envia {amount} LTR do faucet para você; elas chegam em cerca de um minuto. As moedas da rede de teste não têm valor.",
   "wallets.lede": "Suas chaves ficam no seu próprio computador. Um serviço de carteira roda ali, com uma carteira web e uma linha de comando por cima. Toda chave vem de 24 palavras de recuperação.",
   "wallets.desktop.title": "O aplicativo para desktop",
+  "wallets.desktop.tor": "Com **Usar Tor** ligado (em Configurações, desligado por padrão), o próprio nó do aplicativo, seus swaps e sua verificação de atualizações passam por um Tor que já está em execução. Se o Tor não responder, nenhum deles se conecta diretamente.",
 
   "wallets.web.title": "A carteira web: para valores pequenos",
   "wallets.web.p1": "A carteira web roda no seu navegador. [Abra em wallet.lataris.com](url:wallet) para a rede principal, ou [testnet-wallet.lataris.com](url:testnetwallet) para as moedas de teste da Rede de teste. Você também pode usar a carteira servida pelo `ltr-walletd` na sua própria máquina, em loopback, e que autentica você por meio de um link de uso único. Use-a para valores pequenos do dia a dia. Guarde valores maiores offline ou em multiassinatura.",
@@ -796,6 +797,7 @@ export const ptBR: Readonly<Record<string, string>> = {
   "wallets.multisig.p2": "Uma saída pode exigir M de N assinaturas, com N até 16. Na linha de comando, uma carteira multiassinatura é um limiar e um pacote de chaves por cossignatário, em uma ordem combinada. Ela também pode ser um coordenador, que não tem nenhuma chave: ele monta o PSLT e combina as cópias assinadas. Cada cossignatário reconhece o troco pela sua própria configuração, então um coordenador não consegue redirecioná-lo. Uma configuração que lista uma chave duas vezes é recusada.",
   "node.lede": "Execute a Lataris no seu próprio computador: o aplicativo para desktop, ou o nó pela linha de comando. Um nó verifica por conta própria cada bloco e cada pagamento contra as regras.",
   "node.desktop.title": "Baixe o aplicativo para desktop",
+  "node.desktop.tor": "Para executar o próprio nó do aplicativo por um Tor que já está em execução, ligue **Usar Tor** em Configurações; ele vem desligado por padrão.",
 
   "node.networks.title": "Redes",
   "node.networks.caption": "As três redes",
@@ -856,6 +858,7 @@ export const ptBR: Readonly<Record<string, string>> = {
   "node.privacy.proxy": "`--proxy 127.0.0.1:9050` faz toda conexão de saída passar pelo Tor (ou outro proxy SOCKS5), um circuito por par. O nó então deixa de escutar, a menos que você adicione `--listen`.",
   "node.privacy.names": "Pares onion e I2P funcionam por nome (`--addnode <name>.onion`), com `--onion` e `--i2pproxy` para seus proxies.",
   "node.privacy.inbound": "**Entrada pelo Tor:** `--onionbind 127.0.0.1:<port>` abre um segundo ouvinte P2P para o seu serviço onion apontar. Seus pares contam como pares onion, mantidos à parte dos banimentos por IP, e `--externalip <name>.onion` anuncia o serviço.",
+  "node.privacy.torcontrol": "`--torcontrol 127.0.0.1:9051` permite que o nó configure o seu próprio serviço onion pela porta de controle de um Tor que já está em execução. O endereço onion continua o mesmo de uma inicialização para a outra.",
   "node.privacy.onlynet": "`--onlynet onion` (repetível: `ipv4`, `ipv6`, `onion`, `i2p`) disca apenas essas redes: seeds, `--addnode` e conexões automáticas igualmente, sem consulta DNS a menos que IPv4 ou IPv6 seja permitido. Ele não fecha o ouvinte de clearnet: para um nó somente Tor use `--tor-only`, que é `--onlynet onion` pela porta SOCKS5 do Tor sem ouvinte de clearnet, sem consultas DNS e com recusa de iniciar com um `--addnode` ou `--connect` de clearnet; `--i2p-only` faz o mesmo no I2P.",
   "node.privacy.asmap": "`--asmap <file>` agrupa os pares por sistema autônomo em vez de por prefixo de endereço, então os endereços de um único provedor ocupam menos slots. Você fornece a lista de prefixos, com uma soma de verificação SHA-256.",
   "node.privacy.deploy": "Para executar você mesmo os serviços públicos da rede de teste, veja [Rede de teste](/testnet#deploy).",
@@ -1104,6 +1107,8 @@ export const ptBR: Readonly<Record<string, string>> = {
   "faq.keeps.faucet": "**O faucet** mantém uma contagem de solicitações para cada endereço e cada rede de cliente (um endereço IPv4 ou um IPv6 /64) ao longo de 24 horas, para aplicar seus limites.",
   "faq.keeps.wallet": "**O serviço da carteira** por trás de [wallet.lataris.com](url:wallet) e [testnet-wallet.lataris.com](url:testnetwallet) vê os endereços que uma carteira web consulta, para responder com as moedas e o histórico deles. Não mantém registros dessas solicitações.",
   "faq.keeps.language": "**A indicação de idioma** consulta o país de um visitante pelo endereço em um arquivo local e não guarda nada. [Geolocalização de IP por DB-IP](https://db-ip.com) (CC BY 4.0).",
+  "faq.ip.q": "A rede vê o meu endereço IP?",
+  "faq.ip.a": "Os pares aos quais o seu nó se conecta veem o seu endereço IP, a menos que o nó passe pelo Tor. No aplicativo para desktop, **Usar Tor**, em Configurações (desligado por padrão), faz o próprio nó do aplicativo passar por um Tor que já está em execução; para a linha de comando, veja [Execute um nó](/run-a-node#privacy). Os pares alcançados pelo Tor não veem o seu endereço IP, e a rede em que você está vê conexões com o Tor. O Tor não esconde o que é enviado: todo pagamento é público na cadeia, e os pares veem as transações que o seu nó envia primeiro e os momentos em que ele está online. Os aplicativos para celular não têm uma configuração de Tor.",
   "faq.updates.q": "O aplicativo para desktop verifica se há atualizações?",
   "faq.updates.a": "Uma vez por dia, ele solicita a lataris.com um pequeno arquivo assinado que informa a versão mais recente. A solicitação não inclui cookies, usa um User-Agent genérico e não leva nenhum dado seu: nenhum endereço, chave ou identificador. Quando há uma versão mais recente, ou uma compilação corrigida da sua própria versão, o aplicativo mostra um aviso com um link para a [página de download](/download); ele nunca instala nada por conta própria. Desative a verificação nas Configurações do aplicativo.",
   "faq.report.q": "Como faço para relatar um problema de segurança?",

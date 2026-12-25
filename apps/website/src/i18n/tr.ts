@@ -705,6 +705,7 @@ export const tr: Readonly<Record<string, string>> = {
   "download.first.testnet": "[Test ağında](/testnet) **Test coinleri al** seçeneği faucet’ten size {amount} LTR gönderir; yaklaşık bir dakikada ulaşır. Test ağı coinlerinin hiçbir değeri yoktur.",
   "wallets.lede": "Anahtarlarınız kendi bilgisayarınızda kalır. Orada bir cüzdan hizmeti çalışır; üstünde bir web cüzdanı ve bir komut satırı vardır. Her anahtar 24 kurtarma kelimesinden gelir.",
   "wallets.desktop.title": "Masaüstü uygulaması",
+  "wallets.desktop.tor": "**Tor kullan** açıkken (Ayarlar’da, varsayılan olarak kapalı), uygulamanın kendi düğümü, takasları ve güncelleme denetimi zaten çalışan bir Tor üzerinden geçer. Tor yanıt vermezse bunların hiçbiri doğrudan bağlanmaz.",
 
   "wallets.web.title": "Web cüzdanı: küçük tutarlar için",
   "wallets.web.p1": "Web cüzdanı tarayıcınızda çalışır. Ana ağ için [wallet.lataris.com adresinde açın](url:wallet) ya da Test ağı test coinleri için [testnet-wallet.lataris.com](url:testnetwallet) adresini açın. `ltr-walletd` tarafından kendi makinenizde loopback üzerinden sunulan ve tek kullanımlık bir bağlantıyla oturum açtığınız cüzdanı da kullanabilirsiniz. Küçük, gündelik tutarlar için kullanın. Daha büyük tutarları çevrimdışı ya da çoklu imzada saklayın.",
@@ -796,6 +797,7 @@ export const tr: Readonly<Record<string, string>> = {
   "wallets.multisig.p2": "Bir çıktı N imzadan M tanesini gerektirebilir; N en fazla 16’dır. Komut satırında çoklu imzalı bir cüzdan, bir eşik ve ortak imzalayan başına, üzerinde anlaşılan sırayla bir anahtar paketidir. Hiçbir anahtar tutmayan bir koordinatör de olabilir: PSLT’yi oluşturur ve imzalanmış kopyaları birleştirir. Her ortak imzalayan para üstünü kendi kurulumundan tanır; bu yüzden bir koordinatör onu yönlendiremez. Bir anahtarı iki kez listeleyen bir kurulum reddedilir.",
   "node.lede": "Lataris yazılımını kendi bilgisayarınızda çalıştırın: masaüstü uygulaması ya da komut satırından düğüm. Bir düğüm her bloğu ve her ödemeyi kurallara göre kendisi denetler.",
   "node.desktop.title": "Masaüstü uygulamasını indirin",
+  "node.desktop.tor": "Uygulamanın kendi düğümünü zaten çalışan bir Tor üzerinden çalıştırmak için Ayarlar’da **Tor kullan** seçeneğini açın; varsayılan olarak kapalıdır.",
 
   "node.networks.title": "Ağlar",
   "node.networks.caption": "Üç ağ",
@@ -856,6 +858,7 @@ export const tr: Readonly<Record<string, string>> = {
   "node.privacy.proxy": "`--proxy 127.0.0.1:9050` her giden bağlantıyı Tor üzerinden (veya başka bir SOCKS5 vekili üzerinden) geçirir; eş başına bir devre. Düğüm bundan sonra, `--listen` eklemediğiniz sürece dinlemeyi bırakır.",
   "node.privacy.names": "Onion ve I2P eşleri adla çalışır (`--addnode <name>.onion`); vekilleri için `--onion` ve `--i2pproxy` kullanılır.",
   "node.privacy.inbound": "**Tor üzerinden gelen:** `--onionbind 127.0.0.1:<port>`, onion hizmetinizin işaret edeceği ikinci bir P2P dinleyicisi açar. Eşleri onion eşi sayılır, IP yasaklarından ayrı tutulur ve `--externalip <name>.onion` hizmeti duyurur.",
+  "node.privacy.torcontrol": "`--torcontrol 127.0.0.1:9051`, düğümün zaten çalışan bir Tor yazılımının kontrol portu üzerinden kendi onion hizmetini kurmasını sağlar. Onion adresi bir başlatmadan diğerine aynı kalır.",
   "node.privacy.onlynet": "`--onlynet onion` (tekrarlanabilir: `ipv4`, `ipv6`, `onion`, `i2p`) yalnızca bu ağlara bağlanır: seed’ler, `--addnode` ve otomatik bağlantılar aynı şekilde; IPv4 veya IPv6’ya izin verilmedikçe DNS sorgusu yapılmaz. Clearnet dinleyicisini kapatmaz: yalnızca Tor kullanan bir düğüm için, Tor’un SOCKS5 portu üzerinden `--onlynet onion` olan, clearnet dinleyicisi ve DNS sorgusu bulunmayan ve clearnet bir `--addnode` veya `--connect` ile başlamayı reddeden `--tor-only` kullanın; `--i2p-only` aynı şeyi I2P’de yapar.",
   "node.privacy.asmap": "`--asmap <file>` eşleri adres önekine göre değil, otonom sisteme göre gruplar; böylece tek bir sağlayıcının adresleri daha az yuva doldurur. Önek listesini, bir SHA-256 sağlama toplamıyla birlikte siz sağlarsınız.",
   "node.privacy.deploy": "Test ağının herkese açık hizmetlerini kendiniz çalıştırmak için bkz. [Test ağı](/testnet#deploy).",
@@ -1104,6 +1107,8 @@ export const tr: Readonly<Record<string, string>> = {
   "faq.keeps.faucet": "**Faucet**, sınırlarını uygulamak için 24 saat boyunca her adres ve her istemci ağı (bir IPv4 adresi veya bir IPv6 /64) için talep sayısını tutar.",
   "faq.keeps.wallet": "[wallet.lataris.com](url:wallet) ve [testnet-wallet.lataris.com](url:testnetwallet) arkasındaki **cüzdan hizmeti**, web cüzdanının yanıtlamak için hangi adresleri sorguladığını ve bu adreslerin coinleri ile geçmişini görür. Bu isteklerin hiçbir kaydını tutmaz.",
   "faq.keeps.language": "**Dil ipucu**, bir ziyaretçinin adresinin ülkesini yerel bir dosyada arar ve hiçbir şeyi saklamaz. [IP Geolocation by DB-IP](https://db-ip.com) (CC BY 4.0).",
+  "faq.ip.q": "Ağ IP adresimi görür mü?",
+  "faq.ip.a": "Düğüm Tor üzerinden geçmedikçe, düğümünüzün bağlandığı eşler IP adresinizi görür. Masaüstü uygulamasında, Ayarlar’daki **Tor kullan** (varsayılan olarak kapalı), uygulamanın kendi düğümünü zaten çalışan bir Tor üzerinden geçirir; komut satırı için bkz. [Düğüm çalıştırın](/run-a-node#privacy). Tor üzerinden ulaşılan eşler IP adresinizi görmez ve bulunduğunuz ağ, Tor ile kurulan bağlantıları görür. Tor gönderileni gizlemez: her ödeme zincirde herkese açıktır ve eşler, ilk olarak düğümünüzün gönderdiği işlemleri ve çevrimiçi olduğu zamanları görür. Telefon uygulamalarında Tor ayarı yoktur.",
   "faq.updates.q": "Masaüstü uygulaması güncellemeleri kontrol ediyor mu?",
   "faq.updates.a": "Günde bir kez lataris.com’a en yeni sürümü belirten küçük bir imzalı dosyayı sorar. İstek çerez taşımaz, genel bir User-Agent kullanır ve size ait hiçbir şeyi içermez: adres, anahtar veya tanımlayıcı yoktur. Daha yeni bir sürüm ya da kendi sürümünüzün düzeltilmiş bir derlemesi varsa uygulama [İndirme sayfasına](/download) bağlantı veren bir bildirim gösterir; hiçbir şeyi kendi başına yüklemez. Kontrolü uygulamanın Ayarlar bölümünden kapatın.",
   "faq.report.q": "Bir güvenlik sorununu nasıl bildirebilirim?",

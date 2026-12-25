@@ -175,7 +175,8 @@ test("the first cosigner reviews, signs and passes the payment on as a file", as
   await expect(page.getByRole("heading", { level: 1, name: "Check the payment" })).toBeVisible();
   await page.getByLabel("Wallet password").fill(PASSWORD);
   await page.getByRole("button", { name: "Sign and pass on" }).click();
-  await expect(page.getByText("1 of 2 signatures")).toBeVisible();
+  // A device's first unlock makes its 2,000 keys again, to check them against the recovery words.
+  await expect(page.getByText("1 of 2 signatures")).toBeVisible({ timeout: KEYS_MS });
   payment = { ...(await saved(page, "Save the payment file")), mimeType: "text/plain" };
 });
 
@@ -191,7 +192,7 @@ test("the second cosigner reads what it pays and who has signed, then signs and 
   await accessible(page);
   await page.getByLabel("Wallet password").fill(PASSWORD);
   await page.getByRole("button", { name: "Sign", exact: true }).click();
-  await expect(page.getByText("2 of 2 signatures")).toBeVisible();
+  await expect(page.getByText("2 of 2 signatures")).toBeVisible({ timeout: KEYS_MS });
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(page.getByText(/The payment is on its way/)).toBeVisible();
 });

@@ -374,9 +374,9 @@ function Choice({
  * The desktop app's download, one section shared by Run a node and Wallets: what the app does, its installers
  * for Windows, macOS and Linux on a name plate beside it (the visitor's own system's first file as the
  * view's key tag, once the page knows it), a link to the Download page for the whole list, and under the text
- * how to check a download. Every file is one of the release the desktop app's version names.
+ * how to check a download. `item` is a line of the page's own, at the end of the list. Every file is one of the release the desktop app's version names.
  */
-export function DesktopDownload({ id = "desktop", title }: { id?: string; title: string }) {
+export function DesktopDownload({ id = "desktop", title, item }: { id?: string; title: string; item?: ReactNode }) {
   const visitor = useVisitorOs();
   const x = useI18n();
   return (
@@ -386,6 +386,7 @@ export function DesktopDownload({ id = "desktop", title }: { id?: string; title:
         <li>{x.t("dd.first_run")}</li>
         <li>{x.t("dd.wallet")}</li>
         <li>{x.t("dd.quit")}</li>
+        {item !== undefined && <li>{item}</li>}
       </ul>
       <Side>
         <div className="nameplate download-plate" role="group" aria-labelledby={`${id}-files`}>

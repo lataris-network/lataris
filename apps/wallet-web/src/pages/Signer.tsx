@@ -31,6 +31,7 @@ import {
   type WatchExport,
 } from "../signer";
 import { useLoaded } from "../wallet";
+import { SavingsNotices } from "../savingsNotice";
 import { BIOMETRIC_QUERY, BiometricUnlockButton } from "./Biometric";
 import { errorText, Section, UnlockFields } from "./common";
 
@@ -545,6 +546,7 @@ export function SignerReview({ decoded, network, shared = false }: { decoded: De
           <p>{refusalText(r.refusal, shared)}</p>
         </div>
       )}
+      <SavingsNotices decoded={decoded} />
       <section aria-labelledby="signer-leaving">
         <h3 id="signer-leaving">{t("signer.leaves_the_wallet")}</h3>
         {r.leaving.length === 0 ? <p>{t("signer.nothing_leaves")}</p> : <ul className="review-outputs">{list(t("transfer.pays"), r.leaving)}</ul>}

@@ -735,6 +735,7 @@ export const en = {
   // ==== wallets
   "wallets.lede": "Your keys stay on your own computer. A wallet service runs there, with a web wallet and a command line on top. Every key comes from 24 recovery words.",
   "wallets.desktop.title": "The desktop app",
+  "wallets.desktop.tor": "With **Use Tor** on (in Settings, off by default), the app’s own node, its swaps and its update check go through a Tor that is already running. If Tor does not answer, none of them connects directly.",
 
   "wallets.web.title": "The web wallet: for small amounts",
   "wallets.web.p1": "The web wallet runs in your browser. [Open it at wallet.lataris.com](url:wallet) for the main network, or [testnet-wallet.lataris.com](url:testnetwallet) for Testnet’s test coins. You can also use the one that `ltr-walletd` serves on your own machine, on loopback, and signs you in to with a one-time link. Use it for small, everyday amounts. Keep larger amounts offline or in multisig.",
@@ -831,6 +832,7 @@ export const en = {
   // ==== node
   "node.lede": "Run Lataris on your own computer: the desktop app, or the node from the command line. A node checks every block and every payment against the rules itself.",
   "node.desktop.title": "Download the desktop app",
+  "node.desktop.tor": "To run the app’s own node through a Tor that is already running, turn on **Use Tor** in Settings; it is off by default.",
 
   "node.networks.title": "Networks",
   "node.networks.caption": "The three networks",
@@ -891,6 +893,7 @@ export const en = {
   "node.privacy.proxy": "`--proxy 127.0.0.1:9050` makes every outbound connection through Tor (or another SOCKS5 proxy), one circuit per peer. The node then stops listening unless you add `--listen`.",
   "node.privacy.names": "Onion and I2P peers work by name (`--addnode <name>.onion`), with `--onion` and `--i2pproxy` for their proxies.",
   "node.privacy.inbound": "**Inbound over Tor:** `--onionbind 127.0.0.1:<port>` opens a second P2P listener for your onion service to point at. Its peers count as onion peers, kept apart from IP bans, and `--externalip <name>.onion` advertises the service.",
+  "node.privacy.torcontrol": "`--torcontrol 127.0.0.1:9051` lets the node set up its own onion service through the control port of a Tor that is already running. The onion address stays the same from one start to the next.",
   "node.privacy.onlynet": "`--onlynet onion` (repeatable: `ipv4`, `ipv6`, `onion`, `i2p`) dials only those networks: seeds, `--addnode` and automatic connections alike, with no DNS lookup unless IPv4 or IPv6 is allowed. It does not close the clearnet listener: for a Tor-only node use `--tor-only`, which is `--onlynet onion` through Tor’s SOCKS5 port with no clearnet listener, no DNS lookups, and a refusal to start with a clearnet `--addnode` or `--connect`; `--i2p-only` does the same on I2P.",
   "node.privacy.asmap": "`--asmap <file>` groups peers by autonomous system instead of by address prefix, so one provider’s addresses fill fewer slots. You supply the prefix list, with a SHA-256 checksum.",
   "node.privacy.deploy": "To run the testnet’s public services yourself, see [Testnet](/testnet#deploy).",
@@ -1200,6 +1203,8 @@ export const en = {
   "faq.keeps.faucet": "**The faucet** keeps a count of claims for each address and each client network (an IPv4 address or an IPv6 /64) over 24 hours, to apply its limits.",
   "faq.keeps.wallet": "**The wallet service** behind [wallet.lataris.com](url:wallet) and [testnet-wallet.lataris.com](url:testnetwallet) sees the addresses a web wallet asks about, to answer with their coins and history. It keeps no logs of those requests.",
   "faq.keeps.language": "**The language hint** looks up the country of a visitor’s address in a local file and keeps nothing. [IP Geolocation by DB-IP](https://db-ip.com) (CC BY 4.0).",
+  "faq.ip.q": "Does the network see my IP address?",
+  "faq.ip.a": "The peers your node connects to see your IP address unless the node goes through Tor. In the desktop app, **Use Tor** in Settings (off by default) sends the app’s own node through a Tor that is already running; for the command line, see [Run a node](/run-a-node#privacy). Peers reached through Tor do not see your IP address, and the network you are on sees connections to Tor. Tor does not hide what is sent: every payment is public on the chain, and peers see the transactions your node sends first and the times it is online. The phone apps have no Tor setting.",
 
   "faq.updates.q": "Does the desktop app check for updates?",
   "faq.updates.a": "Once a day it asks lataris.com for a small signed file that names the newest version. The request carries no cookie and a generic User-Agent, and nothing of yours: no address, key or identifier. When a newer version exists, or a corrected build of your own version, the app shows a notice that links to the [Download page](/download); it never installs anything itself. Switch the check off in the app’s Settings.",

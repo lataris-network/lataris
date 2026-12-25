@@ -21,7 +21,7 @@ use crate::coinselect::fee_for;
 use crate::derive::KeyChain;
 use crate::file::KdfParams;
 use crate::mnemonic::Mnemonic;
-use crate::pslt::{Destination, Refusal};
+use crate::pslt::{Destination, Refusal, SavingsNotice};
 use crate::savings::{SavingsKind, SavingsPath};
 use crate::sync::{ChainSource, sync};
 use crate::{CoinControl, OutputRole, Pslt, SpendOptions};
@@ -346,6 +346,7 @@ fn an_output_to_an_own_savings_key_is_the_wallets_only_from_the_height_on() {
                 assert_eq!(seen.destinations[i], own, "{what}");
                 assert_eq!(seen.sent_away, Amount::ZERO, "{what}");
                 assert_eq!(seen.notices(), Vec::<String>::new(), "{what}");
+                assert_eq!(seen.savings_notices(), [], "{what}");
             } else {
                 assert_eq!(seen.destinations[i], Destination::External, "{what}");
                 assert_eq!(seen.sent_away, sent, "{what}");
@@ -361,6 +362,12 @@ fn an_output_to_an_own_savings_key_is_the_wallets_only_from_the_height_on() {
                 );
                 assert!(notice.contains("only from height 105 on"), "{notice}");
                 assert!(notice.contains("anybody can take it"), "{notice}");
+                let by_parts = SavingsNotice {
+                    output: i,
+                    from: Some(105),
+                    known: true,
+                };
+                assert_eq!(seen.savings_notices(), [by_parts], "{what}");
             }
 
             // The offline signer answers the same at every height.
@@ -375,6 +382,12 @@ fn an_output_to_an_own_savings_key_is_the_wallets_only_from_the_height_on() {
             };
             assert!(notice.contains("follows no chain"), "{notice}");
             assert!(notice.contains("reached height 105"), "{notice}");
+            let by_parts = SavingsNotice {
+                output: i,
+                from: Some(105),
+                known: false,
+            };
+            assert_eq!(seen.savings_notices(), [by_parts], "{what}");
             assert_eq!(
                 offline.sign_pslt(&mut f.clone()).is_ok(),
                 !false_label,

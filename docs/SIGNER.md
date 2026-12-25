@@ -104,7 +104,8 @@ This is the check that stops a compromised online machine from labelling the att
   savings key. Where they are not in force, such an output leaves the wallet, and a change label on it is refused.
   A signer that follows no chain cannot know the height. The reference then counts the output as leaving the wallet
   and says why, but does not refuse a change label on an own savings **change** key: after the height that is the
-  change of every savings payment (`PsltReview::notices`, `crates/ltr-wallet/src/pslt.rs`). On a network without a
+  change of every savings payment (`PsltReview::notices`, `crates/ltr-wallet/src/pslt.rs`; `notices` and, by name,
+  `notice_items` in `decodepslt`). The pages show it above the button that signs. On a network without a
   height it derives no savings keys, and such an output is somebody else's.
 - **Stateless devices (proposal).** A desktop wallet knows its keys from its key pool; a device that keeps
   only the seed must derive a key to recognise it, and outputs carry no key hint in [WAL-4]. Until SPEC has

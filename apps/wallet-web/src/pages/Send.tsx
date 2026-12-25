@@ -35,6 +35,7 @@ import { SharedSendControls } from "./SharedPay";
 import { type CoinChoice, CoinChooser } from "./Coins";
 import { errorText, PaymentLedger, Steps, UnlockFields } from "./common";
 import { t as tr } from "../i18n/t";
+import { SavingsNotices } from "../savingsNotice";
 
 type Speed = "fast" | "normal" | "slow" | "custom";
 
@@ -813,6 +814,7 @@ function ReviewStep({ review, onBack, onSent }: { review: Review; onBack: () => 
             </ul>
           </div>
         )}
+        <SavingsNotices decoded={decoded} />
         {lookalikes.map((w) => (
           <div className="notice notice-warn" role="alert" key={w.address}>
             <p>

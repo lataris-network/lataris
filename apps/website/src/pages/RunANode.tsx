@@ -54,7 +54,7 @@ export function RunANodePage() {
   const rows = shown(x);
   return (
     <Page path="/run-a-node" lede={x.t("node.lede")}>
-      <DesktopDownload title={x.t("node.desktop.title")} />
+      <DesktopDownload title={x.t("node.desktop.title")} item={x.rich("node.desktop.tor")} />
 
       <Section id="networks" title={x.t("node.networks.title")}>
         <div className="stacked">
@@ -120,6 +120,7 @@ devnet/down.sh`}</Block>
           <li>{nowrap(x.rich("node.privacy.proxy"), "--listen")}</li>
           <li>{nowrap(x.rich("node.privacy.names"), "--onion", "--i2pproxy")}</li>
           <li>{x.rich("node.privacy.inbound")}</li>
+          <li>{nowrap(x.rich("node.privacy.torcontrol"), "--torcontrol 127.0.0.1:9051")}</li>
           <li>{nowrap(x.rich("node.privacy.onlynet"), "--addnode", "--tor-only", "--connect", "--i2p-only")}</li>
           <li>{x.rich("node.privacy.asmap")}</li>
         </ul>

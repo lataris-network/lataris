@@ -705,6 +705,7 @@ export const sq: Readonly<Record<string, string>> = {
   "download.first.testnet": "Në [rrjetin provë](/testnet), **Merr monedha provë** të dërgon {amount} LTR nga faucet-i; mbërrijnë për rreth një minutë. Monedhat e rrjetit provë nuk kanë vlerë.",
   "wallets.lede": "Çelësat e tu mbeten në kompjuterin tënd. Atje xhiron një shërbim portofoli, me një portofol në ueb dhe një linjë komande sipër. Çdo çelës vjen nga 24 fjalë rikuperimi.",
   "wallets.desktop.title": "Aplikacioni për kompjuter",
+  "wallets.desktop.tor": "Kur **Përdor Tor** është aktiv (te Cilësimet, joaktiv si parazgjedhje), nyja e vetë aplikacionit, shkëmbimet e tij dhe kontrolli i tij i përditësimeve kalojnë përmes një Tor që tashmë punon. Nëse Tor nuk përgjigjet, asnjë prej tyre nuk lidhet drejtpërdrejt.",
 
   "wallets.web.title": "Portofoli në ueb: për shuma të vogla",
   "wallets.web.p1": "Portofoli në ueb xhiron në shfletuesin tënd. [Hape te wallet.lataris.com](url:wallet) për rrjetin kryesor, ose te [testnet-wallet.lataris.com](url:testnetwallet) për monedhat provë të rrjetit provë. Mund të përdorësh edhe portofolin që `ltr-walletd` shërben në makinën tënde, në loopback, dhe ku hyn me një lidhje njëpërdorimshe. Përdore për shuma të vogla e të përditshme. Shumat më të mëdha mbaji jashtë linje ose në multisig.",
@@ -796,6 +797,7 @@ export const sq: Readonly<Record<string, string>> = {
   "wallets.multisig.p2": "Një dalje mund të kërkojë M nga N nënshkrime, me N deri në 16. Në linjën e komandës, një portofol multisig është një prag dhe një pako çelësash për çdo bashkënënshkrues, në një rend të rënë dakord. Ai mund të jetë edhe një koordinator, që nuk mban asnjë çelës: ndërton PSLT dhe kombinon kopjet e nënshkruara. Çdo bashkënënshkrues e njeh kusurin nga konfigurimi i vet, ndaj një koordinator nuk mund ta ridrejtojë. Një konfigurim që liston një çelës dy herë refuzohet.",
   "node.lede": "Xhiro Lataris në kompjuterin tënd: aplikacionin për kompjuter, ose nyjen nga linja e komandës. Një nyje i kontrollon vetë çdo bllok dhe çdo pagesë sipas rregullave.",
   "node.desktop.title": "Shkarko aplikacionin për kompjuter",
+  "node.desktop.tor": "Për ta kaluar nyjën e vetë aplikacionit përmes një Tor që tashmë punon, aktivizoni **Përdor Tor** te Cilësimet; është joaktiv si parazgjedhje.",
 
   "node.networks.title": "Rrjetet",
   "node.networks.caption": "Tre rrjetet",
@@ -856,6 +858,7 @@ export const sq: Readonly<Record<string, string>> = {
   "node.privacy.proxy": "`--proxy 127.0.0.1:9050` e kalon çdo lidhje dalëse përmes Tor (ose një proxy tjetër SOCKS5), një qark për peer. Nyja pastaj ndalon së dëgjuari, përveç nëse shton `--listen`.",
   "node.privacy.names": "Peer-et onion dhe I2P punojnë me emër (`--addnode <name>.onion`), me `--onion` dhe `--i2pproxy` për proxy-t e tyre.",
   "node.privacy.inbound": "**Hyrëse përmes Tor:** `--onionbind 127.0.0.1:<port>` hap një dëgjues të dytë P2P te i cili drejtohet shërbimi yt onion. Peer-et e tij llogariten si peer-e onion, të mbajtura veçmas nga ndalimet me IP, dhe `--externalip <name>.onion` e shpall shërbimin.",
+  "node.privacy.torcontrol": "`--torcontrol 127.0.0.1:9051` e lejon nyjën të ngrejë vetë shërbimin e saj onion përmes portës së kontrollit të një Tor që tashmë punon. Adresa onion mbetet e njëjta nga një nisje te tjetra.",
   "node.privacy.onlynet": "`--onlynet onion` (i përsëritshëm: `ipv4`, `ipv6`, `onion`, `i2p`) thërret vetëm ato rrjete: seed-et, `--addnode` dhe lidhjet automatike njësoj, pa kërkim DNS përveç nëse lejohet IPv4 ose IPv6. Nuk e mbyll dëgjuesin e rrjetit të hapur: për një nyje vetëm Tor përdor `--tor-only`, që është `--onlynet onion` përmes portës SOCKS5 të Tor pa dëgjues të rrjetit të hapur, pa kërkime DNS, dhe me refuzim për t’u nisur me një `--addnode` ose `--connect` të rrjetit të hapur; `--i2p-only` bën të njëjtën gjë në I2P.",
   "node.privacy.asmap": "`--asmap <file>` i grupon peer-et sipas sistemit autonom në vend të prefiksit të adresës, kështu që adresat e një ofruesi zënë më pak vende. Ti jep listën e prefiksave, me një shumë kontrolli SHA-256.",
   "node.privacy.deploy": "Për t’i xhiruar vetë shërbimet publike të rrjetit provë, shih [Rrjeti provë](/testnet#deploy).",
@@ -1104,6 +1107,8 @@ export const sq: Readonly<Record<string, string>> = {
   "faq.keeps.faucet": "**Faucet-i** ruan numrin e kërkesave për secilën adresë dhe secilin rrjet klienti (një adresë IPv4 ose një IPv6 /64) gjatë 24 orëve, për të zbatuar kufijtë e tij.",
   "faq.keeps.wallet": "**Shërbimi i portofolit** pas [wallet.lataris.com](url:wallet) dhe [testnet-wallet.lataris.com](url:testnetwallet) sheh adresat për të cilat kërkon informacion portofoli në ueb, që të përgjigjet me monedhat dhe historikun e tyre. Nuk ruan regjistra të këtyre kërkesave.",
   "faq.keeps.language": "**Treguesi i gjuhës** kërkon shtetin e adresës së një vizitori në një skedar lokal dhe nuk ruan asgjë. [IP Geolocation by DB-IP](https://db-ip.com) (CC BY 4.0).",
+  "faq.ip.q": "A e sheh rrjeti adresën time IP?",
+  "faq.ip.a": "Peer-et me të cilët lidhet nyja juaj e shohin adresën tuaj IP, përveç nëse nyja kalon përmes Tor. Në aplikacionin për kompjuter, **Përdor Tor** te Cilësimet (joaktiv si parazgjedhje) e kalon nyjën e vetë aplikacionit përmes një Tor që tashmë punon; për linjën e komandës, shihni [Xhiro një nyje](/run-a-node#privacy). Peer-et e arritur përmes Tor nuk e shohin adresën tuaj IP, dhe rrjeti ku ndodheni sheh lidhje drejt Tor. Tor nuk e fsheh atë që dërgohet: çdo pagesë është publike në zinxhir, dhe peer-et shohin transaksionet që nyja juaj i dërgon e para dhe kohët kur ajo është në linjë. Aplikacionet për telefon nuk kanë cilësim për Tor.",
   "faq.updates.q": "A kontrollon aplikacioni për desktop për përditësime?",
   "faq.updates.a": "Një herë në ditë, ai kërkon nga lataris.com një skedar të vogël të nënshkruar që emërton versionin më të ri. Kërkesa nuk përmban cookie, ka një User-Agent të përgjithshëm dhe asgjë nga ju: as adresë, çelës apo identifikues. Kur ekziston një version më i ri, ose një ndërtim i korrigjuar i versionit tuaj, aplikacioni shfaq një njoftim që lidhet me [Faqen e shkarkimit](/download); ai nuk instalon kurrë asgjë vetë. Çaktivizojeni kontrollin te Settings e aplikacionit.",
   "faq.report.q": "Si mund të raportoj një problem sigurie?",

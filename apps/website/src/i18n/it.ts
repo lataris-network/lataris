@@ -705,6 +705,7 @@ export const it: Readonly<Record<string, string>> = {
   "download.first.testnet": "Su [Rete di test](/testnet), **Ottieni monete di prova** ti invia {amount} LTR dal faucet; arrivano in circa un minuto. Le monete della Rete di test non hanno valore.",
   "wallets.lede": "Le tue chiavi restano sul tuo computer. Lì gira un servizio di portafoglio, con un portafoglio web e una riga di comando sopra. Ogni chiave deriva da 24 parole di recupero.",
   "wallets.desktop.title": "L’app desktop",
+  "wallets.desktop.tor": "Con **Usa Tor** attivo (nelle Impostazioni, disattivato per impostazione predefinita), il nodo proprio dell’app, i suoi swap e il suo controllo degli aggiornamenti passano attraverso un Tor già in esecuzione. Se Tor non risponde, nessuno di essi si connette direttamente.",
 
   "wallets.web.title": "Il portafoglio web: per piccoli importi",
   "wallets.web.p1": "Il portafoglio web gira nel tuo browser. [Aprilo su wallet.lataris.com](url:wallet) per la rete principale, oppure [testnet-wallet.lataris.com](url:testnetwallet) per le monete di prova della Rete di test. Puoi anche usare quello che `ltr-walletd` serve sulla tua macchina, in loopback, e che ti fa accedere con un link monouso. Usalo per importi piccoli e quotidiani. Tieni gli importi più grandi offline o in multisig.",
@@ -796,6 +797,7 @@ export const it: Readonly<Record<string, string>> = {
   "wallets.multisig.p2": "Un output può richiedere M firme su N, con N fino a 16. Dalla riga di comando, un portafoglio multisig è una soglia e un pacchetto di chiavi per cofirmatario, in un ordine concordato. Può anche essere un coordinatore, che non detiene alcuna chiave: costruisce il PSLT e combina le copie firmate. Ogni cofirmatario riconosce il resto dalla propria configurazione, quindi un coordinatore non può reindirizzarlo. Una configurazione che elenca due volte la stessa chiave viene rifiutata.",
   "node.lede": "Esegui Lataris sul tuo computer: l’app desktop, o il nodo da riga di comando. Un nodo verifica da solo ogni blocco e ogni pagamento in base alle regole.",
   "node.desktop.title": "Scarica l’app desktop",
+  "node.desktop.tor": "Per far passare il nodo proprio dell’app attraverso un Tor già in esecuzione, attiva **Usa Tor** nelle Impostazioni; è disattivato per impostazione predefinita.",
 
   "node.networks.title": "Reti",
   "node.networks.caption": "Le tre reti",
@@ -856,6 +858,7 @@ export const it: Readonly<Record<string, string>> = {
   "node.privacy.proxy": "`--proxy 127.0.0.1:9050` fa passare ogni connessione in uscita da Tor (o da un altro proxy SOCKS5), un circuito per peer. Il nodo smette poi di restare in ascolto, a meno che tu aggiunga `--listen`.",
   "node.privacy.names": "I peer onion e I2P funzionano per nome (`--addnode <name>.onion`), con `--onion` e `--i2pproxy` per i loro proxy.",
   "node.privacy.inbound": "**In ingresso tramite Tor:** `--onionbind 127.0.0.1:<port>` apre un secondo listener P2P a cui punta il tuo servizio onion. I suoi peer contano come peer onion, tenuti separati dai ban per IP, e `--externalip <name>.onion` annuncia il servizio.",
+  "node.privacy.torcontrol": "`--torcontrol 127.0.0.1:9051` permette al nodo di configurare il proprio servizio onion attraverso la porta di controllo di un Tor già in esecuzione. L’indirizzo onion resta lo stesso da un avvio all’altro.",
   "node.privacy.onlynet": "`--onlynet onion` (ripetibile: `ipv4`, `ipv6`, `onion`, `i2p`) chiama solo quelle reti: seed, `--addnode` e connessioni automatiche allo stesso modo, senza ricerche DNS a meno che IPv4 o IPv6 sia consentito. Non chiude il listener clearnet: per un nodo solo Tor usa `--tor-only`, cioè `--onlynet onion` tramite la porta SOCKS5 di Tor, senza listener clearnet, senza ricerche DNS e con rifiuto di avviarsi con un `--addnode` o `--connect` clearnet; `--i2p-only` fa lo stesso su I2P.",
   "node.privacy.asmap": "`--asmap <file>` raggruppa i peer per sistema autonomo anziché per prefisso di indirizzo, così gli indirizzi di un solo provider occupano meno slot. Fornisci tu l’elenco dei prefissi, con una somma di controllo SHA-256.",
   "node.privacy.deploy": "Per eseguire tu stesso i servizi pubblici della rete di test, vedi [Rete di test](/testnet#deploy).",
@@ -1104,6 +1107,8 @@ export const it: Readonly<Record<string, string>> = {
   "faq.keeps.faucet": "**Il faucet** conserva per 24 ore il conteggio delle richieste per ogni indirizzo e per ogni rete client (un indirizzo IPv4 o un IPv6 /64), per applicare i propri limiti.",
   "faq.keeps.wallet": "**Il servizio del portafoglio** dietro [wallet.lataris.com](url:wallet) e [testnet-wallet.lataris.com](url:testnetwallet) vede gli indirizzi per cui un portafoglio web richiede informazioni, così da rispondere con le relative monete e la cronologia. Non conserva registri di queste richieste.",
   "faq.keeps.language": "**L’indicazione della lingua** cerca il paese associato all’indirizzo di un visitatore in un file locale e non conserva nulla. [IP Geolocation by DB-IP](https://db-ip.com) (CC BY 4.0).",
+  "faq.ip.q": "La rete vede il mio indirizzo IP?",
+  "faq.ip.a": "I peer a cui il tuo nodo si connette vedono il tuo indirizzo IP, a meno che il nodo non passi attraverso Tor. Nell’app desktop, **Usa Tor** nelle Impostazioni (disattivato per impostazione predefinita) fa passare il nodo proprio dell’app attraverso un Tor già in esecuzione; per la riga di comando, vedi [Esegui un nodo](/run-a-node#privacy). I peer raggiunti tramite Tor non vedono il tuo indirizzo IP, e la rete in cui ti trovi vede connessioni verso Tor. Tor non nasconde ciò che viene inviato: ogni pagamento è pubblico sulla chain, e i peer vedono le transazioni che il tuo nodo invia per primo e i momenti in cui è online. Le app per telefono non hanno un’impostazione Tor.",
   "faq.updates.q": "L’app desktop controlla la disponibilità di aggiornamenti?",
   "faq.updates.a": "Una volta al giorno chiede a lataris.com un piccolo file firmato che indica la versione più recente. La richiesta non include cookie, usa uno User-Agent generico e non invia nessun tuo dato: nessun indirizzo, chiave o identificativo. Quando è disponibile una versione più recente, o una build corretta della tua versione, l’app mostra un avviso con un link alla [pagina di download](/download); non installa mai nulla da sola. Disattiva il controllo nelle Impostazioni dell’app.",
   "faq.report.q": "Come segnalo un problema di sicurezza?",

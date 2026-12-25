@@ -705,6 +705,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "download.first.testnet": "在[测试网](/testnet)上，**获取测试币**会通过水龙头向你发送 {amount} LTR；约一分钟后到账。测试网币没有价值。",
   "wallets.lede": "你的密钥留在你自己的电脑上。钱包服务在那里运行，上面有网页钱包和命令行。每个密钥都来自 24 个恢复助记词。",
   "wallets.desktop.title": "桌面应用",
+  "wallets.desktop.tor": "开启**使用 Tor**（在设置中，默认关闭）后，应用自带的节点、它的兑换和更新检查会通过已在运行的 Tor 连接。如果 Tor 没有响应，它们都不会直接连接。",
 
   "wallets.web.title": "网页钱包：用于小额",
   "wallets.web.p1": "网页钱包在你的浏览器中运行。[在 wallet.lataris.com 打开它](url:wallet)，用于主网；测试网币请使用 [testnet-wallet.lataris.com](url:testnetwallet)。你也可以使用 `ltr-walletd` 在你自己的机器上通过回环地址提供的钱包，并通过一次性链接登录。用它处理日常小额。较大的金额请离线保管或使用多重签名。",
@@ -796,6 +797,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "wallets.multisig.p2": "一个输出可以要求 N 个签名中的 M 个，N 最多 16。在命令行中，多重签名钱包是一个阈值，加上每个共同签名者的一个密钥包，按约定的顺序排列。它也可以是一个协调者，不持有任何密钥：它构建 PSLT 并合并已签名的副本。每个共同签名者根据自己的设置识别找零，所以协调者无法改变找零的去向。列出同一个密钥两次的设置会被拒绝。",
   "node.lede": "在你自己的电脑上运行 Lataris：桌面应用，或者命令行节点。节点会自己依据规则检查每一个区块和每一笔付款。",
   "node.desktop.title": "下载桌面应用",
+  "node.desktop.tor": "要让应用自带的节点经由已在运行的 Tor 工作，请在设置中开启**使用 Tor**；它默认关闭。",
 
   "node.networks.title": "网络",
   "node.networks.caption": "三个网络",
@@ -856,6 +858,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "node.privacy.proxy": "`--proxy 127.0.0.1:9050` 让每个出站连接都通过 Tor（或另一个 SOCKS5 代理），每个对等节点一条线路。此后节点不再监听，除非你加上 `--listen`。",
   "node.privacy.names": "onion 和 I2P 对等节点按名称工作（`--addnode <name>.onion`），其代理用 `--onion` 和 `--i2pproxy` 设置。",
   "node.privacy.inbound": "**通过 Tor 入站：** `--onionbind 127.0.0.1:<port>` 打开第二个 P2P 监听器，供你的 onion 服务指向。它的对等节点算作 onion 对等节点，与 IP 封禁分开，`--externalip <name>.onion` 用来公布该服务。",
+  "node.privacy.torcontrol": "`--torcontrol 127.0.0.1:9051` 让节点通过已在运行的 Tor 的控制端口建立它自己的 onion 服务。onion 地址在每次启动时保持不变。",
   "node.privacy.onlynet": "`--onlynet onion`（可重复：`ipv4`、`ipv6`、`onion`、`i2p`）只连接这些网络：种子、`--addnode` 和自动连接一视同仁，除非允许 IPv4 或 IPv6，否则不做 DNS 查询。它不会关闭明网监听器：对于仅 Tor 的节点，请使用 `--tor-only`，即通过 Tor 的 SOCKS5 端口的 `--onlynet onion`，没有明网监听器、没有 DNS 查询，并且当带有明网的 `--addnode` 或 `--connect` 时拒绝启动；`--i2p-only` 在 I2P 上做同样的事。",
   "node.privacy.asmap": "`--asmap <file>` 按自治系统而不是按地址前缀对对等节点分组，所以同一个提供商的地址占用的名额更少。你需要提供前缀列表及其 SHA-256 校验和。",
   "node.privacy.deploy": "要自己运行测试网的公共服务，见[测试网](/testnet#deploy)。",
@@ -1094,6 +1097,8 @@ export const zhCN: Readonly<Record<string, string>> = {
   "faq.keeps.faucet": "**水龙头**会记录每个地址和每个客户端网络（IPv4地址或IPv6 /64）在24小时内的领取次数，以执行领取限制。",
   "faq.keeps.wallet": "[wallet.lataris.com](url:wallet)和[testnet-wallet.lataris.com](url:testnetwallet)背后的**钱包服务**会看到网页钱包查询的地址，以便返回这些地址的币和历史记录。它不会保留这些请求的日志。",
   "faq.keeps.language": "**语言提示**会在本地文件中查询访客地址所属的国家，并且不保留任何信息。[DB-IP提供的IP地理定位](https://db-ip.com)（CC BY 4.0）。",
+  "faq.ip.q": "网络会看到我的 IP 地址吗？",
+  "faq.ip.a": "你的节点所连接的对等节点会看到你的 IP 地址，除非节点通过 Tor。在桌面应用中，设置里的**使用 Tor**（默认关闭）让应用自带的节点通过已在运行的 Tor；命令行的做法见[运行节点](/run-a-node#privacy)。通过 Tor 连到的对等节点看不到你的 IP 地址，你所在的网络看到的是到 Tor 的连接。Tor 不会隐藏发送的内容：每笔付款在链上都是公开的，对等节点会看到由你的节点最先发出的交易，以及它在线的时间。手机应用没有 Tor 设置。",
   "faq.updates.q": "桌面应用会检查更新吗？",
   "faq.updates.a": "每天一次，应用会向lataris.com请求一个小型签名文件，其中列有最新版本。请求不带cookie，使用通用User-Agent，也不包含你的任何信息：没有地址、密钥或标识符。有新版本或你所用版本的修正构建时，应用会显示通知并链接到[下载页面](/download)；它绝不会自行安装任何内容。你可以在应用的设置中关闭更新检查。",
   "faq.report.q": "如何报告安全问题？",

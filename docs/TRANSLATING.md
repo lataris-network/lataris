@@ -916,3 +916,33 @@ and `wallets.confirmations.p1`; `wallets.backup.p3` now gives the command (no br
 test); `wallets.qr.li2`, `security.limits.signin` and `developers.sdks.ts` say which web wallet. In every
 language the words for "the web wallet that your own `ltr-walletd` serves" are those of
 `wallets.shared.where`, and the "Choose coins" and "Move a payment" names stay as the wallet shows them.
+
+### A savings key that is not protected yet, before signing (2026-12-25)
+
+Four new texts in all 13 languages, `signer.savings_open` to `signer.savings_open_unchecked_later`: an output pays a
+savings key of the wallet where savings outputs are not protected yet, said by a wallet that follows the chain and by a
+signer that follows none, each with the height or, where none is set, with "a later height" in its own sentence.
+Translated literally by Claude with the words the catalogue already uses for savings, savings key, output, signer, chain,
+height and wallet, and read back by the same model against the English: the output, the height, who can take the coin and
+when, and the advice to check the height elsewhere before signing.
+
+**Check:** a second reading of all twelve by Claude, not by another model. Applied: Albanian "diçka që del nga ky portofol"
+for what leaves the wallet, since "dalje" is also the word for an output, and "ta dijë" for "tell".
+
+To be checked by native speakers: these four texts in the 12 languages.
+
+### Website: the desktop app's Tor setting and a node's own onion service (2026-12-25)
+
+Five new texts in all 13 languages: `wallets.desktop.tor`, `node.desktop.tor`, `node.privacy.torcontrol`, `faq.ip.q` and
+`faq.ip.a`. Translated literally by Claude. The setting has the name each desktop catalogue gives it
+(`panels.use_tor`); node, peer, swap, chain and Run a node have the words of the website's catalogues. Tor is never
+declined or given an ending; the Korean texts put a noun between it and a particle, as the desktop app does. The
+English does not call Tor anonymous or untraceable, and no translation does.
+
+**Check:** a second reading of all twelve by Claude, not by another model: what goes through Tor, that nothing connects
+directly, who sees the IP address, what Tor does not hide, and that the phone apps have no Tor setting. One Chinese
+sentence that used one verb twice was worded again. A third reading corrected one phrase each in Italian,
+Turkish, Korean, Japanese and Albanian, and the Japanese `faq.updates.a`, which denied the generic User-Agent the English
+names.
+
+To be checked by native speakers: these five texts in the 12 languages.

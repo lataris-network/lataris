@@ -705,6 +705,7 @@ export const es: Readonly<Record<string, string>> = {
   "download.first.testnet": "En la [red de prueba](/testnet), **Obtener monedas de prueba** te envía {amount} LTR desde el faucet; llegan en cerca de un minuto. Las monedas de la red de prueba no tienen valor.",
   "wallets.lede": "Tus claves permanecen en tu propia computadora. Allí se ejecuta un servicio de billetera, con una billetera web y una línea de comandos encima. Cada clave proviene de 24 palabras de recuperación.",
   "wallets.desktop.title": "La app de escritorio",
+  "wallets.desktop.tor": "Con **Usar Tor** activado (en Configuración, desactivado de forma predeterminada), el nodo propio de la app, sus intercambios y su búsqueda de actualizaciones pasan por un Tor que ya se está ejecutando. Si Tor no responde, ninguno de ellos se conecta directamente.",
 
   "wallets.web.title": "La billetera web: para montos pequeños",
   "wallets.web.p1": "La billetera web se ejecuta en tu navegador. [Ábrela en wallet.lataris.com](url:wallet) para la red principal, o [testnet-wallet.lataris.com](url:testnetwallet) para las monedas de prueba de la red de prueba. También puedes usar la que `ltr-walletd` sirve en tu propia máquina, en loopback, y que te permite iniciar sesión con un enlace de un solo uso. Úsala para montos pequeños y cotidianos. Guarda los montos grandes sin conexión o en multifirma.",
@@ -796,6 +797,7 @@ export const es: Readonly<Record<string, string>> = {
   "wallets.multisig.p2": "Una salida puede exigir M de N firmas, con N hasta 16. En la línea de comandos, una billetera multifirma es un umbral y un paquete de claves por cofirmante, en un orden acordado. También puede ser un coordinador, que no tiene ninguna clave: construye el PSLT y combina las copias firmadas. Cada cofirmante reconoce el cambio por su propia configuración, así que un coordinador no puede redirigirlo. Se rechaza una configuración que lista una clave dos veces.",
   "node.lede": "Ejecuta Lataris en tu propia computadora: la app de escritorio, o el nodo desde la línea de comandos. Un nodo comprueba por sí mismo cada bloque y cada pago según las reglas.",
   "node.desktop.title": "Descarga la app de escritorio",
+  "node.desktop.tor": "Para que el nodo propio de la app funcione a través de un Tor que ya se está ejecutando, activa **Usar Tor** en Configuración; está desactivado de forma predeterminada.",
 
   "node.networks.title": "Redes",
   "node.networks.caption": "Las tres redes",
@@ -856,6 +858,7 @@ export const es: Readonly<Record<string, string>> = {
   "node.privacy.proxy": "`--proxy 127.0.0.1:9050` hace que toda conexión saliente pase por Tor (u otro proxy SOCKS5), un circuito por par. El nodo deja entonces de escuchar, a menos que agregues `--listen`.",
   "node.privacy.names": "Los pares onion e I2P funcionan por nombre (`--addnode <name>.onion`), con `--onion` e `--i2pproxy` para sus proxies.",
   "node.privacy.inbound": "**Entrante por Tor:** `--onionbind 127.0.0.1:<port>` abre un segundo oyente P2P al que apunta tu servicio onion. Sus pares cuentan como pares onion, separados de los bloqueos por IP, y `--externalip <name>.onion` anuncia el servicio.",
+  "node.privacy.torcontrol": "`--torcontrol 127.0.0.1:9051` permite que el nodo configure su propio servicio onion a través del puerto de control de un Tor que ya se está ejecutando. La dirección onion sigue siendo la misma de un arranque al siguiente.",
   "node.privacy.onlynet": "`--onlynet onion` (repetible: `ipv4`, `ipv6`, `onion`, `i2p`) marca solo esas redes: semillas, `--addnode` y conexiones automáticas por igual, sin consulta DNS a menos que se permita IPv4 o IPv6. No cierra el oyente de clearnet: para un nodo solo Tor usa `--tor-only`, que es `--onlynet onion` por el puerto SOCKS5 de Tor, sin oyente de clearnet, sin consultas DNS y con negativa a arrancar con un `--addnode` o `--connect` de clearnet; `--i2p-only` hace lo mismo en I2P.",
   "node.privacy.asmap": "`--asmap <file>` agrupa los pares por sistema autónomo en lugar de por prefijo de dirección, así las direcciones de un solo proveedor ocupan menos ranuras. Tú proporcionas la lista de prefijos, con una suma de verificación SHA-256.",
   "node.privacy.deploy": "Para ejecutar tú mismo los servicios públicos de la red de prueba, mira [Red de prueba](/testnet#deploy).",
@@ -1104,6 +1107,8 @@ export const es: Readonly<Record<string, string>> = {
   "faq.keeps.faucet": "**El faucet** conserva un conteo de solicitudes para cada dirección y cada red de cliente (una dirección IPv4 o una IPv6 /64) durante 24 horas, para aplicar sus límites.",
   "faq.keeps.wallet": "**El servicio de billetera** detrás de [wallet.lataris.com](url:wallet) y [testnet-wallet.lataris.com](url:testnetwallet) ve las direcciones por las que pregunta una billetera web, para responder con sus monedas e historial. No conserva registros de esas solicitudes.",
   "faq.keeps.language": "**La indicación de idioma** consulta el país de la dirección de un visitante en un archivo local y no conserva nada. [Geolocalización de IP por DB-IP](https://db-ip.com) (CC BY 4.0).",
+  "faq.ip.q": "¿La red ve mi dirección IP?",
+  "faq.ip.a": "Los pares a los que se conecta tu nodo ven tu dirección IP, a menos que el nodo pase por Tor. En la app de escritorio, **Usar Tor**, en Configuración (desactivado de forma predeterminada), hace que el nodo propio de la app pase por un Tor que ya se está ejecutando; para la línea de comandos, consulta [Ejecuta un nodo](/run-a-node#privacy). Los pares alcanzados a través de Tor no ven tu dirección IP, y la red en la que estás ve conexiones a Tor. Tor no oculta lo que se envía: cada pago es público en la cadena, y los pares ven las transacciones que tu nodo envía primero y los momentos en que está en línea. Las apps para teléfono no tienen ningún ajuste de Tor.",
   "faq.updates.q": "¿La aplicación de escritorio busca actualizaciones?",
   "faq.updates.a": "Una vez al día, solicita a lataris.com un pequeño archivo firmado que indica la versión más reciente. La solicitud no lleva cookies ni información tuya, como una dirección, clave o identificador; usa un User-Agent genérico. Cuando hay una versión más reciente, o una compilación corregida de tu propia versión, la aplicación muestra un aviso con un enlace a la [página de descarga](/download); nunca instala nada por sí sola. Desactiva la búsqueda en la configuración de la aplicación.",
   "faq.report.q": "¿Cómo reporto un problema de seguridad?",

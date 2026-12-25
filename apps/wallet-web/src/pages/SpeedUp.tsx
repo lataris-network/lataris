@@ -7,6 +7,7 @@ import { type DecodedOutput, reviewPayment, signReviewed } from "../review";
 import { useLoaded } from "../wallet";
 import { errorText, type PaymentLine, PaymentLedger, UnlockFields } from "./common";
 import { t } from "../i18n/t";
+import { SavingsNotices } from "../savingsNotice";
 
 /**
  * How a waiting transaction can be sped up: a payment this wallet sent (and paid the whole fee of)
@@ -155,6 +156,7 @@ export function SpeedUp({ tx, kind }: { tx: WalletTx; kind: "replace" | "child" 
               </ul>
             </div>
           )}
+          <SavingsNotices decoded={offer.decoded} />
           {/* What leaves the wallet now is the fee: the figure, in ink (the transaction's own change to the
               balance above is the page's gold figure). */}
           {kind === "replace" ? (
@@ -329,6 +331,7 @@ export function CancelPayment({ tx }: { tx: WalletTx }) {
                     </ul>
                   </div>
                 )}
+                <SavingsNotices decoded={offer.decoded} />
                 <Figure label={t("speedup.cost_of_cancelling")} units={offer.decoded.fee_units - (tx.fee_units ?? 0)} />
                 <PaymentLedger
                   label={t("speedup.the_cancellation_to_sign")}
