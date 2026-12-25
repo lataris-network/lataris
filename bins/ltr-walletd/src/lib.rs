@@ -1204,11 +1204,18 @@ mod tests {
         is_locked.recv().unwrap();
         let at_rest = Arc::strong_count(&wallet);
         let running = || Arc::strong_count(&wallet) - at_rest;
-        for _ in 0..3 {
+        for call in 0..3 {
             let sent = request.clone().into_bytes();
             let browser = tokio::task::spawn_blocking(move || {
                 let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-                s.write_all(&sent).unwrap();
+                s.set_write_timeout(Some(Duration::from_secs(1))).unwrap();
+                // The body of a call that waits for its turn is not read yet: the system may take less
+                // of it than all, and this browser leaves in the middle of its upload.
+                let sent = s.write_all(&sent);
+                assert!(
+                    call > 0 || sent.is_ok(),
+                    "the first call is read at once: {sent:?}"
+                );
                 s
             })
             .await

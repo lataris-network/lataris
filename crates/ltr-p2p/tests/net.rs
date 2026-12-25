@@ -2606,7 +2606,6 @@ async fn a_start_without_a_network_uses_up_no_address_and_the_next_start_connect
             )
         };
         let seed = closed("127.0.0.1");
-        let others: Vec<SocketAddr> = (2..8).map(|i| closed(&format!("127.0.0.{i}"))).collect();
         let proxy = match way {
             "direct" => None,
             "proxy off" => Some(closed("127.0.0.1")),
@@ -2617,9 +2616,20 @@ async fn a_start_without_a_network_uses_up_no_address_and_the_next_start_connect
             c.fixed_seeds = vec![seed];
             c.timing.fixed_seeds_after = Duration::from_millis(200);
         });
-        for a in &others {
-            assert!(n.p2p.add_address(*a).unwrap());
-        }
+        wait_for("the seed in the table", 10, || {
+            let known = n.p2p.node_addresses(10).unwrap();
+            known.iter().any(|a| a.addr == seed)
+        })
+        .await;
+        // Another port when the address falls on a slot that is taken, which happens by chance.
+        let others: Vec<SocketAddr> = (2..8)
+            .map(|i| {
+                std::iter::repeat_with(|| closed(&format!("127.0.0.{i}")))
+                    .take(20)
+                    .find(|a| n.p2p.add_address(*a).unwrap())
+                    .unwrap()
+            })
+            .collect();
         // Two dials a second at least: each address several times.
         tokio::time::sleep(Duration::from_secs(12)).await;
         assert_eq!(outbound_peers(&n), 0);
