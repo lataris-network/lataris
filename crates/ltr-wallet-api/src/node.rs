@@ -18,6 +18,12 @@ pub trait NodeApi: ChainSource + Send + Sync {
     fn network(&self) -> Result<Network, String>;
     /// Submit `tx`. The node's refusals (policy, conflicts) come back with its code.
     fn broadcast(&self, tx: &Transaction) -> Result<Txid, ClientError>;
+    /// [`Self::broadcast`], for a transaction that shows a secret (a swap's first claim). A failure also says whether
+    /// `tx` may have left this device: `false` only if it is certain that it did not. The default never says that, for
+    /// a node that cannot tell (the light client keeps a transaction, and may send it later).
+    fn broadcast_or_unsent(&self, tx: &Transaction) -> Result<Txid, (ClientError, bool)> {
+        self.broadcast(tx).map_err(|e| (e, true))
+    }
     /// Submit `tx` again, to as many peers as the node reaches: a swap's stuck claim or refund. A
     /// full node relays what it accepts itself; the light client sends it to every peer.
     fn rebroadcast(&self, tx: &Transaction) -> Result<Txid, ClientError> {

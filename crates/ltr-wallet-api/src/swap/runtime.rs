@@ -25,6 +25,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use ltr_crypto::mldsa::PublicKey;
 use ltr_json::error::RpcError;
 use ltr_primitives::{Amount, Network};
+use ltr_swap::allowance;
 use ltr_swap::btc::esplora::Esplora;
 use ltr_swap::btc::fees::FeeRate;
 use ltr_swap::btc::quorum::BtcQuorum;
@@ -773,7 +774,7 @@ impl SwapRuntime {
             .iter()
             .filter(|r| !r.state.is_final() || !known.contains(&r.id))
         {
-            let f = self.read_facts(&live, rec);
+            let f = allowance::step(&self.clock, || self.read_facts(&live, rec));
             guard(&self.facts).insert(rec.id, f);
         }
         self.tick_evm(&live);
@@ -858,7 +859,9 @@ impl SwapRuntime {
             .iter()
             .filter(|r| !r.state.is_final() || r.needs_settling() || !known.contains(&r.id))
         {
-            let f = super::evm::evm_facts(live, &evm, rec, self.clock.now());
+            let f = allowance::step(&self.clock, || {
+                super::evm::evm_facts(live, &evm, rec, self.clock.now())
+            });
             guard(&self.evm_facts).insert(rec.id, f);
         }
     }
@@ -956,6 +959,11 @@ impl SwapRuntime {
                 )
             }));
         }
+        if let Some(parts) = live.map(|l| l.parts.clone()) {
+            let (btc, evm) = (parts.store.unread(), parts.evm_store.unread());
+            let unread = btc.into_iter().chain(evm).flatten();
+            notes.extend(unread.map(|u| u.error().to_string()));
+        }
         (!notes.is_empty()).then(|| notes.join(". "))
     }
 
@@ -1013,7 +1021,8 @@ impl SwapRuntime {
                 let script = p2wpkh(key.public());
                 let address =
                     ltr_swap::btc::address::from_script(&script, self.networks.bitcoin).ok()?;
-                let have = live.parts.btc.script_utxos(&script).map_or(0, |u| {
+                let since = self.networks.bitcoin_since();
+                let have = live.parts.btc.script_utxos(&script, since).map_or(0, |u| {
                     u.iter().map(|x| x.value).fold(0, u64::saturating_add)
                 });
                 Some((address, have))
@@ -1068,7 +1077,11 @@ impl SwapRuntime {
                 let f = live
                     .parts
                     .btc
-                    .lock_fact(&terms.btc_script_pubkey, Some(terms.amount_c2))
+                    .lock_fact(
+                        &terms.btc_script_pubkey,
+                        Some(terms.amount_c2),
+                        terms.bitcoin_since(),
+                    )
                     .ok()??;
                 Some((
                     Some(f.confirmations),

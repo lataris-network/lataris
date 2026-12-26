@@ -256,6 +256,7 @@ fn the_pot_is_in_seed_order() {
 
 #[test]
 fn k_eff_on_either_side_of_each_threshold() {
+    let k_eff = |k, blocks, p, o| k_eff(k, [4, 2], blocks, p, o);
     // M = mh(P) − mh(O) + 1 = 100.
     let (p, o) = (1_099, 1_000);
     assert_eq!(k_eff(64, 25, p, o), 64); // 4B = M
@@ -291,7 +292,8 @@ fn largest_share() -> Share {
             payout: lock(1),
             coinbase_value: u64::MAX,
             share_bits: 0,
-            anchor_time: u64::MAX,
+            behind: i32::MIN,
+            latest_time: u64::MAX,
         },
         cb_witness: vec![0; 100],
         txid_branch: vec![Hash256::ZERO; 12],
@@ -303,17 +305,17 @@ fn largest_share() -> Share {
 fn share_sizes_and_the_message_bound() {
     let share = largest_share();
     let bytes = share.encode();
-    assert_eq!((bytes.len(), MAX_SHARE_MESSAGE), (1_215, 1_215));
+    assert_eq!((bytes.len(), MAX_SHARE_MESSAGE), (1_219, 1_219));
     assert_eq!(decode_message(&bytes).unwrap(), share);
-    assert_eq!(share.data.encoded_len(), 224);
-    // Over 1,215 bytes: refused before decoding, whatever the bytes.
+    assert_eq!(share.data.encoded_len(), 228);
+    // Over 1,219 bytes: refused before decoding, whatever the bytes.
     let over = vec![0u8; MAX_SHARE_MESSAGE + 1];
     assert_eq!(
         decode_message(&over),
         Err(DecodeError::OverCap {
             what: "share message",
-            len: 1_216,
-            cap: 1_215
+            len: 1_220,
+            cap: 1_219
         })
     );
     // At the bound the bytes are decoded (and these are not a share).

@@ -249,6 +249,50 @@ fn a_transfer_stands_before_a_lock_only_for_an_open_claim() {
     assert_eq!((sent[0].tx.nonce, sent[1].tx.nonce), (2, 3), "behind it");
 }
 
+/// The taker is done and the maker's ETH is still locked: a swap that is only watched counts towards no
+/// limit then, but its refund gets its gas as any other, before a lock that is due.
+#[test]
+fn the_refund_of_a_watched_swap_gets_its_gas() {
+    use crate::record::Watch;
+    let w = world();
+    let id = w.accept(Asset::Eth, EvmDirection::SellLtr, LTR);
+    let due = w.maker_store.get(&id).unwrap().unwrap();
+    let (m, book) = funded(&w);
+    w.clock.set(due.terms().unwrap().t2);
+    for (busy, transfers) in [(false, 0), (true, 2)] {
+        let mut rec = due.clone();
+        rec.state = State::Watching;
+        rec.watch = Some(Watch {
+            busy,
+            ..Watch::default()
+        });
+        assert_eq!(rec.counted_state(), State::Abandoned);
+        let sent = round(&m, &book, &[rec, due.clone()]);
+        assert_eq!(sent.len(), transfers, "busy: {busy}");
+    }
+}
+
+/// After T2 a maker takes its LTR back and claims the taker's ETH side by side, once x is known: that claim gets its
+/// gas before a lock that is due. A refund of LTR alone needs none.
+#[test]
+fn a_claim_beside_a_refund_gets_its_gas() {
+    let w = world();
+    let due = w.accept(Asset::Eth, EvmDirection::SellLtr, LTR);
+    let due = w.maker_store.get(&due).unwrap().unwrap();
+    let id = w.accept(Asset::Eth, EvmDirection::BuyLtr, WEI);
+    let (m, book) = funded(&w);
+    for (x, transfers) in [(None, 0), (Some([5; 32]), 2)] {
+        for state in [State::RefundPending, State::Refunding] {
+            let mut rec = w.maker_store.get(&id).unwrap().unwrap();
+            (rec.state, rec.preimage) = (state, x);
+            let book = MemGasBook::default();
+            let sent = round(&m, &book, &[rec, due.clone()]);
+            assert_eq!(sent.len(), transfers, "{state:?}, {x:?}");
+        }
+    }
+    assert_eq!(book.top_ups().unwrap(), []);
+}
+
 /// What the second operator does while claims are open and the honest one's address is short of gas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lies {

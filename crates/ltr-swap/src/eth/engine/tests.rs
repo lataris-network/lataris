@@ -8,9 +8,13 @@
     clippy::panic
 )]
 
+mod anything;
+mod first;
 mod gas;
 mod indices;
 mod operators;
+mod table;
+mod taken;
 mod turns;
 mod watching;
 
@@ -38,6 +42,7 @@ use crate::lataris::sim::SimLataris;
 use crate::lataris::{LatarisChain, SpecTreeRules};
 use crate::net::{BtcNetwork, SwapNetworks};
 use crate::record::State;
+use crate::rounds::NeverStill;
 use crate::store::MemStore;
 use crate::terms::Signed;
 
@@ -112,6 +117,12 @@ fn engine(
         clock: clock.clone(),
     })
     .unwrap();
+    // A maker's service that runs all the time; a taker keeps no note of that.
+    let e = if wallet == "maker" {
+        e.with_rounds(NeverStill::new(clock.clone(), Arc::new(ltr.wallet(wallet))))
+    } else {
+        e
+    };
     (e, store)
 }
 
@@ -317,6 +328,9 @@ impl EvmSwapStore for Ending {
     fn list(&self) -> crate::Result<Vec<crate::eth::record::EvmSwapRecord>> {
         self.kept.list()
     }
+    fn unread(&self) -> crate::Result<Vec<crate::store::Unread>> {
+        self.kept.unread()
+    }
 }
 
 /// As on a Bitcoin pair: the maker's LTR lock is written down before it is sent, and one is made
@@ -346,7 +360,11 @@ fn a_restart_while_the_maker_locks_ltr_makes_one_lock() {
             rules: Arc::new(SpecTreeRules),
             clock: w.clock.clone(),
         })
-        .unwrap();
+        .unwrap()
+        .with_rounds(NeverStill::new(
+            w.clock.clone(),
+            Arc::new(w.ltr.wallet("maker")),
+        ));
         ends.step(&id).unwrap_err();
         assert_eq!(
             locks().len(),
@@ -1101,6 +1119,54 @@ fn a_restored_taker_claims_what_is_open_once_the_maker_has_x() {
     assert_eq!(fresh.step(&rid).unwrap(), State::Done);
 }
 
+/// A wallet restored from its words after the maker took the ETH with x, the maker's LTR lock still open.
+/// One operator that says the ETH lock is open, or gone, or nothing, does not keep it from claiming: x
+/// shown by the other can only be real. The same once it waits for its refund. Without x one operator's
+/// word that the lock is claimed neither claims nor ends anything.
+#[test]
+fn a_restored_buyer_claims_whatever_one_operator_says() {
+    let least = crate::engine::restore::min_restored_lock(crate::chain::ChainId::Lataris);
+    let lies = [
+        None,
+        Some(Status::Locked),
+        Some(Status::None),
+        Some(Status::Refunded),
+    ];
+    for state in [State::Locked, State::RefundPending] {
+        for (lie, shown) in lies.into_iter().flat_map(|l| [(l, true), (l, false)]) {
+            let w = world();
+            let (fresh, store, rid, lid) = restored_buyer(&w, least);
+            let mut rec = store.get(&rid).unwrap().unwrap();
+            rec.state = state;
+            rec.version += 1;
+            store.put(&rec).unwrap();
+            let h = rec.terms().unwrap().hash_lock;
+            let keys = SwapKeys::from_seed(&[11; 64], NETS).unwrap();
+            let x = *keys.evm_preimage(rec.n, &h).unwrap();
+            w.a.with(|s| {
+                let blk = *s.blocks.values().next_back().unwrap();
+                if shown {
+                    s.logs.push(claimed_log(CONTRACT, lid, x, &blk));
+                }
+                s.status.insert(lid, Status::Claimed);
+            });
+            w.b.with(|s| {
+                s.down = lie.is_none();
+                s.status.insert(lid, lie.unwrap_or(Status::Locked));
+            });
+            for _ in 0..2 {
+                let _ = fresh.step(&rid);
+                later(&w, 30);
+            }
+            let rec = store.get(&rid).unwrap().unwrap();
+            let what = format!("{state:?}, {lie:?}, x shown: {shown}: {:?}", rec.log);
+            assert_eq!(rec.ltr_claim.is_some(), shown, "{what}");
+            let wanted = if shown { State::Claiming } else { state };
+            assert_eq!(rec.state, wanted, "{what}");
+        }
+    }
+}
+
 /// The other direction: LTR found at the maker's tree are claimed only once confirmed, and
 /// unconfirmed when too little time is left, the swap waits for its refund.
 #[test]
@@ -1379,11 +1445,14 @@ fn a_claim_log_with_a_wrong_x_is_not_taken() {
 #[test]
 fn one_operators_failed_simulation_does_not_hold_the_makers_claim() {
     let w = world();
-    let (id, p, _) = maker_locked_eth(&w);
+    let (id, p, lid) = maker_locked_eth(&w);
     let (maker, store) = maker_with_two_operators(&w, &id);
+    for s in [&w.a, &w.b] {
+        s.with(|st| st.status.insert(lid, Status::Locked));
+    }
     w.b.with(|st| st.reverts = true);
     let mut rec = store.get(&id).unwrap().unwrap();
-    maker.send_claim(&mut rec, &p, &[5; 32]).unwrap();
+    maker.claim_openly(&mut rec, &p, &[5; 32]).unwrap();
     let claim = rec
         .eth_txs
         .iter()
@@ -2131,17 +2200,31 @@ fn claimer(w: &World, counts_pool: bool) -> Claimer {
 
 /// A maker with several operators and `store` as its records.
 fn maker_with(w: &World, eth: Vec<Arc<dyn EthSource>>, store: &Arc<EvmMemStore>) -> EvmEngine {
+    maker_reading(w, eth, &w.ltr, store)
+}
+
+/// The same with a Lataris node that shows the chain `ltr`.
+fn maker_reading(
+    w: &World,
+    eth: Vec<Arc<dyn EthSource>>,
+    ltr: &SimLataris,
+    store: &Arc<EvmMemStore>,
+) -> EvmEngine {
     EvmEngine::new(EvmEngineParts {
         keys: SwapKeys::from_seed(&[22; 64], NETS).unwrap(),
         eth_keys: EthKeys::from_seed(&[22; 64]).unwrap(),
         counter: Arc::new(MemStore::default()),
         store: store.clone(),
         eth: Arc::new(EthQuorum::new(eth, deployment()).unwrap()),
-        ltr: Arc::new(w.ltr.wallet("maker")),
+        ltr: Arc::new(ltr.wallet("maker")),
         rules: Arc::new(SpecTreeRules),
         clock: w.clock.clone(),
     })
     .unwrap()
+    .with_rounds(NeverStill::new(
+        w.clock.clone(),
+        Arc::new(ltr.wallet("maker")),
+    ))
 }
 
 impl Claimer {
@@ -3156,7 +3239,11 @@ fn an_unpaid_acceptance_is_dropped_shortly_after_fund_by() {
         let t = w.maker_store.get(&id).unwrap().unwrap().terms().unwrap();
         w.clock.set(t.fund_by + crate::engine::FUND_GRACE);
         assert_eq!(w.maker.step(&id).unwrap(), State::Accepted, "{direction:?}");
-        w.clock.set(t.fund_by + crate::engine::FUND_GRACE + 1);
+        let due = t.fund_by + crate::engine::FUND_GRACE + 1;
+        w.ltr.set_time(due).unwrap();
+        w.ltr.mine(1).unwrap();
+        w.eth_to((due - T0 + 1_200) / 12);
+        w.clock.set(due);
         assert!(w.clock.now() < t.lock_by);
         assert_eq!(
             w.maker.step(&id).unwrap(),

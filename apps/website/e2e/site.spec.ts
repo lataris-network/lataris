@@ -143,7 +143,7 @@ test("the footer: the page groups, then the project's links", async ({ page }) =
   const pages = footer.getByRole("navigation", { name: "Pages" });
   for (const g of ["Learn", "Use", "Build"]) await expect(pages.getByRole("heading", { name: g })).toBeVisible();
   const project = footer.getByRole("navigation", { name: "Project" });
-  await expect(project.getByRole("link")).toHaveText(["GitHub", "Releases", "Documentation", "Community", "Report a vulnerability", "Testnet", "Status", "FAQ", "Sitemap"]);
+  await expect(project.getByRole("link")).toHaveText(["GitHub", "Releases", "Documentation", "Report a vulnerability", "Testnet", "Status", "FAQ", "Sitemap"]);
   await expect(project.getByRole("link", { name: "Sitemap" })).toHaveAttribute("href", "/sitemap.xml");
   await expect(project.getByRole("link", { name: "GitHub" })).toHaveAttribute("href", "https://github.com/lataris-network/lataris");
   await expect(project.getByRole("link", { name: "Releases" })).toHaveAttribute("href", "https://github.com/lataris-network/lataris/releases");
@@ -459,10 +459,14 @@ test("the FAQ answers the troubleshooting questions, what the services keep, and
   await accessible(page);
 });
 
-test("the footer links the community's discussions", async ({ page }) => {
+test("the footer links the Community page, which links the community's discussions", async ({ page }) => {
   await page.goto("/why");
   const project = page.getByRole("contentinfo").getByRole("navigation", { name: "Project" });
-  await expect(project.getByRole("link", { name: "Community" })).toHaveAttribute("href", COMMUNITY_URL);
+  await expect(project.getByRole("link", { name: "Community" })).toHaveCount(0);
   const use = page.getByRole("contentinfo").getByRole("navigation", { name: "Pages" });
+  await expect(use.getByRole("link", { name: "Community" })).toHaveAttribute("href", "/community");
+  await use.getByRole("link", { name: "Community" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Community");
+  await expect(page.getByRole("main").getByRole("link", { name: "Discussions on GitHub: questions and ideas" })).toHaveAttribute("href", COMMUNITY_URL);
   await expect(use.getByRole("link", { name: "Download" })).toHaveAttribute("href", "/download");
 });

@@ -1333,6 +1333,49 @@ pub(crate) mod tests {
         );
     }
 
+    /// A swap's claim that the wallet's node cannot have got, because nothing listens at its address, certainly never
+    /// left; one that a node took no notice of may have.
+    #[test]
+    fn a_swaps_claim_that_the_node_cannot_have_got_never_left() {
+        use ltr_primitives::encode::Encode;
+        use ltr_wallet_api::swap::glue::HostNode;
+        let send = |port: u16| {
+            let tmp = tempfile::tempdir().unwrap();
+            let client = Client::with_user(
+                &format!("http://127.0.0.1:{port}/"),
+                "user",
+                "password",
+                Duration::from_secs(5),
+            );
+            let config = ServiceConfig {
+                network: Network::Regtest,
+                dir: tmp.path().to_owned(),
+                options: options(),
+                poll: Duration::from_secs(60),
+            };
+            let svc = Service::open(config, NodeClient::new(client)).unwrap();
+            let host: Arc<dyn Host> = Arc::new(svc);
+            let tx = &ltr_consensus::params(Network::Regtest).genesis.txs[0];
+            let raw = ltr_swap::lataris::RawLtrTx {
+                txid: *tx.txid().as_bytes(),
+                bytes: tx.encode(),
+            };
+            let node = HostNode::new(Arc::downgrade(&host));
+            let e = ltr_swap::lataris::node::LatarisNode::broadcast(&node, &raw).unwrap_err();
+            assert_eq!(e.reason(), "swap_source_unreachable", "{e}");
+            e.has_never_left()
+        };
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let hangs_up = std::thread::spawn(move || {
+            use std::io::Read;
+            let _ = l.accept().unwrap().0.read(&mut [0; 4096]);
+        });
+        assert!(!send(port), "it was read");
+        hangs_up.join().unwrap();
+        assert!(send(port), "nobody listens any more");
+    }
+
     /// The log names no window that a rescan refuses.
     #[test]
     fn the_note_on_a_long_run_of_unpaid_addresses_names_only_what_a_rescan_takes() {
@@ -2349,6 +2392,17 @@ pub(crate) mod tests {
         assert!(said.contains("Ethereum servers do not answer"), "{said}");
         assert!(!note().contains("Bitcoin swaps"), "{}", note());
         assert!(note().contains("Ethereum swaps"));
+        // A stored swap of a newer version is named there too.
+        let w = svc.wallet().unwrap();
+        guard(&w)
+            .put_swap_row([9; 16], b"{\"new\":1}".to_vec())
+            .unwrap();
+        assert!(note().contains(&hex::encode([9; 16])), "{}", note());
+        assert!(note().contains("does not know this record"));
+        assert_eq!(
+            methods::call(&svc, "listswaps", &json!([])).unwrap(),
+            json!([])
+        );
     }
 
     #[test]

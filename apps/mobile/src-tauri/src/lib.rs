@@ -145,12 +145,12 @@ impl Live {
     }
 }
 
-/// Whether the swap in `row` (a `listswaps` entry) is not finished: any state but done, refunded and
+/// Whether the swap in `row` (a `listswaps` entry) is not finished: any state but done, refunded, lost and
 /// abandoned, or none given.
 fn swap_is_open(row: &serde_json::Value) -> bool {
     !matches!(
         row.get("state").and_then(serde_json::Value::as_str),
-        Some("done" | "refunded" | "abandoned")
+        Some("done" | "refunded" | "lost" | "abandoned")
     )
 }
 
@@ -1601,7 +1601,7 @@ mod tests {
         ] {
             assert!(swap_is_open(&row(Some(open))), "{open}");
         }
-        for finished in ["done", "refunded", "abandoned"] {
+        for finished in ["done", "refunded", "lost", "abandoned"] {
             assert!(!swap_is_open(&row(Some(finished))), "{finished}");
         }
         // A row that says nothing is not known to be finished.

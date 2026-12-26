@@ -74,7 +74,8 @@ impl Handler {
             )
         };
         if known {
-            self.forget_partial(&hash);
+            // (It may have come over RPC, from this node's own miner.)
+            self.no_longer_wanted(&hash);
             return;
         }
         if !parent_known {

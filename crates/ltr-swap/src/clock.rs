@@ -1,13 +1,19 @@
 //! The wall clock, injectable. It decides only freshness and `fund_by`/`lock_by` deadlines; chain
 //! time decides refunds (design §3.3).
 
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A source of Unix time.
 pub trait Clock: Send + Sync {
     /// Seconds since 1970.
     fn now(&self) -> u64;
+    /// A time that only goes on, also when the clock is set: for how long something takes.
+    fn elapsed(&self) -> Duration {
+        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+        START.elapsed()
+    }
 }
 
 /// The system clock.
@@ -48,5 +54,8 @@ impl ManualClock {
 impl Clock for ManualClock {
     fn now(&self) -> u64 {
         self.0.load(Ordering::SeqCst)
+    }
+    fn elapsed(&self) -> Duration {
+        Duration::from_secs(self.now())
     }
 }

@@ -76,6 +76,12 @@ export const en = {
   "route.developers.description": "The code, the specification, the node and wallet APIs, SDKs for TypeScript, Rust and Python, and how to contribute.",
   "route.developers.seo.title": "Lataris for developers: API, SDKs and specification",
   "route.developers.seo.description": "Build on Lataris: the source code, the specification, the node and wallet APIs, and SDKs for TypeScript, Rust and Python.",
+  "route.community.h1": "Community",
+  "route.community.title": "Community",
+  "route.community.label": "Community",
+  "route.community.description": "Every official Lataris channel on one page: X, Telegram, Discord and GitHub, and how to take part.",
+  "route.community.seo.title": "Lataris community: official X, Telegram, Discord and GitHub",
+  "route.community.seo.description": "Every official Lataris channel on one page: X for news, Telegram for announcements and chat, Discord for support, GitHub for code. Admins never message you first.",
   "route.status.h1": "Service status",
   "route.status.title": "Status",
   "route.status.label": "Status",
@@ -108,7 +114,6 @@ export const en = {
   "footer.github": "GitHub",
   "footer.sitemap": "Sitemap",
   "footer.releases": "Releases",
-  "footer.community": "Community",
   "footer.report": "Report a vulnerability",
 
   // Page furniture
@@ -1072,6 +1077,34 @@ export const en = {
   // LIP: Lataris Improvement Proposal; keep the abbreviation
   "developers.proposals.p1": "Rules change through a Lataris Improvement Proposal (LIP): any change to consensus, the peer protocol, address or wallet formats or PSLT needs one. A LIP gives the exact specification text, the alternatives, compatibility, valid and invalid test vectors checked by the independent references, security considerations, a reference implementation and, for consensus, how it activates. Soft forks use the reserved output versions and activate by height once node software that enforces them is released and adopted; hard forks are avoided.",
   "developers.proposals.more": "The LIP process",
+
+  // ==== community
+  "community.lede": "Where to follow Lataris, ask questions and take part. Every official channel is listed here.",
+  "community.warn": "Admins never message you first, and never ask for your recovery words (seed phrase), keys or funds. If it is not on this page, it is not official.",
+
+  "community.channels.title": "Channels",
+  "community.x.purpose": "News and announcements, in short posts.",
+  "community.x.link": "Lataris on X",
+  "community.telegram.purpose": "Announcements, and quick chat with other people who use Lataris.",
+  "community.telegram.both": "Join both on Telegram: announcements and chat",
+  "community.telegram.channel": "Lataris announcements on Telegram",
+  "community.telegram.chat": "Lataris chat on Telegram",
+  "community.discord.purpose": "Support, development, Testnet and mining, each in a channel of its own.",
+  "community.discord.link": "Join the Lataris server on Discord",
+  "community.github.purpose": "The code and its releases, proposals and bug reports.",
+  "community.github.repo": "Lataris on GitHub: code and releases",
+  "community.github.discussions": "Discussions on GitHub: questions and ideas",
+  "community.github.issues": "Issues on GitHub: bugs and requests",
+
+  "community.security.title": "Security reports",
+  "community.security.p1": "Report a vulnerability privately, through [GitHub’s private vulnerability reporting](url:report). Never post one in a public chat, issue or discussion.",
+  "community.security.p2": "[Security](/security#report) says what a report should include, and [the security policy](doc:security) how a report is handled.",
+
+  "community.involved.title": "Get involved",
+  "community.involved.mine": "**Mine.** [Mining](/mining) covers the software, the hash rates and when a block pays.",
+  "community.involved.node": "**Run a node on Testnet.** [Testnet](/testnet#join) has the commands to join it.",
+  "community.involved.contribute": "**Contribute.** For bug fixes, code and documentation, read [how to contribute](doc:contributing) first.",
+  "community.involved.propose": "**Propose a change to the rules.** The rules change through a Lataris Improvement Proposal: [Improvement proposals](/developers#proposals) describes the process.",
 
   // ==== status
   "status.lede": "The state of each public service, from a probe that checks them once a minute.",

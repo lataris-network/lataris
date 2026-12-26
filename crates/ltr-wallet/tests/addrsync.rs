@@ -674,6 +674,42 @@ fn a_continued_answer_must_go_on_from_where_the_last_one_ended() {
 }
 
 #[test]
+fn a_history_that_never_ends_is_refused_and_the_next_round_starts_over() {
+    // covers: [WAL-14]
+    let mut w = wallet(false);
+    let mut svc = Service::new();
+    let tx = pay(&receive(&mut w, 0).lock(), 500, 1);
+    svc.mine(vec![tx.clone()]);
+    let now = ltr_wallet::wallet::now();
+    // One transaction, ever higher up, and always more to come: each answer goes on from the one before.
+    let mut refused = None;
+    let first = svc.history(&w.addr_sync_request(now).unwrap().unwrap());
+    for n in 1..=5_000_u32 {
+        assert!(w.addr_sync_request(now).unwrap().is_some());
+        let mut reply = first.clone();
+        reply.history = vec![HistoryEntry {
+            txid: Txid(Hash256::from_bytes([9; 32])),
+            height: n,
+            pos: 0,
+        }];
+        reply.next = Some(n.to_string());
+        if let Err(e) = w.addr_sync_apply_history(reply) {
+            refused = Some((n, e.to_string()));
+            break;
+        }
+    }
+    let (answers, why) = refused.expect("the round ends");
+    assert!(why.contains("does not end"), "{why}");
+    // Room for the longest history there may be, at the service's 1,000 entries an answer.
+    assert!(answers > 1_000, "{answers}");
+    // The next round begins with new requests, and ends with a service that answers well.
+    assert_eq!(w.addr_sync_request(now).unwrap().unwrap().after, None);
+    round(&mut w, &svc);
+    assert_eq!(status(&w, &tx).map(|_| ()), Some(()));
+    assert_eq!(w.balances().confirmed, Amount::from_units(500));
+}
+
+#[test]
 fn a_restore_with_a_5000_address_window_finishes() {
     // covers: [WAL-14]
     let mut w = wallet(true);

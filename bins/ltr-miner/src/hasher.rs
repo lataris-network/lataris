@@ -51,6 +51,12 @@ pub fn available_memory() -> Option<u64> {
     kib.checked_mul(1024)
 }
 
+/// Whether the machine has the memory that Auto wants for fast mode. Where the system does not say, building the dataset
+/// shows it.
+pub(crate) fn has_room(available: Option<u64>) -> bool {
+    available.is_none_or(|m| m >= FAST_MODE_MIN_AVAILABLE)
+}
+
 /// What a key's preparation holds.
 enum Kind {
     Fast(Arc<Dataset>),
@@ -90,7 +96,7 @@ impl Prepared {
         let fast = match mode {
             Mode::Fast => true,
             Mode::Light => false,
-            Mode::Auto => available_memory().is_none_or(|m| m >= FAST_MODE_MIN_AVAILABLE),
+            Mode::Auto => has_room(available_memory()),
         };
         let kind = if fast {
             match Dataset::build(&cache, threads, &opts) {
@@ -159,6 +165,14 @@ pub enum Vm {
 }
 
 impl Vm {
+    /// Whether it runs the JIT.
+    pub fn jit(&self) -> bool {
+        match self {
+            Self::Fast(v) => v.jit(),
+            Self::Light(v) => v.jit(),
+        }
+    }
+
     /// One hash.
     pub fn hash(&mut self, input: &[u8]) -> Result<[u8; 32], String> {
         match self {
@@ -231,7 +245,8 @@ impl Preparer {
         self.large_pages
     }
 
-    fn held(&self, seed: &BlockHash) -> Option<Arc<Prepared>> {
+    /// The preparation for `seed`, if it is there now.
+    pub fn held(&self, seed: &BlockHash) -> Option<Arc<Prepared>> {
         self.current
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -262,6 +277,29 @@ impl Preparer {
         if let Some(p) = self.held(seed) {
             return Ok(p);
         }
+        self.free_old();
+        let p = Arc::new(Prepared::build(
+            *seed,
+            self.mode,
+            self.threads,
+            self.large_pages,
+        )?);
+        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&p));
+        Ok(p)
+    }
+
+    /// Free another key's preparation than `seed`'s, as [`Preparer::get`] does before it builds one: what memory there is
+    /// for a dataset shows only then.
+    #[cfg(feature = "cli")]
+    pub(crate) fn make_room_for(&self, seed: &BlockHash) {
+        let _build = self.building.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.held(seed).is_none() {
+            self.free_old();
+        }
+    }
+
+    /// Let go of the preparation held, and wait until every worker has dropped its copy, some seconds at most.
+    fn free_old(&self) {
         let old = self
             .current
             .lock()
@@ -274,13 +312,5 @@ impl Preparer {
             }
             drop(old);
         }
-        let p = Arc::new(Prepared::build(
-            *seed,
-            self.mode,
-            self.threads,
-            self.large_pages,
-        )?);
-        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&p));
-        Ok(p)
     }
 }

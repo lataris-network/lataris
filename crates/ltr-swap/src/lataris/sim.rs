@@ -73,6 +73,16 @@ fn to_json<T: serde::Serialize>(v: &T) -> Result<Vec<u8>> {
     serde_json::to_vec(v).map_err(|e| SwapError::Decode(e.to_string()))
 }
 
+/// Whether the leaf spend `raw` shows a preimage; `None` if it is no spend of a leaf.
+#[cfg(test)]
+pub(crate) fn leaf_spend_shows_x(raw: &RawLtrTx) -> Option<bool> {
+    let tx: SimTx = serde_json::from_slice(&raw.bytes).ok()?;
+    match tx.kind {
+        SimTxKind::Spend { plan, .. } => Some(plan.preimage.is_some()),
+        _ => None,
+    }
+}
+
 struct Entry {
     tx: SimTx,
     height: Option<u64>,
@@ -95,6 +105,7 @@ struct State {
     relay_floor: u64,
     /// Left in the mempool below this rate (with children).
     mining_floor: u64,
+    syncing: bool,
 }
 
 impl SimTx {
@@ -394,6 +405,7 @@ impl SimLataris {
                 fee_rate: FEE_PER_BYTE,
                 relay_floor: 0,
                 mining_floor: 0,
+                syncing: false,
             })),
         }
     }
@@ -458,6 +470,22 @@ impl SimLataris {
         Err(SwapError::Range("the MTP did not pass the time".into()))
     }
 
+    /// Whether its node says that it knows of later blocks than it has.
+    pub fn set_syncing(&self, syncing: bool) -> Result<()> {
+        self.lock()?.syncing = syncing;
+        Ok(())
+    }
+
+    /// Every node forgets its mempool.
+    pub fn lose_mempool(&self) -> Result<()> {
+        let mut s = self.lock()?;
+        for txid in std::mem::take(&mut s.mempool) {
+            s.txs.remove(&txid);
+            s.spends.retain(|_, by| *by != txid);
+        }
+        Ok(())
+    }
+
     /// How many transactions wait in the mempool.
     pub fn mempool_len(&self) -> Result<usize> {
         Ok(self.lock()?.mempool.len())
@@ -510,6 +538,10 @@ impl LatarisChain for SimWallet {
 
     fn tip(&self) -> Result<ChainTip> {
         self.chain.tip()
+    }
+
+    fn at_tip(&self) -> Result<bool> {
+        Ok(!self.chain.lock()?.syncing)
     }
 
     fn build_fund_tree(

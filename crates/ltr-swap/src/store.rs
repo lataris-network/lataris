@@ -30,8 +30,79 @@ pub trait SwapStore: Send + Sync {
     fn put(&self, record: &SwapRecord) -> Result<()>;
     /// The record of swap `id`.
     fn get(&self, id: &[u8; 16]) -> Result<Option<SwapRecord>>;
-    /// Every record.
+    /// Every record that this program can read.
     fn list(&self) -> Result<Vec<SwapRecord>>;
+    /// What is stored of the swaps that it cannot read (a newer version wrote them, or a file is damaged): the swap,
+    /// as far as that is known, and why. They stay as they are, and hold up none of the others.
+    fn unread(&self) -> Result<Vec<Unread>>;
+    /// Every record; an error while one of them cannot be read. For what counts all of them, as a maker's limits do.
+    fn all(&self) -> Result<Vec<SwapRecord>> {
+        match self.unread()?.first() {
+            Some(u) => Err(u.error()),
+            None => self.list(),
+        }
+    }
+}
+
+/// A stored swap that this program cannot read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    /// The swap (zeros if not even that can be told).
+    pub id: [u8; 16],
+    /// Where it is, and why it cannot be read.
+    pub why: String,
+}
+
+impl Unread {
+    pub(crate) fn new(id: [u8; 16], why: impl std::fmt::Display) -> Self {
+        let why = format!("swap {}: {why}", hex::encode(id));
+        Self { id, why }
+    }
+
+    /// What is said of it.
+    pub fn error(&self) -> SwapError {
+        SwapError::Store(format!(
+            "{}. This program does not know this record: use the version that wrote it, or a newer one. Until then \
+             nothing is done for this swap, and its record stays as it is",
+            self.why
+        ))
+    }
+}
+
+/// The records of `rows` that can be read, and the others.
+pub fn sorted_out<T: serde::de::DeserializeOwned>(
+    rows: impl IntoIterator<Item = Row>,
+) -> (Vec<T>, Vec<Unread>) {
+    let (mut read, mut unread) = (Vec::new(), Vec::new());
+    for (id, row) in rows {
+        let row = row.and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()));
+        match row {
+            Ok(rec) => read.push(rec),
+            Err(why) => unread.push(Unread::new(id, why)),
+        }
+    }
+    (read, unread)
+}
+
+/// A stored record: its swap, and its JSON or why there is none.
+pub type Row = ([u8; 16], std::result::Result<Vec<u8>, String>);
+
+/// The rows of the `.json` files in `dir`, each with the swap that its name says.
+pub(crate) fn json_files(dir: &Path) -> Result<Vec<Row>> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| io("list swaps", &e))? {
+        let path = entry.map_err(|e| io("list swaps", &e))?.path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let mut id = [0; 16];
+        if let Some(name) = path.file_stem().and_then(|n| n.to_str()) {
+            // (Another name than a swap's: zeros.)
+            let _ = hex::decode_to_slice(name, &mut id);
+        }
+        out.push((id, std::fs::read(&path).map_err(|e| e.to_string())));
+    }
+    Ok(out)
 }
 
 /// Records as files in a directory.
@@ -149,19 +220,13 @@ impl SwapStore for FileStore {
 
     fn list(&self) -> Result<Vec<SwapRecord>> {
         let _g = self.guard()?;
-        let mut out = Vec::new();
-        for entry in std::fs::read_dir(self.dir.join("swaps")).map_err(|e| io("list swaps", &e))? {
-            let path = entry.map_err(|e| io("list swaps", &e))?.path();
-            if path.extension().is_none_or(|e| e != "json") {
-                continue;
-            }
-            let b = std::fs::read(&path).map_err(|e| io("read a swap", &e))?;
-            out.push(
-                serde_json::from_slice(&b)
-                    .map_err(|e| SwapError::Store(format!("{}: {e}", path.display())))?,
-            );
-        }
-        Ok(out)
+        Ok(sorted_out(json_files(&self.dir.join("swaps"))?).0)
+    }
+
+    fn unread(&self) -> Result<Vec<Unread>> {
+        let _g = self.guard()?;
+        let (_, unread) = sorted_out::<SwapRecord>(json_files(&self.dir.join("swaps"))?);
+        Ok(unread)
     }
 }
 
@@ -201,6 +266,17 @@ impl WalletStore {
 
     fn wallet(&self) -> MutexGuard<'_, Wallet> {
         self.wallet.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The rows of the Bitcoin pairs (the Ethereum pairs' are another store's).
+    fn rows(&self) -> Result<Vec<Row>> {
+        let mut w = self.wallet();
+        if !readable(&mut w) {
+            return Err(wallet_err(WalletError::DbLocked));
+        }
+        let rows = w.swap_rows().into_iter();
+        let own = rows.filter(|(_, b)| crate::eth::store::evm_row(b).is_none());
+        Ok(own.map(|(id, b)| (id, Ok(b))).collect())
     }
 
     /// Whether the records can be read now (not a locked, encrypted database, or one whose seal
@@ -293,15 +369,11 @@ impl SwapStore for WalletStore {
     }
 
     fn list(&self) -> Result<Vec<SwapRecord>> {
-        let mut w = self.wallet();
-        if !readable(&mut w) {
-            return Err(wallet_err(WalletError::DbLocked));
-        }
-        w.swap_rows()
-            .iter()
-            .filter(|(_, b)| crate::eth::store::evm_row(b).is_none())
-            .map(|(id, b)| parse(id, b))
-            .collect()
+        Ok(sorted_out(self.rows()?).0)
+    }
+
+    fn unread(&self) -> Result<Vec<Unread>> {
+        Ok(sorted_out::<SwapRecord>(self.rows()?).1)
     }
 }
 
@@ -358,6 +430,10 @@ impl SwapStore for MemStore {
 
     fn list(&self) -> Result<Vec<SwapRecord>> {
         Ok(self.guard()?.1.values().cloned().collect())
+    }
+
+    fn unread(&self) -> Result<Vec<Unread>> {
+        Ok(Vec::new())
     }
 }
 
@@ -497,18 +573,34 @@ pub(crate) mod tests {
         assert_eq!(s.next_index().unwrap(), 9);
     }
 
+    /// A record of a newer version (here: with a state that this one does not know) is left out, and named: the
+    /// others are read as ever, and nothing is written over it.
     #[test]
-    fn a_corrupt_record_is_an_error_not_a_loss() {
+    fn a_record_that_cannot_be_read_stops_no_other() {
         let dir = tempfile::tempdir().unwrap();
         let s = FileStore::open(dir.path()).unwrap();
-        std::fs::write(
-            dir.path()
-                .join("swaps")
-                .join(format!("{}.json", hex::encode([3u8; 16]))),
-            b"{",
-        )
-        .unwrap();
-        assert!(s.list().is_err());
+        s.put(&record(2, 1)).unwrap();
+        assert_eq!((s.all().unwrap().len(), s.unread().unwrap()), (1, vec![]));
+        let file = s.record_path(&[3; 16]);
+        let newer = serde_json::to_string(&record(3, 0)).unwrap();
+        let newer = newer.replace("\"accepted\"", "\"resting\"");
+        std::fs::write(&file, &newer).unwrap();
+        let ids: Vec<_> = s.list().unwrap().iter().map(|r| r.id).collect();
+        assert_eq!(ids, [[2; 16]]);
+        let unread = s.unread().unwrap();
+        assert_eq!((unread.len(), unread[0].id), (1, [3; 16]));
+        assert!(unread[0].why.contains("resting"), "{unread:?}");
+        let said = s.all().unwrap_err().to_string();
+        assert!(said.contains(&hex::encode([3; 16])), "{said}");
+        assert!(said.contains("does not know this record"), "{said}");
+        assert!(s.get(&[3; 16]).is_err());
+        let mut over = record(3, 0);
+        over.version = 9;
+        assert!(matches!(s.put(&over), Err(SwapError::Store(_))));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
+        // One that cannot even be opened is no more in the way.
+        std::fs::create_dir(dir.path().join("swaps").join("x.json")).unwrap();
+        assert_eq!((s.list().unwrap().len(), s.unread().unwrap().len()), (1, 2));
     }
 
     /// Two writers read version 0; the first writes version 1; the second, stale, is refused

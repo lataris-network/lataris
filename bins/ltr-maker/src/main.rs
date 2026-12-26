@@ -23,7 +23,9 @@ use ltr_maker::funder::BitcoindFunder;
 use ltr_maker::gas::{Gas, eth};
 use ltr_maker::guard::{demo_guard, demo_guard_evm, pause, paused, resume};
 use ltr_maker::risk::RateLimiter;
-use ltr_maker::server::{App, serve, spawn_evm_stepper, spawn_stepper};
+use ltr_maker::server::{
+    App, beat, serve, spawn_beats, spawn_evm_stepper, spawn_stepper, wait_for_bitcoind,
+};
 use ltr_maker::store::{ClientBook, RedbStore, read_swaps};
 use ltr_maker::swaps::open_swaps;
 use ltr_primitives::Network;
@@ -36,11 +38,11 @@ use ltr_swap::eth::keys::{EthKeys, MAKER_WALLET_INDEX, operator_index, to_checks
 use ltr_swap::eth::patience::Patient;
 use ltr_swap::eth::quorum::EthQuorum;
 use ltr_swap::eth::rpc::{EthRpc, EthSource};
-use ltr_swap::http::{JsonRpc, RpcAuth, UreqHttp};
+use ltr_swap::http::{JsonRpc, UreqHttp};
 use ltr_swap::keys::SwapKeys;
 use ltr_swap::lataris::node::NodeLataris;
 use ltr_swap::lataris::{LatarisChain, NodeTreeRules};
-use ltr_swap::net::BtcNetwork;
+use ltr_swap::rounds::RoundBook;
 use ltr_swap::terms::key_hash;
 use ltr_swap::{Result, SwapError};
 use zeroize::Zeroizing;
@@ -194,10 +196,7 @@ fn lataris(c: &Config) -> Result<Arc<NodeLataris>> {
         &*keys_seed(c)?,
         &ltr_wallet::KeyPath::new(network, ltr_wallet::KeyChain::Receive, 0),
     );
-    let auth = match &c.latarisd.cookie {
-        Some(p) => RpcAuth::Cookie(p.clone()),
-        None => RpcAuth::Fixed(c.latarisd.credentials()?),
-    };
+    let auth = c.latarisd.credentials()?;
     let rpc = JsonRpc::with_auth("latarisd", &c.latarisd.url, auth, UreqHttp::new(true));
     Ok(Arc::new(NodeLataris::new(rpc, network, wallet_key, 2)))
 }
@@ -210,26 +209,28 @@ fn run(c: Config) -> Result<()> {
     }
     let networks = c.networks()?;
     let keys = keys(&c)?;
-    let http = UreqHttp::new(true);
-    let btc = Arc::new(BitcoindRpc::new(
+    let btc = Arc::new(BitcoindRpc::with_auth(
         &c.bitcoind.url,
-        &c.bitcoind.credentials()?,
+        c.bitcoind.credentials()?,
         networks.bitcoin,
-        http.clone(),
+        UreqHttp::new(true),
     ));
-    let chain = btc.chain()?;
-    if BtcNetwork::from_core_chain(&chain) != Some(networks.bitcoin) {
-        return Err(SwapError::Network(format!(
-            "bitcoind is on {chain}, not {:?}",
-            networks.bitcoin
-        )));
-    }
     let ltr = lataris(&c)?;
+    std::fs::create_dir_all(&c.data_dir).map_err(|e| SwapError::Config(e.to_string()))?;
+    let store = Arc::new(RedbStore::open(&c.data_dir.join("swaps.redb"))?);
+    // Before anything is waited for, and before the first step: these records may be an older copy, and
+    // the wait is no gap.
+    let rounds: Arc<dyn RoundBook> = store.clone();
+    let time = {
+        let ltr = ltr.clone();
+        move || ltr_swap::rounds::time(&SystemClock, &*ltr)
+    };
+    beat(time(), &*rounds)?;
+    let _beats = spawn_beats(time, rounds.clone());
+    let chain = wait_for_bitcoind(&btc, networks.bitcoin)?;
     if c.demo {
         demo_guard(&ltr.genesis(), &chain)?;
     }
-    std::fs::create_dir_all(&c.data_dir).map_err(|e| SwapError::Config(e.to_string()))?;
-    let store = Arc::new(RedbStore::open(&c.data_dir.join("swaps.redb"))?);
     let (store_for_evm, gas_book) = (store.clone(), store.clone());
     let clients: Arc<dyn ClientBook> = store.clone();
     let ltr_for_evm: Arc<dyn LatarisChain> = ltr.clone();
@@ -248,6 +249,7 @@ fn run(c: Config) -> Result<()> {
         c.risk.btc_fee_reserve,
     )))
     .with_pause(Arc::new(move || paused(&kill)))
+    .with_rounds(rounds)
     .with_deadlines(c.risk.deadlines().0, c.risk.deadlines().1);
     let engine = Arc::new(engine);
     let _stepper = spawn_stepper(engine.clone(), c.step_secs);
@@ -318,8 +320,9 @@ fn eth_gas(c: &Config, back: bool) -> Result<()> {
 
 /// `swaps`: the open swaps, as the service left them.
 fn swaps(c: &Config) -> Result<()> {
-    let (btc, evm) = read_swaps(&c.data_dir.join("swaps.redb"))?;
-    let lines = open_swaps(&btc, &evm);
+    let (btc, evm, unread) = read_swaps(&c.data_dir.join("swaps.redb"))?;
+    let mut lines = open_swaps(&btc, &evm);
+    lines.extend(unread.iter().map(|u| u.error().to_string()));
     if lines.is_empty() {
         println!("no swap is open");
     }
@@ -362,13 +365,14 @@ fn evm_engine(
         keys: keys(c)?,
         eth_keys: EthKeys::from_seed(&*keys_seed(c)?)?,
         counter: store.clone(),
-        store,
+        store: store.clone(),
         eth: Arc::new(quorum),
         ltr,
         rules: Arc::new(NodeTreeRules),
         clock: Arc::new(SystemClock),
     })?
     .with_pause(Arc::new(c.evm_paused()))
+    .with_rounds(store)
     .with_deadlines(c.risk.deadlines().0, c.risk.deadlines().1);
     Ok(Some(Arc::new(engine)))
 }

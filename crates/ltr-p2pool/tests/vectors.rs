@@ -13,11 +13,11 @@ use ltr_consensus::pow::{U256, U512};
 use ltr_consensus::validation::median_time_past;
 use ltr_crypto::{Hash256, merkle_root, sha256};
 use ltr_p2pool::coinbase;
-use ltr_p2pool::params::{ChainParams, genesis_bits_for_rate};
+use ltr_p2pool::params::{ChainParams, StartBlock, genesis_bits_for_rate};
 use ltr_p2pool::share::{commitment, decode_message, witness_item};
 use ltr_p2pool::split::{SplitInput, Window, k_eff, share_credits, split_with_points};
-use ltr_p2pool::target::{self, Ancestry};
-use ltr_p2pool::{PayoutLock, ShareData};
+use ltr_p2pool::target::{self, Schedule};
+use ltr_p2pool::{MainParent, PayoutLock, ShareChain, ShareData};
 use ltr_primitives::{BlockHash, Encode, Network};
 use serde_json::Value;
 
@@ -52,6 +52,11 @@ fn u32_(v: &Value) -> u32 {
     u32::try_from(u(v)).expect("u32")
 }
 
+/// How many seconds behind the schedule.
+fn behind(v: &Value) -> i32 {
+    i32::try_from(v.as_i64().expect("a number")).expect("i32")
+}
+
 fn data(v: &Value) -> ShareData {
     ShareData {
         parent: h256(&v["parent"]),
@@ -60,7 +65,8 @@ fn data(v: &Value) -> ShareData {
         payout: lock(&v["payout"]),
         coinbase_value: u(&v["coinbase_value"]),
         share_bits: u32_(&v["share_bits"]),
-        anchor_time: u(&v["anchor_time"]),
+        behind: behind(&v["behind"]),
+        latest_time: u(&v["latest_time"]),
     }
 }
 
@@ -74,16 +80,21 @@ fn list<'a>(d: &'a Value, key: &str) -> &'a Vec<Value> {
 fn identifiers_parameters_chain_ids_commitments_and_witness_items() {
     let d = doc();
     for v in list(&d, "identifiers") {
-        let (params, network) = match v["chain"].as_str().unwrap() {
+        let (mut params, network) = match v["chain"].as_str().unwrap() {
             "main" => (ChainParams::main(1_000_000), Network::Main),
             "testnet" => (ChainParams::testnet(), Network::Devnet),
             other => panic!("{other}"),
         };
+        params.start = v["start"].as_object().map(|s| StartBlock {
+            height: u32_(&s["height"]),
+            id: BlockHash(h256(&s["hash"])),
+        });
         assert_eq!(params.genesis_bits, u32_(&v["genesis_bits"]));
         let genesis = BlockHash(h256(&v["network_genesis"]));
         assert_eq!(genesis, ltr_consensus::params(network).genesis_hash);
         assert_eq!(params.encode(), bytes(&v["params"]));
-        assert_eq!(params.encode().len(), 43);
+        let len = if params.start.is_some() { 101 } else { 65 };
+        assert_eq!(params.encode().len(), len);
         let cid = params.chain_id(&genesis);
         assert_eq!(cid, h256(&v["chain_id"]));
         let sd = data(&v["data"]);
@@ -127,35 +138,53 @@ fn share_targets_on_generated_chains_and_at_asert_edges() {
         let params = ChainParams::with_genesis_bits(u32_(&c["genesis_bits"]));
         let header_bits = u32_(&c["header_bits"]);
         let times: Vec<u64> = c["times"].as_array().unwrap().iter().map(u).collect();
+        let mut schedules = vec![Schedule::first(&params, times[0])];
+        for (i, time) in times.iter().enumerate() {
+            let next = schedules[i].after(&params, i as u64 + 1, *time, header_bits);
+            schedules.push(next.unwrap());
+        }
         for row in c["shares"].as_array().unwrap() {
             let h = u(&row["height"]);
             let i = usize::try_from(h - 1).unwrap();
             assert_eq!(times[i], u(&row["time"]));
-            let ancestry = (h >= 2).then(|| Ancestry {
-                anchor_time: times[0],
-                parent_height: h - 1,
-                parent_time: times[i - 1],
-            });
-            let bits = target::share_bits(&params, ancestry, header_bits).unwrap();
+            let schedule = schedules[i];
+            assert_eq!(schedule.behind, behind(&row["behind"]), "{h}");
+            assert_eq!(schedule.latest_time, u(&row["latest_time"]), "{h}");
+            let carried = (h >= 2).then_some(schedule.behind);
+            let bits = target::share_bits(&params, carried, header_bits).unwrap();
             assert_eq!(bits, u32_(&row["share_bits"]), "{} at {h}", c["name"]);
             assert_eq!(target::weight(bits).unwrap(), big(&row["weight"]));
         }
     }
     for e in list(&d, "target_edges") {
         let params = ChainParams::with_genesis_bits(u32_(&e["genesis_bits"]));
-        let ancestry = Some(Ancestry {
-            anchor_time: u(&e["anchor_time"]),
-            parent_height: u(&e["parent_height"]),
-            parent_time: u(&e["parent_time"]),
-        });
+        let carried = Some(behind(&e["behind"]));
         assert_eq!(
-            target::asert_bits(&params, ancestry).unwrap(),
+            target::asert_bits(&params, carried).unwrap(),
             u32_(&e["asert_bits"])
         );
         assert_eq!(
-            target::share_bits(&params, ancestry, u32_(&e["header_bits"])).unwrap(),
+            target::share_bits(&params, carried, u32_(&e["header_bits"])).unwrap(),
             u32_(&e["share_bits"])
         );
+    }
+    for s in list(&d, "schedule_steps") {
+        let params = ChainParams::with_genesis_bits(u32_(&s["genesis_bits"]));
+        let parent = Schedule {
+            behind: behind(&s["behind"]),
+            latest_time: u(&s["latest_time"]),
+        };
+        let (height, time) = (u(&s["parent_height"]), u(&s["time"]));
+        let child = parent.after(&params, height, time, u32_(&s["header_bits"]));
+        let expected = Schedule {
+            behind: behind(&s["child"][0]),
+            latest_time: u(&s["child"][1]),
+        };
+        assert_eq!(child, Ok(expected), "{s}");
+    }
+    for b in list(&d, "most_behind") {
+        let params = ChainParams::with_genesis_bits(u32_(&b["genesis_bits"]));
+        assert_eq!(target::most_behind(&params), u(&b["seconds"]), "{b}");
     }
     for w in list(&d, "weights") {
         assert_eq!(target::weight(u32_(&w["bits"])).unwrap(), big(&w["weight"]));
@@ -204,6 +233,7 @@ fn k_eff_steps() {
     for v in list(&d, "k_eff") {
         let got = k_eff(
             u16::try_from(u(&v["k"])).unwrap(),
+            [4, 2],
             u(&v["blocks"]),
             u32_(&v["mh_parent"]),
             u32_(&v["mh_oldest"]),
@@ -278,6 +308,37 @@ fn coinbases_branches_and_trimming() {
         let kept = coinbase::trim(&weights, u(&t["coinbase_weight"]), u(&t["max_weight"]));
         assert_eq!(kept as u64, u(&t["kept"]), "{}", t["name"]);
     }
+}
+
+#[test]
+fn the_least_a_block_pays_is_the_subsidy_at_its_height() {
+    let mut refused = 0;
+    for v in list(&doc(), "values") {
+        let network = match v["network"].as_str().unwrap() {
+            "main" => Network::Main,
+            "devnet" => Network::Devnet,
+            "regtest" => Network::Regtest,
+            other => panic!("{other}"),
+        };
+        let params = ltr_consensus::params(network);
+        let (mh, value) = (u32_(&v["mh"]), u(&v["value"]));
+        let main = MainParent {
+            height: mh - 1,
+            mtp: 0,
+            child_bits: params.genesis.header.bits,
+            child_seed: params.genesis_hash,
+            child_subsidy: params.subsidy(mh).units(),
+            after_start: true,
+        };
+        assert_eq!(main.child_subsidy, u(&v["least"]), "{v}");
+        let mut chain = ShareChain::new(ChainParams::testnet(), &params.genesis_hash);
+        let first = *chain.chain_id();
+        let payout = PayoutLock::new(1, [1; 32]).unwrap();
+        let made = chain.next_share(first, &main, payout, vec![], 1, value);
+        assert_eq!(made.is_ok(), v["enough"].as_bool().unwrap(), "{v}");
+        refused += usize::from(made.is_err());
+    }
+    assert!(refused >= 20, "{refused}");
 }
 
 #[test]

@@ -5,13 +5,16 @@
 
 use ltr_crypto::Hash256;
 use ltr_primitives::encode::{write_compact_size, write_var_bytes};
-use ltr_primitives::{BlockHeader, Decode, DecodeError, Encode, OutputLock, Reader, decode};
+use ltr_primitives::{
+    BlockHeader, Decode, DecodeError, Encode, HEADER_SIZE, OutputLock, Reader, decode,
+};
 
 use crate::ShareId;
 use crate::hash;
 use crate::params::{
     LOCK_VERSIONS, MAX_BRANCH, MAX_SHARE_MESSAGE, MAX_UNCLES, MAX_WITNESS_ITEM, MIN_WITNESS_ITEM,
 };
+use crate::target::Schedule;
 
 /// The witness item's first bytes: `"LTRP"` and the version 1 (§5.2).
 pub const WITNESS_TAG: [u8; 5] = *b"LTRP\x01";
@@ -108,15 +111,25 @@ pub struct ShareData {
     pub coinbase_value: u64,
     /// The share target, compact.
     pub share_bits: u32,
-    /// The time of the chain's first share, which §5.3's schedule counts from: the parent's, or for the first share its
-    /// own header's. So a chain whose beginning nobody keeps can still be checked.
-    pub anchor_time: u64,
+    /// How many seconds the chain is behind §5.3's schedule before this share, negative when it is ahead. It alone gives the
+    /// share's target, so a chain whose beginning nobody keeps can still be checked.
+    pub behind: i32,
+    /// The latest header time of all shares before this one; for the first share, its own header's.
+    pub latest_time: u64,
 }
 
 impl ShareData {
-    /// The encoding's length: 96 bytes and 32 for each uncle.
+    /// The encoding's length: 100 bytes and 32 for each uncle.
     pub fn encoded_len(&self) -> usize {
-        96 + 32 * self.uncles.len()
+        100 + 32 * self.uncles.len()
+    }
+
+    /// What its target is computed from, and its child's.
+    pub fn schedule(&self) -> Schedule {
+        Schedule {
+            behind: self.behind,
+            latest_time: self.latest_time,
+        }
     }
 }
 
@@ -132,7 +145,8 @@ impl Encode for ShareData {
         self.payout.encode_to(out);
         out.extend_from_slice(&self.coinbase_value.to_le_bytes());
         out.extend_from_slice(&self.share_bits.to_le_bytes());
-        out.extend_from_slice(&self.anchor_time.to_le_bytes());
+        out.extend_from_slice(&self.behind.to_le_bytes());
+        out.extend_from_slice(&self.latest_time.to_le_bytes());
     }
 }
 
@@ -167,7 +181,8 @@ impl Decode for ShareData {
             payout,
             coinbase_value,
             share_bits: r.u32()?,
-            anchor_time: r.u64()?,
+            behind: i32::from_le_bytes(r.array()?),
+            latest_time: r.u64()?,
         })
     }
 }
@@ -191,6 +206,12 @@ impl Share {
     /// The share id: the header's block id ([HASH-3]).
     pub fn id(&self) -> ShareId {
         self.header.hash().0
+    }
+
+    /// The encoding's length.
+    pub fn encoded_len(&self) -> usize {
+        let branches = 2 + 32 * (self.txid_branch.len() + self.wtxid_branch.len());
+        HEADER_SIZE + self.data.encoded_len() + 1 + self.cb_witness.len() + branches
     }
 }
 

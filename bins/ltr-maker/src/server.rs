@@ -9,6 +9,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use ltr_swap::btc::rpc::BitcoindRpc;
 use ltr_swap::chain::{ChainId, ChainTip};
 use ltr_swap::clock::Clock;
 use ltr_swap::engine::Engine;
@@ -19,9 +20,12 @@ use ltr_swap::eth::protocol::{
     EvmStatusResponse,
 };
 use ltr_swap::eth::terms::{EvmDirection, EvmPair, EvmQuote};
+use ltr_swap::net::BtcNetwork;
 use ltr_swap::protocol::{
     API_VERSION, AbortRequest, AcceptRequest, ErrorResponse, InfoResponse, PairInfo, QuoteRequest,
 };
+use ltr_swap::rounds::{BEAT_SECS, MAX_GAP, RoundBook};
+use ltr_swap::store::Unread;
 use ltr_swap::terms::{Direction, Quote};
 use ltr_swap::{Result, SwapError};
 
@@ -65,7 +69,7 @@ impl IntoResponse for ApiError {
 
 impl From<SwapError> for ApiError {
     fn from(e: SwapError) -> Self {
-        let code = match &e {
+        let code = match e.kind() {
             SwapError::Refused(_) | SwapError::Stale(_) => StatusCode::CONFLICT,
             SwapError::Decode(_) | SwapError::Range(_) => StatusCode::BAD_REQUEST,
             SwapError::Source { .. } | SwapError::Disagree(_) | SwapError::Http(_) => {
@@ -175,7 +179,7 @@ impl App {
             .rate(self.clock.now(), self.config.rate_max_age)?;
         let c2 = amount_c2(direction, amount_c1, rate, spread_bps(pair, amount_c1))
             .ok_or_else(|| SwapError::Refused("the amount is too small".into()))?;
-        let records = self.engine.store().list()?;
+        let records = self.btc_records()?;
         check_new_swap(&self.config.risk, &records, direction, c2, self.clock.now())?;
         check_shared_with_evm(
             &self.config.risk,
@@ -188,11 +192,20 @@ impl App {
         Ok(c2)
     }
 
-    /// The Ethereum pairs' records (none without Ethereum pairs).
+    /// The Bitcoin pairs' records, for the limits of a new swap.
+    fn btc_records(&self) -> Result<Vec<ltr_swap::record::SwapRecord>> {
+        let store = self.engine.store();
+        none_unread(&store.unread()?)?;
+        store.list()
+    }
+
+    /// The same of the Ethereum pairs (none without them).
     fn evm_records(&self) -> Result<Vec<ltr_swap::eth::record::EvmSwapRecord>> {
-        self.evm
-            .as_ref()
-            .map_or(Ok(Vec::new()), |e| e.store().list())
+        let Some(evm) = &self.evm else {
+            return Ok(Vec::new());
+        };
+        none_unread(&evm.store().unread()?)?;
+        evm.store().list()
     }
 
     fn tip(&self, chain: ChainId) -> Result<ChainTip> {
@@ -277,13 +290,13 @@ async fn accept(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         check_client(
             &a.config.risk,
-            &a.engine.store().list()?,
+            &a.btc_records()?,
             &a.evm_records()?,
             &a.clients.clients()?,
             &client,
         )?;
         // Limits again: the book may have filled since the quote.
-        let records = a.engine.store().list()?;
+        let records = a.btc_records()?;
         check_new_swap(
             &a.config.risk,
             &records,
@@ -399,11 +412,11 @@ impl App {
             evm_spread_bps(p, amount_c1),
         )
         .ok_or_else(|| SwapError::Refused("the amount is out of range".into()))?;
-        let records = evm.store().list()?;
+        let records = self.evm_records()?;
         check_new_evm_swap(
             &self.config.risk,
             &self.config.evm_risk,
-            &self.engine.store().list()?,
+            &self.btc_records()?,
             &records,
             pair,
             c2,
@@ -557,10 +570,10 @@ async fn evm_accept(
         let _one = ACCEPTS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let records = evm.store().list()?;
+        let records = a.evm_records()?;
         check_client(
             &a.config.risk,
-            &a.engine.store().list()?,
+            &a.btc_records()?,
             &records,
             &a.clients.clients()?,
             &client,
@@ -569,7 +582,7 @@ async fn evm_accept(
         check_new_evm_swap(
             &a.config.risk,
             &a.config.evm_risk,
-            &a.engine.store().list()?,
+            &a.btc_records()?,
             &records,
             q.pair,
             q.amount_c2,
@@ -610,6 +623,17 @@ async fn evm_status(
     })
     .await?;
     Ok(Json(r))
+}
+
+/// While a stored swap cannot be read, the limits cannot count it: no new one is made then. (The taker is not told
+/// which; the log says it.)
+fn none_unread(unread: &[Unread]) -> Result<()> {
+    if unread.is_empty() {
+        return Ok(());
+    }
+    Err(SwapError::Refused(
+        "this maker makes no new swap now: a record of its own cannot be read".into(),
+    ))
 }
 
 /// Log a step of swap `id`: one that failed, and once a swap that goes into watching (`line`).
@@ -670,6 +694,60 @@ pub fn spawn_evm_stepper(
     })
 }
 
+/// Note in `book` that the service runs at `now` ([`ltr_swap::rounds::time`]). After more than [`MAX_GAP`] seconds without it the swaps accepted
+/// before are not locked any more ([`ltr_swap::rounds`]).
+pub fn beat(now: u64, book: &dyn RoundBook) -> Result<()> {
+    if book.beat(now)? {
+        tracing::warn!(
+            "the service did not run for more than {} minutes, or an older copy of its records was put \
+             back: swaps accepted before are only watched, not locked",
+            MAX_GAP / 60
+        );
+    }
+    Ok(())
+}
+
+/// [`beat`] every [`BEAT_SECS`], forever: a thread of its own, for a round over the swaps can take longer
+/// than a gap is, and so can the wait for `bitcoind` ([`wait_for_bitcoind`]).
+pub fn spawn_beats(
+    time: impl Fn() -> u64 + Send + 'static,
+    book: Arc<dyn RoundBook>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(BEAT_SECS));
+            if let Err(e) = beat(time(), &*book) {
+                tracing::warn!(error = %e, "cannot note that the service runs: nothing is locked");
+            }
+        }
+    })
+}
+
+/// Seconds between two tries of [`wait_for_bitcoind`].
+const BITCOIND_RETRY: u64 = 5;
+
+/// The chain `btc` is on, once it answers: a computer that starts may start the kit first. An error if that
+/// is not `network`.
+pub fn wait_for_bitcoind(btc: &BitcoindRpc, network: BtcNetwork) -> Result<String> {
+    let chain = loop {
+        match btc.chain() {
+            Ok(chain) => break chain,
+            Err(e) => tracing::warn!(
+                error = %e,
+                "waiting for bitcoind: until it answers nothing is quoted, accepted, locked or claimed"
+            ),
+        }
+        std::thread::sleep(std::time::Duration::from_secs(BITCOIND_RETRY));
+    };
+    if BtcNetwork::from_core_chain(&chain) == Some(network) {
+        Ok(chain)
+    } else {
+        Err(SwapError::Network(format!(
+            "bitcoind is on {chain}, not {network:?}"
+        )))
+    }
+}
+
 /// Step every open swap every `secs` seconds, forever (a thread of its own).
 pub fn spawn_stepper(engine: Arc<Engine>, secs: u64) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
@@ -689,4 +767,18 @@ pub fn spawn_stepper(engine: Arc<Engine>, secs: u64) -> std::thread::JoinHandle<
             std::thread::sleep(std::time::Duration::from_secs(secs));
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether a request of the kit's left makes no difference to a taker: its source could not be asked.
+    #[test]
+    fn an_error_of_a_request_that_never_left_has_the_same_status() {
+        let e = || SwapError::Http("no answer".into());
+        let (as_it_is, marked) = (ApiError::from(e()), ApiError::from(e().never_left()));
+        assert_eq!(as_it_is.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!((marked.0, marked.1), (as_it_is.0, as_it_is.1));
+    }
 }

@@ -64,7 +64,7 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | BLK-11 | 2 | rules_check.py | 2 |
 | BLK-12 | 3 | rules_check.py |  |
 | BLK-13 | 1 | rules_check.py |  |
-| SUBSIDY-1 | 2 | consensus_ref.py, rules_check.py |  |
+| SUBSIDY-1 | 2 | consensus_ref.py, p2pool_ref.py, rules_check.py |  |
 | CHAIN-1 | 11 | rules_check.py |  |
 | DIFF-1 | 6 | consensus_ref.py, rules_check.py |  |
 | GEN-1 | 3 | consensus_ref.py, rules_check.py |  |
@@ -87,7 +87,7 @@ Do not edit by hand: run `python3 -I scripts/trace.py --write`.
 | P2P-17 | 3 | cmpct_ref.py |  |
 | P2P-18 | 1 | n/a (not consensus) |  |
 | P2P-19 | 4 | n/a (not consensus) |  |
-| P2P-20 | 6 | filter_ref.py |  |
+| P2P-20 | 7 | filter_ref.py |  |
 | P2P-21 | 6 | n/a (not consensus) |  |
 | P2P-22 | 9 | n/a (not consensus) |  |
 | P2P-23 | 5 | n/a (not consensus) |  |

@@ -110,6 +110,15 @@ impl EvmNetwork {
         matches!(self, Self::Mainnet)
     }
 
+    /// No two blocks follow each other faster than this, in seconds: half of what a slot takes today, so that shorter
+    /// ones hide no log from a search that counts blocks by time. A local chain makes them as it is told.
+    pub const fn least_block_secs(self) -> Option<u64> {
+        match self {
+            Self::Mainnet | Self::Sepolia => Some(6),
+            Self::Anvil => None,
+        }
+    }
+
     /// K: blocks a lock must be under before the other side acts (Sepolia 6, design §6; main
     /// reads `finalized`; anvil 2, so a reorg of one block is seen in the end-to-end runs).
     pub const fn confirmations(self) -> u32 {

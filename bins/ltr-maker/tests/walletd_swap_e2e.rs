@@ -27,7 +27,7 @@ use ltr_functional_tests::{Daemon, free_port};
 use ltr_maker::config::{Config, EXAMPLE};
 use ltr_maker::funder::BitcoindFunder;
 use ltr_maker::risk::RateLimiter;
-use ltr_maker::server::{App, serve};
+use ltr_maker::server::{App, beat, serve, spawn_beats};
 use ltr_maker::store::RedbStore;
 use ltr_primitives::Network;
 use ltr_swap::btc::quorum::BtcQuorum;
@@ -275,10 +275,11 @@ fn world() -> World {
     config.risk.max_reserved_per_client = 10;
     config.risk.btc_fee_reserve = 10_000;
     std::fs::create_dir_all(&config.data_dir).unwrap();
+    let records = Arc::new(RedbStore::open(&config.data_dir.join("swaps.redb")).unwrap());
     let maker = Arc::new(
         Engine::new(EngineParts {
             keys: SwapKeys::from_seed(&MAKER_SEED, NETS).unwrap(),
-            store: Arc::new(RedbStore::open(&config.data_dir.join("swaps.redb")).unwrap()),
+            store: records.clone(),
             btc: Arc::new(BtcQuorum::own_node(btc.source(None), BtcNetwork::Regtest)),
             ltr: maker_ltr,
             rules: Arc::new(NodeTreeRules),
@@ -289,8 +290,16 @@ fn world() -> World {
             btc.source(Some("maker")),
             BtcNetwork::Regtest,
             10_000,
-        ))),
+        )))
+        .with_rounds(records.clone()),
     );
+    // As the service does it: once before anything is accepted, then every half minute.
+    let time = {
+        let maker = maker.clone();
+        move || maker.time()
+    };
+    beat(time(), &*records).unwrap();
+    let _beats = spawn_beats(time, records);
     let app = Arc::new(App {
         engine: maker.clone(),
         evm: None,
@@ -399,7 +408,7 @@ impl World {
         let script = ltr_swap::btc::address::to_script(address, BtcNetwork::Regtest).unwrap();
         self.btc
             .source(None)
-            .script_utxos(&script)
+            .script_utxos(&script, 0)
             .unwrap()
             .iter()
             .map(|u| u.value)

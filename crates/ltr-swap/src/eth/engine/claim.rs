@@ -1,5 +1,5 @@
 //! The calls that wait for no agreement of the operators: the claim of an Ethereum lock whose `x`
-//! is public already (the maker's always, the taker's once its first claim was sent), and the
+//! is public already (the maker's always, the taker's once its first claim may have reached an operator), and the
 //! refund of the own lock once it is open. Neither shows anything, so nothing is hidden by waiting.
 //!
 //! Anyone may send a claim or a refund: the contract pays the lock's recipient, or its owner. So a
@@ -15,7 +15,10 @@
 //! can spend the gas of its own address, and nothing else. If several are honest, the
 //! call of each can reach a block: the first does the job, the others revert and cost their gas.
 //!
-//! - The calls of several swaps line up at the nonces of an address ([`EvmEngine::place`]).
+//! - The calls of several swaps line up at the nonces of an address ([`EvmEngine::place`]), and so do
+//!   those for several locks of one swap.
+//! - An operator gets a call only while it shows that lock open itself. One that is behind gets it once it
+//!   is not; a lock that another one made up costs nothing at its address.
 //! - Fees: `maxFeePerGas` follows the base fee the operator names (the chain charges its real one);
 //!   the tip, which is really paid, starts at no more than [`FIRST_TIP_MAX`], rises by a quarter with
 //!   each replacement ([`RAISE_SECS`]) and never passes [`tip_ceiling`].
@@ -25,14 +28,18 @@
 //! A taker has one address per swap, and all operators share it. Whatever one of them spreads is the
 //! claim of that same lock, so whichever version is mined does the job; each is priced over all others
 //! at its nonce, whoever they were built for. The claimed coins lie at that address, so an operator is
-//! given the call at no more than [`TAKER_NONCES`] nonces: with more it could burn them as gas.
+//! given the call at no more than [`TAKER_NONCES`] nonces: with more it could burn them as gas. A wallet restored
+//! from its words may have to claim locks that one operator alone shows (`super::settle`). Those claims stand
+//! at one nonce, the larger lock's over the smaller's, and a nonce that may have gone to a larger one does not
+//! count for a smaller.
 
 use std::collections::BTreeSet;
 
 use crate::error::{Result, SwapError};
 use crate::eth::ZERO_ADDRESS;
 use crate::eth::contract::{
-    CLAIM_GAS, LockParams, PLAIN_PAY_GAS, REFUND_GAS, Status, claim_data, refund_data,
+    CLAIM_GAS, LockParams, PLAIN_PAY_GAS, REFUND_GAS, Status, called_amount, called_lock,
+    claim_data, refund_data,
 };
 use crate::eth::engine::watchdog::raised;
 use crate::eth::engine::{EvmEngine, MAX_FEE_CAP, MAX_GAS_SHARE_BPS, wei};
@@ -122,9 +129,9 @@ const fn word(kind: EthTxKind) -> &'static str {
     }
 }
 
-/// Another swap's calls from the same address.
+/// The calls for another lock from the same address: another swap's, or for one more of the same swap.
 struct Other {
-    /// Its Ethereum lock.
+    /// That lock.
     lock: [u8; 32],
     txs: Vec<EthTx>,
 }
@@ -174,9 +181,7 @@ fn over<'a>(
 
 impl EvmEngine {
     /// Send the claim of `p` with the public `x`: through every operator that shows the lock open,
-    /// each in a version that fits it (see the module documentation). An operator that does not
-    /// show the lock at all may only be behind, and gets one too: a claim that comes before its
-    /// lock costs its gas at most.
+    /// each in a version that fits it (see the module documentation).
     pub(crate) fn claim_openly(
         &self,
         rec: &mut EvmSwapRecord,
@@ -248,26 +253,13 @@ impl EvmEngine {
                 .min(per_gas(v.balance, call.gas))
         });
         for v in &views {
-            let fits = match call.opens {
-                None => matches!(v.status, Status::Locked | Status::None),
-                Some(t) => v.status == Status::Locked && v.time >= t,
-            };
-            if !fits {
+            if v.status != Status::Locked || call.opens.is_some_and(|t| v.time < t) {
                 continue;
             }
             let Some(key) = keys.get(v.source) else {
                 continue;
             };
-            let others: Vec<Other> = records
-                .iter()
-                .filter(|r| r.id != rec.id)
-                .filter_map(|r| {
-                    let ours = |t: &&EthTx| t.from == v.address && t.nonce >= v.mined;
-                    let txs: Vec<_> = r.eth_txs.iter().filter(ours).cloned().collect();
-                    let lock = self.id_of(r.eth_lock.as_ref()?);
-                    (!txs.is_empty()).then_some(Other { lock, txs })
-                })
-                .collect();
+            let others = self.others(&records, rec, call, v);
             let Some(tx) = self.version(rec, key, call, &others, v)? else {
                 continue;
             };
@@ -299,7 +291,7 @@ impl EvmEngine {
         let addresses: Vec<_> = self.eth.operators().map(|_| from).collect();
         let (views, _) = self.eth.sender_views(&addresses, lock);
         for v in &views {
-            if !matches!(v.status, Status::Locked | Status::None) {
+            if v.status != Status::Locked {
                 continue;
             }
             let made = |t: &&EthTx| t.kind == kind && t.from == from && t.nonce >= v.mined;
@@ -316,17 +308,62 @@ impl EvmEngine {
         }
     }
 
+    /// What is not mined yet at `view`'s address beside `call` of `rec`: the calls of the other `records`
+    /// and those of `rec` for other locks, together for each lock.
+    fn others(
+        &self,
+        records: &[EvmSwapRecord],
+        rec: &EvmSwapRecord,
+        call: &Call,
+        view: &SenderView,
+    ) -> Vec<Other> {
+        let (chain_id, contract) = (self.eth.chain_id(), self.deployment().contract);
+        let mut all = Vec::new();
+        let rest = records.iter().filter(|r| r.id != rec.id);
+        for r in rest.chain(std::iter::once(rec)) {
+            let mut of_swap: Vec<Other> = Vec::new();
+            let open = |t: &&EthTx| t.from == view.address && t.nonce >= view.mined;
+            for t in r.eth_txs.iter().filter(open) {
+                if r.id == rec.id && (t.kind != call.kind || t.data == call.data) {
+                    continue;
+                }
+                let named = matches!(t.kind, EthTxKind::Claim | EthTxKind::Refund)
+                    .then(|| called_lock(chain_id, &contract, &t.data))
+                    .flatten();
+                let Some(lock) = named.or_else(|| r.eth_lock.as_ref().map(|p| self.id_of(p)))
+                else {
+                    continue;
+                };
+                match of_swap.iter_mut().find(|o| o.lock == lock) {
+                    Some(o) => o.txs.push(t.clone()),
+                    None => of_swap.push(Other {
+                        lock,
+                        txs: vec![t.clone()],
+                    }),
+                }
+            }
+            all.extend(of_swap);
+        }
+        all
+    }
+
     /// Where a call (`mine`: its versions) stands in the line of `view`'s address, and what the calls
-    /// before it can cost: at the first open nonce no other swap holds with a dearer transaction that
-    /// can be mined, while its lock is open by that operator's word. Each other swap holds one nonce,
-    /// its first.
-    fn place(&self, view: &SenderView, mine: &[EthTx], others: &[Other]) -> (u64, u128) {
+    /// before it can cost: at the first open nonce no other call holds with a dearer transaction that
+    /// can be mined, while its lock is open by that operator's word. Each other call holds one nonce,
+    /// its first. A lock that the operator does not know (yet) holds one at a maker's address; at a taker's, where
+    /// all calls are for one swap, another operator may have made it up.
+    fn place(
+        &self,
+        role: Role,
+        view: &SenderView,
+        mine: &[EthTx],
+        others: &[Other],
+    ) -> (u64, u128) {
         let now = self.clock.now();
-        let open = |o: &Other| {
-            matches!(
-                self.eth.status_through(view.source, &o.lock),
-                Ok(Status::Locked | Status::None)
-            )
+        let open = |o: &Other| match self.eth.status_through(view.source, &o.lock) {
+            Ok(Status::Locked) => true,
+            Ok(Status::None) => role == Role::Maker,
+            _ => false,
         };
         let recorded = || {
             let all = mine.iter().chain(others.iter().flat_map(|o| &o.txs));
@@ -379,9 +416,11 @@ impl EvmEngine {
         view: &SenderView,
     ) -> Result<Option<EthTx>> {
         let now = self.clock.now();
-        let is_mine = |t: &&EthTx| t.kind == call.kind && t.from == view.address;
+        // (The same call for another lock of the swap is another call.)
+        let is_mine =
+            |t: &&EthTx| t.kind == call.kind && t.from == view.address && t.data == call.data;
         let mine: Vec<EthTx> = rec.eth_txs.iter().filter(is_mine).cloned().collect();
-        let (nonce, before) = self.place(view, &mine, others);
+        let (nonce, before) = self.place(rec.role, view, &mine, others);
         let here: Vec<&EthTx> = mine.iter().filter(|t| t.nonce == nonce).collect();
         let held = best(here.iter().copied(), nonce, view);
         // Its nonce was used, by this operator's word: by a call that went through?
@@ -400,7 +439,16 @@ impl EvmEngine {
             let offered = here.iter().copied().filter(|t| for_it(t));
             return Ok(held.or_else(|| offered.max_by_key(|t| rank(t))).cloned());
         }
-        let given: BTreeSet<u64> = mine.iter().filter(|t| for_it(t)).map(|t| t.nonce).collect();
+        let size = called_amount(&call.data);
+        let to_larger = |nonce: u64| {
+            let mut claims = rec.eth_txs.iter().filter(|t| t.kind == call.kind);
+            claims.any(|t| t.nonce == nonce && called_amount(&t.data) > size)
+        };
+        let given: BTreeSet<u64> = mine
+            .iter()
+            .filter(|t| for_it(t) && !to_larger(t.nonce))
+            .map(|t| t.nonce)
+            .collect();
         if rec.role == Role::Taker && !given.contains(&nonce) && given.len() >= TAKER_NONCES {
             rec.attention.push(format!(
                 "{} says that {TAKER_NONCES} nonces of the {} were used: it is given no more",

@@ -33,7 +33,7 @@ Dependencies point downward only. Lower crates never depend on higher ones.
 | `ltr-wallet` | mnemonic, key derivation, wallet file, coin selection, PSLT, key pool, transaction tracking and balances (`wallet.redb`), chain following through the `ChainSource` trait | §9, ADR 0008 |
 | `ltr-walletd` (bin package) | wallet service: node client (`ChainSource` over RPC), sync thread, wallet API; `ltr-wallet-cli` | `docs/WALLET.md` |
 | `ltr-walletd` web side | browser sessions, CSRF and Host checks, method allowlist; serves `apps/wallet-web` | `docs/WALLET.md` |
-| `ltr-miner` (bin package) | standalone miner: `getblocktemplate` long-poll, extranonce rolling, multi-threaded nonce search | §6, `docs/DEVNET.md` |
+| `ltr-miner` (bin package) | standalone miner: `getblocktemplate` long-poll, extranonce rolling, multi-threaded nonce search; with `--p2pool` a node of the share chain in the same process (test network) | §6, `docs/DEVNET.md`, `docs/P2POOL.md` |
 | `ltr-explorer` (bin package) | explorer index (its own redb) following a node over RPC; JSON API and server-sent events; serves `apps/explorer-web` | `docs/EXPLORER.md` |
 | `fuzz/` (own workspace, nightly) | cargo-fuzz targets for every decoder and P2P message, seed corpus | `docs/FUZZING.md` |
 | `benches/` (`ltr-benches`) | criterion benchmarks: ML-DSA, hashing, block connection | `docs/BENCHMARKS.md` |
@@ -196,7 +196,7 @@ Discouragement is by IP. The tests run misbehaving peers from 127.0.0.2 and 127.
 banning them never touches the honest nodes on 127.0.0.1.
 
 ## The miner
-`ltr-miner` is an RPC client only: it never links the node. Its threads:
+`ltr-miner` is an RPC client only: it never links the node. (`--p2pool` adds the share chain's node, `crates/ltr-p2pool`, which is an RPC client of the Lataris node as well.) Its threads:
 - a **template thread** that keeps one `getblocktemplate` long-poll open (`docs/RPC.md`) and installs
   every new template as the current *job*, marking the old one stale;
 - **worker threads** (`--threads`, default all CPUs). Each puts `tag ‖ worker index ‖ extranonce` in

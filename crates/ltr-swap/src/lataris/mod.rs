@@ -317,6 +317,11 @@ pub trait LatarisChain: Send + Sync {
     fn genesis(&self) -> [u8; 32];
     /// The tip (the local node: one trusted source).
     fn tip(&self) -> Result<ChainTip>;
+    /// Whether the node has every block it knows of: what one that is still catching up does not show
+    /// is not "never there".
+    fn at_tip(&self) -> Result<bool> {
+        Ok(true)
+    }
     /// A signed wallet transaction paying `amount` to the tree `root`, with `memo` as a data
     /// carrier. Not broadcast.
     fn build_fund_tree(

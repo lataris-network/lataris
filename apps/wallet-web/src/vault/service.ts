@@ -133,12 +133,13 @@ export class WalletService {
 
   /**
    * The transactions `txids` (any number): asked 50 at a time, and again for those a `truncated` answer left
-   * out, until every one is answered (`unknown` included) or an answer brings nothing new.
+   * out, until every one is answered (`unknown` included) or an answer brings nothing new. When `over` says so
+   * between two answers, those that came are all.
    */
-  async txs(txids: string[]): Promise<TxAnswer[]> {
+  async txs(txids: string[], over: () => boolean = () => false): Promise<TxAnswer[]> {
     const out: TxAnswer[] = [];
     let left = [...new Set(txids)];
-    while (left.length) {
+    while (left.length && !(out.length && over())) {
       const chunk = left.slice(0, MAX_TXIDS);
       const a = (await this.ask("/txs", { txids: chunk })) as { txs?: TxAnswer[] };
       const got = Array.isArray(a.txs) ? a.txs.filter((t) => chunk.includes(t.txid)) : [];

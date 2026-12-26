@@ -180,6 +180,7 @@ pub struct Pool {
     metrics: Arc<Metrics>,
     next_extranonce1: AtomicU32,
     conns: Mutex<Conns>,
+    misses: Mutex<Misses>,
     clock: Instant,
 }
 
@@ -252,6 +253,60 @@ impl Conns {
         count_down(&mut self.per_ip, o.ip);
         count_down(&mut self.per_subnet, o.subnet);
         Some(o)
+    }
+}
+
+/// One share that missed its target is forgiven after so many seconds.
+const FORGIVE_SECS: u64 = 10;
+/// Subnets whose misses are remembered.
+const MISSES_KEPT: usize = 4_096;
+
+/// Shares that missed their target, less the accepted ones, by subnet ([`subnet_key`]). They outlive the connections
+/// they came on, so that connecting again does not begin a new count: each cost the pool a RandomX hash.
+#[derive(Default)]
+struct Misses(HashMap<IpAddr, (u32, u64)>);
+
+impl Misses {
+    /// The count of `subnet` at `secs` on the pool's clock.
+    fn count(&self, subnet: IpAddr, secs: u64) -> u32 {
+        self.at(subnet, secs).0
+    }
+
+    /// The same, with the time from which on the next one is forgiven.
+    fn at(&self, subnet: IpAddr, secs: u64) -> (u32, u64) {
+        let Some((n, since)) = self.0.get(&subnet) else {
+            return (0, secs);
+        };
+        let forgiven = secs.saturating_sub(*since) / FORGIVE_SECS;
+        match n.saturating_sub(u32::try_from(forgiven).unwrap_or(u32::MAX)) {
+            0 => (0, secs),
+            left => (left, since + forgiven * FORGIVE_SECS),
+        }
+    }
+
+    /// One more miss of `subnet`, whose count goes no higher than `most`. When too many subnets are remembered, the
+    /// one with the fewest misses is forgotten.
+    fn add(&mut self, subnet: IpAddr, most: u32, secs: u64) {
+        let (n, since) = self.at(subnet, secs);
+        if self.0.len() >= MISSES_KEPT && !self.0.contains_key(&subnet) {
+            let fewest = self.0.keys().copied().min_by_key(|k| self.count(*k, secs));
+            if let Some(k) = fewest {
+                self.0.remove(&k);
+            }
+        }
+        self.0
+            .insert(subnet, (n.saturating_add(1).min(most), since));
+    }
+
+    /// An accepted share of `subnet` takes one miss back.
+    fn take_back(&mut self, subnet: IpAddr, secs: u64) {
+        if self.0.contains_key(&subnet) {
+            let (n, since) = self.at(subnet, secs);
+            match n.saturating_sub(1) {
+                0 => self.0.remove(&subnet),
+                n => self.0.insert(subnet, (n, since)),
+            };
+        }
     }
 }
 
@@ -475,6 +530,7 @@ impl Pool {
             metrics,
             next_extranonce1: AtomicU32::new(u32::from_le_bytes(start)),
             conns: Mutex::new(Conns::default()),
+            misses: Mutex::new(Misses::default()),
             clock: Instant::now(),
         }))
     }
@@ -722,6 +778,15 @@ impl Pool {
         tracing::debug!(%peer, user = s.user.as_deref().unwrap_or(""), worker = %s.worker, "miner gone");
     }
 
+    fn misses(&self) -> std::sync::MutexGuard<'_, Misses> {
+        self.misses.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The misses of one subnet at which its connections that have not mined are refused.
+    fn max_subnet_misses(&self) -> u32 {
+        self.cfg.max_errors.saturating_mul(4)
+    }
+
     fn refuse(&self, s: &mut Session, id: &Value, code: ErrorCode, msg: &str) -> String {
         s.errors = s.errors.saturating_add(1);
         if s.errors >= self.cfg.max_errors {
@@ -844,6 +909,14 @@ impl Pool {
         ) {
             return vec![self.refuse(s, id, ErrorCode::TooFast, "too many shares a second")];
         }
+        // Not a connection that has mined: it is judged by its own shares, never by its neighbours'.
+        let subnet = subnet_key(s.peer.ip());
+        if !s.mined && self.misses().count(subnet, self.secs()) >= self.max_subnet_misses() {
+            tracing::debug!(peer = %s.peer, "too many shares of this subnet missed their target");
+            s.close = true;
+            let msg = "too many shares from this network missed their target: connect again later";
+            return vec![self.refuse(s, id, ErrorCode::TooFast, msg)];
+        }
         let tip = self.templates.borrow().as_ref().map(|t| t.prev_hash);
         let acc = match s.book.check(&sub, &s.extranonce1, tip, unix_now()) {
             Ok(a) => a,
@@ -873,6 +946,8 @@ impl Pool {
                 // Counted across accepted shares.
                 if r == Reject::LowDifficulty {
                     s.misses = s.misses.saturating_add(1);
+                    let (most, secs) = (self.max_subnet_misses(), self.secs());
+                    self.misses().add(subnet, most, secs);
                     if s.misses >= self.cfg.max_errors {
                         tracing::debug!(peer = %s.peer, "too many shares missed their target");
                         s.close = true;
@@ -883,6 +958,7 @@ impl Pool {
         };
         s.errors = 0;
         s.misses = s.misses.saturating_sub(1);
+        self.misses().take_back(subnet, self.secs());
         s.mined = true;
         s.last_share = tokio::time::Instant::now();
         self.metrics.accept(acc.work);
@@ -1027,6 +1103,49 @@ mod tests {
             subnet_key(ip("2001:db8:2::1")),
             subnet_key(ip("2001:db8:1::1"))
         );
+    }
+
+    #[test]
+    fn misses_of_a_subnet_are_forgiven_with_time_and_paid_back_by_shares() {
+        let (a, b) = (
+            IpAddr::from([203, 0, 113, 0]),
+            IpAddr::from([198, 51, 100, 0]),
+        );
+        let mut m = Misses::default();
+        for _ in 0..30 {
+            m.add(a, 20, 100);
+        }
+        assert_eq!((m.count(a, 100), m.count(b, 100)), (20, 0), "no higher");
+        assert_eq!(m.count(a, 100 + FORGIVE_SECS - 1), 20);
+        assert_eq!(m.count(a, 100 + 3 * FORGIVE_SECS), 17);
+        // The time since the last one forgiven is not lost with the next miss or share.
+        let mut slow = Misses::default();
+        for n in 0..100 {
+            slow.add(b, 20, 9 * n);
+        }
+        assert!(slow.count(b, 900) <= 12, "{}", slow.count(b, 900));
+        m.take_back(a, 100);
+        assert_eq!(m.count(a, 100), 19);
+        m.take_back(b, 100);
+        assert_eq!(m.count(a, 100 + 1_000 * FORGIVE_SECS), 0);
+        for _ in 0..19 {
+            m.take_back(a, 100);
+        }
+        assert!(m.0.is_empty(), "nothing is kept of a subnet without misses");
+    }
+
+    #[test]
+    fn the_subnets_with_the_most_misses_are_the_ones_remembered() {
+        let mut m = Misses::default();
+        let worst = IpAddr::from([203, 0, 113, 0]);
+        for _ in 0..5 {
+            m.add(worst, 20, 0);
+        }
+        for n in 0..u32::try_from(2 * MISSES_KEPT).unwrap() {
+            m.add(IpAddr::V4((0x0a00_0000 + (n << 8)).into()), 20, 0);
+        }
+        assert_eq!(m.0.len(), MISSES_KEPT);
+        assert_eq!(m.count(worst, 0), 5);
     }
 
     #[test]

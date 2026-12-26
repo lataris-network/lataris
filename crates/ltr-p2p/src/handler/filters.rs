@@ -1,6 +1,6 @@
 //! Serving compact block filters ([P2P-20]) to light clients.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ltr_crypto::Hash256;
 use ltr_primitives::BlockHash;
@@ -11,6 +11,9 @@ use ltr_node::blockfilterindex::BlockFilterIndex;
 use super::Handler;
 use crate::io::PeerId;
 use crate::wire::{CFCHECKPT_INTERVAL, FilterRange, MAX_CFHEADERS, MAX_CFILTERS, Message};
+
+/// The longest a peer waits because all peers together had more read than their rate ([P2P-20]).
+const FILTER_WAIT_MOST: Duration = Duration::from_secs(10);
 
 /// What a request asks of the index.
 enum Answer {
@@ -119,12 +122,39 @@ impl Handler {
     }
 
     /// Charge peer `id` for `blocks` read from the filter index ([P2P-20]): past its rate, its next
-    /// messages wait until they are paid for. The request itself is answered.
+    /// messages wait until they are paid for. The request itself is answered. All peers together are charged too
+    /// ([`Self::filter_turn`]).
     fn charge_filter_reads(&mut self, id: PeerId, blocks: usize) {
+        let (blocks, now) = (u64::try_from(blocks).unwrap_or(u64::MAX), Instant::now());
+        self.filter_reads.charge(blocks, now);
+        self.filter_reads.owe_at_most(FILTER_WAIT_MOST);
         if let Some(p) = self.peers.get_mut(&id) {
-            let blocks = u64::try_from(blocks).unwrap_or(u64::MAX);
-            p.filter_reads.charge(blocks, Instant::now());
+            p.filter_reads.charge(blocks, now);
         }
+    }
+
+    /// Whether the message `command` of peer `id` may be processed now, as far as the rate goes at which all peers
+    /// together have the filter index read ([P2P-20]). While that is owed, a request for filter headers waits until
+    /// it is paid for, [`FILTER_WAIT_MOST`] at most, also the first one of a new connection; then it is answered. So
+    /// each peer that asks gets its turn, however many ask, and one that asks for none waits for nothing.
+    pub(super) fn filter_turn(&mut self, id: PeerId, command: &str, now: Instant) -> bool {
+        if !matches!(command, "getcfheaders" | "getcfcheckpt") {
+            return true;
+        }
+        let Some(p) = self.peers.get_mut(&id) else {
+            return true;
+        };
+        if let Some(until) = p.filter_wait {
+            if now >= until {
+                p.filter_wait = None;
+            }
+            return now >= until;
+        }
+        let owed = self.filter_reads.owed_for(now).min(FILTER_WAIT_MOST);
+        if !owed.is_zero() {
+            p.filter_wait = Some(now + owed);
+        }
+        owed.is_zero()
     }
 
     pub(super) fn on_getcfheaders(&mut self, id: PeerId, range: &FilterRange) {

@@ -8,6 +8,18 @@
 export const SCAN_LIMIT_MS = 20 * 60_000;
 /** The longest wait between two rounds of a scan, whatever Retry-After says. */
 export const MAX_SCAN_WAIT_MS = 30_000;
+/** A round of the background sync ends after this long; the next one goes on from where it stopped. */
+export const ROUND_LIMIT_MS = 10 * 60_000;
+
+/**
+ * Whether a round of the background sync that began at `started` ends before its last answer, and why: it `yields` to a
+ * restore's scan that waits for it, whose own time only starts then, or it is `late` (a service can announce more
+ * answers for ever). `null`: it goes on.
+ */
+export function roundEnds(started: number, now: number, scanWaits: boolean): "yields" | "late" | null {
+  if (scanWaits) return "yields";
+  return now - started >= ROUND_LIMIT_MS ? "late" : null;
+}
 
 /** The time of one scan, from its start (milliseconds on a monotonic clock). */
 export class ScanClock {

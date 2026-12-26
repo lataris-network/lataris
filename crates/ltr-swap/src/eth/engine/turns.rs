@@ -78,7 +78,7 @@ impl Turns {
 }
 
 impl EvmEngine {
-    /// Step every swap that is not finished, once.
+    /// Step every swap that is not finished, once; an error for each whose record cannot be read.
     pub fn step_all(&self) -> Result<Vec<(Id, Result<State>)>> {
         let mut ids: Vec<Id> = self
             .store
@@ -88,8 +88,9 @@ impl EvmEngine {
             .map(|r| r.id)
             .collect();
         ids.sort_unstable();
+        let unread = self.store.unread()?;
         let turns = || self.turns.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(during(Work::Swaps, || {
+        let mut out: Vec<_> = during(Work::Swaps, || {
             let again = self.eth.new_round();
             let mut leads = turns().start(&mut ids, &again);
             let after = ids.iter().skip(1).chain(ids.first());
@@ -101,7 +102,9 @@ impl EvmEngine {
                     (*id, state)
                 })
                 .collect()
-        }))
+        });
+        out.extend(unread.iter().map(|u| (u.id, Err(u.error()))));
+        Ok(out)
     }
 }
 

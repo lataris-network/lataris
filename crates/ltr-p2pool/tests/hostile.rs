@@ -59,12 +59,19 @@ fn params() -> ChainParams {
 
 const CHILD_BITS: u32 = 0x1F3F_FFFF;
 
+/// What a block of these tests pays at least: little, so that some pots are below the floor.
+const LEAST: u64 = 100;
+
 fn harness() -> H {
-    H::with_main(params(), Main::up_to(5_000, CHILD_BITS))
+    let mut main = Main::up_to(5_000, CHILD_BITS);
+    for parent in main.headers.values_mut() {
+        parent.child_subsidy = LEAST;
+    }
+    H::with_main(params(), main)
 }
 
 /// A tree of `n` shares grown with forks, uncles (some left out), main parents that move back and forth within
-/// rule 3 of §5.7, times that jump about, and values from 1 unit to 10 LTR. Returns the shares in the order they
+/// rule 3 of §5.7, times that jump about, and values from 100 units to 10 LTR. Returns the shares in the order they
 /// were made.
 fn random_tree(n: usize, seed: u64) -> (H, Vec<Share>) {
     let mut h = harness();
@@ -91,9 +98,9 @@ fn random_tree(n: usize, seed: u64) -> (H, Vec<Share>) {
             uncles.truncate(rng.pick(uncles.len()));
         }
         let value = match rng.below(4) {
-            0 => 1 + rng.below(200_000),
-            1 => 1 + rng.below(1_000),
-            _ => 1 + rng.below(1_000_000_000),
+            0 => LEAST + rng.below(200_000),
+            1 => LEAST + rng.below(1_000),
+            _ => LEAST + rng.below(1_000_000_000),
         };
         let t = Template {
             parent,
@@ -341,7 +348,7 @@ fn damage(s: &Share, ids: &[ShareId], cid: ShareId, rng: &mut Rng) -> Share {
             2 => rng.below(4),
             _ => rng.next(),
         };
-        match rng.below(16) {
+        match rng.below(17) {
             0 => d.header.version = u32::try_from(rng.below(1 << 32)).unwrap(),
             1 => {
                 d.header.prev_hash = if rng.below(2) == 0 {
@@ -386,7 +393,11 @@ fn damage(s: &Share, ids: &[ShareId], cid: ShareId, rng: &mut Rng) -> Share {
                 d.txid_branch = (0..len).map(|_| h256(rng)).collect();
                 d.wtxid_branch = (0..len).map(|_| h256(rng)).collect();
             }
-            _ => d.data.anchor_time = wide(rng),
+            15 => d.data.latest_time = wide(rng),
+            _ => {
+                let bytes = wide(rng).to_le_bytes();
+                d.data.behind = i32::from_le_bytes(*bytes.first_chunk().unwrap());
+            }
         }
     }
     d
@@ -444,6 +455,7 @@ fn damaged_copies_never_panic_and_never_get_the_valid_share_refused() {
         "Uncle",
         "Height",
         "MainBits",
+        "Value",
         "TimeBeforeMainMtp",
         "ShareBits",
         "TimeTooOld",
@@ -453,7 +465,8 @@ fn damaged_copies_never_panic_and_never_get_the_valid_share_refused() {
         "WitnessItem",
         "MerkleRoot",
         "WitnessRoot",
-        "AnchorTime",
+        "Behind",
+        "LatestTime",
         "Pow",
     ] {
         assert!(

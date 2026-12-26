@@ -522,7 +522,9 @@ with `--verify DIR --legacy`, which says so in a warning. Step by step:
      `--assemble DIR --desktop C C` with a `latest.json` made for C (`release_latest_json`, the date C's UTC day),
      sign `latest.json` again with both keys (namespace `lataris-update`), and put it and its signatures on the
      website with the files: the apps of earlier days announce "a corrected build of your version".
-5. **Replacing the whole set** from a later build of the same version: the build's own `RELEASE.txt` says patch 1,
+5. **Replacing the whole set** from a later build of the same version: before the build, raise `PATCH` in
+   `bins/latarisd/src/main.rs` to the number the release will have; `latarisd --version` and the start of its log
+   say it, and `--assemble` with `--previous` refuses another one. The build's own `RELEASE.txt` says patch 1,
    so run `scripts/release.sh --assemble dist --previous <the published RELEASE.txt> --desktop COMMIT COMMIT` before
    signing: the patch number counts on from the published one. Its `latest.json` (that commit's day) replaces the
    published one, as in the second case above, once the macOS installers of that commit are in the directory.

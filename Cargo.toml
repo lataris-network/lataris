@@ -19,6 +19,7 @@ ltr-storage = { path = "crates/ltr-storage" }
 ltr-chain = { path = "crates/ltr-chain" }
 ltr-mempool = { path = "crates/ltr-mempool" }
 ltr-p2p = { path = "crates/ltr-p2p" }
+ltr-p2pool = { path = "crates/ltr-p2pool" }
 ltr-rpc = { path = "crates/ltr-rpc" }
 ltr-json = { path = "crates/ltr-json" }
 ltr-wallet-api = { path = "crates/ltr-wallet-api" }

@@ -21,6 +21,7 @@ Heavy commands go through `scripts/heavy.sh`, which runs them one at a time (see
 | Formal methods | `scripts/formal.sh` | no | Arithmetic and decoding properties (Kani), chain selection across restarts (TLA+) |
 | Reproducible builds | `scripts/repro.sh`, `scripts/repro_containers.sh`, `scripts/repro_release.sh` | no (release builds) | Anything of the build machine or build system in the release |
 | Release verification | `scripts/release.sh --verify DIR` | its tests (`scripts/release_test.sh`) | A release whose files or signatures do not hold |
+| Pool rehearsal | `python3 -I scripts/p2pool_rehearsal.py` | no (release build, minutes) | A pool without an operator that does not agree again after a split, a restart or a kill, stays idle, or pays a unit too much or too little |
 | Block propagation | `python3 -I scripts/propagation.py` | no (release build, minutes) | Slow block relay; stale rate by hash share, under latency and loss |
 | Tooling tests | `scripts/fuzz_test.sh`, `scripts/release_test.sh`, `python3 -I scripts/assurance_test.py` | yes | The harnesses themselves passing when they should fail |
 
@@ -52,11 +53,11 @@ pinned by commit SHA, and the workflows read the repository only (`permissions: 
 | `web` | ubuntu-24.04 | `pnpm install --frozen-lockfile`, the TypeScript SDK built, typecheck and unit tests of every app and package, the builds, then the Playwright suites of the wallet, the explorer, the point of sale and the website against debug builds of `latarisd`, `ltr-walletd` and `ltr-explorer` |
 | `sdk` | ubuntu-24.04 | the TypeScript SDK's tests, the Python SDK's tests in a virtual environment, the Rust SDK's tests |
 | `desktop` | ubuntu-24.04 | the desktop app (`apps/desktop/src-tauri`): its screen built, rustfmt, clippy `-D warnings`, tests |
-| `android` | ubuntu-24.04 | the Android app (`apps/mobile/src-tauri`, its own Cargo workspace) on the pinned toolchain (Temurin 21.0.13, Android command-line tools with the download's SHA-256 checked, platform `android-37.0`, build-tools 36.0.0, NDK 27.1.12297006, the Rust targets `aarch64-linux-android` and `x86_64-linux-android`): the web wallet's dist built (the app embeds it), rustfmt, clippy `-D warnings` on the host and on both Android targets, the crate's tests, both APKs built and debug-signed (`apps/mobile/scripts/build-apk.sh`), each checked by `apps/mobile/scripts/check-apk.sh` (signature, 16 KB zip and ELF alignment, permissions, `allowBackup`, not debuggable, no smoke override or local-network permission in a release build); the APKs and their `SHA256SUMS` kept as the `android-apks` artifact |
+| `android` | ubuntu-24.04 | the Android app (`apps/mobile/src-tauri`, its own Cargo workspace) on the pinned toolchain (Temurin 21.0.13, Android command-line tools with the download's SHA-256 checked, platform `android-37.0`, build-tools 36.0.0, NDK 27.1.12297006, the Rust targets `aarch64-linux-android` and `x86_64-linux-android`): the web wallet's dist built (the app embeds it), rustfmt, clippy `-D warnings` on the host (the swap end-to-end test, which does not run here, included) and on both Android targets, the crate's tests, both APKs built and debug-signed (`apps/mobile/scripts/build-apk.sh`), each checked by `apps/mobile/scripts/check-apk.sh` (signature, 16 KB zip and ELF alignment, permissions, `allowBackup`, not debuggable, no smoke override or local-network permission in a release build); the APKs and their `SHA256SUMS` kept as the `android-apks` artifact |
 | `supply-chain` | ubuntu-24.04 | cargo-deny for the workspace and the desktop app, cargo-audit for every `Cargo.lock`, `pnpm audit --prod --audit-level high` |
 | `macos` | macos-15 | build of every target of the workspace and its tests; the desktop app's build and clippy `-D warnings` |
 | `macos-smoke` | macos-15 | the desktop app built as an `.app` (its `Info.plist` declaring `lataris:` links, the CPU miner in it), opened on regtest; its node and wallet service checked, one payment with the bundled `ltr-wallet-cli`, then quit (`apps/desktop/scripts/smoke.mjs`) |
-| `windows` | windows-2025 | the workspace with MSVC, in three jobs side by side, each the build of every target of its packages and their tests: consensus, chain, node and mining (it also times RandomX, JIT in light mode); P2P, RPC, the light client and `latarisd`; the wallet, swaps and services. Every workspace member is in exactly one of the three lists (`scripts/assurance_test.py` fails otherwise) |
+| `windows` | windows-2025 | the workspace with MSVC, in four jobs side by side, each the build of every target of its packages and their tests: consensus, chain, node and mining (it also times RandomX, JIT in light mode); P2P, RPC, the light client and `latarisd`; the wallet; swaps and services. Every workspace member is in exactly one of the four lists (`scripts/assurance_test.py` fails otherwise) |
 | `windows-desktop` | windows-2025 | the desktop app (`apps/desktop/src-tauri`): its screen built, clippy `-D warnings`, tests |
 | `windows-package` | ubuntu-24.04 | the Windows program zip and the desktop app's installer, cross-built with MinGW-w64 and NSIS by the release's own scripts (`release_build_windows`, `release_windows_zip`, `bundle-windows.sh`), with the DLL gate and the installed-files check; Ubuntu's tools, not the pinned image's, so a test of the packaging, not a release |
 | `windows-smoke` | windows-2025 | that installer installed silently (`/S`) per user, `lataris:` links registered under HKCU and no miner in the installation; the app opened on its first-run screen with no settings and taken through it twice (the default data folder as it is, with the node and the wallet service checked in it, then a typed `C:\...` path), on regtest; the miner's zip given to the app through the same path as "Choose ltr-miner.exe", a wrong file refused, and a regtest block mined with the accepted copy; one payment with the installed `ltr-wallet-cli`, the wallet window driven by Playwright over WebView2's debugging port (`connectOverCDP`); then closed and uninstalled (`apps/desktop/scripts/smoke.mjs`, which refuses to run unless `CI` is set: it deletes the app's real settings and data folder) |
@@ -66,7 +67,7 @@ Other workflows:
 | Workflow | When | What |
 |---|---|---|
 | `repro.yml` | weekly, on `v*` tags, by hand | the reproducible-build checks below; reports kept as artifacts |
-| `rehearsal.yml` | weekly, on `v*` tags, by hand | jobs kept off every push for their length: `staging` (`contrib/deploy/staging/staging.sh up`, the smoke test `scripts/staging_smoke.sh` with every step, `down`, then `seed-memory.sh`: 200 peers and 30,000 blocks against a seed under a 4 GB limit); `devnet` (`devnet/up.sh --build`, `devnet/devnet.py check`, `devnet/down.sh`, with the miner in fast mode on four threads: the genesis difficulty expects about 2,000 hashes a second, and light mode would take most of the check's three hours to reach maturity); `browsers` (the website's and the wallet's Playwright suites on Firefox, then WebKit); `browser-wallet` (the browser wallet's Playwright suite on Chromium, on a regtest build of its WebAssembly core); `android-smoke` (the Android app's emulator smoke, `apps/mobile/scripts/smoke.mjs`: KVM enabled on the runner, the pinned Android toolchain of the `android` job, debug builds of `latarisd` and `ltr-walletd`, the release code's and the smoke build's x86_64 APKs, the x86_64 emulator on the 16 KB-page Android 17 image, 60 minutes at most). The logs of a failed run are kept as artifacts (`staging-logs`, `devnet-logs`, `playwright-browsers`, `playwright-browser-wallet`, `android-smoke`) |
+| `rehearsal.yml` | weekly, on `v*` tags, by hand | jobs kept off every push for their length: `staging` (`contrib/deploy/staging/staging.sh up`, the smoke test `scripts/staging_smoke.sh` with every step, `down`, then `seed-memory.sh`: 200 peers and 30,000 blocks against a seed under a 4 GB limit); `devnet` (`devnet/up.sh --build`, `devnet/devnet.py check`, `devnet/down.sh`, with the miner in fast mode on four threads: the genesis difficulty expects about 2,000 hashes a second, and light mode would take most of the check's three hours to reach maturity); `pool` (the pool rehearsal below); `browsers` (the website's and the wallet's Playwright suites on Firefox, then WebKit); `browser-wallet` (the browser wallet's Playwright suite on Chromium, on a regtest build of its WebAssembly core); `android-smoke` (the Android app's emulator smoke, `apps/mobile/scripts/smoke.mjs`: KVM enabled on the runner, the pinned Android toolchain of the `android` job, debug builds of `latarisd` and `ltr-walletd`, the release code's and the smoke build's x86_64 APKs, the x86_64 emulator on the 16 KB-page Android 17 image, 60 minutes at most). The logs of a failed run are kept as artifacts (`staging-logs`, `devnet-logs`, `pool-rehearsal`, `playwright-browsers`, `playwright-browser-wallet`, `android-smoke`) |
 | `fuzz-nightly.yml` | each night, by hand | `scripts/fuzz_nightly.sh`, the corpus carried between nights in the Actions cache, crashes and logs kept as artifacts |
 | `release-desktop.yml` | on `v*` tags, by hand on a `v*` tag | the desktop app's macOS installers (`.dmg` and zipped `.app`, Apple silicon and Intel) with `SHA256SUMS.macos`, unsigned unless the Apple secrets are configured (`docs/RELEASE.md`, "macOS"); the Linux and Windows files come from `scripts/release.sh --in-image` |
 
@@ -317,8 +318,38 @@ retransmit or the retransmission timeout), `--shares 40,30,20,10` (hash-rate sha
 weighted by work). It reports the delay to each node and the stale rate at 60, 150 and 600 s blocks. It does not
 model TCP's congestion window after a loss, so throughput under loss is overstated.
 
+## Pool rehearsal
+`scripts/p2pool_rehearsal.py` runs the pool without an operator (`docs/P2POOL.md`) on regtest with the programs
+themselves: three sites, each a node and `ltr-miner --p2pool` in light mode with one thread, linked for both chains
+through proxies that delay every byte by 10 to 60 ms and can be cut, and a wallet service with the keys of all payouts.
+On regtest two hashes find a block, so a proxy between each miner and its node gives it no work for a random time after
+every new block, 3 seconds on average (`--pace`); the programs are the released ones and know nothing of it.
+
+| Step | What has to hold |
+|---|---|
+| together | Two miners join the first one's share chain; every coinbase of the last ten blocks pays all three |
+| payments | Somebody else finds 100 blocks at once; payouts older than those are spent, and the pool's next blocks pay the fees out |
+| split | One site is cut off for 12 blocks; both sides go on, and after the link heals there is one main chain and one share chain |
+| restarts | A miner goes on from the share its file ends at; it stops working when its node goes and starts when it is back |
+| kills | The same after `kill -9` at any moment, four times, the last time with the share file cut inside its last record; then the node |
+| anew | A miner without its share chain loads it from the others |
+| the end | Every miner ends within its time. 100 blocks later the three nodes hold the same coins, and the wallet holds exactly what the coinbases paid and it did not spend |
+
+After every step the script adds up the main chain itself: each coinbase pays 50 LTR and its block's fees to the unit, and
+nobody but the pool's miners. Beside the steps runs a site whose network stands still, with a share in its file from a time
+when its clock was a day ahead: its miner has to leave that share out after two minutes, keep the file and mine.
+
+```sh
+cargo build --release --locked -p latarisd -p ltr-miner -p ltr-walletd
+python3 -I scripts/p2pool_rehearsal.py                                  # 4 to 6 minutes, 2 GB of memory
+python3 -I scripts/p2pool_rehearsal.py --sites 4 --rounds 3 --seed 7    # 11 minutes: the steps from split to anew three times
+```
+
+The report with the times, `report.json`, and the logs of all programs are in `target/p2pool-rehearsal/` (`--dir`).
+`rehearsal.yml` runs the first line weekly.
+
 ## Tooling tests
 The harnesses have tests of their own, so a harness that passes when it should fail is caught:
 `scripts/fuzz_test.sh` (the fuzz scripts), `scripts/release_test.sh` (release packing and `--verify` with
 throwaway keys) and `scripts/assurance_test.py` (the SBOM merge, the chaos harness's faults and judgements, the
-propagation model, the reproducible-build scripts against a fake docker, and the gate configuration above).
+propagation model, the pool rehearsal's sums, links and pace, the reproducible-build scripts against a fake docker, and the gate configuration above).

@@ -386,13 +386,22 @@ release_verify() {
 # DIR/RELEASE.txt, plus one) and name it too; the other lines stay. When SHA256SUMS changed, its signatures
 # (SHA256SUMS.<name>.sig) are removed: it must be signed again.
 release_assemble() {
-  local dir="$1" rev="$2" previous="${3:-}" desktop="${4:-}" patch=0 version date f sig before="" dday ldate missing=()
+  local dir="$1" rev="$2" previous="${3:-}" desktop="${4:-}" patch=0 said version date f sig before="" dday ldate missing=()
   [ -f "$dir/SHA256SUMS" ] || { echo "release.sh --assemble: no SHA256SUMS in $dir" >&2; return 1; }
   [ -n "$previous" ] || previous="$dir/RELEASE.txt"
   if [ -e "$previous" ]; then
     patch="$(sed -n 's/^patch: \([0-9]\{1,9\}\)$/\1/p' "$previous")"
     [ -n "$patch" ] || { echo "release.sh --assemble: $previous holds no patch number" >&2; return 1; }
     before="$(sed -n 's/^desktop: \([0-9a-f]\{40\}\)$/\1/p' "$previous")"
+  fi
+  # With PREVIOUS given, all files are of REV: its latarisd says which patch it is, and it must be this one.
+  if [ -n "${3:-}" ]; then
+    said="$(git show "$rev:bins/latarisd/src/main.rs" | sed -n 's/^const PATCH: u32 = \([0-9]\{1,9\}\);$/\1/p')"
+    if [ "$said" != "$((patch + 1))" ]; then
+      echo "release.sh --assemble: latarisd of ${rev:0:12} says patch ${said:-(none)}, but this release is patch $((patch + 1))." >&2
+      echo "  Set PATCH in bins/latarisd/src/main.rs and build again (docs/RELEASE.md, \"Assembling\")." >&2
+      return 1
+    fi
   fi
   # The commit of the desktop installers: rebuilt now for every platform (--desktop), else as before.
   if [ -n "$desktop" ] && [ "$desktop" != "$before" ]; then

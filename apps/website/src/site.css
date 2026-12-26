@@ -682,6 +682,54 @@ html {
   grid-template-columns: minmax(0, 1fr);
 }
 
+/* The Community page's channels: a raised plate for each, two across from 48 rem. A channel's links stand
+   one under the other, each over its address as it is written, for a reader to compare. */
+.channels {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+@media (min-width: 48rem) {
+  .channels {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.channel {
+  display: grid;
+  align-content: start;
+  row-gap: var(--s-3);
+}
+.channel > * {
+  margin: 0;
+}
+.channel-links {
+  display: grid;
+  row-gap: var(--s-3);
+  padding: 0;
+  list-style: none;
+}
+.channel-links li {
+  display: grid;
+  justify-items: start;
+  row-gap: var(--s-1);
+  min-width: 0;
+}
+.channel-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+}
+.channel-address {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: var(--t-small);
+  line-height: var(--lh-small);
+  color: var(--c-text-2);
+}
+
 /* Tables: the kit's, on their recessed sheets. The long tables of figures (Cryptography): cells
    take the small size, so seven or eight columns fit at 1280 px; narrower, the kit's wrapper scrolls (and
    is then a focusable region named by the caption). */

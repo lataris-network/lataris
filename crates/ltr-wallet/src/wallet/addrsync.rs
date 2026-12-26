@@ -8,8 +8,9 @@ use ltr_primitives::{BlockHash, SighashCache, Transaction, TxOut, Txid, decode};
 
 use super::{Batch, Wallet, now, rand_u64, shuffle, stage_meta};
 use crate::addrsync::{
-    FetchedStatus, FetchedTx, HistoryReply, MAX_ANCHORS, MAX_HEIGHT, MAX_KEYS_PER_REQUEST,
-    MAX_LISTED, MIN_KEYS_PER_REQUEST, OWN_BROADCAST_GRACE_SECS, SyncRequest, SyncStep, index_key,
+    FetchedStatus, FetchedTx, HistoryReply, MAX_ANCHORS, MAX_CONTINUED, MAX_HEIGHT,
+    MAX_KEYS_PER_REQUEST, MAX_LISTED, MIN_KEYS_PER_REQUEST, OWN_BROADCAST_GRACE_SECS, SyncRequest,
+    SyncStep, index_key,
 };
 use crate::derive::KeyChain;
 use crate::error::{Result, WalletError};
@@ -54,6 +55,8 @@ pub(super) struct AddrSync {
     asked: Option<Ask>,
     /// Where the last answer to the same keys ended, when the batch asked is its continuation.
     ended: Option<Place>,
+    /// Answers of this round that said there was more to come.
+    continued: u32,
     /// Every key this round asks.
     keys: HashSet<[u8; 32]>,
     /// The lowest tip this round's answers were taken at.
@@ -218,6 +221,7 @@ impl Wallet {
             s.keys = known.into_iter().chain(fresh).collect();
             s.asked = None;
             s.ended = None;
+            s.continued = 0;
             s.low_tip = None;
             s.caught_up = true;
             s.listed.clear();
@@ -276,6 +280,14 @@ impl Wallet {
     pub fn addr_sync_apply_history(&mut self, reply: HistoryReply) -> Result<Vec<Txid>> {
         if self.addr_sync.asked.is_some() {
             self.check_history(&reply)?;
+            // One transaction at ever higher places would pass every check above for ever.
+            if reply.next.is_some() {
+                self.addr_sync.continued = self.addr_sync.continued.saturating_add(1);
+                if self.addr_sync.continued > MAX_CONTINUED {
+                    self.addr_sync.active = false;
+                    return Err(refused("a history that does not end"));
+                }
+            }
         }
         let (keys, since, _) = self
             .addr_sync

@@ -80,6 +80,8 @@ describe("no citation apparatus on the pages", () => {
     expect(text).not.toMatch(/\bSources\b/);
     expect(text).not.toMatch(/\b(docs|crates|bins|apps|packages|scripts|testdata|contrib|devnet|fuzz|benches|brand)\/[\w./-]*/);
     expect(text).not.toMatch(/\b[A-Z_]+\.md\b|README|Cargo\.toml/);
-    expect(text).not.toMatch(/\b(this site|this page)\b/i);
+    // The Community page's warning names the page itself, as its one job: a channel is official only if listed there.
+    const prose = path === "/community" ? text.replace("If it is not on this page, it is not official.", "") : text;
+    expect(prose).not.toMatch(/\b(this site|this page)\b/i);
   });
 });

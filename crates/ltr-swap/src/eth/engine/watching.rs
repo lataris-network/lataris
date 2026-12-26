@@ -4,10 +4,16 @@
 //! The contract knows a lock by all its fields, so the maker's own is found there by its id. It refuses
 //! a second one with the same id, and a stranger's copy of it pays the taker or the maker.
 
+use ltr_crypto::hash::sha256;
+
+use crate::allowance::sending;
 use crate::chain::ChainId;
-use crate::engine::watching::{Held, Open, Spent, kept, pause};
+use crate::engine::watching::{
+    Held, LOOK_SECS, Look, Open, Spent, against_x, gives_up, kept, lataris_at_tip, pause, recent,
+    younger,
+};
 use crate::engine::{DONE_CONFIRMATIONS, is_passing};
-use crate::error::Result;
+use crate::error::{Result, SwapError};
 use crate::eth::contract::{LockParams, Status};
 use crate::eth::engine::EvmEngine;
 use crate::eth::record::EvmSwapRecord;
@@ -15,6 +21,7 @@ use crate::eth::terms::{EvmDirection, EvmTerms, TIMEOUTS_EVM};
 use crate::lataris::LtrOutPoint;
 use crate::lataris::bump::LtrTxKind;
 use crate::record::{Found, LockOutPoint, State, Watch};
+use crate::rounds::{BEFORE_GAP, gap_since};
 use crate::timeouts::refund_open;
 
 /// How many different locks of the taker in the contract are followed: one operator can show made-up
@@ -22,53 +29,85 @@ use crate::timeouts::refund_open;
 const TAKER_LOCKS: usize = 4;
 
 impl EvmEngine {
+    /// When the gap in the service's running was noted before which `rec` was accepted, if there was one.
+    fn gap(&self, rec: &EvmSwapRecord) -> Result<Option<u64>> {
+        gap_since(self.rounds.as_ref(), rec.n, || self.time())
+    }
+
+    /// An error unless `chain` is read at its tip for `rec`: every operator's newest block is recent, or the
+    /// Lataris node's and it has every block it knows of, and they go on after the last gap the swap is from
+    /// before ([`younger`]). What is not there in an older view may be there all the same.
+    fn at_tip(&self, rec: &EvmSwapRecord, chain: ChainId) -> Result<()> {
+        if chain == ChainId::Lataris {
+            lataris_at_tip(&*self.ltr)?;
+        }
+        let view = self.view(chain)?;
+        recent(&view, self.clock.now(), self.freshness(chain))?;
+        younger(&view, self.gap(rec)?)
+    }
+
     /// Whether the maker's lock was ever made: on Ethereum any operator shows it (open, claimed or
     /// refunded), on Lataris its address was paid, any amount, spent or not. An error if that cannot be
-    /// read.
-    pub(crate) fn own_lock_used(&self, terms: &EvmTerms) -> Result<bool> {
-        match terms.pair.direction {
+    /// read up to the chain's tip.
+    pub(crate) fn own_lock_used(&self, rec: &EvmSwapRecord, terms: &EvmTerms) -> Result<bool> {
+        let at_tip = self.at_tip(rec, terms.pair.direction.c2());
+        let used = match terms.pair.direction {
             EvmDirection::SellLtr => {
                 let all = self.eth.statuses(&self.id_of(&terms.eth_lock(&[])))?;
-                Ok(all.iter().any(|s| *s != Status::None))
+                all.iter().any(|s| *s != Status::None)
             }
-            EvmDirection::BuyLtr => {
-                Ok(!self.ltr.find_tree_outputs(&terms.lataris_root)?.is_empty())
-            }
+            EvmDirection::BuyLtr => !self.ltr.find_tree_outputs(&terms.lataris_root)?.is_empty(),
+        };
+        if used {
+            Ok(true)
+        } else {
+            at_tip.map(|()| false)
         }
     }
 
-    /// Whether the taker ever paid its lock (the agreed amount), mempool included; an error when the
-    /// sources cannot be read.
+    /// Whether the taker ever paid its lock (the agreed amount), mempool included; an error as for
+    /// [`Self::own_lock_used`].
     pub(crate) fn taker_paid(&self, rec: &EvmSwapRecord, terms: &EvmTerms) -> Result<bool> {
-        match terms.pair.direction {
+        let at_tip = self.at_tip(rec, terms.pair.direction.c1());
+        let paid = match terms.pair.direction {
             EvmDirection::SellLtr => {
                 let amount = terms.ltr_amount()?;
-                Ok(self
-                    .ltr
-                    .find_tree_outputs(&terms.lataris_root)?
-                    .iter()
-                    .any(|o| o.value == amount))
+                let all = self.ltr.find_tree_outputs(&terms.lataris_root)?;
+                all.iter().any(|o| o.value == amount)
             }
             EvmDirection::BuyLtr => self.eth.taker_trace(
                 &terms.hash_lock,
                 terms.amount_c1,
                 &terms.taker_eth,
                 self.search_from(rec),
-            ),
+            )?,
+        };
+        if paid {
+            Ok(true)
+        } else {
+            at_tip.map(|()| false)
         }
     }
 
     /// This maker locks nothing, for the reason `why`: the swap ends at once if neither lock was ever
     /// paid; if one was, or that cannot be read, it is watched.
     pub(crate) fn maker_ends(&self, rec: &mut EvmSwapRecord, terms: &EvmTerms, why: &str) {
-        let paid = self
-            .taker_paid(rec, terms)
-            .and_then(|paid| Ok(paid || self.own_lock_used(terms)?));
-        if matches!(paid, Ok(false)) {
+        let paid = self.taker_paid(rec, terms);
+        if gives_up(&paid, || self.own_lock_used(rec, terms)) {
             self.set_state(rec, State::Abandoned, why);
         } else {
             self.start_watching(rec, why);
         }
+    }
+
+    /// Whether this maker may lock for `rec`: not if it was accepted before a gap in the service's running
+    /// ([`crate::rounds`]). Then it is only watched from here on.
+    pub(crate) fn may_lock(&self, rec: &mut EvmSwapRecord) -> Result<bool> {
+        let may = self.gap(rec)?.is_none();
+        if !may {
+            self.start_watching(rec, BEFORE_GAP);
+        }
+        Ok(may)
     }
 
     /// Lock nothing, and watch the swap from the next step on.
@@ -77,37 +116,30 @@ impl EvmEngine {
         self.set_state(rec, State::Watching, why);
     }
 
-    /// Whether the Lataris output `op` is spent, and for good: with x once that is in a block (only the
-    /// claimer's key makes such a spend), else as deep as a refund has to be.
-    fn ltr_spent(&self, terms: &EvmTerms, op: &LtrOutPoint, agreed: u32) -> Result<Spent> {
+    /// Whether the Lataris output `op` is spent, and for good: K deep, with x or without, as every claim and
+    /// refund of LTR (`claiming_ltr`). A reorganisation of fewer blocks could let the other side spend it.
+    pub(super) fn ltr_spent(
+        &self,
+        terms: &EvmTerms,
+        op: &LtrOutPoint,
+        agreed: u32,
+    ) -> Result<Spent> {
         let Some(spend) = self.ltr.find_spend(op)? else {
             return Ok(Spent::No);
         };
-        let with_x = self.ltr_preimage(terms, op)?.is_some();
+        let shows = |x: [u8; 32]| sha256(&x).to_bytes() == terms.hash_lock;
+        let with_x = Some(spend.preimage.is_some_and(shows));
         let k = u64::from(self.ltr_confirmations().max(agreed)).max(DONE_CONFIRMATIONS);
-        let depth = if with_x { DONE_CONFIRMATIONS } else { k };
-        Ok(if u64::from(spend.confirmations) >= depth {
-            Spent::Final { with_x }
-        } else {
-            Spent::Pending
-        })
+        let confirmations = u64::from(spend.confirmations);
+        Ok(Spent::judged(spend.txid, with_x, confirmations, k))
     }
 
-    /// The taker's locks in the contract that any operator shows, those most of them show first.
+    /// The taker's locks in the contract that any operator shows, with whatever memo (it is the taker's
+    /// own), those most of them show first.
     fn taker_locks(&self, rec: &EvmSwapRecord, terms: &EvmTerms) -> Result<Vec<LockParams>> {
         let want = terms.eth_lock(&[]);
-        let mut all = self
-            .eth
-            .locks_shown(&terms.hash_lock, self.search_from(rec))?;
-        // (Its memo is the taker's own.)
-        all.retain(|p| {
-            LockParams {
-                memo_hash: want.memo_hash,
-                ..*p
-            } == want
-        });
-        all.truncate(TAKER_LOCKS);
-        Ok(all)
+        self.eth
+            .locks_shown(&want, self.search_from(rec), TAKER_LOCKS)
     }
 
     /// Whether the taker's lock is settled: `Some(true)` once it is claimed with x, `Some(false)` once
@@ -124,7 +156,7 @@ impl EvmEngine {
                     match self.ltr_spent(terms, &o.outpoint, terms.confirmations_c1)? {
                         Spent::Final { with_x: true } => return Ok(Some(true)),
                         Spent::Final { with_x: false } => {}
-                        Spent::No | Spent::Pending => open = true,
+                        Spent::No | Spent::Pending { .. } => open = true,
                     }
                 }
             }
@@ -137,15 +169,22 @@ impl EvmEngine {
                     // Its transaction may still wait to be mined.
                     open = self.taker_paid(rec, terms)?;
                 }
+                // What the operators do not agree on (one may have made it up) keeps the swap open, but
+                // does not hide that another is claimed.
+                let mut unclear = None;
                 for p in &locks {
-                    match self.eth.decisive_status(&self.id_of(p))? {
-                        Status::Claimed => {
+                    match self.eth.decisive_status(&self.id_of(p)) {
+                        Ok(Status::Claimed) => {
                             rec.eth_lock = Some(*p);
                             return Ok(Some(true));
                         }
-                        Status::Refunded => {}
-                        Status::Locked | Status::None => open = true,
+                        Ok(Status::Refunded) => {}
+                        Ok(Status::Locked | Status::None) => open = true,
+                        Err(e) => unclear = Some(e),
                     }
+                }
+                if let Some(e) = unclear {
+                    return Err(e);
                 }
             }
         }
@@ -161,6 +200,13 @@ impl EvmEngine {
         );
         let now = self.clock.now();
         let due = rec.watch.as_ref().is_none_or(|w| now >= w.next);
+        // Nothing ends by what a node or an operator shows that is behind, and the next look comes soon.
+        let at_tip = due && {
+            let both = self
+                .at_tip(rec, terms.pair.direction.c1())
+                .and_then(|()| self.at_tip(rec, terms.pair.direction.c2()));
+            passing(rec, both)?.is_some()
+        };
         // Whether anything was ever at the maker's lock, when a whole look is due.
         let looked = if due {
             let look = self.look_at_own(rec, terms);
@@ -169,53 +215,40 @@ impl EvmEngine {
             None
         };
         let settled = self.watch_claim(rec, terms)?;
+        let t1_passed = passing(rec, self.view(terms.pair.direction.c1()))?
+            .is_some_and(|v| refund_open(terms.t1, &v));
         let open = match terms.pair.direction {
             EvmDirection::SellLtr => self.watch_own_eth(rec, terms)?,
-            EvmDirection::BuyLtr => self.watch_own_ltr(rec, terms)?,
+            EvmDirection::BuyLtr => {
+                self.watch_own_ltr(rec, terms, against_x(settled, t1_passed))?
+            }
         };
         let unpaid = looked.is_some() && {
             let paid = self.taker_paid(rec, terms);
             passing(rec, paid)? == Some(false)
         };
-        if unpaid && looked == Some(false) {
-            self.set_state(rec, State::Abandoned, "neither side's lock was ever paid");
-            return Ok(());
-        }
-        let t1_passed = passing(rec, self.view(terms.pair.direction.c1()))?
-            .is_some_and(|v| refund_open(terms.t1, &v));
-        // With the taker's lock claimed nothing more is to be gained; else it may still be until T1.
-        if looked.is_some()
-            && open.held == Held::Nothing
-            && let Some(claimed) = settled
-            && (claimed || t1_passed)
-        {
-            let (state, why) = if claimed {
-                (State::Done, "the taker's lock is claimed")
-            } else if rec.preimage.is_some() {
-                (
-                    State::Abandoned,
-                    "the taker claimed this maker's lock and took its own back before it was claimed",
-                )
-            } else if open.refunded {
-                (
-                    State::Refunded,
-                    "refund confirmed; the taker has its lock back",
-                )
-            } else {
-                (
-                    State::Abandoned,
-                    "the taker's lock is settled, nothing is left here",
-                )
-            };
+        let look = Look {
+            whole: at_tip && looked.is_some(),
+            unused: looked == Some(false),
+            unpaid,
+            open,
+            settled,
+            t1_passed,
+            x_known: rec.preimage.is_some(),
+        };
+        if let Some((state, why)) = look.ending() {
             self.set_state(rec, state, why);
             return Ok(());
         }
         if let Some(w) = rec.watch.as_mut() {
-            // The kit locks after the taker: without a payment of the taker nothing there is its own.
-            w.at_risk = open.held == Held::Own && !unpaid && (looked.is_some() || w.at_risk);
-            w.busy = w.at_risk || open.refunding || (rec.preimage.is_some() && settled.is_none());
+            let paid = looked.is_some().then_some(!unpaid);
+            open.note_in(w, paid, settled.is_some(), rec.preimage.is_some());
             if looked.is_some() {
-                let pause = pause(unpaid, t1_passed, now, terms.t1);
+                let pause = if at_tip {
+                    pause(unpaid, t1_passed, now, terms.t1)
+                } else {
+                    LOOK_SECS
+                };
                 w.next = now.saturating_add(pause);
             }
         }
@@ -225,7 +258,7 @@ impl EvmEngine {
     /// Look for the maker's lock: whether there ever was one. What is found is kept in the record.
     fn look_at_own(&self, rec: &mut EvmSwapRecord, terms: &EvmTerms) -> Result<bool> {
         if terms.pair.direction == EvmDirection::SellLtr {
-            return self.own_lock_used(terms);
+            return self.own_lock_used(rec, terms);
         }
         let all: Vec<Found> = self
             .ltr
@@ -288,21 +321,11 @@ impl EvmEngine {
                         "x revealed: claiming the taker's lock",
                     );
                 }
-                self.claim_openly(rec, &p, &x)?;
+                sending(|| self.claim_openly(rec, &p, &x))?;
             }
             return Ok(());
         }
-        if rec.ltr_claim.is_none() {
-            return self.maker_claim_c1(rec, terms, x);
-        }
-        let events = rec.log.len();
-        let r = self.claiming(rec, terms);
-        if rec.state.is_final() {
-            // The end is decided for both locks together.
-            rec.state = State::Claiming;
-            rec.log.truncate(events);
-        }
-        r
+        self.maker_claim_c1(rec, terms, x)
     }
 
     /// The maker's lock in the contract, if an operator shows one: refunded once T2 passed, through each
@@ -321,6 +344,7 @@ impl EvmEngine {
         rec.eth_lock = Some(p);
         let settled = passing(rec, self.eth.decisive_status(&id))?;
         open.refunded = settled == Some(Status::Refunded);
+        open.claimed = settled == Some(Status::Claimed);
         if !matches!(settled, Some(Status::Claimed | Status::Refunded)) {
             open.held = Held::Other;
         }
@@ -331,7 +355,7 @@ impl EvmEngine {
                 || passing(rec, self.view(ChainId::Ethereum))?
                     .is_some_and(|v| refund_open(terms.t2, &v));
             if due {
-                let r = self.refund_openly(rec, &p, terms.t2);
+                let r = sending(|| self.refund_openly(rec, &p, terms.t2));
                 passing(rec, r)?;
             }
         }
@@ -339,8 +363,14 @@ impl EvmEngine {
     }
 
     /// Take back after T2 what is unspent at the address of the maker's LTR lock, one output after the
-    /// other: those of the agreed amount first, then the largest that are worth their fee.
-    fn watch_own_ltr(&self, rec: &mut EvmSwapRecord, terms: &EvmTerms) -> Result<Open> {
+    /// other: those of the agreed amount first, then the largest that are worth their fee. `over_x`: also over a claim
+    /// with x that is in no block ([`against_x`]).
+    fn watch_own_ltr(
+        &self,
+        rec: &mut EvmSwapRecord,
+        terms: &EvmTerms,
+        over_x: bool,
+    ) -> Result<Open> {
         let mut open = Open::default();
         let agreed = terms.ltr_amount()?;
         let due =
@@ -354,6 +384,7 @@ impl EvmEngine {
             let spent = passing(rec, spent)?;
             if let Some(Spent::Final { with_x }) = spent {
                 open.refunded |= own && !with_x;
+                open.claimed |= own && with_x;
                 continue;
             }
             if !own {
@@ -370,9 +401,9 @@ impl EvmEngine {
                 && !open.refunding
             {
                 let mine = rec.watch.as_ref().and_then(|w| w.refunding) == Some(f.lock);
-                if spent == Spent::No || mine {
+                if mine || spent.gives_way(over_x) {
                     open.refunding = true;
-                    let r = self.refund_found(rec, terms, (outpoint, f.value), mine);
+                    let r = sending(|| self.refund_found(rec, terms, (outpoint, f.value), mine));
                     passing(rec, r)?;
                 }
             }
@@ -407,12 +438,12 @@ impl EvmEngine {
     }
 }
 
-/// `r`, or `None` with a note in `rec` when a source failed or disagreed: the other parts of a step go
-/// on, and the next step tries again.
-fn passing<T>(rec: &mut EvmSwapRecord, r: Result<T>) -> Result<Option<T>> {
+/// `r`, or `None` with a note in `rec` when a source failed or disagreed, a transaction was refused, or the wallet
+/// is locked: the other parts of a step go on, and the next step tries again.
+pub(super) fn passing<T>(rec: &mut EvmSwapRecord, r: Result<T>) -> Result<Option<T>> {
     match r {
         Ok(v) => Ok(Some(v)),
-        Err(e) if is_passing(&e) => {
+        Err(e) if is_passing(&e) || matches!(e, SwapError::Locked(_)) => {
             rec.attention.push(e.to_string());
             Ok(None)
         }

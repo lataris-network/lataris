@@ -1,7 +1,8 @@
 """Tests of the test tooling's own logic (docs/TESTING.md): the SBOM merge, chaos.py's helpers
 (ASERT, damage to files, the byzantine peer's messages), propagation.py's network and stale-rate model,
-and the reproducible-build scripts (release_build's path maps, repro_containers.sh against a fake docker), and
-that the tracked documents do not say what stopped being true at the main network's start (CurrentDocuments).
+p2pool_rehearsal.py's sums, share files, links and pace, the reproducible-build scripts (release_build's path maps,
+repro_containers.sh against a fake docker), and that the tracked documents do not say what stopped being true at the
+main network's start (CurrentDocuments).
 
   python3 -I scripts/assurance_test.py        (check.sh runs it; no node, no network, a few seconds)
 
@@ -9,6 +10,8 @@ The scripts are loaded from their files (python3 -I does not put scripts/ on the
 and compact-bits code of chaos.py is checked against testdata/consensus/consensus.json, which an
 independent Python implementation of SPEC §6 generated.
 """
+import asyncio
+import http.server
 import importlib.util
 import json
 import math
@@ -17,13 +20,16 @@ import pathlib
 import re
 import random
 import shutil
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
+import unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -38,6 +44,7 @@ def load(name):
 sbom = load("sbom_merge")
 chaos = load("chaos")
 prop = load("propagation")
+rehearsal = load("p2pool_rehearsal")
 
 
 class SbomJs(unittest.TestCase):
@@ -866,6 +873,185 @@ case "$*" in
     echo script >apps/pay-page/dist/assets/index-Ab12.js ;;
 esac
 """
+
+
+class PoolRehearsal(unittest.TestCase):
+    """p2pool_rehearsal.py's own sums, its reading of the share file, its links and its pace."""
+
+    def test_an_address_of_nobody_is_an_address(self):
+        reference = load("vectors/bech32m_ref")
+        program = bytes(range(32))
+        self.assertEqual(rehearsal.bech32m("rlt", 1, program), reference.encode("rlt", 1, program, reference.BECH32M))
+
+    def block(self, height, pays, txs=()):
+        return {"height": height, "coinbase": (f"c{height}", pays), "txs": list(txs)}
+
+    def test_a_unit_too_much_or_a_stranger_in_a_coinbase_is_found(self):
+        add_up = lambda chain: rehearsal.Ledger().add_up(chain, {"a", "b"}, {"n"})
+        whole = rehearsal.SUBSIDY
+        # Block 2 spends block 1's coin and leaves 5 units of fees, which its coinbase pays out.
+        spend = ("t", [("c1", 0)], [("n", 100), ("a", whole - 105)])
+        good = [self.block(1, [("a", whole)]), self.block(2, [("a", whole), ("b", 5)], [spend]),
+                self.block(3, [("n", whole)])]
+        coins, paid, fees = add_up(good)
+        self.assertEqual(coins, {("c2", 0): ("a", whole), ("c2", 1): ("b", 5), ("t", 0): ("n", 100),
+                                 ("t", 1): ("a", whole - 105), ("c3", 0): ("n", whole)})
+        self.assertEqual((dict(paid), fees), ({"a": 2 * whole, "b": 5, "n": whole}, 5))
+        for bad in ([self.block(1, [("a", whole + 1)])], [self.block(1, [("a", whole - 1)])],
+                    [self.block(1, [("a", whole - 1), ("x", 1)])], [self.block(1, [("a", 1), ("n", whole - 1)])],
+                    good[:1] + [self.block(2, [("a", whole), ("b", 4)], [spend])]):
+            with self.assertRaises(rehearsal.Failed):
+                add_up(bad)
+
+    @staticmethod
+    def file(shares):
+        """A share file of (parent, height, uncles, work): its bytes, the ids, and where each record ends."""
+        chain_id = bytes(31) + b"\x07"
+        data = b"LTRPSHR1" + chain_id + (1).to_bytes(8, "little") + bytes(8)
+        ids, ends = [], []
+        for n, (parent, height, uncles, work) in enumerate(shares):
+            header = n.to_bytes(120, "little")
+            ids.append(rehearsal.sha256d(header))
+            parent = chain_id if parent is None else ids[parent]
+            body = (b"\x01" + parent + height.to_bytes(8, "little") + bytes([len(uncles)]) +
+                    b"".join(ids[u] for u in uncles) + b"\x01\x20" + bytes([n]) * 32 + bytes(28))
+            record = b"\x01" + bytes(4) + work.to_bytes(64, "little") + b"\x02" + bytes(2 * 66) + header + body
+            at = len(data)
+            check = rehearsal.sha256d(chain_id + at.to_bytes(8, "little") + record)[:8]
+            data += len(record).to_bytes(4, "little") + record + check
+            ends.append(len(data))
+        return data, ids, ends
+
+    def read(self, data):
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "shares.dat"
+            path.write_bytes(data)
+            return rehearsal.read_shares(path)
+
+    def test_the_share_file_is_read_up_to_the_first_record_that_is_not_whole(self):
+        # 0 - 1 - 3 names 2, which lies beside 1; 4 lies beside 3 and came later with the same work.
+        data, ids, ends = self.file([(None, 1, [], 1), (0, 2, [], 2), (0, 2, [], 2), (1, 3, [2], 4), (1, 3, [], 4)])
+        shares = self.read(data)
+        self.assertEqual([s.id for s in shares], ids)
+        self.assertEqual([s.end for s in shares], ends)
+        self.assertEqual(shares[3].uncles, [ids[2]])
+        self.assertEqual(shares[3].payout, b"\x01\x20" + bytes([3]) * 32)
+        self.assertEqual(rehearsal.main_line(shares), {1: ids[0], 2: ids[1], 3: ids[3]})
+        for torn in (data[:ends[3] - 1], data[:ends[2] + 2], data[:ends[2]],
+                     data[:ends[2] + 90] + b"\xff" + data[ends[2] + 91:]):
+            self.assertEqual([s.id for s in self.read(torn)], ids[:3])
+        self.assertEqual(self.read(b""), [])
+        self.assertEqual(rehearsal.main_line([]), {})
+
+    def test_a_share_found_later_is_the_last_of_its_file_and_whole(self):
+        data, ids, ends = self.file([(None, 1, [], 1), (0, 2, [], 2), (1, 3, [], 3)])
+        shares = self.read(data)
+        later = rehearsal.found_later(data, shares[1], 7)
+        self.assertEqual((len(later), later[:ends[0]]), (ends[1], data[:ends[0]]))
+        first, second = self.read(later)
+        self.assertEqual((first, second.height, second.parent), (shares[0], 2, ids[0]))
+        at = shares[1].header + 100
+        self.assertEqual(int.from_bytes(later[at:at + 8], "little"), int.from_bytes(data[at:at + 8], "little") + 7)
+        self.assertEqual(later[at + 8:ends[1] - 8], data[at + 8:ends[1] - 8])
+
+    def test_a_miner_gets_no_work_on_a_new_block_for_a_while(self):
+        parent = ["a"]
+
+        class Node(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                call = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                said = {"previousblockhash": parent[0]} if call["method"] == "getblocktemplate" else call["method"]
+                out = json.dumps({"id": call["id"], "result": said, "error": None}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            def log_message(self, *_):
+                pass
+
+        node = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Node)
+        self.addCleanup(node.server_close)
+        threading.Thread(target=node.serve_forever, daemon=True).start()
+        self.addCleanup(node.shutdown)
+        now, slept = [0.0], []
+        pace = rehearsal.Pace(node.server_address[1], 1.0, None)
+        pace.wait = lambda p: {"a": 5.0, "b": 9.0}[p] - now[0]
+
+        async def sleep(seconds):
+            # While the miner waits for work on "a", somebody finds "b".
+            slept.append(seconds)
+            now[0] += seconds
+            parent[0] = "b"
+
+        def ask(method, *params):
+            body = json.dumps({"id": 1, "method": method, "params": list(params)}).encode()
+            head = b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % len(body)
+            with unittest.mock.patch.object(rehearsal.asyncio, "sleep", sleep):
+                return json.loads(asyncio.run(pace.answer(head, body)).split(b"\r\n\r\n", 1)[1])
+
+        # With work on another block it hears at once that there is none; nothing else is held back.
+        self.assertEqual(ask("getblocktemplate", {"longpollid": "x"})["error"]["message"], pace.NO_WORK)
+        self.assertEqual(ask("submitblock", "00")["result"], "submitblock")
+        self.assertEqual(slept, [])
+        # Without any it waits, and what it gets is the newest.
+        self.assertEqual(ask("getblocktemplate", {})["result"]["previousblockhash"], "b")
+        # It looks for a new block all the time: the wait on "b" begins with it, not when the one on "a" is over.
+        self.assertEqual(slept, [pace.LOOK] * 36)
+        self.assertEqual(ask("getblocktemplate", {"longpollid": "x"})["result"]["previousblockhash"], "b")
+        # A node that ends may answer with nothing, which goes to the miner as it is.
+        self.assertIsNone(pace.result(b""))
+
+    def test_the_last_common_share(self):
+        self.assertEqual(rehearsal.common_top([{1: "a", 2: "b", 3: "c"}, {1: "a", 2: "b", 3: "d"}]), 2)
+        # Lines that begin late, since the beginning was dropped, or that share nothing.
+        self.assertEqual(rehearsal.common_top([{1: "a", 2: "b"}, {2: "b", 3: "c"}]), 2)
+        self.assertEqual(rehearsal.common_top([{1: "a"}, {1: "b"}]), 0)
+
+    def test_a_link_delays_can_be_cut_and_heals(self):
+        wires = rehearsal.Wires(1)
+        echo = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(echo.close)
+
+        def serve():
+            while True:
+                try:
+                    s, _ = echo.accept()
+                except OSError:
+                    return
+                with s:
+                    while data := s.recv(100):
+                        s.sendall(data)
+
+        threading.Thread(target=serve, daemon=True).start()
+        port = wires.route("a", "b", 0.05, echo.getsockname)
+
+        def say(s, data):
+            since = time.monotonic()
+            s.sendall(data)
+            got = s.recv(100)
+            return got, time.monotonic() - since
+
+        with socket.create_connection(("127.0.0.1", port), 10) as s:
+            got, took = say(s, b"hello")
+            self.assertEqual(got, b"hello")
+            self.assertGreaterEqual(took, 0.1)
+            wires.cut("a", ["b"])
+            self.assertEqual(self.ended(s), b"")
+        with socket.create_connection(("127.0.0.1", port), 10) as s:
+            self.assertEqual(self.ended(s), b"")
+        wires.heal("a", ["b"])
+        with socket.create_connection(("127.0.0.1", port), 10) as s:
+            self.assertEqual(say(s, b"again")[0], b"again")
+
+    @staticmethod
+    def ended(s):
+        try:
+            return s.recv(1)
+        except ConnectionError:
+            return b""
 
 
 class ReproScripts(unittest.TestCase):

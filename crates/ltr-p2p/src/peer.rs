@@ -141,6 +141,9 @@ pub(crate) struct Peer {
     /// Blocks of the filter index its requests for filter headers read ([P2P-20]): charged as they are
     /// answered; while any are owed, its next messages wait.
     pub filter_reads: TokenBucket,
+    /// Its request for filter headers, the first message held, waits until then: what all peers together may have
+    /// read was spent when it came ([P2P-20]).
+    pub filter_wait: Option<Instant>,
     /// Bytes received while `pending_getdata` was not empty: they count as unprocessed until it
     /// empties, so a peer that requests faster than it reads is stopped at the read budget
     /// ([P2P-11]).
@@ -238,6 +241,7 @@ impl Peer {
                 filter_reads.1,
                 now,
             ),
+            filter_wait: None,
             held_recv: 0,
             transport: None,
             pin: None,
@@ -261,7 +265,8 @@ impl Peer {
     pub(crate) fn ready(&mut self, serve_limit: usize, now: Instant) -> bool {
         let busy = self.handshake_done
             && (self.has_requests_waiting() || self.io.send_queued() >= serve_limit)
-            || !self.filter_reads.has(0, now);
+            || !self.filter_reads.has(0, now)
+            || self.filter_wait.is_some_and(|until| now < until);
         !busy && self.msg_bucket.take(now)
     }
 

@@ -16,7 +16,7 @@ import { SiteLanguageMenu, SiteLanguageOffer } from "./i18n/Offer";
 import { splitLocale } from "./i18n/paths";
 import { LLink, LNavLink, useI18n } from "./i18n/use";
 import { type Group, GROUPS, NAV_SECTIONS, ROUTES } from "./routes";
-import { COMMUNITY_URL, EXPLORER_URL, REPO_URL, RELEASES_URL, REPORT_VULNERABILITY_URL } from "./links";
+import { EXPLORER_URL, REPO_URL, RELEASES_URL, REPORT_VULNERABILITY_URL } from "./links";
 
 /** The pages of a group, in the order of the route table. */
 function pagesOf(g: Group) {
@@ -264,9 +264,6 @@ export function Layout({ children }: { children: ReactNode }) {
               </li>
               <li>
                 <DocLink doc="docs" />
-              </li>
-              <li>
-                <a href={COMMUNITY_URL}>{x.t("footer.community")}</a>
               </li>
               <li>
                 <a href={REPORT_VULNERABILITY_URL}>{x.t("footer.report")}</a>

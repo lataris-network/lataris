@@ -25,7 +25,7 @@ use ltr_functional_tests::Daemon;
 use ltr_maker::config::{Config, EXAMPLE};
 use ltr_maker::funder::BitcoindFunder;
 use ltr_maker::risk::RateLimiter;
-use ltr_maker::server::{App, serve};
+use ltr_maker::server::{App, beat, serve};
 use ltr_maker::store::RedbStore;
 use ltr_primitives::Network;
 use ltr_swap::btc::esplora::Esplora;
@@ -33,7 +33,7 @@ use ltr_swap::btc::quorum::BtcQuorum;
 use ltr_swap::btc::script::p2wpkh;
 use ltr_swap::btc::source::BitcoinSource;
 use ltr_swap::client::MakerClient;
-use ltr_swap::clock::ManualClock;
+use ltr_swap::clock::{Clock as _, ManualClock};
 use ltr_swap::engine::{Engine, EngineParts};
 use ltr_swap::http::{JsonRpc, RpcAuth, UreqHttp};
 use ltr_swap::keys::SwapKeys;
@@ -99,6 +99,8 @@ struct World {
     taker: Arc<Engine>,
     taker_ltr: Arc<NodeLataris>,
     maker: Arc<Engine>,
+    /// The maker's records, which also note that its service runs.
+    records: Arc<RedbStore>,
     api: MakerClient,
     maker_pk: ltr_crypto::mldsa::PublicKey,
     miner_btc: String,
@@ -132,6 +134,68 @@ fn taker_engine(
         clock,
     })
     .unwrap()
+}
+
+fn maker_config(dir: &Path) -> Config {
+    let mut config = Config::from_toml(EXAMPLE).unwrap();
+    config.kill_switch = dir.join("PAUSED");
+    config.data_dir = dir.join("maker");
+    config.behind_proxy = false;
+    config.risk.per_ip_per_min = 1_000;
+    config.risk.btc_fee_reserve = 10_000;
+    config
+}
+
+/// The maker's engine on `records`.
+fn maker_engine(
+    config: &Config,
+    btc: &Bitcoind,
+    ltr: Arc<NodeLataris>,
+    clock: &Arc<ManualClock>,
+    records: &Arc<RedbStore>,
+) -> Arc<Engine> {
+    let kill = config.kill_switch.clone();
+    let engine = Engine::new(EngineParts {
+        keys: SwapKeys::from_seed(&MAKER_SEED, NETS).unwrap(),
+        store: records.clone(),
+        btc: Arc::new(BtcQuorum::own_node(btc.source(None), BtcNetwork::Regtest)),
+        ltr,
+        rules: Arc::new(NodeTreeRules),
+        clock: clock.clone(),
+    })
+    .unwrap()
+    .with_funder(Arc::new(BitcoindFunder::new(
+        btc.source(Some("maker")),
+        BtcNetwork::Regtest,
+        10_000,
+    )))
+    .with_pause(Arc::new(move || kill.exists()))
+    .with_rounds(records.clone());
+    Arc::new(engine)
+}
+
+/// Serve `engine` on loopback; its address.
+fn serve_maker(
+    rt: &tokio::runtime::Runtime,
+    engine: Arc<Engine>,
+    config: Config,
+    clock: &Arc<ManualClock>,
+) -> String {
+    let app = Arc::new(App {
+        engine,
+        evm: None,
+        gas: None,
+        config,
+        limiter: Mutex::new(RateLimiter::default()),
+        clients: Arc::new(ltr_maker::store::MemClients::default()),
+        clock: clock.clone(),
+    });
+    let listener = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    rt.spawn(serve(app, listener));
+    url
 }
 
 fn world() -> World {
@@ -179,46 +243,12 @@ fn world() -> World {
     ltr.call("generatetoaddress", json!([101, miner_ltr]));
 
     // The maker kit, on loopback.
-    let kill = dir.path().join("PAUSED");
-    let mut config = Config::from_toml(EXAMPLE).unwrap();
-    config.kill_switch.clone_from(&kill);
-    config.data_dir = dir.path().join("maker");
-    config.behind_proxy = false;
-    config.risk.per_ip_per_min = 1_000;
-    config.risk.btc_fee_reserve = 10_000;
+    let config = maker_config(dir.path());
     std::fs::create_dir_all(&config.data_dir).unwrap();
-    let maker_btc = btc.source(None);
-    let maker = Engine::new(EngineParts {
-        keys: SwapKeys::from_seed(&MAKER_SEED, NETS).unwrap(),
-        store: Arc::new(RedbStore::open(&config.data_dir.join("swaps.redb")).unwrap()),
-        btc: Arc::new(BtcQuorum::own_node(maker_btc, BtcNetwork::Regtest)),
-        ltr: maker_ltr,
-        rules: Arc::new(NodeTreeRules),
-        clock: clock.clone(),
-    })
-    .unwrap()
-    .with_funder(Arc::new(BitcoindFunder::new(
-        btc.source(Some("maker")),
-        BtcNetwork::Regtest,
-        10_000,
-    )))
-    .with_pause(Arc::new(move || kill.exists()));
-    let maker = Arc::new(maker);
+    let records = Arc::new(RedbStore::open(&config.data_dir.join("swaps.redb")).unwrap());
+    let maker = maker_engine(&config, &btc, maker_ltr, &clock, &records);
     let maker_pk = maker.maker_identity().unwrap();
-    let app = Arc::new(App {
-        engine: maker.clone(),
-        evm: None,
-        gas: None,
-        config,
-        limiter: Mutex::new(RateLimiter::default()),
-        clients: Arc::new(ltr_maker::store::MemClients::default()),
-        clock: clock.clone(),
-    });
-    let listener = rt
-        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
-        .unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    rt.spawn(serve(app, listener));
+    let url = serve_maker(&rt, maker.clone(), config, &clock);
 
     // Two Esplora shims for the taker (one lies about its tip when asked to).
     let (honest, _) = support::esplora_shim::spawn(&rt, btc.source(None));
@@ -241,6 +271,7 @@ fn world() -> World {
         taker,
         taker_ltr,
         maker,
+        records,
         maker_pk,
         miner_btc,
         miner_ltr,
@@ -259,7 +290,13 @@ impl World {
             .call("generatetoaddress", json!([n, self.miner_ltr]));
     }
 
+    /// The maker's service runs on until now.
+    fn maker_runs(&self) {
+        support::runs_until(&*self.records, self.maker.time());
+    }
+
     fn accept(&self, direction: Direction, amount_c1: u64) -> [u8; 16] {
+        self.maker_runs();
         let quote = self
             .api
             .quote(&QuoteRequest {
@@ -297,6 +334,7 @@ impl World {
     }
 
     fn maker_step(&self, id: &[u8; 16]) -> State {
+        self.maker_runs();
         let state = self.maker.step(id).unwrap();
         let rec = self.maker.store().get(id).unwrap().unwrap();
         if !rec.attention.is_empty() {
@@ -336,7 +374,7 @@ impl World {
     fn btc_balance(&self, script: &[u8]) -> u64 {
         self.btc
             .source(None)
-            .script_utxos(script)
+            .script_utxos(script, 0)
             .unwrap()
             .iter()
             .map(|u| u.value)
@@ -426,7 +464,7 @@ fn complete_sell_ltr() {
 #[test]
 #[ignore = "needs bitcoind and latarisd: scripts/swap-e2e.sh"]
 fn forced_refund_sell_btc_with_fee_bumps() {
-    let w = world();
+    let mut w = world();
     let id = w.accept(Direction::SellBtcForLtr, SATS);
     w.deposit(&id, 150_000);
     assert_eq!(w.taker_step(&id), State::Locked);
@@ -483,7 +521,8 @@ fn forced_refund_sell_btc_with_fee_bumps() {
         "the deposit is back, less fees"
     );
     // The maker, back late, never locks. The taker did pay, so it looks on until that is settled for good.
-    // On regtest one block is enough for that.
+    // On regtest one block is enough for that. (Nothing ends while its Lataris node shows old blocks only.)
+    w.ltr_past(t.t1);
     assert_eq!(w.maker_step(&id), State::Watching);
     assert_eq!(w.maker_step(&id), State::Abandoned);
     let rec = w.maker.store().get(&id).unwrap().unwrap();
@@ -666,6 +705,77 @@ fn wipe_and_restore_finishes() {
     let _ = (&w.rt, p2wpkh(&[2; 33]));
 }
 
+/// The kit locked BTC, and its records are put back as they were before that, after an hour, while its
+/// `bitcoind` has lost the lock from its mempool: nothing shows it. The kit locks nothing a second time and does
+/// not sign the taker's early way out, which would leave the taker with both coins. Mined after all, the lock
+/// is claimed by the taker, and the taker's by the kit.
+#[test]
+#[ignore = "needs bitcoind and latarisd: scripts/swap-e2e.sh"]
+fn an_older_copy_put_back_after_a_gap_locks_and_signs_nothing() {
+    let mut w = world();
+    let id = w.accept(Direction::SellLtrForBtc, LTR);
+    assert_eq!(w.taker_step(&id), State::Locked);
+    w.mine_ltr(1);
+    assert_eq!(w.taker_step(&id), State::Locked, "it sees its lock");
+    let mut config = maker_config(w.dir.path());
+    let newest = config.data_dir.join("swaps.redb");
+    config.data_dir = w.dir.path().join("older");
+    std::fs::create_dir_all(&config.data_dir).unwrap();
+    let older = config.data_dir.join("swaps.redb");
+    std::fs::copy(newest, &older).unwrap();
+    assert_eq!(w.maker_step(&id), State::Locked);
+    let lock = w.maker.store().get(&id).unwrap().unwrap().own_lock.unwrap();
+    let lock = lock.as_bitcoin().unwrap();
+    w.btc.restart(&["-persistmempool=0", "-walletbroadcast=0"]);
+    w.btc.call("loadwallet", json!(["maker"]));
+    let node = w.btc.source(None);
+    assert_eq!(node.tx(&lock.txid()).unwrap(), None, "lost");
+
+    let gone = w.clock.now();
+    w.btc_past(gone);
+    w.ltr_past(gone);
+    let records = Arc::new(RedbStore::open(&older).unwrap());
+    let ltr = node_chain(&w.ltr, &MAKER_SEED);
+    let kit = maker_engine(&config, &w.btc, ltr, &w.clock, &records);
+    beat(kit.time(), &*records).unwrap();
+    let url = serve_maker(&w.rt, kit.clone(), config, &w.clock);
+    let api = MakerClient::new(&url, UreqHttp::new(true));
+    let refused = |w: &World, why: &str| {
+        assert_eq!(kit.step(&id).unwrap(), State::Watching);
+        let e = w.taker.taker_abort(&id, &api).unwrap_err().to_string();
+        assert!(e.contains(why) && e.contains("T1"), "{e}");
+        let rec = kit.store().get(&id).unwrap().unwrap();
+        assert!(rec.own_lock.is_none(), "no second lock");
+        assert_eq!(w.btc.call("getrawmempool", json!([])), json!([]));
+    };
+    // The blocks may all be from before the service ran again; then there are later ones.
+    refused(&w, "not known yet");
+    let back = w.clock.now();
+    w.btc_past(back);
+    w.ltr_past(back);
+    support::runs_until(&*records, kit.time());
+    refused(&w, "it may have locked before");
+
+    let raw = hex::encode(lock.serialize());
+    w.btc.call("generateblock", json!([w.miner_btc, [raw]]));
+    w.btc.wait_for_index();
+    assert_eq!(w.taker_step(&id), State::Claiming, "x is shown");
+    // The kit's next look.
+    w.clock.advance(400);
+    support::runs_until(&*records, kit.time());
+    assert_eq!(kit.step(&id).unwrap(), State::Claiming);
+    w.mine_btc(1);
+    w.mine_ltr(1);
+    assert_eq!(w.taker_step(&id), State::Done);
+    let now = w.clock.now();
+    w.ltr_past(now);
+    support::runs_until(&*records, kit.time());
+    assert_eq!(kit.step(&id).unwrap(), State::Done);
+    let paid = &w.terms(&id).btc_script_pubkey;
+    let all = node.script_history(paid, 0).unwrap();
+    assert_eq!(all.len(), 2, "one lock, and its claim");
+}
+
 #[test]
 #[ignore = "needs bitcoind and latarisd: scripts/swap-e2e.sh"]
 fn htlc_rules_on_bitcoind() {
@@ -711,11 +821,15 @@ fn htlc_rules_on_bitcoind() {
     assert!(send(&early).unwrap_err().to_string().contains("non-final"));
     // A 31-byte "preimage" fails OP_SIZE 32 OP_EQUALVERIFY.
     let mut short = claim(&spend, &claimer, &x, &dest, 1_000).unwrap();
-    short.inputs[0].witness[1].pop();
+    let mut items: Vec<Vec<u8>> = short.inputs[0].witness.iter().map(<[u8]>::to_vec).collect();
+    items[1].pop();
+    short.inputs[0].witness = items.into();
     assert!(send(&short).is_err());
     // A high-S signature is refused (BIP146 LOW_S, standardness).
     let mut high = claim(&spend, &claimer, &x, &dest, 1_000).unwrap();
-    high.inputs[0].witness[0] = high_s(&high.inputs[0].witness[0]);
+    let mut items: Vec<Vec<u8>> = high.inputs[0].witness.iter().map(<[u8]>::to_vec).collect();
+    items[0] = high_s(&items[0]);
+    high.inputs[0].witness = items.into();
     assert!(
         send(&high)
             .unwrap_err()

@@ -27,6 +27,8 @@ export interface RichContext {
   to: (path: string) => string;
   /** Right to left: code stays left to right. */
   rtl: boolean;
+  /** The `rel` of a link that leaves the site (a document, a named address, an https address); none by default. */
+  rel?: string;
 }
 
 /** The target kinds of a link, for the tests: `page`, `doc`, `url` or `external`. */
@@ -48,19 +50,19 @@ function link(label: ReactNode, target: string, ctx: RichContext, key: number): 
       );
     case "doc":
       return (
-        <a key={key} className="doc-link" data-doc={target.slice(4)} href={docUrl(target.slice(4) as DocKey)}>
+        <a key={key} className="doc-link" data-doc={target.slice(4)} href={docUrl(target.slice(4) as DocKey)} rel={ctx.rel}>
           {label}
         </a>
       );
     case "url":
       return (
-        <a key={key} href={NAMED_URLS[target.slice(4)]}>
+        <a key={key} href={NAMED_URLS[target.slice(4)]} rel={ctx.rel}>
           {label}
         </a>
       );
     case "external":
       return (
-        <a key={key} href={target}>
+        <a key={key} href={target} rel={ctx.rel}>
           {label}
         </a>
       );

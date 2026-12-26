@@ -165,7 +165,7 @@ async fn address_utxo(State(s): S, Path(addr): Path<String>) -> Response {
         };
         // Confirmed (UTXO set) and unconfirmed (from the history) outputs, minus spent ones.
         let mut out: Vec<Value> = Vec::new();
-        let Ok(history) = s.src.script_history(&script) else {
+        let Ok(history) = s.src.script_history(&script, 0) else {
             return fail("history");
         };
         for txid in history {
@@ -203,7 +203,7 @@ async fn address_utxo(State(s): S, Path(addr): Path<String>) -> Response {
 async fn address_txs(State(s): S, Path(addr): Path<String>) -> Response {
     run(move || {
         let Some(script) = script_of(&addr) else { return fail("address") };
-        match s.src.script_history(&script) {
+        match s.src.script_history(&script, 0) {
             Ok(h) => Json(
                 h.iter()
                     .map(|t| {

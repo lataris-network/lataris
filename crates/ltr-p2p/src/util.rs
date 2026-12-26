@@ -2,7 +2,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::hash::Hash;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// A peer identifier, unique for the life of the process.
 pub type PeerId = u64;
@@ -167,6 +167,23 @@ impl TokenBucket {
         self.rate = u128::from(milli_rate) * 1_000;
     }
 
+    /// How long refilling takes to pay off what is owed ([`Self::charge`]); no time if nothing is.
+    pub fn owed_for(&mut self, now: Instant) -> Duration {
+        self.refill(now);
+        if self.debt == 0 {
+            return Duration::ZERO;
+        }
+        let micros = (self.debt * MICRO)
+            .checked_div(self.rate)
+            .unwrap_or(u128::MAX);
+        Duration::from_micros(u64::try_from(micros).unwrap_or(u64::MAX))
+    }
+
+    /// Forget what is owed beyond what refilling pays off in `wait`.
+    pub fn owe_at_most(&mut self, wait: Duration) {
+        self.debt = self.debt.min(self.rate * wait.as_micros() / MICRO);
+    }
+
     /// Whether the bucket owes tokens ([`Self::charge`]).
     pub fn in_debt(&mut self, now: Instant) -> bool {
         self.refill(now);
@@ -265,6 +282,31 @@ mod tests {
             .filter(|i| c.take(t0 + Duration::from_millis(i * 10)))
             .count();
         assert_eq!(got, 1, "10 s in 10 ms steps refill exactly one token");
+    }
+
+    #[test]
+    fn a_token_bucket_says_how_long_it_owes() {
+        // covers: [P2P-20]
+        let t0 = Instant::now();
+        let mut b = TokenBucket::new(2_000, 10, t0);
+        b.charge(10, t0);
+        assert_eq!(b.owed_for(t0), Duration::ZERO, "all paid for");
+        b.charge(6, t0);
+        assert_eq!(b.owed_for(t0), Duration::from_secs(3));
+        assert_eq!(
+            b.owed_for(t0 + Duration::from_secs(1)),
+            Duration::from_secs(2)
+        );
+        assert_eq!(b.owed_for(t0 + Duration::from_secs(3)), Duration::ZERO);
+        // A debt can be bounded by the time that it takes.
+        b.charge(1_000, t0 + Duration::from_secs(3));
+        b.owe_at_most(Duration::from_secs(10));
+        let owed = b.owed_for(t0 + Duration::from_secs(3));
+        assert_eq!(owed, Duration::from_secs(10));
+        // One that never refills owes for ever.
+        let mut never = TokenBucket::new(0, 1, t0);
+        never.charge(2, t0);
+        assert!(never.owed_for(t0) > Duration::from_secs(1_000_000));
     }
 
     #[test]

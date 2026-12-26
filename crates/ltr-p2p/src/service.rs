@@ -131,6 +131,8 @@ pub struct P2pConfig {
     /// Blocks of the filter index a peer's `getcfheaders` and `getcfcheckpt` may read per second, and
     /// at once ([P2P-20]); past it, the peer's next messages wait.
     pub filter_reads: (u64, u64),
+    /// The same for the requests of all peers together ([P2P-20]); past it a request waits, for ten seconds at most.
+    pub filter_reads_all: (u64, u64),
     /// What all inbound peers together may have sent and not had processed ([P2P-11]: 64 MiB):
     /// each inbound connection is guaranteed an equal floor of it and may hold up to an eighth
     /// (at most 4 MiB) while it lasts.
@@ -241,6 +243,7 @@ impl Default for P2pConfig {
             timing: Timing::default(),
             serve_send_queue: peer::SERVE_SEND_QUEUE,
             filter_reads: (5_000, 50_000),
+            filter_reads_all: (20_000, 200_000),
             inbound_recv_budget: io::INBOUND_RECV_BUDGET,
             max_send_queue: None,
             v2_transport: true,

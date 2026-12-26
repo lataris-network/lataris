@@ -42,6 +42,7 @@ const ROUTE_TABLE: readonly { path: string; group: Group | null }[] = [
   { path: "/run-a-node", group: "Use" },
   { path: "/mining", group: "Use" },
   { path: "/developers", group: "Build" },
+  { path: "/community", group: "Build" },
   { path: "/status", group: null },
   { path: "/faq", group: null },
   { path: "/testnet", group: null },

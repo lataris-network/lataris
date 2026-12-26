@@ -260,6 +260,45 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+  # The pool without an operator (docs/P2POOL.md) with the programs themselves, on regtest: three nodes and
+  # three miners behind links with a delay, payouts that are spent, a split, restarts and kills (docs/TESTING.md,
+  # "Pool rehearsal").
+  pool:
+    if: ${{ inputs.only != 'miner-smoke' && inputs.only != 'wallet-smoke' && inputs.only != 'browser-wallet' && inputs.only != 'signer-preview' }}
+    name: pool rehearsal
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustc -vV
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: pool-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: pool-cargo-
+      - name: release builds of the node, the miner and the wallet service
+        run: scripts/heavy.sh cargo build --release --locked -p latarisd -p ltr-miner -p ltr-walletd
+      - name: the rehearsal
+        run: python3 -I scripts/p2pool_rehearsal.py --dir pool-rehearsal
+      # The programs' logs and the report only: the directory also holds the wallet (worthless coins).
+      - name: upload the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pool-rehearsal
+          path: |
+            pool-rehearsal/*.log
+            pool-rehearsal/report.json
+          retention-days: 14
+          if-no-files-found: warn
+
   # The website's and the wallet's Playwright suites (the ones check.yml's `web` job runs on Chromium) on
   # Firefox, then on WebKit, one engine per run, each with a chain of its own (LTR_E2E_ENGINE, in the apps'
   # playwright.config.ts). Left out per engine, each with its reason in the configs: the PWA install checks

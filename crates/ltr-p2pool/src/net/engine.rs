@@ -17,6 +17,9 @@
 
 mod branches;
 mod joining;
+mod named;
+mod own_clock;
+mod own_shares;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
@@ -34,18 +37,25 @@ use ltr_p2p::wire::{MAX_ADDRS, TimedAddr, Version};
 use ltr_primitives::{Block, BlockHash, BlockHeader, Network};
 
 use self::branches::{Fetch, ParentBlock};
-use self::joining::{Apart, Candidate, MainLine};
+use self::joining::{Apart, Candidate, InboundTurns, MainLine, Rested};
+use self::named::Named;
+use self::own_clock::TheirClock;
+pub use self::own_clock::{ClockOff, SMALL as CLOCK_SMALL};
+use self::own_shares::Found;
+pub use self::own_shares::OwnShares;
 use super::conn::Room;
 use super::message::{MAX_ANSWER, Message, PROTOCOL, RawBlock, largest_payload};
 use super::side::SideHeaders;
 use crate::ShareId;
+use crate::chain::join::Hashes;
 use crate::chain::{
-    BlockFault, Checked, Invalid, MainParent, MainView, Proved, Rejection, ShareChain, Wait,
+    BlockFault, Checked, Figures, Invalid, MainParent, MainView, Proved, Rejection, ShareChain,
+    Wait, is_whole,
 };
 use crate::fork::{self, Past};
 use crate::main_chain::{MainTip, Submitted, commits_to_a_share};
 use crate::params::ChainParams;
-use crate::share::Share;
+use crate::share::{PayoutLock, Share};
 
 /// The most shares that wait for something (§7.1, step 3).
 pub const MAX_PARKED: usize = 64;
@@ -91,6 +101,9 @@ const SHARE_OF_BLOCK: Duration = Duration::from_secs(60);
 const MAX_REDIAL_WAIT: Duration = Duration::from_secs(60);
 /// What is queued to a peer before the next share of an answer is added.
 const SEND_AHEAD: usize = 256 << 10;
+/// A host that waits for an answer is given a small message of it at least this often, whatever the others ask for: a round
+/// of blocks takes longer than [`ANSWER_STALL`] if sixty hosts want one.
+const SOON: Duration = Duration::from_secs(10);
 /// What may be queued to a peer in all, above the largest message. Past it the peer is cut: it does not read.
 const SEND_LIMIT: usize = 4 << 20;
 /// The same for all peers together, and the one with the most queued is cut. A block of the largest size may be on its
@@ -159,7 +172,7 @@ pub struct Config {
     pub outbound: usize,
     /// How many peers may connect to it (§8.3: at most 64, none on phones and laptops).
     pub inbound: usize,
-    /// The port it accepts peers on, told to them; 0: none.
+    /// The port it accepts peers on, told to them; 0: none. A node with a listener tells that one's.
     pub listen_port: u16,
     /// What it calls itself.
     pub user_agent: String,
@@ -421,6 +434,8 @@ struct Peer {
     connected: Instant,
     nonce: u64,
     version: Option<Version>,
+    /// Its time, if nothing has made that worthless since.
+    clock: Option<TheirClock>,
     ready: bool,
     score: u32,
     last_ping: Instant,
@@ -499,6 +514,8 @@ pub struct Engine {
     config: Config,
     chain: ShareChain,
     pow: Arc<dyn PowHasher>,
+    /// The keys it was last told to keep.
+    pinned: Vec<BlockHash>,
     rng: Rng,
     secret: [u8; 32],
     now: Clock,
@@ -506,8 +523,7 @@ pub struct Engine {
     peers: BTreeMap<PeerId, Peer>,
     turn: PeerId,
     dialing: BTreeMap<SocketAddr, u64>,
-    /// Addresses the user named: dialled whatever their group.
-    named: Vec<SocketAddr>,
+    named: Vec<Named>,
     memory: Memory,
     budget: PowBudget,
     /// Bytes that may be sent in answers now.
@@ -516,6 +532,8 @@ pub struct Engine {
     /// new, or comes back, begins there, neither before the others nor behind them.
     given: HashMap<IpAddr, u64>,
     given_floor: u64,
+    /// When each host was given something last.
+    given_at: HashMap<IpAddr, Instant>,
     /// Hashes that inbound hosts ([`ban_key`]) have earned with valid shares, and until when.
     earned: HashMap<IpAddr, (u32, Instant)>,
     turns: HashMap<Vec<u8>, Turn>,
@@ -532,6 +550,8 @@ pub struct Engine {
     handed_in: BoundedSet<BlockHash>,
     /// Blocks of this node's miner whose main parent is not looked up yet: it tells whether they are blocks at all.
     mined: Vec<Block>,
+    /// What this node's miner found lately.
+    own: VecDeque<Found>,
     main: KnownMain,
     /// Lookups under way (`None`) or to be repeated at a time.
     lookups: BTreeMap<BlockHash, Option<Instant>>,
@@ -545,8 +565,11 @@ pub struct Engine {
     tip: Option<MainTip>,
     main_line: MainLine,
     candidate: Option<Candidate>,
+    rested: Vec<Rested>,
+    /// The proofs of work of chains that were loaded and not taken.
+    hashes: Hashes,
     /// No inbound peer's chain is loaded before this.
-    inbound_chains: Instant,
+    inbound_turns: InboundTurns,
     /// Since when it hears its peers before it mines, and the groups heard so far.
     ask_first: Option<Instant>,
     heard: BTreeSet<Vec<u8>>,
@@ -589,6 +612,7 @@ impl Engine {
             *chunk = rng.next_u64().to_le_bytes();
         }
         let main_line = MainLine::new(fork::main_window(&config.chain, config.network));
+        let hashes = Hashes::new(&config.chain);
         Self {
             unsent: 0,
             largest: largest_payload(config.network),
@@ -596,6 +620,7 @@ impl Engine {
             config,
             chain,
             pow,
+            pinned: Vec::new(),
             rng,
             secret,
             now,
@@ -609,6 +634,7 @@ impl Engine {
             upload,
             given: HashMap::new(),
             given_floor: 0,
+            given_at: HashMap::new(),
             earned: HashMap::new(),
             turns: HashMap::new(),
             served: 0,
@@ -621,6 +647,7 @@ impl Engine {
             handing_in: Vec::new(),
             handed_in: BoundedSet::new(MAX_PARKED),
             mined: Vec::new(),
+            own: VecDeque::new(),
             main: KnownMain::default(),
             lookups: BTreeMap::new(),
             fetches: BTreeMap::new(),
@@ -629,7 +656,9 @@ impl Engine {
             next_parents: BoundedSet::new(MAX_PARKED),
             tip: None,
             candidate: None,
-            inbound_chains: now.at,
+            rested: Vec::new(),
+            hashes,
+            inbound_turns: InboundTurns::default(),
             ask_first: Some(now.at),
             heard: BTreeSet::new(),
             blocks: VecDeque::new(),
@@ -639,13 +668,6 @@ impl Engine {
             next_sweep: now.at,
             tell_best: false,
             stats: Stats::default(),
-        }
-    }
-
-    /// Always keep a connection to `addr`, an address the user named.
-    pub fn name_peer(&mut self, addr: SocketAddr) {
-        if !self.named.contains(&addr) {
-            self.named.push(addr);
         }
     }
 
@@ -669,6 +691,16 @@ impl Engine {
     /// best before somebody has built on it. `None` while the node hears its peers after joining (§5.5).
     pub fn mine_on(&self) -> Option<ShareId> {
         self.ask_first.is_none().then(|| self.chain.best())
+    }
+
+    /// It accepts peers on `port`, whatever its settings say.
+    pub(crate) const fn listens_on(&mut self, port: u16) {
+        self.config.listen_port = port;
+    }
+
+    /// The pool's figures now, with the part of the lock `own` (§13).
+    pub fn figures(&mut self, own: &PayoutLock) -> Figures {
+        self.chain.figures(own, self.now.unix)
     }
 
     /// What was counted.
@@ -750,7 +782,7 @@ impl Engine {
 
     /// Take in what happened at `now`; what to do about it comes back.
     pub fn handle(&mut self, now: Clock, input: Input) -> Vec<Output> {
-        self.now = now;
+        self.clock_goes_to(now);
         let sender = match &input {
             Input::Message(peer, ..) => Some(*peer),
             _ => None,
@@ -783,6 +815,7 @@ impl Engine {
             Input::Tick => self.on_tick(),
         }
         let answerer = self.check_next();
+        self.pin_keys();
         self.step_candidate();
         self.tell_best();
         if let Some(peer) = sender {
@@ -799,6 +832,25 @@ impl Engine {
         }
         self.serve();
         std::mem::take(&mut self.out)
+    }
+
+    /// Tell the proof-of-work engine which RandomX keys are needed: the best share's, and the one under which a loaded
+    /// chain is being proved. It keeps their caches, and makes one for any other key only rarely.
+    fn pin_keys(&mut self) {
+        let best = self.chain.share(&self.chain.best());
+        let parent = best.map(|s| s.header.prev_hash);
+        let main = parent.and_then(|id| self.main.main_parent(&id));
+        if let (Some(id), None) = (parent, main) {
+            // After a start nobody has asked for it yet. A header from the disk that is checked again may take the only
+            // cache for other keys, and the shares that come next would wait for theirs.
+            self.look_up(id, None);
+        }
+        let keys = main.map(|m| m.child_seed).into_iter();
+        let keys: Vec<BlockHash> = keys.chain(self.proving_key()).collect();
+        if keys != self.pinned {
+            self.pow.pin(&keys);
+            self.pinned = keys;
+        }
     }
 
     fn send(&mut self, peer: PeerId, message: Message) {
@@ -850,6 +902,7 @@ impl Engine {
                 connected: now.at,
                 nonce,
                 version: None,
+                clock: None,
                 ready: false,
                 score: 0,
                 last_ping: now.at,
@@ -1091,6 +1144,7 @@ impl Engine {
         };
         let (inbound, ip, port) = (p.inbound, p.addr.ip(), v.listen_port);
         p.height = u64::from(v.start_height);
+        p.clock = Some(TheirClock::new(v.time, self.now.at));
         p.version = Some(v);
         if inbound {
             if port != 0 {
@@ -1242,6 +1296,12 @@ impl Engine {
         let Some(p) = self.peers.get(&id) else {
             return;
         };
+        // What came of its chain before showed already that it is another one.
+        if !p.apart.is && p.ready && p.request.is_none() && self.has_rested(&origin(id, p)) {
+            self.set_apart(id);
+            self.ask_for_chain(id);
+            return;
+        }
         if p.apart.is {
             self.ask_for_chain(id);
             return;
@@ -1979,6 +2039,7 @@ impl Engine {
     /// miner is looking for one of the same height, and the share may still wait for something.
     fn on_mined(&mut self, share: Box<Share>, block: Block) {
         let raw = RawBlock::new(&block);
+        self.remember_own(&share);
         match self.main.main_parent(&block.header.prev_hash) {
             Some(m) => self.hand_in_if_block(&m, &block),
             None if self.mined.len() < KEPT_BLOCKS => {
@@ -2006,7 +2067,7 @@ impl Engine {
         }
     }
 
-    /// Give the main chain the block of a share.
+    /// Give the main chain the block of a share, one that this node found or that it needed for a loaded chain.
     fn hand_in_own(&mut self, block: &Block) {
         let share = *block.header.hash().as_hash();
         self.hand_in(&block.header, RawBlock::new(block), share, 0);
@@ -2224,7 +2285,8 @@ impl Engine {
     fn on_block(&mut self, hash: BlockHash, block: Option<Arc<Block>>) {
         let id = *hash.as_hash();
         let asker = self.giving_block.take_if(|(b, _)| *b == hash);
-        let block = block.filter(|b| b.header.hash() == hash);
+        // What this computer has of a block can be damaged.
+        let block = block.filter(|b| b.header.hash() == hash && is_whole(b));
         self.on_candidate_block(&id, block.as_deref(), false);
         let Some(block) = block else {
             if self.held.iter().any(|h| h.looking && h.proved.id() == id) {
@@ -2323,6 +2385,9 @@ impl Engine {
         if self.tip == Some(tip) {
             return;
         }
+        if self.tip.is_some_and(|t| tip.height > t.height + 1) {
+            self.main_goes_on();
+        }
         self.tip = Some(tip);
         self.chain.set_main_tip(tip.height);
         self.follow_main();
@@ -2338,7 +2403,8 @@ impl Engine {
 
     /// Answer the peers that asked, a message at a time, as far as the upload limit and their queues allow: always the
     /// host that was given the fewest bytes, and of its connections the one that was. Messages differ in size by a
-    /// thousand times, and one host may hold many connections.
+    /// thousand times, and one host may hold many connections. A host that was given nothing for [`SOON`] comes first, for
+    /// one message that is no block.
     fn serve(&mut self) {
         let waiting = |p: &Peer| {
             !p.serving.is_empty()
@@ -2352,6 +2418,14 @@ impl Engine {
             .filter(|(_, p)| waiting(p))
             .map(|(id, p)| (*id, ban_key(p.addr.ip())))
             .collect();
+        for (id, host) in self.overdue(&ids) {
+            if !self.upload.has(1, self.now.at) {
+                return;
+            }
+            if self.is_overdue(&host) {
+                self.serve_one(id, true);
+            }
+        }
         while self.upload.has(1, self.now.at) {
             let had = |h: &IpAddr| (self.given.get(h).copied().unwrap_or(0)).max(self.given_floor);
             let of = |id: &PeerId| self.peers.get(id).map_or(0, |p| p.given);
@@ -2361,12 +2435,25 @@ impl Engine {
             let Some((i, id, had)) = next else {
                 return;
             };
-            if self.serve_one(id) {
+            if self.serve_one(id, false) {
                 self.given_floor = had;
             } else {
                 ids.swap_remove(i);
             }
         }
+    }
+
+    fn is_overdue(&self, host: &IpAddr) -> bool {
+        let at = self.given_at.get(host);
+        at.is_none_or(|at| self.now.at.duration_since(*at) >= SOON)
+    }
+
+    /// Those of `ids` whose host was given nothing for [`SOON`], the longest wait first.
+    fn overdue(&self, ids: &[(PeerId, IpAddr)]) -> Vec<(PeerId, IpAddr)> {
+        let mut out = ids.to_vec();
+        out.retain(|(_, host)| self.is_overdue(host));
+        out.sort_by_key(|(id, host)| (self.given_at.get(host), *id));
+        out
     }
 
     /// Send a part of an answer, and count it for the turns.
@@ -2378,16 +2465,19 @@ impl Engine {
         p.given = p.given.saturating_add(size);
         let had = self.given.entry(ban_key(p.addr.ip())).or_default();
         *had = (*had).max(self.given_floor).saturating_add(size);
+        self.given_at.insert(ban_key(p.addr.ip()), self.now.at);
         self.send(peer, message);
     }
 
-    /// The next message of the answer to `id`; false if there is none now.
-    fn serve_one(&mut self, id: PeerId) -> bool {
+    /// The next message of the answer to `id`, or the next one that is no block if it has to be `small`; false if there is
+    /// none now.
+    fn serve_one(&mut self, id: PeerId, small: bool) -> bool {
         let Some(p) = self.peers.get_mut(&id).filter(|p| p.unsent < SEND_AHEAD) else {
             return false;
         };
         // A block first: the peer cannot go on without it. One at a time is read, so that each counts before the next.
-        if !p.asked_blocks.is_empty()
+        if !small
+            && !p.asked_blocks.is_empty()
             && self.giving_block.is_none()
             && p.serve_bucket.take(self.now.at)
         {
@@ -2440,6 +2530,8 @@ impl Engine {
             self.memory.bans.sweep(now.unix);
             self.earned.retain(|_, (_, until)| now.at < *until);
             self.given.retain(|_, had| *had > self.given_floor);
+            self.given_at
+                .retain(|_, at| now.at.duration_since(*at) < SOON);
             let peers = &self.peers;
             self.turns.retain(|g, t| {
                 let recent = |t: Instant| now.at.duration_since(t) < BEHIND_FOR;
@@ -2565,28 +2657,14 @@ impl Engine {
     /// Dial until there are enough outbound peers, one in each address group ([P2P-9]), the last run's anchors first.
     fn fill_slots(&mut self) {
         let now = self.now;
-        let connected = |e: &Self, a: &SocketAddr| {
-            e.dialing.contains_key(a) || e.peers.values().any(|p| !p.inbound && p.addr == *a)
-        };
-        for addr in self.named.clone() {
-            if !connected(self, &addr)
-                && !self.memory.bans.is_banned(addr.ip(), now.unix)
-                && !self.memory.addresses.waits(&addr, now.at)
-            {
-                self.dial(addr);
-            }
-        }
+        self.dial_named();
         loop {
             let outbound = self
                 .peers
                 .values()
-                .filter(|p| !p.inbound && !self.named.contains(&p.addr))
+                .filter(|p| !p.inbound && !self.is_named(&p.addr))
                 .count();
-            let dialing = self
-                .dialing
-                .keys()
-                .filter(|a| !self.named.contains(a))
-                .count();
+            let dialing = self.dialing.keys().filter(|a| !self.is_named(a)).count();
             if outbound + dialing >= self.config.outbound {
                 return;
             }

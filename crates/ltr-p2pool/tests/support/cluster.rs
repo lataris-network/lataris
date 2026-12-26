@@ -41,7 +41,7 @@ use ltr_p2pool::net::side::SideHeaders;
 use ltr_p2pool::{ChainParams, MainParent, Share, ShareChain, ShareId};
 use ltr_primitives::{Block, BlockHash, BlockHeader, Encode, Network, Transaction};
 
-use super::support::{MAIN_BITS, T0, easy, lock, main_id, mine};
+use super::support::{MAIN_BITS, SUBSIDY, T0, easy, lock, main_id, mine};
 
 /// What a script answers.
 pub enum Act {
@@ -91,12 +91,16 @@ pub struct Node {
     /// Its Lataris node answers no question about headers.
     pub away: bool,
     pub discarded: bool,
+    /// Its clock is so many seconds behind.
+    pub slow: u64,
     /// Bytes, shares and whole blocks received.
     pub received: usize,
     pub shares_received: usize,
     pub blocks_received: usize,
     pub submitted: Vec<BlockHash>,
     pub best_changes: usize,
+    /// Connections it has tried to make.
+    pub dials: usize,
     /// How long its main chain takes to look a header up, and how many lookups there were at once.
     pub main_ms: u64,
     pub looking: usize,
@@ -192,6 +196,8 @@ fn main_after(height: u32) -> MainParent {
         mtp: T0 - 1_000,
         child_bits: MAIN_BITS,
         child_seed: BlockHash::ZERO,
+        child_subsidy: SUBSIDY,
+        after_start: true,
     }
 }
 
@@ -215,6 +221,8 @@ impl Net {
                         MAIN_BITS
                     },
                     child_seed: BlockHash::ZERO,
+                    child_subsidy: SUBSIDY,
+                    after_start: true,
                 },
             );
         }
@@ -281,11 +289,13 @@ impl Net {
             verdict: Submitted::Tip,
             away: false,
             discarded: false,
+            slow: 0,
             received: 0,
             shares_received: 0,
             blocks_received: 0,
             submitted: Vec::new(),
             best_changes: 0,
+            dials: 0,
             main_ms: 3,
             looking: 0,
             most_looking: 0,
@@ -559,7 +569,8 @@ impl Net {
     }
 
     pub fn feed(&mut self, n: usize, input: Input) {
-        let clock = self.clock();
+        let mut clock = self.clock();
+        clock.unix -= self.nodes[n].slow;
         let mut input = Some(input);
         loop {
             let Who::Honest(e) = &mut self.nodes[n].who else {
@@ -579,7 +590,10 @@ impl Net {
     fn does(&mut self, n: usize, o: Output) {
         let soon = self.ms + 3;
         match o {
-            Output::Dial(to) => self.schedule(soon, Event::Dialled { from: n, to }),
+            Output::Dial(to) => {
+                self.nodes[n].dials += 1;
+                self.schedule(soon, Event::Dialled { from: n, to });
+            }
             Output::Send(peer, m) => {
                 let (link, end) = Self::end(peer);
                 self.transmit(link, end, &m);
@@ -768,7 +782,7 @@ impl Net {
             payout: lock(who),
             uncles: chain.eligible_uncles(&parent),
             time: time.max(chain.median_time_after(&parent).map_or(0, |m| m + 1)),
-            coinbase_value: 5_000_000_000,
+            coinbase_value: SUBSIDY,
             extranonce: tag.to_le_bytes().to_vec(),
             txs,
         };
@@ -848,11 +862,24 @@ impl Net {
         dir: &std::path::Path,
         side: impl FnOnce(Vec<u8>) -> Vec<u8>,
     ) {
+        self.restart_under(n, config, dir, side, Arc::new(Sha256dPow));
+    }
+
+    /// [`Net::restart_with`], with another proof-of-work engine.
+    pub fn restart_under(
+        &mut self,
+        n: usize,
+        config: Config,
+        dir: &std::path::Path,
+        side: impl FnOnce(Vec<u8>) -> Vec<u8>,
+        pow: Arc<dyn PowHasher>,
+    ) {
         self.cut(n);
         self.run(10);
         let genesis = ltr_consensus::params(Network::Devnet).genesis_hash;
         let path = dir.join(format!("{n}.dat"));
-        let open = || ShareFile::open(&path, self.params.clone(), &genesis).unwrap();
+        let now = self.clock().unix;
+        let open = || ShareFile::open(&path, self.params.clone(), &genesis, now).unwrap();
         let old = self.nodes[n].engine_mut();
         let (mut file, _) = open();
         file.save(old.chain_mut()).unwrap();
@@ -868,14 +895,7 @@ impl Net {
             side: SideHeaders::deserialize(&side, &id).unwrap(),
         };
         let rng = Rng::from_seed(self.rng.next_u64());
-        let engine = Engine::new(
-            config,
-            chain,
-            Arc::new(Sha256dPow),
-            memory,
-            rng,
-            self.clock(),
-        );
+        let engine = Engine::new(config, chain, pow, memory, rng, self.clock());
         self.nodes[n].who = Who::Honest(Box::new(engine));
     }
 

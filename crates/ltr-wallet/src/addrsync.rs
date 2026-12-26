@@ -17,7 +17,8 @@
 //!
 //! An answer that cannot be true is refused before anything of it is taken, and the same request is
 //! asked again: a height no chain reaches ([`MAX_HEIGHT`]), a reorganisation at a height that is not one
-//! of the request's anchors, a continuation that does not go on from the last answer.
+//! of the request's anchors, a continuation that does not go on from the last answer. A history that goes on for
+//! more than [`MAX_CONTINUED`] answers is refused too, and the round given up: the next one starts over.
 //!
 //! The service is trusted for what it shows (balances and history), not with any key: it can
 //! hide a payment or show one that is not confirmed, never move funds (docs/WALLET.md).
@@ -38,6 +39,9 @@ pub const MAX_ANCHORS: usize = 50;
 pub const MAX_HEIGHT: u32 = 500_000_000;
 /// The most transactions one round may list, confirmed and pending.
 pub const MAX_LISTED: usize = 1_000_000;
+/// Most answers of a round that say there is more to come. The service puts 1,000 transactions in each of those, so
+/// it is twice what [`MAX_LISTED`] needs.
+pub const MAX_CONTINUED: u32 = 2_000;
 /// How long a transaction the wallet broadcast itself stays pending when the service does not
 /// list it (it may not have reached the service's node yet).
 pub const OWN_BROADCAST_GRACE_SECS: u64 = 600;

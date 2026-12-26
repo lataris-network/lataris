@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ltr_consensus::pow::{U256, hash_meets_target, hash_to_u256};
 use ltr_consensus::testkit::{TestKey, sign_p2pqh, spend};
@@ -746,7 +746,7 @@ async fn a_connection_without_accepted_shares_is_closed() {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     });
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let closed = tokio::time::timeout(Duration::from_secs(8), async {
         while let Ok(Some(_)) = rd.next_line().await {}
     })
@@ -771,7 +771,7 @@ async fn a_connection_without_accepted_shares_is_closed() {
         mine_one(&mut m, &en1, &job).await["result"]["accepted"],
         true
     );
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     assert!(
         closed_within(&mut m, 10).await,
         "closed after the idle timeout"
@@ -916,6 +916,74 @@ async fn shares_below_the_target_add_up_across_good_ones() {
         closed_within(&mut m, 5).await,
         "five misses beyond the good shares"
     );
+}
+
+/// Sends shares that miss their target on `m` until the pool closes it, at most `most`; how many it hashed.
+#[cfg(target_os = "linux")]
+async fn misses(m: &mut Miner, en1: &[u8], job: &Value, from: &mut u64, most: u32) -> u32 {
+    let target = parse_target_hex(job["share_target"].as_str().unwrap()).unwrap();
+    let (en2, time) = ([0, 0, 0, 2], job["time"].as_u64().unwrap());
+    let mut hashed = 0;
+    for _ in 0..most {
+        let nonce = (*from..*from + 10_000)
+            .find(|n| pow(job, &header(job, en1, &en2, time, *n)) > target)
+            .unwrap();
+        *from = nonce + 1;
+        let r = m.call("submit", submit(job, &en2, time, nonce)).await;
+        match code(&r) {
+            23 => hashed += 1,
+            // Refused before it was hashed.
+            31 => return hashed,
+            other => panic!("code {other}: {r}"),
+        }
+    }
+    hashed
+}
+
+// Connecting again does not clear the count of shares that missed their target.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn misses_add_up_across_the_connections_of_a_subnet() {
+    let s = start_node().await;
+    let p = start_pool(&s, &TestKey::new(14), |c| {
+        c.vardiff.start_work = 4;
+        c.vardiff.min_work = 4;
+        c.vardiff.retarget_secs = 3600;
+        c.max_errors = 5;
+        c.max_submits_per_sec_new = 100;
+    })
+    .await;
+    let user = addr(&TestKey::new(15), Network::Regtest);
+    // One that has mined is not judged by its neighbours.
+    let mut good = Miner::connect_from("127.0.0.9", p.addr).await;
+    let (en1, job) = sign_in(&mut good, &user).await;
+    let target = parse_target_hex(job["share_target"].as_str().unwrap()).unwrap();
+    let (en2, time) = ([0, 0, 0, 2], job["time"].as_u64().unwrap());
+    let nonce = (0..10_000)
+        .find(|n| pow(&job, &header(&job, &en1, &en2, time, *n)) <= target)
+        .unwrap();
+    let r = good.call("submit", submit(&job, &en2, time, nonce)).await;
+    assert_eq!(r["result"]["accepted"], true, "{r}");
+    // Four misses a connection, one below what closes it, from two addresses of the subnet.
+    let (mut hashed, mut nonce, start) = (0, 0, Instant::now());
+    for n in 0..12 {
+        let from = ["127.0.0.1", "127.0.0.2"][n % 2];
+        let mut m = Miner::connect_from(from, p.addr).await;
+        let (en1, job) = sign_in(&mut m, &user).await;
+        hashed += misses(&mut m, &en1, &job, &mut nonce, 4).await;
+    }
+    // Four times what one connection may miss, and one more for every 10 seconds that this took.
+    let most = 20 + 1 + start.elapsed().as_secs() / 10;
+    assert!(
+        u64::from(hashed) <= most,
+        "{hashed} of 48 shares were hashed, not {most}"
+    );
+    // Another subnet is not touched by it.
+    let mut m = Miner::connect_from("127.0.1.1", p.addr).await;
+    let (en1, job) = sign_in(&mut m, &user).await;
+    assert_eq!(misses(&mut m, &en1, &job, &mut nonce, 2).await, 2);
+    let r = good.call("authorize", json!({"user": user})).await;
+    assert_eq!(r["result"], true, "{r}");
 }
 
 // Review finding M12: one IPv4 /24 (or IPv6 /48) holds at most `max_per_subnet` connections,

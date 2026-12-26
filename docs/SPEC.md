@@ -875,7 +875,10 @@ checked before allocation ([SER-4]).
      requests at once and **5,000** per second after: a `getcfheaders` counts every block of its range, a
      `getcfcheckpt` every checkpoint. A request is always answered; past the rate, the peer's next messages wait
      (no score), so a light client that syncs from genesis gets the filter headers of 50,000 blocks at once and
-     5,000 a second after.
+     5,000 a second after. All peers together may have **200,000** read at once and **20,000** per second after.
+     Past that, a request waits until what was read is paid for, **10 seconds** at most, and is then answered; the later
+     messages of its peer wait with it. That holds for the first request of a new connection too, and no more than 10
+     seconds are ever owed. A peer that asks for no filter headers is not held up.
   5. The index follows the active chain on its own, as the transaction index does, continues after a restart,
      and keeps the filters of blocks that left the active chain (a filter depends only on its block). RPC
      `getblockfilter <blockhash>` returns a block's filter and header.

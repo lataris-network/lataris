@@ -959,3 +959,22 @@ Turkish, Korean, Japanese and Albanian, and the Japanese `faq.updates.a`, which 
 names.
 
 To be checked by native speakers: these five texts in the 12 languages.
+
+### Website: the Community page (2026-12-21)
+
+The new page `/community` was translated into the twelve other languages: 29 keys per language (the six `route.community.*` keys and the 23 `community.*` keys), placed after `route.developers.seo.description` and before the status block, with the comment `// ==== community`. The key `footer.community` was removed from all twelve catalogues, because the footer now takes the page's name from `route.community.label`.
+
+Terms were taken from each catalogue as it stands: the recovery words from `wallets.backup.title`, the labels of Security, Mining and Testnet from `route.security.label`, `route.mining.label` and `route.testnet.label`, the security policy from `security.report.more`, GitHub's private vulnerability reporting from `security.report.p1` and `faq.report.a`, "how to contribute" from `developers.contributing.more`, "Improvement proposals" and the way "Lataris Improvement Proposal" is written from `developers.proposals.title` and `developers.proposals.p1`, and the words for node, mining, hash rates and block from the glossary and the mining page. The names Lataris, X, Telegram, Discord and GitHub stand unchanged in every sentence and were never given an ending. In Turkish the sentences were rephrased so that no name takes a suffix (so "GitHub’ın özel güvenlik açığı bildirimi" became "GitHub üzerindeki özel güvenlik açığı bildirimi"); in Korean "X의", "Lataris를" and the like were avoided ("Lataris X 계정", "Lataris Discord 서버 참여"); in Arabic و is written apart from a Latin name ("X و Telegram"). German and Italian write the page's name "Community", the same as English, as their footer already did, so `route.community.h1`, `.title` and `.label` belong in the `allowSame` list of `i18n.test.ts` in place of `footer.community`.
+
+A script checked every key, link target and order, `**` pairs, search-text lengths, duplicate link words, the names and exclamation marks (0 problems). The warning `community.warn` and the two security sentences `community.security.p1` and `community.security.p2` went to the Codex CLI (`gpt-6-luna`, one fresh call per language) for a back-translation. It flagged four items. Applied: Russian `community.warn`, where "никогда не пишут первыми" left out whom they do not write to; it now reads "никогда не пишут вам первыми". Declined: Portuguese, German and Italian `community.security.p2`, where the second clause leaves out the verb "says" exactly as the English does ("and the security policy how a report is handled"); the meaning is unchanged. Korean and Arabic returned OK without a written back-translation.
+
+For native review:
+
+- All languages, `community.warn`: the everyday word for "seed phrase" in the brackets: es "frase semilla", pt-BR "frase-semente", fr "phrase mnémonique", de "Seed-Phrase", zh-CN "种子短语" (the catalogue's own 恢复助记词 already holds the everyday word 助记词), ja "シードフレーズ", it, tr and sq "seed phrase" left in English as people say it, ko "시드 구문", ru "сид-фразу", ar "عبارة البذرة".
+- All languages, `route.community.h1`/`title`/`label`: the word for "Community" (de and it "Community", ar "المجتمع", sq "Komuniteti", ko "커뮤니티").
+- All languages, `community.warn`: "admins" written as "administrators" (ar "المشرفون", ja and ko "管理者"); sq the sentence "Ajo që nuk është në këtë faqe nuk është zyrtare"; zh-CN "不在本页的，就不是官方渠道".
+- tr, ko, ja, zh-CN, ru, ar: sentences where the name could not take an ending and were rephrased (`community.x.link`, the Telegram, Discord and GitHub link texts, `community.security.p1`).
+- ru `community.involved.contribute`: the link "как принять участие" is the catalogue's own wording for "how to contribute" and reads vaguely alone.
+- sq: "Mino." (`community.involved.mine`), and "si të kontribuoni" next to the informal "ti" of the other sentences.
+- ar `community.github.issues`: "issues" left in Latin letters, as the catalogue does.
+- zh-CN and ja `community.involved.mine`, `.node`: no space between the bold lead and the link, following the catalogue's use of CJK punctuation.

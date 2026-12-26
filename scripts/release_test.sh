@@ -272,15 +272,22 @@ rm "$tmp/x4/SHA256SUMS.android" "$tmp/x4"/SHA256SUMS.android.*.sig "$tmp/x4"/lat
 expect 1 "names SHA256SUMS.android, which is not there" "a named list that is missing fails" -- --verify "$tmp/x4" --signers "$tmp/signers-both"
 # Assembling again: the patch number goes up, the signatures of SHA256SUMS go (it must be signed again), the lists'
 # own signatures stay; a published RELEASE.txt given with --previous counts on from its number.
-cp "$tmp/x2/RELEASE.txt" "$tmp/published-release.txt"
 "$ROOT/scripts/release.sh" --assemble "$tmp/x2" >"$tmp/out" 2>&1
 grep -q "patch: 4" "$tmp/x2/RELEASE.txt" && grep -q "removed SHA256SUMS.alice.sig" "$tmp/out" && [ ! -e "$tmp/x2/SHA256SUMS.bob.sig" ] &&
   [ -e "$tmp/x2/SHA256SUMS.android.bob.sig" ] && [ -e "$tmp/x2/SHA256SUMS.macos.alice.sig" ] &&
   ok "--assemble again: patch 4, the signatures of SHA256SUMS removed, the lists' own kept" || bad "--assemble again: $(cat "$tmp/out")"
 expect 1 "from 0 distinct key" "a release assembled again and not signed again fails" -- --verify "$tmp/x2" --signers "$tmp/signers-both"
+# With --previous every file comes from COMMIT, so its latarisd must say the number that the release gets.
+node_patch="$(git -C "$ROOT" show HEAD:bins/latarisd/src/main.rs | sed -n 's/^const PATCH: u32 = \([0-9]*\);$/\1/p')"
+[ -n "$node_patch" ] && ok "latarisd has a patch number" || bad "no PATCH in bins/latarisd/src/main.rs"
+published() { sed "s/^patch: .*/patch: $1/" "$tmp/x2/RELEASE.txt" >"$tmp/published-release.txt"; }
 release "$tmp/x5"
+published "$node_patch"
+expect 1 "latarisd of .* says patch $node_patch, but this release is patch $((node_patch + 1))" \
+  "a release whose node says another patch number is refused" -- --assemble "$tmp/x5" --previous "$tmp/published-release.txt"
+published "$((node_patch - 1))"
 "$ROOT/scripts/release.sh" --assemble "$tmp/x5" --previous "$tmp/published-release.txt" >/dev/null
-grep -q "patch: 4" "$tmp/x5/RELEASE.txt" && ok "--previous counts on from the published patch number" || bad "--previous: $(cat "$tmp/x5/RELEASE.txt")"
+grep -q "patch: $node_patch$" "$tmp/x5/RELEASE.txt" && ok "--previous counts on from the published patch number" || bad "--previous: $(cat "$tmp/x5/RELEASE.txt")"
 
 # ---- latest.json's date and the desktop installers' commit (U-1) ----------------------------------------------
 # The desktop app announces a later date of its own version as a corrected build: latest.json's date must be the

@@ -46,6 +46,11 @@ impl RawBlock {
         decode(&self.0).ok()
     }
 
+    /// Its encoding.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
     fn check(bytes: &[u8]) -> Result<Self, DecodeError> {
         decode::<Block>(bytes)?;
         Ok(Self(bytes.into()))

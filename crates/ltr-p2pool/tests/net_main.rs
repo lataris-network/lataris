@@ -16,17 +16,20 @@ mod support;
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use cluster::{
     Act, EASY_BITS, EASY_HEIGHT, HARD, Net, Seen, found, headers, pair, script, sender, share,
     three, with_block,
 };
-use ltr_consensus::pow::{hash_meets_target, target_from_compact};
+use ltr_consensus::pow::{PowError, PowHasher, hash_meets_target, target_from_compact};
+use ltr_consensus::testkit::Sha256dPow;
+use ltr_crypto::Hash256;
 use ltr_p2pool::main_chain::Submitted;
 use ltr_p2pool::net::engine::Input;
 use ltr_p2pool::net::message::{Message, RawBlock};
 use ltr_p2pool::{Share, ShareId};
-use ltr_primitives::{BlockHash, BlockHeader};
+use ltr_primitives::{Amount, BlockHash, BlockHeader, HEADER_SIZE};
 use support::{T0, easy, main_id};
 
 // ----- §5.7: where to mine -----
@@ -405,6 +408,32 @@ fn a_main_block_nobody_asked_for_is_scored_and_only_named_ones_are_given() {
     assert!(!net.linked(h, b));
 }
 
+#[test]
+fn a_damaged_copy_of_a_block_is_not_given_to_a_peer() {
+    let (mut net, a, _) = pair(79);
+    let lost = net.lost(main_id(HARD - 2), &[a]);
+    net.find_at(a, lost);
+    net.run(5_000);
+    let good = Arc::clone(&net.public[&lost]);
+    let mut damaged = (*good).clone();
+    damaged.txs[0].outputs[0].value = Amount::from_units(1);
+    for (nonce, (block, given)) in (100..).zip([(Arc::new(damaged), 0), (good, 1)]) {
+        net.public.insert(lost, block);
+        let got = Rc::new(Cell::new(0));
+        let count = Rc::clone(&got);
+        let mut inner = sender(vec![Message::GetMainBlock(lost)], nonce, None);
+        let h = net.hostile(script(move |look, seen| {
+            if matches!(seen, Seen::Got(_, Message::MainBlock(_))) {
+                count.set(count.get() + 1);
+            }
+            inner(look, seen)
+        }));
+        net.connect(h, a);
+        net.run(3_000);
+        assert_eq!(got.get(), given);
+    }
+}
+
 fn work(h: &mut BlockHeader, enough: bool) {
     let target = target_from_compact(h.bits).unwrap();
     while hash_meets_target(h.hash().as_hash(), target) != enough {
@@ -500,8 +529,8 @@ fn a_branch_that_never_meets_the_chain_is_followed_only_so_far() {
         let h = BlockHeader {
             version: 1,
             prev_hash: prev,
-            merkle_root: ltr_crypto::Hash256::ZERO,
-            witness_root: ltr_crypto::Hash256::ZERO,
+            merkle_root: Hash256::ZERO,
+            witness_root: Hash256::ZERO,
             time: T0 + i,
             bits: EASY_BITS,
             nonce: 0,
@@ -629,6 +658,113 @@ fn main_headers_from_peers_are_still_there_after_a_restart() {
     let took = net.until(60_000, |n| n.best(new) == n.best(b));
     assert!(took.is_some_and(|t| t <= 20_000), "{took:?} ms");
     assert_eq!(net.nodes[b].engine().stats().hashes_inbound, 0);
+}
+
+/// RandomX as its engine keeps it: a key that nobody has pinned gets a cache only after another such one has had its time,
+/// which is longer than a test takes.
+#[derive(Default)]
+struct OneOtherKey(Mutex<Keys>);
+
+#[derive(Default)]
+struct Keys {
+    pinned: Vec<BlockHash>,
+    made: Vec<BlockHash>,
+    others: Vec<BlockHash>,
+}
+
+impl PowHasher for OneOtherKey {
+    fn name(&self) -> &'static str {
+        "one other key"
+    }
+
+    fn hash(&self, key: &BlockHash, header: &[u8; HEADER_SIZE]) -> Result<Hash256, PowError> {
+        let mut all = self.0.lock().unwrap();
+        if !all.made.contains(key) {
+            if !all.pinned.contains(key) {
+                if !all.others.is_empty() {
+                    return Err(PowError::Busy("another one was made moments ago"));
+                }
+                all.others.push(*key);
+            }
+            all.made.push(*key);
+        }
+        Sha256dPow.hash(key, header)
+    }
+
+    fn pin(&self, keys: &[BlockHash]) {
+        self.0.lock().unwrap().pinned = keys.to_vec();
+    }
+}
+
+#[test]
+fn an_old_main_header_on_the_disk_does_not_keep_a_node_from_its_own_chain_after_a_restart() {
+    let (mut net, a, b) = pair(84);
+    // The keys change between the main block that lost its race and those the pool is at.
+    let (old, new) = (main_id(1), main_id(2));
+    for m in net.headers.values_mut() {
+        m.child_seed = if m.height + 1 < HARD { old } else { new };
+    }
+    for n in [a, b] {
+        net.see_tip(n, HARD - 1);
+    }
+    let lost = net.lost(main_id(HARD - 2), &[a]);
+    let id = net.find_at(a, lost);
+    net.until(10_000, |n| n.has(b, &id)).expect("passed on");
+    for _ in 0..3 {
+        net.run(10_000);
+        net.find(a, HARD - 1);
+    }
+    net.run(2_000);
+    let dir = tempfile::tempdir().unwrap();
+    let pow = Arc::new(OneOtherKey::default());
+    let config = net.config();
+    net.restart_under(b, config, dir.path(), |s| s, Arc::clone(&pow) as _);
+    net.see_tip(b, HARD - 1);
+    net.run(1_000);
+    // The first thing it does is to check the old header again.
+    assert_eq!(pow.0.lock().unwrap().others, [old]);
+    // The pool goes on, on another main block than the last share that the node has.
+    for n in [a, b] {
+        net.see_tip(n, HARD);
+    }
+    let next = net.find(a, HARD);
+    net.introduce(b, a);
+    let took = net.until(20_000, |n| n.has(b, &next));
+    assert!(took.is_some_and(|t| t <= 2_000), "{took:?} ms");
+    assert_eq!(pow.0.lock().unwrap().made, [old, new]);
+}
+
+#[test]
+fn a_flood_of_main_headers_does_not_push_out_one_that_a_share_needs() {
+    // The needed one is the oldest of as many as are kept before some are given up.
+    let mut others = Vec::new();
+    let (mut net, b, new, lost) = joined_after_a_restart(83, |mut side| {
+        let end = side.len() - 32;
+        side.truncate(end);
+        let one = side[end - 120..].to_vec();
+        for i in 0..4_351_u32 {
+            let mut h = ltr_primitives::decode::<BlockHeader>(&one).unwrap();
+            h.prev_hash = BlockHash(ltr_crypto::sha256(&i.to_le_bytes()));
+            others.push(h.hash());
+            side.extend_from_slice(&h.to_bytes());
+        }
+        side.extend_from_slice(ltr_crypto::sha256d(&side).as_bytes());
+        side
+    });
+    let joined = net.until(60_000, |n| n.best(new) == n.best(b));
+    joined.expect("joined");
+    let another = net.lost(main_id(HARD - 1), &[new]);
+    let id = net.find_at(new, another);
+    net.until(60_000, |n| n.has(b, &id)).expect("passed on");
+    let chain = *net.nodes[b].engine().chain().chain_id();
+    let file = net.nodes[b].engine().memory().side.serialize(&chain);
+    let kept: Vec<BlockHash> = file[40..file.len() - 32]
+        .chunks(120)
+        .map(|h| BlockHash(ltr_crypto::sha256d(h)))
+        .collect();
+    assert_eq!(kept.len(), 4_096);
+    assert!(kept.contains(&lost) && kept.contains(&another));
+    assert!(!kept.contains(&others[0]) && kept.contains(&others[4_000]));
 }
 
 #[test]

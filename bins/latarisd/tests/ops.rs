@@ -49,6 +49,25 @@ fn unix_now() -> i64 {
     .unwrap()
 }
 
+/// The version of the release files is the same after each patch: the patch number tells them apart.
+#[test]
+fn the_version_and_the_start_of_the_log_name_the_patch() {
+    let out = Command::new(BIN).arg("--version").output().unwrap();
+    let version = String::from_utf8(out.stdout).unwrap();
+    let begins = concat!("latarisd ", env!("CARGO_PKG_VERSION"), " (patch ");
+    let patch = version.trim_end().strip_prefix(begins).expect(&version);
+    let patch: u32 = patch.strip_suffix(')').expect(&version).parse().unwrap();
+    assert!(patch >= 9, "{version}");
+    let dir = tempfile::tempdir().unwrap();
+    let n = start(dir.path(), "a", &["--connect", "127.0.0.1:9"]);
+    let log = n.log_text();
+    assert!(log.contains(version.trim_end()), "{log}");
+    // Peers are told the version alone, as before.
+    let agent = n.call("getnetworkinfo", json!([]))["subversion"].clone();
+    let expected = concat!("/lataris:", env!("CARGO_PKG_VERSION"), "/");
+    assert_eq!(agent, expected);
+}
+
 /// `latarisd` with `args` must refuse to start, saying `needle`. A node that starts instead is
 /// stopped after a while and the test fails (rather than waiting for it forever).
 fn refused(dir: &Path, args: &[&str], needle: &str) {

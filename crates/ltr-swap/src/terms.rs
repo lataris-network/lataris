@@ -331,7 +331,20 @@ impl Quote {
     }
 }
 
+/// How long before the refund time of its Bitcoin lock a swap may have begun, at the most (3 days): D and
+/// [`crate::timeouts::TERMS_SLACK`] are less than a day.
+pub const BITCOIN_LEG: u64 = 3 * 86_400;
+
 impl Terms {
+    /// A time before this swap's Bitcoin lock can have been paid, by the chain's median time past.
+    pub const fn bitcoin_since(&self) -> u64 {
+        let refund = match self.direction {
+            Direction::SellBtcForLtr => self.t1,
+            Direction::SellLtrForBtc => self.t2,
+        };
+        refund.saturating_sub(BITCOIN_LEG)
+    }
+
     /// The canonical encoding.
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer(Vec::with_capacity(4_200));

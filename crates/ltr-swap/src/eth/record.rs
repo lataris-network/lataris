@@ -199,7 +199,7 @@ impl EvmSwapRecord {
             && self.sweep_to.is_some()
             && !self.swept
             && match self.state {
-                State::Done | State::Refunded => true,
+                State::Done | State::Refunded | State::Lost => true,
                 State::Abandoned => !self.eth_txs.iter().any(|t| t.kind == EthTxKind::Lock),
                 _ => false,
             }
@@ -222,6 +222,17 @@ impl EvmSwapRecord {
     /// The state a maker's limits count this swap in.
     pub const fn counted_state(&self) -> State {
         counted_state(self.state, self.watch.as_ref())
+    }
+
+    /// The first claim, which this record holds, certainly reached no server: it is again as it was `before` that, with
+    /// x known to nobody, and the claim is made only after all checks once more. What the user is told of it stays.
+    pub(crate) fn put_back(&mut self, before: Self) {
+        let (version, attention) = (self.version, std::mem::take(&mut self.attention));
+        *self = Self {
+            attention,
+            version,
+            ..before
+        };
     }
 
     /// Append to the history.

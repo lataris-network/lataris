@@ -23,6 +23,49 @@ pub struct MainTip {
     pub time: u64,
 }
 
+/// How far the main chain's node is, for whoever builds on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MainState {
+    /// The height of its best block.
+    pub blocks: u32,
+    /// The height of its best header.
+    pub headers: u32,
+    /// Its best block's time.
+    pub time: u64,
+    /// The nodes it is connected to.
+    pub peers: u32,
+    /// Whether it says that it is in its initial block download.
+    pub first_download: bool,
+}
+
+/// The main chain is behind while its best block is older than this.
+pub(crate) const BEHIND: u64 = 3_600;
+
+impl MainTip {
+    /// Whether it shows that this computer's clock, which says `now`, is right. A clock that is behind sees the newest block
+    /// in the future, by more than the `limit` a share's time may be ahead; and one that is far ahead sees an old one.
+    pub(crate) fn confirms(&self, now: u64, limit: u32) -> bool {
+        self.time <= now.saturating_add(limit.into()) && !self.is_old(now)
+    }
+
+    /// Whether it is so old at `now` that it says nothing about the clock: the main chain stands still, or its node has not
+    /// caught up, or the clock is ahead.
+    pub const fn is_old(&self, now: u64) -> bool {
+        self.time.saturating_add(BEHIND) < now
+    }
+}
+
+/// What is known of the main chain's newest block when shares on the disk are ahead of this computer's clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Newest<'a> {
+    /// Nothing yet.
+    Unknown,
+    /// It is this one, which may show that the clock is right.
+    Is(&'a MainTip),
+    /// It is an old one, and there was no other for a while: nothing is going to show whether the clock is right.
+    StandsStill,
+}
+
 /// What a miner needs of the main chain for its next share ([`crate::chain::Template`] takes the rest).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MainTemplate {
@@ -34,8 +77,10 @@ pub struct MainTemplate {
     pub min_time: u64,
     /// The subsidy and the fees of `txs`.
     pub coinbase_value: u64,
-    /// The transactions after the coinbase.
-    pub txs: Vec<Transaction>,
+    /// The most a block may weigh ([BLK-4]).
+    pub max_weight: u64,
+    /// The transactions after the coinbase, a parent before its child, each with its fee.
+    pub txs: Vec<(Transaction, u64)>,
     /// Names this template: [`MainChain::template`] given it waits for another one.
     pub id: String,
 }
@@ -62,6 +107,9 @@ pub enum Submitted {
 pub trait MainChain: Send + Sync {
     /// The best block.
     fn tip(&self) -> Result<MainTip, MainError>;
+
+    /// How far the node is.
+    fn state(&self) -> Result<MainState, MainError>;
 
     /// The ids of the best chain's blocks from height `from` up, `most` at most.
     fn active(&self, from: u32, most: u32) -> Result<Vec<BlockHash>, MainError>;

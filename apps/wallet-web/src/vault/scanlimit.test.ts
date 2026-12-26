@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_SCAN_WAIT_MS, SCAN_LIMIT_MS, ScanClock } from "./scanlimit";
+import { MAX_SCAN_WAIT_MS, ROUND_LIMIT_MS, SCAN_LIMIT_MS, ScanClock, roundEnds } from "./scanlimit";
 
 describe("a restore's scan time (review C, L3)", () => {
   it("never waits longer than its cap, whatever Retry-After says", () => {
@@ -28,5 +28,27 @@ describe("a restore's scan time (review C, L3)", () => {
   it("is minutes, not hours", () => {
     expect(SCAN_LIMIT_MS).toBeLessThanOrEqual(30 * 60_000);
     expect(MAX_SCAN_WAIT_MS).toBeLessThanOrEqual(60_000);
+  });
+});
+
+describe("a round of the background sync", () => {
+  it("ends after its time, however many answers the service still announces", () => {
+    let now = 5_000;
+    let answers = 0;
+    while (roundEnds(5_000, now, false) === null) {
+      now += 50;
+      answers += 1;
+      expect(answers).toBeLessThan(1_000_000);
+    }
+    expect(now - 5_000).toBe(ROUND_LIMIT_MS);
+    expect(roundEnds(5_000, now, false)).toBe("late");
+    expect(ROUND_LIMIT_MS).toBeLessThanOrEqual(SCAN_LIMIT_MS);
+  });
+
+  it("makes way at once for a restore's scan that waits for it", () => {
+    expect(roundEnds(5_000, 5_000, false)).toBeNull();
+    expect(roundEnds(5_000, 5_000, true)).toBe("yields");
+    // Which is no failure, however long it took.
+    expect(roundEnds(5_000, 5_000 + 2 * ROUND_LIMIT_MS, true)).toBe("yields");
   });
 });

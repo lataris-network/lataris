@@ -18,7 +18,7 @@ import { type Moment, Deadlines } from "./deadline";
 import { beforeTry, CLEAR, type Guard } from "./guard";
 import { Displaced, LEASE_MS, openDb, VaultStore } from "./idb";
 import { decodeChanges, encodeRows, fromHex, toHex } from "./rows";
-import { ScanClock } from "./scanlimit";
+import { ScanClock, roundEnds } from "./scanlimit";
 import { ServiceError, WalletService } from "./service";
 
 interface Scope {
@@ -227,11 +227,18 @@ async function enforce(): Promise<void> {
 /** One round with the service: every request of the round, the transactions they name. */
 async function round(onProgress?: (keys: number, found: number) => void): Promise<void> {
   const service = new WalletService();
+  const started = performance.now();
+  // A scan without its clock has not begun: it waits for this round.
+  const ends = () => (scanClock ? null : roundEnds(started, performance.now(), scanning));
+  const over = () => !isOpen() || (scanClock?.expired(performance.now()) ?? false) || ends() !== null;
   let keys = 0;
   let found = 0;
   for (;;) {
     if (!isOpen()) throw new Fail(Code.CLOSED, "closed");
     if (scanClock?.expired(performance.now())) throw new Fail(Code.SERVICE_UNAVAILABLE, "scan");
+    const why = ends();
+    if (why === "yields") return;
+    if (why === "late") throw new Fail(Code.SERVICE_UNAVAILABLE, "unavailable");
     const req = c().sync_request(Math.floor(Date.now() / 1000));
     if (req === undefined) break;
     const body = JSON.parse(req) as { keys: string[] };
@@ -240,7 +247,9 @@ async function round(onProgress?: (keys: number, found: number) => void): Promis
     const txids = JSON.parse(c().sync_apply_history(JSON.stringify(reply))) as string[];
     if (txids.length) {
       found += txids.length;
-      const txs = await service.txs(txids);
+      // Those left out are listed again by the next round, which this one leaves nothing recorded for.
+      const txs = await service.txs(txids, over);
+      if (!isOpen()) throw new Fail(Code.CLOSED, "closed");
       c().sync_apply_txs(JSON.stringify({ txs, truncated: false }));
     }
     onProgress?.(keys, found);

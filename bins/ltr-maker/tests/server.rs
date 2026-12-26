@@ -28,7 +28,8 @@ use ltr_swap::lataris::SpecTreeRules;
 use ltr_swap::lataris::sim::SimLataris;
 use ltr_swap::net::{BtcNetwork, SwapNetworks};
 use ltr_swap::protocol::{MakerApi, QuoteRequest};
-use ltr_swap::store::MemStore;
+use ltr_swap::rounds::NeverStill;
+use ltr_swap::store::FileStore;
 use ltr_swap::terms::{Direction, Quote};
 
 mod ethereum;
@@ -82,13 +83,17 @@ fn kit_on(per_ip: u32, eth: &[Arc<ethereum::Chain>], change: impl FnOnce(&mut Co
         vec![Arc::new(btc.source("a")), Arc::new(btc.source("b"))];
     let engine = Engine::new(EngineParts {
         keys: SwapKeys::from_seed(&[5; 64], nets).unwrap(),
-        store: Arc::new(MemStore::default()),
+        store: Arc::new(FileStore::open(&dir.path().join("records")).unwrap()),
         btc: Arc::new(BtcQuorum::new(sources, BtcNetwork::Regtest).unwrap()),
         ltr: Arc::new(ltr.wallet("maker")),
         rules: Arc::new(SpecTreeRules),
         clock: clock.clone(),
     })
     .unwrap()
+    .with_rounds(NeverStill::new(
+        clock.clone(),
+        Arc::new(ltr.wallet("maker")),
+    ))
     .with_pause(Arc::new(move || kill.exists()));
     let evm = (!eth.is_empty())
         .then(|| ethereum::engine(eth, &ltr, &clock, Arc::new(config.evm_paused())));
@@ -142,6 +147,22 @@ fn info_and_a_priced_quote() {
         ask(&k, 1).unwrap_err().to_string().contains("outside"),
         "below the minimum"
     );
+}
+
+/// The limits cannot count a stored swap that cannot be read: nothing new is quoted then. The taker is told so, but not
+/// of which swap.
+#[test]
+fn a_record_that_cannot_be_read_stops_new_swaps() {
+    let k = kit(100);
+    ask(&k, 1_000_000_000).unwrap();
+    let dir = k.dir.path().join("records").join("swaps");
+    let file = dir.join(format!("{}.json", "03".repeat(16)));
+    std::fs::write(&file, "{}").unwrap();
+    let said = ask(&k, 1_000_000_000).unwrap_err().to_string();
+    assert!(said.contains("makes no new swap now"), "{said}");
+    assert!(!said.contains("0303"), "{said}");
+    std::fs::rename(&file, dir.join("aside")).unwrap();
+    ask(&k, 1_000_000_000).unwrap();
 }
 
 #[test]

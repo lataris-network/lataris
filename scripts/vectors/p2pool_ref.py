@@ -38,6 +38,10 @@ cons = _load("consensus_ref")
 tagged, compact, var_bytes, u32, u64 = spec.tagged, spec.compact, spec.var_bytes, spec.u32, spec.u64
 
 
+def i32(n):
+    return n.to_bytes(4, "little", signed=True)
+
+
 def u8(n):
     return bytes([n])
 
@@ -47,30 +51,34 @@ def u16(n):
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# Section 17: parameters, their 43-byte encoding and the chain id
+# Section 17: parameters, their encoding and the chain id
 # ---------------------------------------------------------------------------------------------------------------
 
 FLOOR_BITS = 0x1F00FFFF
 LOCK_VERSIONS = [0x01, 0x02, 0x05]
 MAX_TXS = 4_096
 MAX_BRANCH = 12
-MAX_MESSAGE = 1_215            # the largest share
+MAX_MESSAGE = 1_219            # the largest share
 MIN_ITEM, MAX_ITEM = 37, 100   # the coinbase witness item
 MAX_UNCLES = 4
+MEDIAN_SHARES = 11
+K_STEPS = [4, 2]
 
 
 def params(genesis_bits):
-    return {"version": 1, "spacing": 10, "half_life": 1_800, "floor_bits": FLOOR_BITS,
-            "genesis_bits": genesis_bits, "window": 4_320, "max_uncles": 4, "uncle_depth": 3,
-            "penalty_divisor": 5, "k": 64, "pot_floor": 50_000, "future_limit": 60, "main_parent_depth": 10,
-            "lock_versions": LOCK_VERSIONS}
+    return {"version": 3, "spacing": 10, "half_life": 1_800, "gap_limit": 1_800, "ahead_limit": 86_400,
+            "floor_bits": FLOOR_BITS, "genesis_bits": genesis_bits, "window": 4_320, "median_shares": MEDIAN_SHARES, "max_uncles": 4, "uncle_depth": 3,
+            "penalty_divisor": 5, "k": 64, "k_steps": K_STEPS, "pot_floor": 50_000, "future_limit": 60,
+            "main_parent_depth": 10, "lock_versions": LOCK_VERSIONS, "start": None}
 
 
 def encode_params(p):
-    return (u8(p["version"]) + u32(p["spacing"]) + u32(p["half_life"]) + u32(p["floor_bits"])
-            + u32(p["genesis_bits"]) + u32(p["window"]) + u8(p["max_uncles"]) + u8(p["uncle_depth"])
-            + u8(p["penalty_divisor"]) + u16(p["k"]) + u64(p["pot_floor"]) + u32(p["future_limit"])
-            + u8(p["main_parent_depth"]) + var_bytes(bytes(p["lock_versions"])))
+    return (u8(p["version"]) + u32(p["spacing"]) + u32(p["half_life"]) + u32(p["gap_limit"])
+            + u32(p["ahead_limit"]) + u32(p["floor_bits"]) + u32(p["genesis_bits"]) + u64(most_behind(p)) + u32(p["window"])
+            + u8(p["median_shares"]) + u8(p["max_uncles"]) + u8(p["uncle_depth"]) + u8(p["penalty_divisor"])
+            + u16(p["k"]) + bytes(p["k_steps"]) + u64(p["pot_floor"]) + u32(p["future_limit"])
+            + u8(p["main_parent_depth"]) + u16(MAX_TXS) + var_bytes(bytes(p["lock_versions"]))
+            + (u8(0) if p["start"] is None else u8(1) + u32(p["start"][0]) + p["start"][1]))
 
 
 def chain_id(network_genesis, p):
@@ -97,7 +105,8 @@ def enc_lock(version, program):
 
 def enc_share_data(d):
     return (u8(d["version"]) + d["parent"] + u64(d["height"]) + compact(len(d["uncles"])) + b"".join(d["uncles"])
-            + d["payout"] + u64(d["coinbase_value"]) + u32(d["share_bits"]) + u64(d["anchor_time"]))
+            + d["payout"] + u64(d["coinbase_value"]) + u32(d["share_bits"]) + i32(d["behind"])
+            + u64(d["latest_time"]))
 
 
 def enc_header(h):
@@ -170,7 +179,8 @@ def dec_share_data(r):
     if d["coinbase_value"] == 0:
         raise Bad("coinbase value")
     d["share_bits"] = r.int(4)
-    d["anchor_time"] = r.int(8)
+    d["behind"] = int.from_bytes(r.take(4), "little", signed=True)
+    d["latest_time"] = r.int(8)
     return d
 
 
@@ -209,18 +219,55 @@ def weight(bits):
     return (1 << 256) // (cons.target_from_compact(bits) + 1)
 
 
-def share_bits(p, anchor, parent, header_bits):
-    return asert_and_share_bits(p, anchor, parent, header_bits)[1]
+_BEHIND = {}
 
 
-def asert_and_share_bits(p, anchor, parent, header_bits):
-    """anchor and parent are (height, time) of the ancestor at height 1 and the parent, or None for share 1.
-    Returns ASERT's bits (after the floor) and the share's bits (after the ceiling)."""
-    if parent is None:
+def most_behind(p):
+    """D: the least whole number of seconds behind the schedule at which section 5.3's formula gives the floor's target."""
+    key = (p["genesis_bits"], p["floor_bits"], p["half_life"])
+    if key not in _BEHIND:
+        genesis, floor = cons.target_from_compact(key[0]), cons.target_from_compact(key[1])
+        d = 0
+        while cons.asert(genesis, floor, 0, p["spacing"], p["half_life"], 1, d) < floor:
+            d += 1
+        _BEHIND[key] = d
+    return _BEHIND[key]
+
+
+def limits(p):
+    """Section 5.3: -A and D, the least and the most that a share above height 1 can be behind its schedule."""
+    return -p["ahead_limit"], most_behind(p)
+
+
+def first_carries(p, time):
+    """What the share at height 1 carries, with its own header's time."""
+    return p["spacing"], time
+
+
+def schedule_after(p, carried, height, time, header_bits):
+    """The (behind, latest_time) of a child, from its parent's, the parent's height and its header's time and bits."""
+    behind, before = carried
+    latest = max(before, time)
+    alone, _ = asert_and_share_bits(p, carried, height, header_bits)
+    at_the_ceiling = cons.target_from_compact(alone) < cons.target_from_compact(header_bits)
+    behind += min(latest - before, p["gap_limit"]) - (0 if at_the_ceiling else p["spacing"])
+    least, most = limits(p)
+    return max(least, min(most, behind)), latest
+
+
+def share_bits(p, carried, height, header_bits):
+    return asert_and_share_bits(p, carried, height, header_bits)[1]
+
+
+def asert_and_share_bits(p, carried, height, header_bits):
+    """For the share at `height`, which carries (behind, latest_time): ASERT's bits (after the floor) and the share's bits
+    (after the ceiling)."""
+    if height == 1:
         asert_bits = p["genesis_bits"]
     else:
+        # time_delta is how far it is behind, and height_delta 0.
         t = cons.asert(cons.target_from_compact(p["genesis_bits"]), cons.target_from_compact(p["floor_bits"]),
-                       anchor[1], p["spacing"], p["half_life"], parent[0], parent[1], 1)
+                       0, p["spacing"], p["half_life"], 1, carried[0], 1)
         asert_bits = cons.compact_from_target(t)
     # The ceiling, after the floor, at every height (the first share included).
     if cons.target_from_compact(asert_bits) < cons.target_from_compact(header_bits):
@@ -230,7 +277,7 @@ def asert_and_share_bits(p, anchor, parent, header_bits):
 
 def median_time(times):
     """Section 5.6: P and its up to 10 ancestors of height 1 or more; of n sorted values, element n / 2."""
-    s = sorted(times[-11:])
+    s = sorted(times[-MEDIAN_SHARES:])
     return s[len(s) // 2]
 
 
@@ -262,9 +309,9 @@ def window(main_line, divisor):
 
 def k_eff(k, blocks, mh_parent, mh_oldest):
     m = max(1, mh_parent - mh_oldest + 1)
-    if 4 * blocks <= m:
+    if K_STEPS[0] * blocks <= m:
         return k
-    if 2 * blocks <= m:
+    if K_STEPS[1] * blocks <= m:
         return k // 2
     return k // 4
 
@@ -310,6 +357,11 @@ def split(cid, parent_id, win, finder, w_s, v, keff, pot_floor):
 # ---------------------------------------------------------------------------------------------------------------
 # Section 5.2, 6.2 and 6.3: the coinbase, the branches and template trimming
 # ---------------------------------------------------------------------------------------------------------------
+
+def value_is_enough(network, mh, value):
+    """Section 5.7, rule 5: the block at main height `mh` pays at least its subsidy ([SUBSIDY-1])."""
+    return value >= cons.subsidy(mh, network)
+
 
 def coinbase(outputs, item, mh):
     return {"version": 1,
@@ -394,7 +446,7 @@ def sample_data(g, uncles, cid_parent=None):
     us = sorted(g.bytes(32) for _ in range(uncles))
     return {"version": 1, "parent": cid_parent or g.bytes(32), "height": 1 + g.below(10 ** 6), "uncles": us,
             "payout": g.lock(), "coinbase_value": 1 + g.below(2 ** 63), "share_bits": 0x1F00FFFF,
-            "anchor_time": 1_797_300_000 + g.below(10 ** 6)}
+            "behind": g.below(100_000) - 86_400, "latest_time": 1_798_300_000 + g.below(10 ** 6)}
 
 
 def sample_share(g, uncles, depth, item_len=45):
@@ -407,7 +459,64 @@ def sample_share(g, uncles, depth, item_len=45):
 def j_data(d):
     return {"version": d["version"], "parent": h32(d["parent"]), "height": d["height"],
             "uncles": [h32(u) for u in d["uncles"]], "payout": h32(d["payout"]),
-            "coinbase_value": d["coinbase_value"], "share_bits": d["share_bits"], "anchor_time": d["anchor_time"]}
+            "coinbase_value": d["coinbase_value"], "share_bits": d["share_bits"], "behind": d["behind"],
+            "latest_time": d["latest_time"]}
+
+
+def schedule_steps():
+    """Single steps of the schedule, from a parent to its child: where a limit or the gap begins to matter, one second to
+    either side, and generated ones."""
+    main, now, a = genesis_bits_for_rate(TEST_R0), 1_800_000_000, 86_400
+    d = most_behind(params(main))
+    hardest, easiest = 0x03000001, 0x2100FFFF
+    rows = []
+
+    def add(name, bits, height, behind, time, header_bits=hardest, latest=now):
+        child = schedule_after(params(bits), (behind, latest), height, time, header_bits)
+        rows.append({"name": name, "genesis_bits": bits, "header_bits": header_bits, "parent_height": height,
+                     "behind": behind, "latest_time": latest, "time": time, "child": list(child)})
+    h = 50_000
+    for by in (-1, 0, 1):
+        add(f"a gap of 1,800 s and {by}", main, h, 0, now + 1_800 + by)
+        # The parent is so near its own limit that its child is at it, or a second to one side.
+        add(f"as far behind as the floor needs and {by}", main, h, d - 10, now + 20 + by)
+        add(f"a day ahead and {by}", main, h, 10 - a, now + by)
+    # An older time than the latest one, with the parent at each limit: the latest one counts.
+    add("an older time, as far behind as can be", main, h, d, now - 40)
+    add("an older time, a day ahead", main, h, -a, now - 40)
+    add("an older time, nine seconds from a day ahead", main, h, 9 - a, now - 40)
+    add("a pause from a day ahead", main, h, -a, now + 200_000)
+    add("a pause from as far behind as can be", main, h, d, now + 200_000)
+    add("the floor from the first share on", FLOOR_BITS, h, 0, now + 33)
+    # The first share is as far behind as the one that is due itself, whatever the limits of the others are.
+    for bits, name in ((main, "the first share"), (FLOOR_BITS, "the first share at the floor")):
+        add(f"{name}, its child", bits, 1, 10, now)
+        add(f"{name}, at the ceiling", bits, 1, 10, now, easiest)
+        add(f"{name}, at the ceiling, half an hour later", bits, 1, 10, now + 1_800, easiest)
+    # The parent's main target against what its schedule alone asks for.
+    alone = asert_and_share_bits(params(main), (700, now), h, hardest)[0]
+    for by in (-1, 0, 1):
+        add(f"main asks for what the schedule does, and {by}", main, h, 700, now + 10, alone + by)
+        add(f"the first share, main asks for its target and {by}", main, 1, 10, now, main + by)
+    for name, behind in (("on time", 0), ("a day ahead", -a), ("as far behind as can be", d)):
+        add(f"at the ceiling, {name}", main, h, behind, now, easiest)
+        add(f"at the ceiling, {name}, ten seconds later", main, h, behind, now + 10, easiest)
+        add(f"at the ceiling, {name}, an older time", main, h, behind, now - 40, easiest)
+        add(f"at the ceiling, {name}, after a pause", main, h, behind, now + 5_000, easiest)
+    add("at the ceiling, at the floor from the first share on", FLOOR_BITS, h, 0, now + 33, easiest)
+    add("the largest numbers", main, 2 ** 64 - 1, d, 2 ** 64 - 1, latest=2 ** 64 - 1)
+    add("the longest gap", main, 2 ** 64 - 1, 0, 2 ** 64 - 1, latest=0)
+    g = Gen("schedule steps")
+    for i in range(60):
+        bits = [FLOOR_BITS, main, 0x1E7FFFFF, 0x1C00FFFF][g.below(4)]
+        height = [2, 3, 9_000, 200_000, 10 ** 8, 2 ** 40][g.below(6)] + g.below(5)
+        lo, hi = limits(params(bits))
+        behind = [lo, min(hi, lo + g.below(100)), hi, max(lo, hi - g.below(100)), lo + g.below(hi - lo + 1)][g.below(5)]
+        time = now + [0, -g.below(9_000), 1, g.below(60), 1_800, 1_801 + g.below(100_000)][g.below(6)]
+        own = asert_and_share_bits(params(bits), (behind, now), height, hardest)[0]
+        above = own + (1 if own & 0x7FFFFF < 0x7FFFFF else -1)
+        add(f"generated {i}", bits, height, behind, time, [hardest, own, above, easiest, 0x1E0FFFFF][g.below(5)])
+    return rows
 
 
 def vectors():
@@ -416,14 +525,17 @@ def vectors():
 
     # 2. Identifiers.
     ids = []
-    for name, p in PARAMS.items():
+    started = dict(PARAMS["testnet"], start=(123_456, Gen("ids/start").bytes(32)))
+    for name, p in [*PARAMS.items(), ("testnet", started)]:
         cid = chain_id(GENESIS[name], p)
         g = Gen(f"ids/{name}")
         data = sample_data(g, 2, cid_parent=cid)
         data["height"] = 1
         db = enc_share_data(data)
         en = g.bytes(8)
+        start = p["start"] and {"height": p["start"][0], "hash": h32(p["start"][1])}
         ids.append({"chain": name, "network_genesis": h32(GENESIS[name]), "genesis_bits": p["genesis_bits"],
+                    "start": start,
                     "params": h32(encode_params(p)), "chain_id": h32(cid), "data": j_data(data),
                     "data_hex": h32(db), "commitment": h32(commitment(cid, db)), "extranonce": h32(en),
                     "witness_item": h32(witness_item(cid, db, en))})
@@ -485,19 +597,20 @@ def vectors():
         "fast then slow": (0x1E7FFFFF, 0x1D00FFFF, lambda g, i: 1 if i < 60 else 40),
         "random": (0x1E0FFFFF, 0x1C0FFFFF, lambda g, i: g.below(31)),
         "stalls": (0x1E0FFFFF, 0x1B0FFFFF, lambda g, i: 3_600 * 24 if i % 7 == 3 else 2),
+        "back and forth": (0x1E0FFFFF, 0x1B0FFFFF, lambda g, i: -5_000 if i % 4 == 1 else 3_000),
         "main easier than the floor": (FLOOR_BITS, 0x1F3FFFFF, lambda g, i: 10),
         "ceiling": (0x1E00FFFF, 0x1E0FFFFF, lambda g, i: 1 + g.below(5)),
+        "below the floor, then stronger": (FLOOR_BITS, 0x1B0FFFFF, lambda g, i: 33 if i < 100 else 1),
+        "far below the floor from a harder start": (0x1E00FFFF, 0x1B0FFFFF, lambda g, i: 610 if i < 100 else 1),
     }.items():
         g = Gen(f"chain/{name}")
         p = params(gbits)
-        t, rows, anchor, parent = 1_797_300_000, [], None, None
+        t, rows, carried = 1_797_300_000, [], first_carries(p, 1_797_300_000)
         for i in range(200):
-            h = i + 1
-            bits = share_bits(p, anchor, parent, header_bits)
-            rows.append({"time": t, "share_bits": bits, "weight": str(weight(bits))})
-            if h == 1:
-                anchor = (1, t)
-            parent = (h, t)
+            bits = share_bits(p, carried, i + 1, header_bits)
+            rows.append({"time": t, "behind": carried[0], "latest_time": carried[1], "share_bits": bits,
+                         "weight": str(weight(bits))})
+            carried = schedule_after(p, carried, i + 1, t, header_bits)
             t += step(g, i)
         # Keep the vector small: the first 40 rows and every 10th after.
         chains.append({"name": name, "genesis_bits": gbits, "header_bits": header_bits,
@@ -505,18 +618,20 @@ def vectors():
                                   or k == len(rows) - 1],
                        "times": [r["time"] for r in rows]})
     out["targets"] = chains
-    # ASERT at its edges, called directly: far behind schedule the target is 1, far ahead it is the floor.
+    # ASERT at its edges, called directly: far ahead of the schedule the target is 1, far behind it is the floor.
     edges = []
-    for gbits, hbits, parent_height, dt in [(0x1E00FFFF, 0x1B00FFFF, 100_000, 0), (0x1E00FFFF, 0x1B00FFFF, 2, 10 ** 9),
-                                            (FLOOR_BITS, 0x1B00FFFF, 5, 40), (0x1E00FFFF, 0x1B00FFFF, 7, 61),
-                                            (0x1E00FFFF, 0x1F3FFFFF, 100_000, 0)]:
-        p = params(gbits)
-        anchor_time = 1_797_300_000
-        edges.append({"genesis_bits": gbits, "header_bits": hbits, "anchor_time": anchor_time,
-                      "parent_height": parent_height, "parent_time": anchor_time + dt,
-                      "asert_bits": asert_and_share_bits(p, (1, anchor_time), (parent_height, anchor_time + dt), hbits)[0],
-                      "share_bits": share_bits(p, (1, anchor_time), (parent_height, anchor_time + dt), hbits)})
+    for gbits, hbits, behind in [(0x1E00FFFF, 0x1B00FFFF, -999_990), (0x1E00FFFF, 0x1B00FFFF, 10 ** 9 - 10),
+                                 (FLOOR_BITS, 0x1B00FFFF, 0), (0x1E00FFFF, 0x1B00FFFF, 1), (0x1E00FFFF, 0x1B00FFFF, -1),
+                                 (0x1E00FFFF, 0x1F3FFFFF, -999_990),
+                                 (0x1E00FFFF, 0x1B00FFFF, -2 ** 31), (0x1E00FFFF, 0x1B00FFFF, 2 ** 31 - 1)]:
+        asert_bits, bits = asert_and_share_bits(params(gbits), (behind, 0), 2, hbits)
+        edges.append({"genesis_bits": gbits, "header_bits": hbits, "behind": behind, "asert_bits": asert_bits,
+                      "share_bits": bits})
     out["target_edges"] = edges
+    out["schedule_steps"] = schedule_steps()
+    out["most_behind"] = [{"genesis_bits": b, "seconds": most_behind(params(b))} for b in
+                          [FLOOR_BITS, 0x1F00FFFE, 0x1F008000, 0x1F007FFF, 0x1E7FFFFF, 0x1E00FFFF, 0x1D00FFFF,
+                           0x1B00FFFF, genesis_bits_for_rate(TEST_R0), genesis_bits_for_rate(10 ** 9)]]
     out["weights"] = [{"bits": b, "weight": str(weight(b))} for b in
                       [FLOOR_BITS, 0x1E00FFFF, 0x1D00FFFF, 0x207FFFFF, 0x1F3FFFFF, 0x03000001, 0x01010000]]
     out["medians"] = [{"times": ts, "median": median_time(ts)} for ts in
@@ -592,6 +707,18 @@ def vectors():
         keff_ = [64, 32, 16][gg.below(3)]
         add_split(f"generated {case}", win, finder, 1 + gg.below(top), v, keff_, gg.bytes(32))
     out["splits"] = splits
+
+    # Section 5.7, rule 5: what a block pays at least, around every height at which the subsidy changes.
+    values = []
+    for network, (initial, interval) in cons.SCHEDULE.items():
+        free = cons.LAUNCH[network][0]
+        for mh in sorted({1, free, free + 1, interval - 1, interval, 28 * interval, 64 * interval} - {0}):
+            least = cons.subsidy(mh, network)
+            for value in sorted({1, least - 1, least, initial}):
+                if 1 <= value and mh < 2 ** 32:
+                    values.append({"network": network, "mh": mh, "value": value, "least": least,
+                                   "enough": value_is_enough(network, mh, value)})
+    out["values"] = values
 
     # 10. Coinbases and branches.
     cbs = []
@@ -806,11 +933,12 @@ def messages():
 def self_test():
     # Sizes of section 5.1.
     g = Gen("sizes")
-    assert len(encode_params(PARAMS["main"])) == 43
-    assert len(enc_share(sample_share(g, 4, 12, 100))) == MAX_MESSAGE == 1_215
+    assert len(encode_params(PARAMS["main"])) == 65
+    assert len(encode_params(dict(PARAMS["main"], start=(1, bytes(32))))) == 101
+    assert len(enc_share(sample_share(g, 4, 12, 100))) == MAX_MESSAGE == 1_219
     try:
         dec_share(bytes(MAX_MESSAGE + 1))
-        raise AssertionError("a 1,216-byte message decoded")
+        raise AssertionError("a message of 1,220 bytes, one more than the largest share, decoded")
     except Bad as e:
         assert str(e) == "message too large"
     # The floor's work and the coinbase weights of section 6.3.
@@ -850,13 +978,25 @@ def self_test():
     print("p2pool_ref.py: self-tests passed")
 
 
+USAGE = """usage: python3 -I scripts/vectors/p2pool_ref.py [--check]
+
+Without an option the vectors are computed and written to testdata/p2pool/. With --check they are compared with the files
+there, and nothing is written."""
+
+
 def main():
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(USAGE)
+        return
+    if sys.argv[1:] not in ([], ["--check"]):
+        sys.exit(USAGE)
+    check = bool(sys.argv[1:])
     files = [(OUT, vectors()), (OUT_NET, messages())]
-    if "--check" in sys.argv[1:]:
+    if check:
         self_test()
     for out, data in files:
         text = json.dumps(data, indent=1) + "\n"
-        if "--check" not in sys.argv[1:]:
+        if not check:
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(text)
             print("wrote", out.relative_to(ROOT))
@@ -865,7 +1005,7 @@ def main():
             sys.exit(f"p2pool_ref.py: {out.relative_to(ROOT)} differs from what the reference computes")
         count = sum(len(v) for v in data.values() if isinstance(v, list))
         print(f"p2pool_ref.py: {out.relative_to(ROOT)} matches ({count} vectors)")
-    if "--check" not in sys.argv[1:]:
+    if not check:
         self_test()
 
 

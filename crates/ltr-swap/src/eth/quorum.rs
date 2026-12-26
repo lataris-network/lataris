@@ -21,10 +21,13 @@
 //! - A claim whose x is public and a refund need no agreement: each operator's answers serve only
 //!   what is sent through it ([`EthQuorum::sender_views`]).
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use ltr_crypto::hash::sha256;
 
+use crate::allowance::{Limited, Limits, OPERATOR, OWN_NODE};
 use crate::chain::{ChainId, ChainTip, MAX_HEIGHT_SPREAD, TipView, agree_tips};
 use crate::error::{Result, SwapError};
 use crate::eth::abi::word_u128;
@@ -33,7 +36,7 @@ use crate::eth::contract::{
     status_data,
 };
 use crate::eth::rpc::{Block, BlockTag, CallRequest, EthSource, LogFilter, Receipt};
-use crate::eth::{Address, Deployment, keccak256};
+use crate::eth::{Address, Deployment, Log, keccak256};
 
 /// A lock seen by enough sources.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +90,16 @@ pub struct SenderView {
 
 /// The most blocks one `eth_getLogs` asks for: public providers cap the range (review E, M2).
 pub const LOG_WINDOW: u64 = 1_000;
+/// A long search asks for so many windows under the tip each time; what is older it keeps.
+const RECENT_WINDOWS: u64 = 8;
+/// After this the older part of a long search is read again too: a server can have missed something in it.
+const KEPT_FOR: Duration = Duration::from_secs(3_600);
+/// Most searches kept.
+const KEPT_SEARCHES: usize = 1_000;
+/// Most logs that one search takes from a source.
+const MOST_LOGS: usize = 10_000;
+/// Blocks that a search starts below the first that can hold what it is for.
+const BELOW: u64 = 1_000;
 
 /// The least tip offered (1 gwei) when sources suggest less.
 pub const MIN_PRIORITY_FEE: u128 = 1_000_000_000;
@@ -117,13 +130,45 @@ fn upper_median(mut values: Vec<u128>, min: usize) -> Option<u128> {
 /// The locks that enough sources show, and what fewer do: the source's name and the event.
 type LocksSeen = (Vec<LockFact>, Vec<(String, LockedEvent)>);
 
+/// From where on the logs of a swap are searched.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Since {
+    /// None is in a block before this one.
+    pub block: u64,
+    /// None is in a block from before this time (0: not known).
+    pub time: u64,
+}
+
+impl Since {
+    /// From `block` on.
+    pub const fn block(block: u64) -> Self {
+        Self { block, time: 0 }
+    }
+}
+
+/// A block's height and time, up to which a source is searched.
+type Tip = (u64, u64);
+
+/// What a search asks one source for: its place among the sources, and the topics.
+type Search = (usize, Vec<Option<[u8; 32]>>);
+
+/// The older part of a long search, which is not asked for again ([`EthQuorum::logs_from`]).
+struct Kept {
+    since: Instant,
+    from: u64,
+    /// The first block that was not searched.
+    next: u64,
+    logs: Vec<Log>,
+}
+
 /// Several sources read as one.
 pub struct EthQuorum {
-    sources: Vec<Arc<dyn EthSource>>,
+    sources: Vec<Arc<Limited<dyn EthSource>>>,
     deployment: Deployment,
     min_sources: usize,
     from_block: u64,
     log_window: u64,
+    kept: Mutex<HashMap<Search, Kept>>,
 }
 
 /// One operator's answers about the gas at its own address ([`crate::eth::keys::EthKeys::operator_key`]):
@@ -150,6 +195,11 @@ pub struct GasView {
     pub priority: u128,
 }
 
+/// The newest block of an agreed view.
+const fn newest(view: &TipView) -> Tip {
+    (view.height_max, view.mtp_max)
+}
+
 impl EthQuorum {
     /// At least two independent operators.
     pub fn new(sources: Vec<Arc<dyn EthSource>>, deployment: Deployment) -> Result<Self> {
@@ -158,24 +208,32 @@ impl EthQuorum {
                 "Ethereum needs at least two independent JSON-RPC operators".into(),
             ));
         }
-        Ok(Self {
-            sources,
+        Ok(Self::over(sources, OPERATOR, deployment, 2))
+    }
+
+    /// `sources`, each for no more than `limits` in a step ([`crate::allowance`]).
+    fn over(
+        sources: Vec<Arc<dyn EthSource>>,
+        limits: Limits,
+        deployment: Deployment,
+        min_sources: usize,
+    ) -> Self {
+        Self {
+            sources: sources
+                .into_iter()
+                .map(|s| Limited::new(s, limits))
+                .collect(),
             deployment,
-            min_sources: 2,
+            min_sources,
             from_block: 0,
             log_window: LOG_WINDOW,
-        })
+            kept: Mutex::default(),
+        }
     }
 
     /// The operator's own node alone (a maker's).
     pub fn own_node(source: Arc<dyn EthSource>, deployment: Deployment) -> Self {
-        Self {
-            sources: vec![source],
-            deployment,
-            min_sources: 1,
-            from_block: 0,
-            log_window: LOG_WINDOW,
-        }
+        Self::over(vec![source], OWN_NODE, deployment, 1)
     }
 
     /// Search logs from this block (the deployment's).
@@ -197,33 +255,108 @@ impl EthQuorum {
         self.from_block
     }
 
-    /// `source`'s logs matching `address` and `topics` from block `from` (never before the
-    /// deployment's) up to `to`, asked for in windows of at most `log_window` blocks.
+    /// The first block that can hold what a search for `since` is for, on a chain with the block `to`: never before the
+    /// deployment's, and no more blocks below `to` than the time since then has room for. Both come from the answer of
+    /// the source that is searched: one that makes up a height is asked for a few blocks of its own, and none is asked
+    /// for less because of what another one says.
+    fn first_block(&self, since: Since, to: Tip) -> u64 {
+        let from = since.block.max(self.from_block);
+        match self.deployment.network.least_block_secs() {
+            Some(secs) if since.time > 0 => {
+                let blocks = to.1.saturating_sub(since.time) / secs;
+                from.max(to.0.saturating_sub(blocks))
+            }
+            _ => from,
+        }
+    }
+
+    /// The logs of this contract with `topics` that the source at `source` shows up to its block `to`, asked for in
+    /// windows of at most `log_window` blocks. Of a long search the part that is [`RECENT_WINDOWS`] below the tip is
+    /// kept, also when the source fails or its limit is reached before the search is over: the next one goes on
+    /// there, so each comes to its end.
     fn logs_from(
         &self,
-        source: &dyn EthSource,
+        source: usize,
         topics: &[Option<[u8; 32]>],
-        from: u64,
-        to: u64,
-    ) -> Result<Vec<crate::eth::Log>> {
-        let mut out = Vec::new();
-        let mut start = from.max(self.from_block);
-        while start <= to {
+        since: Since,
+        to: Tip,
+    ) -> Result<Vec<Log>> {
+        let s = self.source(source)?;
+        let first = self.first_block(since, to);
+        let kept = || self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let search = (source, topics.to_vec());
+        let before = kept().remove(&search);
+        let mut old = before
+            .filter(|k| k.from <= first && k.next <= to.0)
+            .unwrap_or_else(|| {
+                let from = first.saturating_sub(BELOW).max(self.from_block);
+                let from = from.max(since.block);
+                Kept {
+                    since: Instant::now(),
+                    from,
+                    next: from,
+                    logs: Vec::new(),
+                }
+            });
+        let stays =
+            to.0.saturating_sub(self.log_window.saturating_mul(RECENT_WINDOWS));
+        let asked = |l: &Log| {
+            let mut topics = topics.iter().enumerate();
+            l.address == self.deployment.contract
+                && topics.all(|(i, t)| t.is_none_or(|t| l.topics.get(i) == Some(&t)))
+        };
+        let mut recent = Vec::new();
+        let mut start = old.next;
+        let mut read = Ok(());
+        while start <= to.0 {
             let end = start
                 .saturating_add(self.log_window.saturating_sub(1))
-                .min(to);
-            out.extend(source.logs(&LogFilter {
+                .min(to.0);
+            let logs = s.logs(&LogFilter {
                 address: self.deployment.contract,
                 topics: topics.to_vec(),
                 from_block: start,
                 to_block: BlockTag::Number(end),
-            })?);
+            });
+            let logs = match logs {
+                Ok(logs) => logs.into_iter().filter(asked),
+                Err(e) => {
+                    read = Err(e);
+                    break;
+                }
+            };
+            if end < stays {
+                old.logs.extend(logs);
+                old.next = end.saturating_add(1);
+            } else {
+                recent.extend(logs);
+            }
+            if old.logs.len().saturating_add(recent.len()) > MOST_LOGS {
+                return Err(SwapError::Source {
+                    source_name: s.name().to_string(),
+                    detail: format!("more than {MOST_LOGS} logs of one swap"),
+                });
+            }
             start = match end.checked_add(1) {
                 Some(s) => s,
                 None => break,
             };
         }
-        Ok(out)
+        let out = read.map(|()| old.logs.iter().cloned().chain(recent).collect());
+        if old.next > old.from && (out.is_err() || old.since.elapsed() < KEPT_FOR) {
+            let mut kept = kept();
+            if kept.len() >= KEPT_SEARCHES {
+                kept.clear();
+            }
+            kept.insert(search, old);
+        }
+        out
+    }
+
+    /// The source at `source` ([`SenderView::source`]).
+    fn source(&self, source: usize) -> Result<&Limited<dyn EthSource>> {
+        let s = self.sources.get(source).map(|s| &**s);
+        s.ok_or_else(|| SwapError::Config("no such operator".into()))
     }
 
     /// The pinned deployment.
@@ -238,10 +371,19 @@ impl EthQuorum {
 
     /// Every answer of the sources that answer; fewer than `min_sources` answers fail.
     fn each<T>(&self, what: &str, f: impl Fn(&dyn EthSource) -> Result<T>) -> Result<Vec<T>> {
+        self.each_at(what, |_, s| f(s))
+    }
+
+    /// The same; `f` gets the place of the source too.
+    fn each_at<T>(
+        &self,
+        what: &str,
+        f: impl Fn(usize, &dyn EthSource) -> Result<T>,
+    ) -> Result<Vec<T>> {
         let mut out = Vec::with_capacity(self.sources.len());
         let mut errors = Vec::new();
-        for s in &self.sources {
-            match f(&**s) {
+        for (i, s) in self.sources.iter().enumerate() {
+            match f(i, &**s) {
                 Ok(v) => out.push(v),
                 Err(e) => errors.push(format!("{}: {e}", s.name())),
             }
@@ -376,18 +518,17 @@ impl EthQuorum {
         hash_lock: &[u8; 32],
         amount: u128,
         address: &Address,
-        from: u64,
+        from: Since,
     ) -> Result<bool> {
         let topics = [Some(LOCKED_TOPIC), None, Some(*hash_lock)];
-        let to = self.tip_view()?.height_max;
-        let seen = self.each("trace", |s| {
+        let to = newest(&self.tip_view()?);
+        let seen = self.each_at("trace", |i, s| {
             if s.nonce(address, true)? > s.nonce(address, false)? {
                 return Ok(true);
             }
             Ok(self
-                .logs_from(s, &topics, from, to)?
+                .logs_from(i, &topics, from, to)?
                 .iter()
-                .filter(|l| l.address == self.deployment.contract)
                 .filter_map(parse_locked)
                 .any(|e| e.params.hash_lock == *hash_lock && e.params.amount == amount))
         })?;
@@ -396,26 +537,24 @@ impl EthQuorum {
 
     /// The locks of `hash_lock` seen by enough sources (design §6), searched from the deployment.
     pub fn locks(&self, hash_lock: &[u8; 32]) -> Result<Vec<LockFact>> {
-        self.locks_from(hash_lock, self.from_block)
+        self.locks_from(hash_lock, Since::block(self.from_block))
     }
 
-    /// The locks of `hash_lock` seen by enough sources, searched from block `from` (a swap's own
-    /// start) in bounded windows.
-    pub fn locks_from(&self, hash_lock: &[u8; 32], from: u64) -> Result<Vec<LockFact>> {
+    /// The locks of `hash_lock` seen by enough sources, searched `from` a swap's own start in bounded windows.
+    pub fn locks_from(&self, hash_lock: &[u8; 32], from: Since) -> Result<Vec<LockFact>> {
         Ok(self.locks_and_others(hash_lock, from)?.0)
     }
 
     /// [`Self::locks_from`], and what fewer sources show: the source's name and the event.
-    pub(crate) fn locks_and_others(&self, hash_lock: &[u8; 32], from: u64) -> Result<LocksSeen> {
+    pub(crate) fn locks_and_others(&self, hash_lock: &[u8; 32], from: Since) -> Result<LocksSeen> {
         let topics = [Some(LOCKED_TOPIC), None, Some(*hash_lock)];
-        let to = self.tip_view()?.height_max;
+        let to = newest(&self.tip_view()?);
         let chain_id = self.chain_id();
         // Each source's canonical, well-formed events of this contract.
-        let seen: Vec<(String, Vec<LockedEvent>)> = self.each("locks", |s| {
+        let seen: Vec<(String, Vec<LockedEvent>)> = self.each_at("locks", |i, s| {
             let events = self
-                .logs_from(s, &topics, from, to)?
+                .logs_from(i, &topics, from, to)?
                 .iter()
-                .filter(|l| l.address == self.deployment.contract)
                 .filter_map(parse_locked)
                 .filter(|e| e.params.hash_lock == *hash_lock && e.id_rebuilds(chain_id))
                 .filter(|e| Self::canonical_on(s, e.block_number, &e.block_hash))
@@ -470,18 +609,74 @@ impl EthQuorum {
         Ok((facts?, others))
     }
 
-    /// Every lock of `hash_lock` that any source shows in its chain (well formed, its id rebuilt from
-    /// its fields), those most sources show first, from block `from`. An error if too few answered.
-    pub(crate) fn locks_shown(&self, hash_lock: &[u8; 32], from: u64) -> Result<Vec<LockParams>> {
+    /// Every lock of `hash_lock` that `ours` takes and that any source shows in its chain up to its own latest block
+    /// (well formed, its id rebuilt from its fields), the largest first: of each source `most`, its largest. No
+    /// agreement is asked for, and a source that fails shows nothing.
+    pub(crate) fn locks_by_any(
+        &self,
+        hash_lock: &[u8; 32],
+        from: Since,
+        most: usize,
+        ours: impl Fn(&LockParams) -> bool,
+    ) -> Vec<LockParams> {
         let topics = [Some(LOCKED_TOPIC), None, Some(*hash_lock)];
-        let to = self.tip_view()?.height_max;
         let chain_id = self.chain_id();
-        let seen = self.each("locks", |s| {
+        let of_one = |(i, s): (usize, &Arc<Limited<dyn EthSource>>)| -> Option<Vec<LockParams>> {
+            let to = s.block(BlockTag::Latest).ok().flatten()?;
+            let logs = self.logs_from(i, &topics, from, (to.number, to.timestamp));
+            let mut events: Vec<LockedEvent> = logs
+                .ok()?
+                .iter()
+                .filter_map(parse_locked)
+                .filter(|e| ours(&e.params) && e.id_rebuilds(chain_id))
+                .collect();
+            events.sort_by_key(|e| std::cmp::Reverse(e.params.amount));
+            events.dedup_by_key(|e| e.id);
+            let there = |e: &LockedEvent| Self::canonical_on(&**s, e.block_number, &e.block_hash);
+            Some(
+                events
+                    .into_iter()
+                    .filter(there)
+                    .map(|e| e.params)
+                    .take(most)
+                    .collect(),
+            )
+        };
+        let mut all: Vec<LockParams> = Vec::new();
+        for p in self.sources.iter().enumerate().filter_map(of_one).flatten() {
+            if !all.contains(&p) {
+                all.push(p);
+            }
+        }
+        all.sort_by_key(|p| std::cmp::Reverse(p.amount));
+        all
+    }
+
+    /// Every lock as `want`, with any memo, that any source shows in its chain (well formed, its id rebuilt
+    /// from its fields), those most sources show first, from block `from`. No more than `most` for each
+    /// source, its oldest: one that makes them up takes no place of another's. An error if too few
+    /// answered.
+    pub(crate) fn locks_shown(
+        &self,
+        want: &LockParams,
+        from: Since,
+        most: usize,
+    ) -> Result<Vec<LockParams>> {
+        let topics = [Some(LOCKED_TOPIC), None, Some(want.hash_lock)];
+        let to = newest(&self.tip_view()?);
+        let chain_id = self.chain_id();
+        let seen = self.each_at("locks", |i, s| {
             let mut locks: Vec<LockParams> = Vec::new();
-            for l in self.logs_from(s, &topics, from, to)? {
-                if l.address == self.deployment.contract
-                    && let Some(e) = parse_locked(&l)
-                    && e.params.hash_lock == *hash_lock
+            for l in self.logs_from(i, &topics, from, to)? {
+                if locks.len() >= most {
+                    break;
+                }
+                if let Some(e) = parse_locked(&l)
+                    && e.params
+                        == (LockParams {
+                            memo_hash: e.params.memo_hash,
+                            ..*want
+                        })
                     && e.id_rebuilds(chain_id)
                     && !locks.contains(&e.params)
                     && Self::canonical_on(s, e.block_number, &e.block_hash)
@@ -555,13 +750,13 @@ impl EthQuorum {
         &self,
         id: &[u8; 32],
         hash_lock: &[u8; 32],
-        from: u64,
+        from: Since,
     ) -> Result<Option<[u8; 32]>> {
         let topics = [Some(CLAIMED_TOPIC), Some(*id)];
-        let to = self.tip_view()?.height_max;
+        let to = newest(&self.tip_view()?);
         let mut errors = Vec::new();
-        for s in &self.sources {
-            let logs = match self.logs_from(&**s, &topics, from, to) {
+        for (i, s) in self.sources.iter().enumerate() {
+            let logs = match self.logs_from(i, &topics, from, to) {
                 Ok(l) => l,
                 Err(e) => {
                     errors.push(format!("{}: {e}", s.name()));
@@ -570,7 +765,6 @@ impl EthQuorum {
             };
             let x = logs
                 .iter()
-                .filter(|l| l.address == self.deployment.contract)
                 .filter_map(parse_claimed)
                 .filter(|(i, _)| i == id)
                 .map(|(_, x)| x)
@@ -598,15 +792,14 @@ impl EthQuorum {
         &self,
         id: &[u8; 32],
         hash_lock: &[u8; 32],
-        from: u64,
+        from: Since,
     ) -> Option<[u8; 32]> {
         let topics = [Some(CLAIMED_TOPIC), Some(*id)];
-        self.sources.iter().find_map(|s| {
-            let to = s.block(BlockTag::Latest).ok().flatten()?.number;
-            self.logs_from(&**s, &topics, from, to)
+        self.sources.iter().enumerate().find_map(|(i, s)| {
+            let to = s.block(BlockTag::Latest).ok().flatten()?;
+            self.logs_from(i, &topics, from, (to.number, to.timestamp))
                 .ok()?
                 .iter()
-                .filter(|l| l.address == self.deployment.contract)
                 .filter_map(parse_claimed)
                 .filter(|(i, _)| i == id)
                 .map(|(_, x)| x)
@@ -823,10 +1016,7 @@ impl EthQuorum {
     /// What the operator at `source` (its place in [`Self::operators`]) answers about the gas at its own
     /// `address` and about `from`, the address that is filled from.
     pub fn gas_view(&self, source: usize, address: &Address, from: &Address) -> Result<GasView> {
-        let s = self
-            .sources
-            .get(source)
-            .ok_or_else(|| SwapError::Config("no such operator".into()))?;
+        let s = self.source(source)?;
         let tip = s
             .block(BlockTag::Latest)?
             .ok_or_else(|| SwapError::Source {
@@ -855,36 +1045,35 @@ impl EthQuorum {
 
     /// The status of lock `id` in the latest block of one operator ([`SenderView::source`]).
     pub fn status_through(&self, source: usize, id: &[u8; 32]) -> Result<Status> {
-        let s = self
-            .sources
-            .get(source)
-            .ok_or_else(|| SwapError::Config("no such operator".into()))?;
-        self.status_on(&**s, id, BlockTag::Latest)
+        let s = self.source(source)?;
+        self.status_on(s, id, BlockTag::Latest)
     }
 
     /// Send `raw` through one operator ([`SenderView::source`]).
     pub fn send_through(&self, source: usize, raw: &[u8]) -> Result<[u8; 32]> {
-        self.sources
-            .get(source)
-            .ok_or_else(|| SwapError::Config("no such operator".into()))?
-            .send_raw(raw)
+        self.source(source)?.send_raw(raw)
     }
 
-    /// Send `raw` to every source; done if one takes it.
+    /// Send `raw` to every source; done if one takes it. The error says that `raw` never left
+    /// ([`SwapError::NeverLeft`]) only if that is certain for each of them.
     pub fn broadcast(&self, raw: &[u8]) -> Result<[u8; 32]> {
         let mut errors = Vec::new();
         let mut ok = None;
         for s in &self.sources {
             match s.send_raw(raw) {
                 Ok(h) => ok = Some(h),
-                Err(e) => errors.push(e.to_string()),
+                Err(e) => errors.push(e),
             }
         }
         ok.ok_or_else(|| {
-            SwapError::Refused(format!(
-                "no source took the transaction: {}",
-                errors.join("; ")
-            ))
+            let whys: Vec<_> = errors.iter().map(ToString::to_string).collect();
+            let why = format!("no source took the transaction: {}", whys.join("; "));
+            let never_left = SwapError::of_all(errors).is_some_and(|e| e.has_never_left());
+            if never_left {
+                SwapError::Refused(why).never_left()
+            } else {
+                SwapError::Refused(why)
+            }
         })
     }
 }
@@ -896,9 +1085,13 @@ mod tests {
         clippy::indexing_slicing,
         clippy::many_single_char_names
     )]
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
+    use crate::allowance;
+    use crate::clock::{Clock, ManualClock};
     use crate::eth::contract::{CLAIMED_TOPIC, LockParams, lock_id, memo_hash};
-    use crate::eth::fake::{FakeSource, block, locked_log};
+    use crate::eth::fake::{FakeSource, block, claimed_log, locked_log};
     use crate::eth::rpc::Receipt;
     use crate::eth::{Asset, EvmNetwork, keccak256};
     use ltr_crypto::hash::sha256;
@@ -1136,13 +1329,161 @@ mod tests {
         );
     }
 
+    /// Counts the requests for logs, and shows `top` as its newest block.
+    struct Asked {
+        inner: Arc<FakeSource>,
+        top: Block,
+        logs: AtomicUsize,
+    }
+
+    impl EthSource for Asked {
+        fn name(&self) -> &str {
+            self.inner.name()
+        }
+        fn chain_id(&self) -> Result<u64> {
+            self.inner.chain_id()
+        }
+        fn block(&self, t: BlockTag) -> Result<Option<Block>> {
+            match t {
+                BlockTag::Latest => Ok(Some(self.top)),
+                t => self.inner.block(t),
+            }
+        }
+        fn code(&self, a: &Address) -> Result<Vec<u8>> {
+            self.inner.code(a)
+        }
+        fn logs(&self, f: &LogFilter) -> Result<Vec<Log>> {
+            self.logs.fetch_add(1, Ordering::SeqCst);
+            self.inner.logs(f)
+        }
+        fn call(
+            &self,
+            r: &CallRequest,
+            t: BlockTag,
+        ) -> Result<std::result::Result<Vec<u8>, String>> {
+            self.inner.call(r, t)
+        }
+        fn estimate_gas(&self, r: &CallRequest) -> Result<std::result::Result<u64, String>> {
+            self.inner.estimate_gas(r)
+        }
+        fn nonce(&self, a: &Address, p: bool) -> Result<u64> {
+            self.inner.nonce(a, p)
+        }
+        fn balance(&self, a: &Address) -> Result<u128> {
+            self.inner.balance(a)
+        }
+        fn receipt(&self, h: &[u8; 32]) -> Result<Option<Receipt>> {
+            self.inner.receipt(h)
+        }
+        fn send_raw(&self, raw: &[u8]) -> Result<[u8; 32]> {
+            self.inner.send_raw(raw)
+        }
+        fn priority_fee(&self) -> Result<u128> {
+            self.inner.priority_fee()
+        }
+    }
+
+    /// Two operators whose newest block is `top`; the first shows the claim of lock 4 with `x` in block `at`.
+    fn far(network: EvmNetwork, top: Block, at: u64, x: [u8; 32]) -> ([Arc<Asked>; 2], EthQuorum) {
+        let ops = ["a", "b"].map(|name| {
+            let inner = Arc::new(FakeSource::new(name, network.chain_id(), CODE, 1, T0));
+            inner.with(|s| s.most = Some(2_000));
+            let shown = Block { number: at, ..top };
+            if name == "a" {
+                inner.with(|s| s.logs.push(claimed_log(CONTRACT, [4; 32], x, &shown)));
+            }
+            Arc::new(Asked {
+                inner,
+                top,
+                logs: AtomicUsize::new(0),
+            })
+        });
+        let sources = ops.clone().map(|s| s as Arc<dyn EthSource>).to_vec();
+        let of = Deployment {
+            network,
+            ..deployment()
+        };
+        (ops, EthQuorum::new(sources, of).unwrap())
+    }
+
+    /// A search goes back as many blocks as there can be since the swap began, counted from the newest block of the
+    /// operator that is asked: a height that is made up costs no more than a real one, and nothing that can be there
+    /// is left out.
+    #[test]
+    fn a_search_goes_back_no_further_than_the_swap() {
+        let x = [5u8; 32];
+        let h = sha256(&x).to_bytes();
+        // The swap began two hours ago: 600 blocks today, 1,200 if they come twice as fast.
+        let since = |top: &Block| Since {
+            block: 0,
+            time: top.timestamp - 7_200,
+        };
+        for height in [900, 21_000_000, 1 << 50, u64::MAX] {
+            for back in [0, 599, 1_200] {
+                let top = Block {
+                    number: height,
+                    ..block(1, 0xaa, T0)
+                };
+                let at = height.saturating_sub(back);
+                let (ops, q) = far(EvmNetwork::Sepolia, top, at, x);
+                assert_eq!(q.preimage_seen(&[4; 32], &h, since(&top)), Some(x));
+                let asked = ops[0].logs.load(Ordering::SeqCst);
+                assert!(asked <= 4, "{height}: {asked} requests");
+            }
+        }
+    }
+
+    /// A search that is longer than what an operator is asked for in a step goes on in the next one, and once it was
+    /// at its end only the newest blocks are asked for again. (Of a local chain no block time is known.)
+    #[test]
+    fn a_long_search_ends_after_some_steps() {
+        let x = [5u8; 32];
+        let h = sha256(&x).to_bytes();
+        let top = Block {
+            number: 900_000,
+            ..block(1, 0xaa, T0)
+        };
+        for at in [3, 500_000, 899_999] {
+            let (ops, q) = far(EvmNetwork::Anvil, top, at, x);
+            let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(T0));
+            let search =
+                || allowance::step(&clock, || q.preimage_seen(&[4; 32], &h, Since::block(0)));
+            let steps = (1..9).find(|_| search() == Some(x));
+            assert_eq!(steps, Some(3), "{at}");
+            let asked = || ops[0].logs.load(Ordering::SeqCst);
+            assert!(asked() <= 901, "{}", asked());
+            // Everything found stays found, and costs a few requests.
+            let before = asked();
+            assert_eq!(search(), Some(x));
+            assert!(asked() - before <= 10, "{}", asked() - before);
+        }
+    }
+
+    /// An operator that lists more events than one swap can have is read as one that is down, however few requests they
+    /// took: they are not all kept.
+    #[test]
+    fn more_events_than_one_swap_can_have_are_not_read() {
+        let x = [5u8; 32];
+        let h = sha256(&x).to_bytes();
+        for (listed, seen) in [(MOST_LOGS - 1, Some(x)), (MOST_LOGS, None)] {
+            let (a, _, q) = two(30, 30);
+            a.with(|s| {
+                let at = s.blocks[&29];
+                let other = claimed_log(CONTRACT, [4; 32], [6; 32], &at);
+                s.logs = vec![other; listed];
+                s.logs.push(claimed_log(CONTRACT, [4; 32], x, &at));
+            });
+            assert_eq!(q.preimage_seen(&[4; 32], &h, Since::block(0)), seen);
+        }
+    }
+
     #[test]
     fn preimage_one_source_enough_if_sha256_matches() {
         let (a, _, q) = two(30, 30);
         let x = [5u8; 32];
         let h = sha256(&x).to_bytes();
         a.with(|s| {
-            s.logs.push(crate::eth::Log {
+            s.logs.push(Log {
                 address: CONTRACT,
                 topics: vec![CLAIMED_TOPIC, [4; 32]],
                 data: [6u8; 32].to_vec(),
@@ -1153,12 +1494,12 @@ mod tests {
             });
         });
         assert_eq!(
-            q.preimage(&[4; 32], &h, 0).unwrap(),
+            q.preimage(&[4; 32], &h, Since::block(0)).unwrap(),
             None,
             "not the preimage of H"
         );
         a.with(|s| s.logs[0].data = x.to_vec());
-        assert_eq!(q.preimage(&[4; 32], &h, 0).unwrap(), Some(x));
+        assert_eq!(q.preimage(&[4; 32], &h, Since::block(0)).unwrap(), Some(x));
     }
 
     #[test]
@@ -1297,9 +1638,15 @@ mod tests {
         for s in [&a, &b] {
             s.with(|st| st.max_log_range = Some(60));
         }
-        assert_eq!(q.locks_from(&p.hash_lock, 0).unwrap().len(), 1);
+        assert_eq!(
+            q.locks_from(&p.hash_lock, Since::block(0)).unwrap().len(),
+            1
+        );
         assert_eq!(q.locks(&p.hash_lock).unwrap().len(), 1);
         // Not before the block a search starts from.
-        assert_eq!(q.locks_from(&p.hash_lock, 190).unwrap().len(), 0);
+        assert_eq!(
+            q.locks_from(&p.hash_lock, Since::block(190)).unwrap().len(),
+            0
+        );
     }
 }

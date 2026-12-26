@@ -1,6 +1,6 @@
 //! The main chain over a full node's RPC (`docs/RPC.md`): `getblockheader`, `getblockhash`, `getblock`,
-//! `getblocktemplate` and `submitblock`, which the RPC role `mining` covers. How a call travels is the caller's
-//! ([`RpcCall`]), so this crate needs neither the node nor its HTTP client.
+//! `getblocktemplate`, `submitblock`, `getblockchaininfo` and `getconnectioncount`, which the RPC role `mining` covers.
+//! How a call travels is the caller's ([`RpcCall`]), so this crate needs neither the node nor its HTTP client.
 //!
 //! The node's `getblockheader` gives a header's own fields; what its *child* must carry (§5.7, rule 2) is computed
 //! here with the chain's own code: [DIFF-1]'s bits from the anchor, [POW-2]'s key from the header's own ancestor. A
@@ -8,6 +8,7 @@
 //! calls (a reorganisation of the main chain) is asked again before the answer is used.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ltr_consensus::Params;
@@ -15,12 +16,13 @@ use ltr_consensus::asert::{Anchor, next_bits};
 use ltr_consensus::params::MTP_WINDOW;
 use ltr_consensus::validation::median_time_past;
 use ltr_json::ClientError;
-use ltr_json::error::INVALID_ADDRESS_OR_KEY;
+use ltr_json::error::{INVALID_ADDRESS_OR_KEY, P2P_DISABLED};
 use ltr_primitives::{Block, BlockHash, BlockHeader, Encode, Transaction, decode};
 use serde_json::{Value, json};
 
-use crate::chain::{MainParent, MainView};
-use crate::main_chain::{MainChain, MainError, MainTemplate, MainTip, Submitted};
+use crate::chain::{MainParent, MainView, is_whole};
+use crate::main_chain::{MainChain, MainError, MainState, MainTemplate, MainTip, Submitted};
+use crate::params::{ChainParams, StartBlock};
 
 /// One JSON-RPC call to a node.
 pub trait RpcCall: Send + Sync {
@@ -44,7 +46,10 @@ struct Known {
 pub struct RpcMain<C> {
     rpc: C,
     params: &'static Params,
+    start: Option<StartBlock>,
     known: Mutex<Known>,
+    /// The node has shown this network's first block since it was reached last. It may be another node afterwards.
+    is_ours: AtomicBool,
 }
 
 /// Headers of a branch the node does not have, by id.
@@ -108,18 +113,55 @@ fn not_there(e: &ClientError) -> bool {
     matches!(e, ClientError::Rpc { code, .. } if *code == INVALID_ADDRESS_OR_KEY)
 }
 
+/// How much of a node's error is shown, in characters. It is said in the log and in every status that is written.
+const SHOWN: usize = 300;
+
 fn failed(method: &str, e: &ClientError) -> MainError {
-    MainError(format!("{method}: {e}"))
+    let mut text = e.to_string();
+    if let Some((end, _)) = text.char_indices().nth(SHOWN) {
+        text.truncate(end);
+        text.push_str(" ...");
+    }
+    MainError(format!("{method}: {text}"))
 }
 
 impl<C: RpcCall> RpcMain<C> {
-    /// The main chain with `params` of the node `rpc` reaches.
-    pub fn new(rpc: C, params: &'static Params) -> Self {
+    /// The main chain with `params` of the node `rpc` reaches, for the share chain with the parameters `chain`: they name
+    /// the main block it starts at, if there is one.
+    pub fn new(rpc: C, params: &'static Params, chain: &ChainParams) -> Self {
         Self {
             rpc,
             params,
+            start: chain.start,
             known: Mutex::new(Known::default()),
+            is_ours: AtomicBool::new(false),
         }
+    }
+
+    /// One call to the node.
+    fn call(&self, method: &str, params: Value) -> Result<Value, ClientError> {
+        let answer = self.rpc.call(method, params);
+        if matches!(answer, Err(ClientError::Connection(_))) {
+            self.is_ours.store(false, Ordering::Relaxed);
+        }
+        answer
+    }
+
+    /// An error unless the node is one of this network: the port may be another's node's, and what is mined on that one's
+    /// chain is worth nothing in this pool.
+    fn check_network(&self) -> Result<(), MainError> {
+        if self.is_ours.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let first = self.active_at(0)?;
+        if first != self.params.genesis_hash {
+            return Err(MainError(format!(
+                "the node is not one of the network {}: its first block is {first}",
+                self.params.network.name()
+            )));
+        }
+        self.is_ours.store(true, Ordering::Relaxed);
+        Ok(())
     }
 
     fn known(&self) -> MutexGuard<'_, Known> {
@@ -127,10 +169,7 @@ impl<C: RpcCall> RpcMain<C> {
     }
 
     fn header(&self, id: &BlockHash) -> Result<Option<Header>, MainError> {
-        match self
-            .rpc
-            .call("getblockheader", json!([id.to_string(), true]))
-        {
+        match self.call("getblockheader", json!([id.to_string(), true])) {
             Ok(v) => Header::read(&v).map(Some),
             Err(e) if not_there(&e) => Ok(None),
             Err(e) => Err(failed("getblockheader", &e)),
@@ -149,12 +188,43 @@ impl<C: RpcCall> RpcMain<C> {
 
     fn active_at(&self, height: u32) -> Result<BlockHash, MainError> {
         let v = self
-            .rpc
             .call("getblockhash", json!([height]))
             .map_err(|e| failed("getblockhash", &e))?;
         v.as_str()
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| bad("block hash"))
+    }
+
+    /// Whether `id`, a header the node has, is the block the share chain starts at or comes after it.
+    fn is_after_start(&self, id: &BlockHash, own: &Header) -> Result<bool, MainError> {
+        let Some(start) = self.start else {
+            return Ok(true);
+        };
+        if own.height < start.height {
+            return Ok(false);
+        }
+        self.has_start()?;
+        // The start is on the active chain: whatever meets that chain above it comes after it.
+        let mut h = *own;
+        for _ in 0..=MAX_WALK {
+            if h.active || h.height <= start.height {
+                return Ok(h.active);
+            }
+            let prev = h.prev.ok_or_else(|| bad("previousblockhash"))?;
+            h = self.needed(&prev)?;
+        }
+        Err(MainError(format!("{id} is too far from the active chain")))
+    }
+
+    /// An error unless the start is on the node's active chain. As long as it is not, as while the node is still behind,
+    /// nothing can be said of what comes after it, and a share waits.
+    fn has_start(&self) -> Result<(), MainError> {
+        match self.start {
+            Some(s) if self.active_at(s.height)? != s.id => Err(MainError(
+                "the main block the share chain starts at is not on the node's chain".into(),
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// What the child of `id` must carry, for a header the node has or one of `branch`.
@@ -163,6 +233,7 @@ impl<C: RpcCall> RpcMain<C> {
         id: &BlockHash,
         own: &Header,
         branch: &Branch,
+        after_start: bool,
     ) -> Result<MainParent, MainError> {
         let anchor_height = self.params.asert_anchor_height(own.height).min(own.height);
         let seed_height = self.params.seed_height(own.height.saturating_add(1));
@@ -220,6 +291,8 @@ impl<C: RpcCall> RpcMain<C> {
                 },
             ),
             child_seed,
+            child_subsidy: self.params.subsidy(own.height.saturating_add(1)).units(),
+            after_start,
         })
     }
 }
@@ -234,7 +307,6 @@ impl<C: RpcCall> MainView for RpcMain<C> {
 impl<C: RpcCall> MainChain for RpcMain<C> {
     fn tip(&self) -> Result<MainTip, MainError> {
         let v = self
-            .rpc
             .call("getbestblockhash", json!([]))
             .map_err(|e| failed("getbestblockhash", &e))?;
         let hash: BlockHash = v
@@ -246,6 +318,31 @@ impl<C: RpcCall> MainChain for RpcMain<C> {
             hash,
             height: header.height,
             time: header.time,
+        })
+    }
+
+    fn state(&self) -> Result<MainState, MainError> {
+        let v = self
+            .call("getblockchaininfo", json!([]))
+            .map_err(|e| failed("getblockchaininfo", &e))?;
+        let height = |name| u32::try_from(uint(&v, name)?).map_err(|_| bad(name));
+        // A node without a network of its own, as on regtest, has no peers either.
+        let peers = match self.call("getconnectioncount", json!([])) {
+            Err(ClientError::Rpc { code, .. }) if code == P2P_DISABLED => Some(0),
+            answer => answer
+                .map_err(|e| failed("getconnectioncount", &e))?
+                .as_u64(),
+        };
+        Ok(MainState {
+            blocks: height("blocks")?,
+            headers: height("headers")?,
+            time: uint(&v, "time")?,
+            peers: peers
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| bad("connection count"))?,
+            first_download: (v.get("initialblockdownload"))
+                .and_then(Value::as_bool)
+                .ok_or_else(|| bad("initialblockdownload"))?,
         })
     }
 
@@ -270,7 +367,8 @@ impl<C: RpcCall> MainChain for RpcMain<C> {
         let Some(own) = self.header(id)? else {
             return Ok(None);
         };
-        let p = self.work_out(id, &own, &Branch::new())?;
+        let after = self.is_after_start(id, &own)?;
+        let p = self.work_out(id, &own, &Branch::new(), after)?;
         let mut known = self.known();
         if known.parents.insert(*id, p).is_none() {
             known.order.push_back(*id);
@@ -287,10 +385,7 @@ impl<C: RpcCall> MainChain for RpcMain<C> {
         let mut out: Vec<BlockHeader> = Vec::new();
         while out.len() < most {
             let want = out.last().map_or(*id, |h| h.prev_hash);
-            let v = match self
-                .rpc
-                .call("getblockheader", json!([want.to_string(), false]))
-            {
+            let v = match self.call("getblockheader", json!([want.to_string(), false])) {
                 Ok(v) => v,
                 Err(e) if not_there(&e) => break,
                 Err(e) => return Err(failed("getblockheader", &e)),
@@ -324,7 +419,11 @@ impl<C: RpcCall> MainChain for RpcMain<C> {
             times.push(at.time);
         }
         times.reverse();
-        let mut out = vec![self.work_out(&first.prev_hash, &met, &Branch::new())?];
+        let mut after = self.is_after_start(&first.prev_hash, &met)?;
+        if !after {
+            self.has_start()?;
+        }
+        let mut out = vec![self.work_out(&first.prev_hash, &met, &Branch::new(), after)?];
         let mut branch = Branch::new();
         let mut height = met.height;
         for h in headers {
@@ -339,14 +438,15 @@ impl<C: RpcCall> MainChain for RpcMain<C> {
                 prev: Some(h.prev_hash),
             };
             let id = h.hash();
+            after |= self.start.is_some_and(|s| s.id == id);
             branch.insert(id, own);
-            out.push(self.work_out(&id, &own, &branch)?);
+            out.push(self.work_out(&id, &own, &branch, after)?);
         }
         Ok(Some(out))
     }
 
     fn block(&self, id: &BlockHash) -> Result<Option<Block>, MainError> {
-        let v = match self.rpc.call("getblock", json!([id.to_string(), 0])) {
+        let v = match self.call("getblock", json!([id.to_string(), 0])) {
             Ok(v) => v,
             // Unknown, or known without its transactions (a header alone, or pruned).
             Err(ClientError::Rpc { .. }) => return Ok(None),
@@ -357,7 +457,8 @@ impl<C: RpcCall> MainChain for RpcMain<C> {
             .and_then(|s| hex::decode(s).ok())
             .ok_or_else(|| bad("block"))?;
         let block = decode::<Block>(&bytes).map_err(|_| bad("block"))?;
-        if block.header.hash() == *id {
+        // One with other transactions would cost this node a peer that joins and is given it.
+        if block.header.hash() == *id && is_whole(&block) {
             Ok(Some(block))
         } else {
             Err(bad("block"))
@@ -365,11 +466,17 @@ impl<C: RpcCall> MainChain for RpcMain<C> {
     }
 
     fn template(&self, after: Option<&str>) -> Result<MainTemplate, MainError> {
+        self.check_network()?;
         let request = after.map_or_else(|| json!([]), |id| json!([{ "longpollid": id }]));
         let v = self
-            .rpc
             .call("getblocktemplate", request)
             .map_err(|e| failed("getblocktemplate", &e))?;
+        let (network, ours) = (text(&v, "network")?, self.params.network.name());
+        if network != ours {
+            return Err(MainError(format!(
+                "the node's template is for the network {network}, and this miner is on {ours}"
+            )));
+        }
         let parent = hash(&v, "previousblockhash")?;
         let main = MainChain::main_parent(self, &parent)?
             .ok_or_else(|| MainError("the node does not know its template's parent".into()))?;
@@ -380,19 +487,32 @@ impl<C: RpcCall> MainChain for RpcMain<C> {
             ));
         }
         let mut txs = Vec::new();
+        let mut value = Some(main.child_subsidy);
         for t in v
             .get("transactions")
             .and_then(Value::as_array)
             .ok_or_else(|| bad("transactions"))?
         {
             let bytes = hex::decode(text(t, "data")?).map_err(|_| bad("transactions"))?;
-            txs.push(decode::<Transaction>(&bytes).map_err(|_| bad("transactions"))?);
+            let tx = decode::<Transaction>(&bytes).map_err(|_| bad("transactions"))?;
+            let fee = uint(t, "fee")?;
+            value = value.and_then(|v| v.checked_add(fee));
+            txs.push((tx, fee));
+        }
+        // One more, and the main chain refuses every block made here; one less, and somebody's pay is lost.
+        let coinbase_value = uint(&v, "coinbasevalue")?;
+        if value != Some(coinbase_value) {
+            return Err(MainError(format!(
+                "the node's template pays {coinbase_value} units, and the subsidy with the fees of its transactions is {}",
+                value.map_or_else(|| "too much".to_owned(), |v| v.to_string())
+            )));
         }
         Ok(MainTemplate {
             parent,
             main,
             min_time: uint(&v, "mintime")?,
-            coinbase_value: uint(&v, "coinbasevalue")?,
+            coinbase_value,
+            max_weight: uint(&v, "weightlimit")?,
             txs,
             id: text(&v, "longpollid")?.to_owned(),
         })
@@ -400,7 +520,6 @@ impl<C: RpcCall> MainChain for RpcMain<C> {
 
     fn submit(&self, block: &Block) -> Result<Submitted, MainError> {
         let v = self
-            .rpc
             .call("submitblock", json!([hex::encode(block.encode())]))
             .map_err(|e| failed("submitblock", &e))?;
         submitted(&v)
@@ -435,8 +554,60 @@ fn submitted(v: &Value) -> Result<Submitted, MainError> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
+
+    #[test]
+    fn a_long_error_of_the_node_is_cut_between_two_characters() {
+        let said = |message: String| failed("x", &ClientError::Connection(message)).0;
+        // Of one, two, three and four bytes each, so that no cut by bytes would do for all of them.
+        for c in ['a', 'ä', '€', '𝄞'] {
+            let text = |n| c.to_string().repeat(n);
+            assert_eq!(said(text(SHOWN)), format!("x: {}", text(SHOWN)));
+            let cut = format!("x: {} ...", text(SHOWN));
+            assert_eq!(said(text(SHOWN + 1)), cut);
+            assert_eq!(said(text(3_000_000)), cut);
+        }
+    }
+
+    /// A node whose only chain has a block every minute, each named by its height.
+    struct Line;
+
+    impl RpcCall for Line {
+        fn call(&self, method: &str, params: Value) -> Result<Value, ClientError> {
+            let of = |height: u64| format!("{height:064x}");
+            Ok(match (method, &params[0]) {
+                ("getblockhash", height) => json!(of(height.as_u64().unwrap())),
+                ("getblockheader", id) => {
+                    let height = u64::from_str_radix(id.as_str().unwrap(), 16).unwrap();
+                    json!({
+                        "height": height, "time": 60 * height, "mediantime": 60 * height, "bits": "1f00ffff",
+                        "confirmations": 1, "previousblockhash": of(height.saturating_sub(1)),
+                    })
+                }
+                (other, _) => panic!("{other}"),
+            })
+        }
+    }
+
+    /// What the child of a main block may claim is the subsidy at the child's height, not at the block's own.
+    #[test]
+    fn a_main_parent_says_the_subsidy_of_its_child() {
+        let params = ltr_consensus::params(ltr_primitives::Network::Main);
+        let main = RpcMain::new(Line, params, &ChainParams::testnet());
+        let first = params.initial_subsidy;
+        let halving = u64::from(params.halving_interval);
+        for (height, subsidy) in [
+            (4_319, 0),
+            (4_320, first),
+            (halving - 2, first),
+            (halving - 1, first / 2),
+        ] {
+            let id = format!("{height:064x}").parse().unwrap();
+            let parent = MainChain::main_parent(&main, &id).unwrap().unwrap();
+            assert_eq!(parent.child_subsidy, subsidy, "after block {height}");
+        }
+    }
 
     #[test]
     fn only_a_permanent_failure_refuses_a_block() {

@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 /// A running regtest node; stopped (and its data removed with the temp dir) on drop.
 pub struct Bitcoind {
     child: Child,
+    bin: PathBuf,
     pub rpc_port: u16,
     pub auth: String,
     pub datadir: PathBuf,
@@ -43,41 +44,46 @@ impl Bitcoind {
     pub fn start(bin: &Path, datadir: &Path) -> Self {
         std::fs::create_dir_all(datadir).unwrap();
         let rpc_port = free_port();
-        let p2p_port = free_port();
-        let child = Command::new(bin)
-            .args([
-                "-regtest",
-                "-server",
-                "-listen=0",
-                "-txindex=1",
-                "-blockfilterindex=1",
-                "-fallbackfee=0.0002",
-                "-printtoconsole=0",
-                "-rpcuser=swap",
-                "-rpcpassword=swap",
-                &format!("-datadir={}", datadir.display()),
-                &format!("-rpcport={rpc_port}"),
-                &format!("-port={p2p_port}"),
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("start bitcoind");
         let node = Self {
-            child,
+            child: spawn(bin, datadir, rpc_port, &[]),
+            bin: bin.to_path_buf(),
             rpc_port,
             auth: "swap:swap".into(),
             datadir: datadir.to_path_buf(),
         };
+        node.wait_for_start();
+        node
+    }
+
+    /// Stop the node and start it again with `extra` arguments. Its wallets are not loaded then.
+    pub fn restart(&mut self, extra: &[&str]) {
+        self.stop();
+        self.child = spawn(&self.bin, &self.datadir, self.rpc_port, extra);
+        self.wait_for_start();
+    }
+
+    fn wait_for_start(&self) {
         let start = Instant::now();
-        while node.try_call("getblockchaininfo", json!([])).is_err() {
+        while self.try_call("getblockchaininfo", json!([])).is_err() {
             assert!(
                 start.elapsed() < Duration::from_secs(60),
                 "bitcoind did not start"
             );
             std::thread::sleep(Duration::from_millis(200));
         }
-        node
+    }
+
+    fn stop(&mut self) {
+        let _ = self.try_call("stop", json!([]));
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(30) {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 
     /// The RPC URL (optionally of a wallet).
@@ -150,14 +156,30 @@ impl Bitcoind {
 
 impl Drop for Bitcoind {
     fn drop(&mut self) {
-        let _ = self.try_call("stop", json!([]));
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(30) {
-            if let Ok(Some(_)) = self.child.try_wait() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let _ = self.child.kill();
+        self.stop();
     }
+}
+
+fn spawn(bin: &Path, datadir: &Path, rpc_port: u16, extra: &[&str]) -> Child {
+    let p2p_port = free_port();
+    Command::new(bin)
+        .args([
+            "-regtest",
+            "-server",
+            "-listen=0",
+            "-txindex=1",
+            "-blockfilterindex=1",
+            "-fallbackfee=0.0002",
+            "-printtoconsole=0",
+            "-rpcuser=swap",
+            "-rpcpassword=swap",
+            &format!("-datadir={}", datadir.display()),
+            &format!("-rpcport={rpc_port}"),
+            &format!("-port={p2p_port}"),
+        ])
+        .args(extra)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start bitcoind")
 }

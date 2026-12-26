@@ -16,6 +16,7 @@ use ltr_swap::keys::SwapKeys;
 use ltr_swap::lataris::SpecTreeRules;
 use ltr_swap::lataris::sim::SimLataris;
 use ltr_swap::net::{BtcNetwork, SwapNetworks};
+use ltr_swap::rounds::NeverStill;
 use ltr_swap::store::MemStore;
 
 const HEIGHT: u64 = 100;
@@ -135,5 +136,6 @@ pub(crate) fn engine(
         rules: Arc::new(SpecTreeRules),
         clock: clock.clone(),
     });
-    Arc::new(engine.unwrap().with_pause(paused))
+    let rounds = NeverStill::new(clock.clone(), Arc::new(ltr.wallet("maker")));
+    Arc::new(engine.unwrap().with_pause(paused).with_rounds(rounds))
 }

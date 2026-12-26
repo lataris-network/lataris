@@ -46,6 +46,11 @@ pub enum SwapError {
     /// its open swaps, [`crate::keys::SwapKeys::retain`]).
     #[error("the wallet is locked: {0}")]
     Locked(String),
+    /// The error it holds, of a request that certainly never left this device: it failed before its first byte, while
+    /// the server's name was looked up, or the connection or its TLS was set up. Every other failure may come after
+    /// the server read the request, a timeout and a refusal too. It reads as the error it holds.
+    #[error("{0}")]
+    NeverLeft(Box<Self>),
 }
 
 /// Result with [`SwapError`].
@@ -55,6 +60,48 @@ impl SwapError {
     /// A [`SwapError::Range`] for an arithmetic overflow in `what`.
     pub fn overflow(what: &str) -> Self {
         Self::Range(format!("{what} overflows"))
+    }
+
+    /// This error, of a request that certainly never left ([`Self::NeverLeft`]).
+    #[must_use]
+    pub fn never_left(self) -> Self {
+        match self {
+            marked @ Self::NeverLeft(_) => marked,
+            e => Self::NeverLeft(Box::new(e)),
+        }
+    }
+
+    /// Whether the request certainly never left ([`Self::NeverLeft`]).
+    pub const fn has_never_left(&self) -> bool {
+        matches!(self, Self::NeverLeft(_))
+    }
+
+    /// This error in the words of `by`, a source for instance, which knows whom it asked. That the request never left
+    /// stays known.
+    #[must_use]
+    pub fn told(self, by: impl FnOnce(&str) -> Self) -> Self {
+        let told = by(&self.to_string());
+        if self.has_never_left() {
+            told.never_left()
+        } else {
+            told
+        }
+    }
+
+    /// The kind of this error, whether its request left or not.
+    pub fn kind(&self) -> &Self {
+        match self {
+            Self::NeverLeft(e) => e.kind(),
+            e => e,
+        }
+    }
+
+    /// What a transaction that no server took failed with, from what each said: that it never left only if that is
+    /// certain of every one. `None` without a server.
+    pub(crate) fn of_all(errors: Vec<Self>) -> Option<Self> {
+        let left = errors.iter().rposition(|e| !e.has_never_left());
+        let last = errors.len().checked_sub(1)?;
+        errors.into_iter().nth(left.unwrap_or(last))
     }
 }
 
@@ -130,6 +177,7 @@ impl SwapError {
             Self::Http(_) => "swap_request_failed",
             Self::Config(_) => "swap_not_set_up",
             Self::Locked(_) => "wallet_locked",
+            Self::NeverLeft(e) => e.reason(),
         }
     }
 }

@@ -209,7 +209,7 @@ impl EthRpc {
         let resp = self
             .http
             .send(&Request::post(&self.url, &body, "application/json"))
-            .map_err(|e| self.err(&e.to_string()))?;
+            .map_err(|e| e.told(|why| self.err(why)))?;
         let v: Value = serde_json::from_slice(&resp.body)
             .map_err(|_| self.err(&format!("{method}: status {} and no JSON", resp.status)))?;
         match v.get("error") {

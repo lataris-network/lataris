@@ -52,6 +52,16 @@ describe("the wallet service client", () => {
     expect(JSON.parse(String(seen[1]?.init?.body))).toEqual({ txids: [t(2)] });
   });
 
+  it("stops between two answers when the round is over, and gives what came", async () => {
+    const seen: { url: string; init?: RequestInit }[] = [];
+    const t = (n: number) => String(n).repeat(64);
+    const one = (n: number) => json({ txs: [{ txid: t(n), status: "unknown" }], truncated: true });
+    const s = new WalletService(fake([one(1), one(2), one(3)], seen));
+    const got = await s.txs([t(1), t(2), t(3)], () => seen.length === 2);
+    expect(got.map((x) => x.txid)).toEqual([t(1), t(2)]);
+    expect(seen).toHaveLength(2);
+  });
+
   it("asks an absolute URL in a browser, where the worker runs from a Blob URL", async () => {
     const g = globalThis as { location?: unknown };
     const before = g.location;

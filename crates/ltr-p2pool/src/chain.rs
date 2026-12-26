@@ -6,7 +6,10 @@
 //! engine). The main header tree is reached through [`MainView`], so a full node, a light client and a test each
 //! give their own.
 
+mod figures;
 pub(crate) mod join;
+
+pub use figures::{Figures, RATE_OVER};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -27,8 +30,8 @@ use crate::coinbase;
 use crate::fork::{ActiveMain, WorkByMain};
 use crate::params::ChainParams;
 use crate::share::{PayoutLock, Share, ShareData, item_commits_to, witness_item};
-use crate::split::{Draw, SplitError, Window, k_eff, share_credits, split_from};
-use crate::target::{self, Ancestry, TargetError};
+use crate::split::{Draw, Outputs, SplitError, Window, k_eff, k_effs, share_credits, split_from};
+use crate::target::{self, Schedule, TargetError};
 
 /// What a share needs to know about its main parent, a main header the verifier has with valid proof of work
 /// (§5.7, rule 1).
@@ -42,6 +45,11 @@ pub struct MainParent {
     pub child_bits: u32,
     /// The RandomX key [POW-2] gives its child.
     pub child_seed: BlockHash,
+    /// The subsidy of its child ([SUBSIDY-1]), in units: the least a share's block pays (§5.7, rule 5).
+    pub child_subsidy: u64,
+    /// Whether it is the main block the share chain starts at or descends from it (§5.7, rule 4). True where the parameters
+    /// name no such block.
+    pub after_start: bool,
 }
 
 /// The verifier's main header tree, on any branch.
@@ -93,6 +101,17 @@ pub enum Invalid {
         /// The header's.
         found: u32,
     },
+    /// The main parent is not the block the share chain starts at, and does not descend from it (§5.7, rule 4).
+    #[error("the main parent is not one from after the share chain's start")]
+    BeforeStart,
+    /// The block pays less than the subsidy at its height (§5.7, rule 5): what it leaves would be nobody's for good.
+    #[error("the block pays {found} units, and the subsidy is {least}")]
+    Value {
+        /// The subsidy.
+        least: u64,
+        /// The share's `coinbase_value`.
+        found: u64,
+    },
     /// The time is not after the main parent's median time past ([BLK-7]).
     #[error("time {time} is not after the main parent's median time past {mtp}")]
     TimeBeforeMainMtp {
@@ -101,10 +120,18 @@ pub enum Invalid {
         /// The main parent's median time past.
         mtp: u64,
     },
-    /// `anchor_time` is not its parent's, or not its own header's for the first share (§5.1).
-    #[error("anchor time {found}, expected {expected}")]
-    AnchorTime {
-        /// The parent's, or the header's.
+    /// `behind` is not what follows from its parent, or not `T` for the first share, or none there can be (§5.3).
+    #[error("{found} s behind the schedule, expected {expected} s")]
+    Behind {
+        /// What follows from the parent, or the nearest there can be.
+        expected: i32,
+        /// The share's.
+        found: i32,
+    },
+    /// `latest_time` is not the latest of the shares before, or not its own header's for the first share (§5.3).
+    #[error("latest time {found}, expected {expected}")]
+    LatestTime {
+        /// What follows from the parent, or the header's.
         expected: u64,
         /// The share's.
         found: u64,
@@ -148,7 +175,7 @@ pub enum Invalid {
     /// An uncle the ancestors at `h − 1` or `h − 2` already named (§5.4, rule 5).
     #[error("uncle already named")]
     UncleAlreadyNamed,
-    /// A target or a height ASERT cannot take.
+    /// A compact value that is no target.
     #[error("target: {0}")]
     Target(#[from] TargetError),
     /// The split could not be made.
@@ -265,6 +292,13 @@ impl Proved {
     }
 }
 
+/// Whether the transactions of `block` are the ones its header commits to.
+pub(crate) fn is_whole(block: &Block) -> bool {
+    let txids: Vec<_> = block.txs.iter().map(|t| t.txid().0).collect();
+    merkle_root(&txids) == Some(block.header.merkle_root)
+        && block.compute_witness_root() == Some(block.header.witness_root)
+}
+
 /// [`Proved::check_block`] for a share with this header, whose main parent has the median time `mtp`.
 fn check_share_block(
     header: &BlockHeader,
@@ -273,11 +307,7 @@ fn check_share_block(
     block: &Block,
     network: &Params,
 ) -> Result<(), BlockFault> {
-    let txids: Vec<_> = block.txs.iter().map(|t| t.txid().0).collect();
-    if block.header != *header
-        || merkle_root(&txids) != Some(block.header.merkle_root)
-        || block.compute_witness_root() != Some(block.header.witness_root)
-    {
+    if block.header != *header || !is_whole(block) {
         return Err(BlockFault::Another);
     }
     // Its bits and its time were checked with the share (§5.6, §5.7).
@@ -291,8 +321,45 @@ fn check_share_block(
         .map_err(BlockFault::Invalid)
 }
 
-/// §5.7, rule 2, and [BLK-7]: what a share's main parent asks of its header.
+/// Whether the coinbase that pays `outs`, at main height `mh`, is the one that the share's header was hashed with.
+fn is_in_header(share: &Share, outs: &Outputs, mh: u32) -> Result<(), Invalid> {
+    let cb = coinbase::build(outs, &share.cb_witness, mh);
+    if coinbase::fold(&cb.txid().0, &share.txid_branch) != share.header.merkle_root {
+        return Err(Invalid::MerkleRoot);
+    }
+    if coinbase::fold(&cb.wtxid().0, &share.wtxid_branch) != share.header.witness_root {
+        return Err(Invalid::WitnessRoot);
+    }
+    Ok(())
+}
+
+/// §5.3 for a share above height 1 whose parent is gone, and with it what its `behind` follows from: it is one there can
+/// be, and its target is the one it gives.
+fn check_oldest(params: &ChainParams, share: &Share) -> Result<(), Invalid> {
+    let d = &share.data;
+    let limits = target::limits(params);
+    let expected = d.behind.clamp(*limits.start(), *limits.end());
+    if d.behind != expected {
+        return Err(Invalid::Behind {
+            expected,
+            found: d.behind,
+        });
+    }
+    let expected = target::share_bits(params, Some(d.behind), share.header.bits)?;
+    if d.share_bits != expected {
+        return Err(Invalid::ShareBits {
+            expected,
+            found: d.share_bits,
+        });
+    }
+    Ok(())
+}
+
+/// §5.7, rules 2 and 4, and [BLK-7]: what a share's main parent asks of its header.
 fn check_main(share: &Share, main: &MainParent) -> Result<(), Invalid> {
+    if !main.after_start {
+        return Err(Invalid::BeforeStart);
+    }
     let header = &share.header;
     if header.bits != main.child_bits {
         return Err(Invalid::MainBits {
@@ -304,6 +371,17 @@ fn check_main(share: &Share, main: &MainParent) -> Result<(), Invalid> {
         return Err(Invalid::TimeBeforeMainMtp {
             time: header.time,
             mtp: main.mtp,
+        });
+    }
+    Ok(())
+}
+
+/// §5.7, rule 5: a share whose block pays `value` leaves none of the subsidy unclaimed.
+const fn check_value(value: u64, main: &MainParent) -> Result<(), Invalid> {
+    if value < main.child_subsidy {
+        return Err(Invalid::Value {
+            least: main.child_subsidy,
+            found: value,
         });
     }
     Ok(())
@@ -383,6 +461,32 @@ struct Entry {
     late: bool,
     /// `skip[i]` is the ancestor at `height − 2^i` (the chain id at height 0).
     skip: Vec<ShareId>,
+}
+
+impl Entry {
+    /// What its children carry.
+    fn schedule(&self, params: &ChainParams) -> Result<Schedule, TargetError> {
+        let own = self.share.data.schedule();
+        own.after(params, self.height, self.time, self.share.header.bits)
+    }
+
+    /// The latest time its children carry.
+    fn latest(&self) -> u64 {
+        self.time.max(self.share.data.latest_time)
+    }
+}
+
+/// What a node's own chain knows of a share of another one ([`ShareChain::knows`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Known {
+    Nothing,
+    /// The share under this header is here, was checked in full, and is another one: a header commits to one share.
+    Refuted,
+    /// Its proof of work was computed. `checked`: so was everything else, its block included if it is one.
+    Proved {
+        is_block: bool,
+        checked: bool,
+    },
 }
 
 /// A window and the number of its main-line shares that are blocks.
@@ -608,6 +712,20 @@ impl ShareChain {
         self.entries.get(id).map(|e| &e.share)
     }
 
+    /// The main parents of all shares in the store, each with whether the best chain needs it: one of its shares, or an
+    /// uncle that one of them names, stands on it. One may come more than once.
+    pub fn main_parents(&self) -> impl Iterator<Item = (BlockHash, bool)> {
+        let mut best = HashSet::new();
+        let mut at = self.best;
+        while let Some(e) = self.entries.get(&at) {
+            best.insert(at);
+            best.extend(&e.share.data.uncles);
+            at = e.parent;
+        }
+        let shares = self.entries.iter();
+        shares.map(move |(id, e)| (e.share.header.prev_hash, best.contains(id)))
+    }
+
     /// A stored share's height (0 for the chain id).
     pub fn height(&self, id: &ShareId) -> Option<u64> {
         if *id == self.chain_id {
@@ -688,22 +806,29 @@ impl ShareChain {
             }
             ws
         } else {
-            let mut ws = WindowState::default();
-            let lowest = e.height.saturating_sub(w.saturating_sub(1)).max(1);
-            let mut cur = *id;
-            loop {
-                let c = self.entries.get(&cur).ok_or(SplitError::Underflow)?;
-                ws.window.add(&c.credits);
-                ws.blocks += u64::from(c.is_block);
-                if c.height <= lowest {
-                    break;
-                }
-                cur = c.parent;
-            }
-            ws
+            self.add_window_up(id)?
         };
         let ws = Arc::new(ws);
         self.windows.insert(*id, Arc::clone(&ws));
+        Ok(ws)
+    }
+
+    /// The window of a stored share, from each of its shares.
+    fn add_window_up(&self, id: &ShareId) -> Result<WindowState, SplitError> {
+        let mut ws = WindowState::default();
+        let e = self.entries.get(id).ok_or(SplitError::Underflow)?;
+        let before = u64::from(self.params.window).saturating_sub(1);
+        let lowest = e.height.saturating_sub(before).max(1);
+        let mut cur = *id;
+        loop {
+            let c = self.entries.get(&cur).ok_or(SplitError::Underflow)?;
+            ws.window.add(&c.credits);
+            ws.blocks += u64::from(c.is_block);
+            if c.height <= lowest {
+                break;
+            }
+            cur = c.parent;
+        }
         Ok(ws)
     }
 
@@ -725,7 +850,8 @@ impl ShareChain {
             .max(1);
         let o = self.ancestor(parent, oldest_height)?;
         let mh_o = self.entries.get(&o)?.mh;
-        Some(k_eff(self.params.k, ws.blocks, p.mh, mh_o))
+        let (k, steps) = (self.params.k, self.params.k_steps);
+        Some(k_eff(k, steps, ws.blocks, p.mh, mh_o))
     }
 
     /// What `parent` fixes for its children's splits (§6.2, §6.4), computed once per parent; `None` for the genesis.
@@ -770,46 +896,41 @@ impl ShareChain {
         Ok(outs)
     }
 
-    /// The `anchor_time` a child of `parent` must carry; the first share's is its own header's time.
-    fn anchor_time_after(&self, parent: &ShareId, time: u64) -> u64 {
-        self.entries
-            .get(parent)
-            .map_or(time, |p| p.share.data.anchor_time)
+    /// What a child of `parent` must carry of the schedule (§5.3); the first share's is of its own header's `time`.
+    fn schedule_after(&self, parent: &ShareId, time: u64) -> Result<Schedule, TargetError> {
+        self.entries.get(parent).map_or_else(
+            || Ok(Schedule::first(&self.params, time)),
+            |p| p.schedule(&self.params),
+        )
     }
 
     /// The `share_bits` a child of `parent` must carry under a header with `header_bits` (§5.3).
     pub fn share_bits_after(&self, parent: &ShareId, header_bits: u32) -> Result<u32, Invalid> {
-        let ancestry = if *parent == self.chain_id {
+        let behind = if *parent == self.chain_id {
             None
         } else {
             let p = self.entries.get(parent).ok_or(Invalid::Height)?;
-            Some(Ancestry {
-                anchor_time: p.share.data.anchor_time,
-                parent_height: p.height,
-                parent_time: p.time,
-            })
+            Some(p.schedule(&self.params)?.behind)
         };
-        Ok(target::share_bits(&self.params, ancestry, header_bits)?)
+        Ok(target::share_bits(&self.params, behind, header_bits)?)
     }
 
     /// The median of the times of `parent` and its up to 10 ancestors of height 1 or more (§5.6); `None` for the
     /// genesis (the first share has no lower bound).
     pub fn median_time_after(&self, parent: &ShareId) -> Option<u64> {
-        let mut times = Vec::with_capacity(11);
+        let most = usize::from(self.params.median_shares);
+        let mut times = Vec::with_capacity(most);
         let mut cur = *parent;
-        while times.len() < 11 {
+        while times.len() < most {
             let Some(e) = self.entries.get(&cur) else {
                 break;
             };
             times.push(e.time);
             cur = e.parent;
         }
-        if times.is_empty() {
-            return None;
-        }
-        // Oldest first, as [BLK-7]'s median: element n / 2 of the sorted values.
-        times.reverse();
-        Some(ltr_consensus::validation::median_time_past(&times))
+        // As [BLK-7]'s median: element n / 2 of the sorted values.
+        times.sort_unstable();
+        times.get(times.len() / 2).copied()
     }
 
     /// The uncles a miner on `parent` may name, the 4 oldest (lowest height, then lowest id), ascending by id
@@ -868,22 +989,52 @@ impl ShareChain {
         Ok(())
     }
 
+    /// What the chain decides for a new share on `parent` with the main parent `main`: its share data, and the outputs of
+    /// its coinbase (§6.2). `time` is its header's, which only the first share's data name (§5.3). An error if no share on
+    /// that parent and that main parent can be valid.
+    pub fn next_share(
+        &mut self,
+        parent: ShareId,
+        main: &MainParent,
+        payout: PayoutLock,
+        uncles: Vec<ShareId>,
+        time: u64,
+        coinbase_value: u64,
+    ) -> Result<(ShareData, Vec<(PayoutLock, u64)>), Invalid> {
+        if !main.after_start {
+            return Err(Invalid::BeforeStart);
+        }
+        check_value(coinbase_value, main)?;
+        let mh = main.height.checked_add(1).ok_or(Invalid::Height)?;
+        self.check_depth(&parent, mh)?;
+        let share_bits = self.share_bits_after(&parent, main.child_bits)?;
+        let height = self.height_of(&parent).ok_or(Invalid::Height)? + 1;
+        let schedule = self.schedule_after(&parent, time)?;
+        let outs = self.payouts(&parent, payout, target::weight(share_bits)?, coinbase_value)?;
+        let data = ShareData {
+            parent,
+            height,
+            uncles,
+            payout,
+            coinbase_value,
+            share_bits,
+            behind: schedule.behind,
+            latest_time: schedule.latest_time,
+        };
+        Ok((data, outs))
+    }
+
     /// Build the share and the block a miner hashes for `t` (unmined: nonce 0). The split, the targets and the
     /// commitment follow from the chain.
     pub fn build(&mut self, t: &Template) -> Result<(Share, Block), Invalid> {
-        let share_bits = self.share_bits_after(&t.parent, t.main.child_bits)?;
-        let height = self.height_of(&t.parent).ok_or(Invalid::Height)? + 1;
-        let data = ShareData {
-            parent: t.parent,
-            height,
-            uncles: t.uncles.clone(),
-            payout: t.payout,
-            coinbase_value: t.coinbase_value,
-            share_bits,
-            anchor_time: self.anchor_time_after(&t.parent, t.time),
-        };
-        let w_s = target::weight(share_bits)?;
-        let outs = self.payouts(&t.parent, t.payout, w_s, t.coinbase_value)?;
+        let (data, outs) = self.next_share(
+            t.parent,
+            &t.main,
+            t.payout,
+            t.uncles.clone(),
+            t.time,
+            t.coinbase_value,
+        )?;
         let item =
             witness_item(&self.chain_id, &data, &t.extranonce).ok_or(Invalid::WitnessItem)?;
         let mh = t.main.height.checked_add(1).ok_or(Invalid::Height)?;
@@ -1025,9 +1176,10 @@ impl ShareChain {
             .height
             .checked_add(1)
             .ok_or_else(|| invalid(Invalid::Height))?;
+        check_value(d.coinbase_value, &mp).map_err(invalid)?;
         self.check_schedule(share).map_err(invalid)?;
         self.check_median(share).map_err(invalid)?;
-        self.check_depth(share, mh).map_err(invalid)?;
+        self.check_depth(&share.data.parent, mh).map_err(invalid)?;
         // Step 5: the uncles.
         let mut uncle_info = Vec::with_capacity(d.uncles.len());
         for uid in &d.uncles {
@@ -1052,14 +1204,23 @@ impl ShareChain {
         Ok((mh, weight, uncle_info, mp))
     }
 
-    /// §5.1 and §5.3: the time the schedule counts from, and the share target it gives.
+    /// §5.3: how far it is behind the schedule, the latest time, and the share target.
     fn check_schedule(&self, share: &Share) -> Result<(), Invalid> {
         let d = &share.data;
-        let anchor_time = self.anchor_time_after(&d.parent, share.header.time);
-        if d.anchor_time != anchor_time {
-            return Err(Invalid::AnchorTime {
-                expected: anchor_time,
-                found: d.anchor_time,
+        let Schedule {
+            behind,
+            latest_time,
+        } = self.schedule_after(&d.parent, share.header.time)?;
+        if d.behind != behind {
+            return Err(Invalid::Behind {
+                expected: behind,
+                found: d.behind,
+            });
+        }
+        if d.latest_time != latest_time {
+            return Err(Invalid::LatestTime {
+                expected: latest_time,
+                found: d.latest_time,
             });
         }
         let expected = self.share_bits_after(&d.parent, share.header.bits)?;
@@ -1083,9 +1244,9 @@ impl ShareChain {
         }
     }
 
-    /// §5.7, rule 3: a main parent not too far below the parent's.
-    fn check_depth(&self, share: &Share, mh: u32) -> Result<(), Invalid> {
-        let parent_mh = self.entries.get(&share.data.parent).map_or(0, |p| p.mh);
+    /// §5.7, rule 3: a main parent not too far below that of the parent, whose child has the main height `mh`.
+    fn check_depth(&self, parent: &ShareId, mh: u32) -> Result<(), Invalid> {
+        let parent_mh = self.entries.get(parent).map_or(0, |p| p.mh);
         if u64::from(mh) + u64::from(self.params.main_parent_depth) < u64::from(parent_mh) {
             return Err(Invalid::MainParentTooOld { mh, parent_mh });
         }
@@ -1099,14 +1260,31 @@ impl ShareChain {
         if !item_commits_to(&share.cb_witness, &self.chain_id, d) {
             return Err(Invalid::WitnessItem);
         }
-        let cb = coinbase::build(&outs, &share.cb_witness, mh);
-        if coinbase::fold(&cb.txid().0, &share.txid_branch) != share.header.merkle_root {
-            return Err(Invalid::MerkleRoot);
+        is_in_header(share, &outs, mh)
+    }
+
+    /// Step 6 for the stored share `id` while it is not known yet which shares before it are main blocks: whether its
+    /// coinbase is the one its header was hashed with for any `K_eff` there can be. Nothing of it is kept.
+    fn check_coinbase_early(&self, id: &ShareId) -> Result<(), Invalid> {
+        let e = self.entries.get(id).ok_or(Invalid::Parent)?;
+        let d = &e.share.data;
+        let fits = |draw: Option<&Draw>| {
+            let floor = self.params.pot_floor;
+            let (outs, _) = split_from(draw, d.payout, e.weight, d.coinbase_value, floor)?;
+            is_in_header(&e.share, &outs, e.mh)
+        };
+        if d.parent == self.chain_id {
+            return fits(None);
         }
-        if coinbase::fold(&cb.wtxid().0, &share.wtxid_branch) != share.header.witness_root {
-            return Err(Invalid::WitnessRoot);
+        let window = self.add_window_up(&d.parent)?.window;
+        let mut found = Err(Invalid::MerkleRoot);
+        for k in k_effs(self.params.k) {
+            found = fits(Some(&Draw::new(&self.chain_id, &d.parent, &window, k)));
+            if found.is_ok() {
+                break;
+            }
         }
-        Ok(())
+        found
     }
 
     /// Step 7 of §7.1, the proof of work, and whether the share is a main block (step 8); with it, how many hashes by
@@ -1275,6 +1453,25 @@ impl ShareChain {
             .saturating_add(1)
     }
 
+    /// What this chain knows of `share`, which came as a part of another one (§5.5).
+    pub(crate) fn knows(&self, id: &ShareId, share: &Share) -> Known {
+        let Some(own) = self.entries.get(id) else {
+            return Known::Nothing;
+        };
+        let checked = own.height >= self.checked_from();
+        if checked && own.share != *share {
+            return Known::Refuted;
+        }
+        // The same header, and the same target it had to meet.
+        if own.share.data.share_bits != share.data.share_bits {
+            return Known::Nothing;
+        }
+        Known::Proved {
+            is_block: own.is_block,
+            checked,
+        }
+    }
+
     /// The work that the best share's chain can show for itself (§5.5), each share and each uncle it names at the height
     /// of its main parent if that is on the active main chain; and the main height from which on it is complete. What
     /// counts is the last two windows of shares, as far as they can be checked in full.
@@ -1376,10 +1573,11 @@ impl ShareChain {
             Some(p) => {
                 height == p.height + 1
                     && cum_work > p.cum_work
-                    && share.data.anchor_time == p.share.data.anchor_time
+                    && Ok(share.data.schedule()) == p.schedule(&self.params)
             }
             // Its parent is the genesis, or was dropped.
-            None => height == self.base && (height > 1 || parent == self.chain_id),
+            None if height == 1 => self.base == 1 && parent == self.chain_id,
+            None => height == self.base && check_oldest(&self.params, &share).is_ok(),
         };
         if !follows || self.entries.contains_key(&id) {
             return Err(DecodeError::Invalid("share out of order"));
@@ -1400,6 +1598,43 @@ impl ShareChain {
         };
         self.insert(id, entry);
         Ok(())
+    }
+
+    /// How far the latest time of any share here is beyond what the clock `now` allows. In a chain that was stored while
+    /// the clock was wrong, the schedule stands still until that time has come.
+    pub(crate) fn is_ahead_by(&self, now: u64) -> u64 {
+        let last = self.entries.values().map(Entry::latest).max();
+        (last.unwrap_or(0)).saturating_sub(self.clock_allows(now))
+    }
+
+    /// The latest time that a share may have by the clock `now` (§5.6).
+    fn clock_allows(&self, now: u64) -> u64 {
+        now.saturating_add(u64::from(self.params.future_limit))
+    }
+
+    /// Leave out every share that is ahead of the clock `now` ([`ShareChain::is_ahead_by`]) and all that is built on one or
+    /// names one as an uncle; how many.
+    pub(crate) fn leave_out_ahead(&mut self, now: u64) -> usize {
+        let limit = self.clock_allows(now);
+        let mut left = self.empty();
+        left.begin_at(self.base);
+        let mut out = HashSet::new();
+        for id in self.in_order() {
+            let Some(e) = self.entries.remove(&id) else {
+                continue;
+            };
+            let d = &e.share.data;
+            if e.latest() > limit
+                || out.contains(&d.parent)
+                || d.uncles.iter().any(|u| out.contains(u))
+            {
+                out.insert(id);
+            } else {
+                left.insert(id, e);
+            }
+        }
+        *self = left;
+        out.len()
     }
 
     /// Ids of the best share's chain for `getshares` (§8.2), as [P2P-4]: its last ten shares, then with the step
@@ -1492,6 +1727,7 @@ impl ShareChain {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -1509,5 +1745,152 @@ mod tests {
         assert_eq!((r.values.len(), r.order.len()), (2, 2));
         assert!(r.get(&id(0)).is_none());
         assert_eq!(r.get(&id(2)).as_deref(), Some(&2));
+    }
+
+    /// A main chain of one block.
+    struct One(MainParent);
+
+    impl MainView for One {
+        fn main_parent(&self, _: &BlockHash) -> Option<MainParent> {
+            Some(self.0)
+        }
+    }
+
+    /// An empty chain with the easiest targets, and a main block to build on.
+    fn easy() -> (ShareChain, MainParent) {
+        let mut params = ChainParams::testnet();
+        params.floor_bits = 0x207F_FFFF;
+        params.genesis_bits = 0x207F_FFFF;
+        let main = MainParent {
+            height: 9,
+            mtp: 1_000,
+            child_bits: 0x1D00_FFFF,
+            child_seed: BlockHash::ZERO,
+            child_subsidy: 0,
+            after_start: true,
+        };
+        (ShareChain::new(params, &BlockHash::ZERO), main)
+    }
+
+    /// The next share, at `time`.
+    fn add(chain: &mut ShareChain, main: MainParent, time: u64) -> Share {
+        let template = Template {
+            parent: chain.best,
+            main_parent: BlockHash::ZERO,
+            main,
+            payout: PayoutLock::new(1, [1; 32]).expect("a lock"),
+            uncles: Vec::new(),
+            time,
+            coinbase_value: 1,
+            extranonce: Vec::new(),
+            txs: Vec::new(),
+        };
+        let (mut share, _) = chain.build(&template).expect("a share");
+        let pow = ltr_consensus::testkit::Sha256dPow;
+        while chain.accept(share.clone(), &One(main), &pow, time).is_err() {
+            share.header.nonce += 1;
+        }
+        share
+    }
+
+    #[test]
+    fn a_stored_share_with_another_schedule_than_its_parent_gives_is_not_taken_back() {
+        let (mut chain, main) = easy();
+        let shares: Vec<Share> = (0..3)
+            .map(|i| add(&mut chain, main, 100_000 + 10 * i))
+            .collect();
+        // The id is that of the header alone, so only the schedule itself shows it.
+        let mut back = |from: u8, change: fn(&mut ShareData)| {
+            let second = shares[1].id();
+            let mut to = chain.empty();
+            to.begin_at(from.into());
+            let mut taken = Vec::new();
+            for share in &shares[usize::from(from) - 1..] {
+                let mut other = share.clone();
+                if share.id() == second {
+                    change(&mut other.data);
+                }
+                let entry = chain.entries.get_mut(&share.id()).expect("an entry");
+                entry.share = other;
+                let record = chain.record(&share.id()).expect("a record");
+                taken.push(to.restore(&record).is_ok());
+            }
+            taken
+        };
+        assert_eq!(back(1, |_| {}), [true; 3]);
+        assert_eq!(back(1, |d| d.latest_time += 1), [true, false, false]);
+        assert_eq!(back(1, |d| d.behind -= 1), [true, false, false]);
+        // Without its parent, what it says must be possible and its target the one that follows. Its latest time shows in
+        // its child.
+        assert_eq!(back(2, |_| {}), [true; 2]);
+        assert_eq!(back(2, |d| d.latest_time += 1), [true, false]);
+        assert_eq!(back(2, |d| d.behind += 1), [false; 2]);
+        assert_eq!(back(2, |d| d.share_bits -= 1), [false; 2]);
+    }
+
+    #[test]
+    fn a_stored_chain_does_not_begin_further_ahead_of_its_schedule_than_the_limit() {
+        let (mut chain, main) = easy();
+        for i in 0..3 {
+            add(&mut chain, main, 100_000 + 10 * i);
+        }
+        let third = chain.best;
+        let mut back = |ahead: i32| {
+            let entry = chain.entries.get_mut(&third).expect("an entry");
+            let d = &mut entry.share.data;
+            d.behind = -ahead;
+            let bits = target::share_bits(&chain.params, Some(d.behind), main.child_bits);
+            d.share_bits = bits.expect("a target");
+            let record = chain.record(&third).expect("a record");
+            let mut to = chain.empty();
+            to.params.ahead_limit = 5;
+            to.begin_at(3);
+            to.restore(&record).is_ok()
+        };
+        assert_eq!([0, 5, 6, 10].map(&mut back), [true, true, false, false]);
+    }
+
+    /// Who joins does not take a chain whose heights are ahead of the clock (§8.6). Who has it goes on, over a restart too.
+    #[test]
+    fn a_stored_chain_is_taken_back_whatever_its_heights_are() {
+        let (mut chain, main) = easy();
+        let ids: Vec<ShareId> = (0..3)
+            .map(|i| add(&mut chain, main, 100_000 + 10 * i).id())
+            .collect();
+        let mut to = chain.empty();
+        to.begin_at(1 << 40);
+        for (id, height) in ids[1..].iter().zip(1 << 40..) {
+            let entry = chain.entries.get_mut(id).expect("an entry");
+            (entry.height, entry.share.data.height) = (height, height);
+            let record = chain.record(id).expect("a record");
+            assert_eq!(to.restore(&record), Ok(()));
+        }
+        assert_eq!(
+            (to.best(), to.height(&to.best())),
+            (ids[2], Some((1 << 40) + 1))
+        );
+    }
+
+    #[test]
+    fn a_header_stands_for_one_share_where_the_own_chain_was_checked() {
+        let (mut chain, main) = easy();
+        let share = add(&mut chain, main, 100_000);
+        let at = share.id();
+        let mut other = share.clone();
+        other.data.coinbase_value = 2;
+        let mut lighter = share.clone();
+        lighter.data.share_bits = 0x1F00_FFFF;
+        let same = |checked| Known::Proved {
+            is_block: false,
+            checked,
+        };
+        assert_eq!(chain.knows(&id(1), &share), Known::Nothing);
+        assert_eq!(chain.knows(&at, &share), same(true));
+        assert_eq!(chain.knows(&at, &other), Known::Refuted);
+        // Below what was checked in full, the header alone is sure, and that its hash meets this target.
+        chain.base = 2;
+        assert_eq!(chain.knows(&at, &share), same(false));
+        assert_eq!(chain.knows(&at, &other), same(false));
+        assert_eq!(chain.knows(&at, &lighter), Known::Nothing);
     }
 }

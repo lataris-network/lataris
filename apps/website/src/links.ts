@@ -11,6 +11,20 @@ export const RELEASES_URL = `${REPO_URL}/releases`;
 /** The project's discussions, the community's place to ask and answer. */
 export const COMMUNITY_URL = `${REPO_URL}/discussions`;
 
+/** The project's issues: bugs and requests. */
+export const ISSUES_URL = `${REPO_URL}/issues`;
+
+/** The project's channels on other services. The Community page lists them, and no other page links to them:
+ * a channel that is not here is not the project's. */
+export const CHANNELS = {
+  x: "https://x.com/latarisnetwork",
+  /** One invitation that adds both the announcement channel and the chat. */
+  telegramBoth: "https://t.me/addlist/OprPWhfrIlFmMWQ0",
+  telegramChannel: "https://t.me/lataris_network",
+  telegramChat: "https://t.me/lataris_chat",
+  discord: "https://discord.gg/2T7rsguzX",
+} as const;
+
 /** The main network's wallet in the browser. */
 export const WEB_WALLET_URL = "https://wallet.lataris.com";
 

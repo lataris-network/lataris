@@ -13,7 +13,7 @@ use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use clap::parser::ValueSource;
@@ -60,6 +60,18 @@ mod small {
     pub(crate) const RANDOMX_CACHES: usize = 1;
 }
 
+/// The patch number of the release files that this program goes into (`patch` in their RELEASE.txt). The files of a
+/// version are replaced in place, so the version alone does not tell which ones run. For a whole new set of files,
+/// `scripts/release.sh --assemble --previous` refuses a release whose number is another one.
+const PATCH: u32 = 9;
+
+/// The version with [`PATCH`], for `--version` and the log. Peers and RPC clients are told the version alone.
+fn version() -> &'static str {
+    static VERSION: LazyLock<String> =
+        LazyLock::new(|| format!("{} (patch {PATCH})", env!("CARGO_PKG_VERSION")));
+    &VERSION
+}
+
 /// Tor's usual SOCKS5 port, for `--tor-only` without `--proxy` or `--onion` ([OPS-2]).
 const TOR_SOCKS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9050);
 /// i2pd's usual SOCKS5 port, for `--i2p-only` without `--proxy` or `--i2pproxy` ([OPS-2]).
@@ -67,7 +79,7 @@ const I2P_SOCKS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4
 
 #[derive(Parser, Debug)]
 #[allow(clippy::struct_excessive_bools)] // independent command-line switches
-#[command(name = "latarisd", version, about = "Lataris full node")]
+#[command(name = "latarisd", version = version(), about = "Lataris full node")]
 struct Args {
     /// Network: main, testnet or regtest. `devnet` is the same network as testnet, and the name
     /// its files use: its data directory is <datadir>/devnet/.
@@ -814,6 +826,7 @@ fn node_config(args: &Args, datadir: PathBuf) -> NodeConfig {
 
 #[allow(clippy::too_many_lines)] // startup, then shutdown in reverse order: one sequence
 async fn run(args: Args) -> Result<(), BoxError> {
+    tracing::info!("latarisd {} starts", version());
     let datadir = args
         .datadir
         .clone()

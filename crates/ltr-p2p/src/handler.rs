@@ -189,6 +189,8 @@ pub(crate) struct Handler {
     presync_secret: crate::presync::Secret,
     /// What peers may make this node hash ([P2P-30]).
     pow_budget: crate::powbudget::PowBudget,
+    /// Blocks of the filter index read for the filter header requests of all peers ([P2P-20]).
+    filter_reads: crate::util::TokenBucket,
     /// The budgets were divided for an engine without its JIT ([`crate::powbudget::PowBudget::slow_engine`]).
     pow_slow_engine: bool,
     /// How often this node proves its identity to peers that ask ([P2P-16] 2).
@@ -249,6 +251,7 @@ impl Handler {
         let dir = node.dir().to_path_buf();
         let limits = Limits::for_network(node.network());
         let config_inbound_budget = config.inbound_recv_budget;
+        let filter_reads_all = config.filter_reads_all;
         // [P2P-11]: every inbound socket the listener keeps open gets a floor of the budget.
         let inbound_sockets =
             Self::inbound_limit(&config).saturating_add(crate::INBOUND_ACCEPT_MARGIN);
@@ -359,6 +362,11 @@ impl Handler {
                 crate::powbudget::PowLimits::for_cores(
                     std::thread::available_parallelism().map_or(1, usize::from),
                 ),
+                now,
+            ),
+            filter_reads: crate::util::TokenBucket::new(
+                filter_reads_all.0.saturating_mul(1_000),
+                filter_reads_all.1,
                 now,
             ),
             pow_slow_engine: false,
@@ -485,9 +493,10 @@ impl Handler {
                     p.last_recv = now;
                     // [P2P-11]: in order, and only while the peer is ready; otherwise it waits,
                     // still counted against what the peer may send.
-                    if p.held.is_empty() && p.ready(serve, now) {
+                    let ready = p.held.is_empty() && p.ready(serve, now);
+                    if ready && self.filter_turn(peer, &command, now) {
                         self.process_message(peer, &command, size, frame);
-                    } else {
+                    } else if let Some(p) = self.peers.get_mut(&peer) {
                         p.held.push_back(Held {
                             command,
                             size,
@@ -560,6 +569,12 @@ impl Handler {
                     break;
                 }
                 let Some(h) = p.held.pop_front() else { break };
+                if !self.filter_turn(id, &h.command, now) {
+                    if let Some(p) = self.peers.get_mut(&id) {
+                        p.held.push_front(h);
+                    }
+                    break;
+                }
                 self.process_message(id, &h.command, h.size, h.frame);
             }
         }

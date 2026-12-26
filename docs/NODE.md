@@ -75,9 +75,13 @@ SHA-256 checksum that you supply (format in SPEC [P2P-28]; none ships with the n
   has less work than the stored one, and the message says to start once without it. No network has such a height
   today.
 - To check a node's whole UTXO set, compare `gettxoutsetinfo` with a node you trust at the same `bestblock`:
-  `hash_serialized`, `txouts` and `total_amount` must be equal. Useful after a hardware
-  problem. If they differ, start it once with `--reindex` (with `--profile small`, on a node that never pruned, add
+  `hash_serialized`, `txouts` and `total_amount` must be equal. Do this after a hardware problem, and once on a node
+  that ever ran out of disk space or reported a disk error while it ran files from before 2026-12-24: a failed write
+  could then leave wrong coins, and a start compares only the newest 6 blocks. If they differ, or if you have no other node
+  to compare with, start it once with `--reindex` (with `--profile small`, on a node that never pruned, add
   `--prune=0`); a pruning node syncs again from an empty data directory.
+  For the node of the desktop app, quit the app, run `latarisd --datadir <the app's data folder> --reindex` once
+  (`docs/DESKTOP.md`, "Data folder"), stop it when it has caught up, and open the app again.
 
 ## UTXO snapshots
 A new node can also start from a UTXO snapshot (SPEC [CHAIN-6]): `dumptxoutset <path>` writes one, and

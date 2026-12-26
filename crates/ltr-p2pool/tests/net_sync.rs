@@ -514,3 +514,38 @@ fn a_height_with_nothing_behind_it_is_believed_once() {
     assert!(net.linked(h, b), "it may have lost them");
     assert_eq!(asked.get(), 1);
 }
+
+#[test]
+fn a_named_peer_is_tried_at_all_its_addresses_and_at_the_new_one_when_it_has_moved() {
+    let mut net = Net::new(51, easy(50));
+    let mut config = net.config();
+    // Nobody passes an address on.
+    config.listen_port = 0;
+    let [a, b, moved] = [(); 3].map(|()| net.node(config.clone()));
+    let at = |net: &Net, n: usize| net.nodes[n].addr;
+    let nobody = ["203.0.113.1:47560", "203.0.113.2:47560"].map(|x| x.parse().unwrap());
+    let addrs = [nobody[0], at(&net, b), nobody[1]];
+    net.nodes[a].engine_mut().name_peer("b.example", &addrs);
+    let connected = |net: &Net| net.nodes[a].engine().is_connected_to("b.example");
+    assert!(!connected(&net));
+    assert!(net.until(5_000, connected).is_some());
+    // For a moment it is gone. The address that worked is the first to be tried.
+    net.run(1_000);
+    let dials = net.nodes[a].dials;
+    net.cut(b);
+    net.run(100);
+    assert!(net.until(5_000, connected).is_some());
+    assert_eq!(net.nodes[a].dials, dials + 1);
+    // It has gone for good. That is no reason to dial it all the time.
+    net.nodes[b].discarded = true;
+    net.cut(b);
+    net.run(600_000);
+    assert!(!connected(&net));
+    let tried = net.nodes[a].dials - dials;
+    assert!((150..250).contains(&tried), "{tried} times in ten minutes");
+    // Its name has another address now.
+    let addr = at(&net, moved);
+    net.nodes[a].engine_mut().name_peer("b.example", &[addr]);
+    assert!(net.until(5_000, connected).is_some());
+    assert!(net.linked(a, moved));
+}

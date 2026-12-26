@@ -432,6 +432,7 @@ refuses payouts and the wallet's options, and the payer listens on nothing.
 | One write to a miner | 10 s, then the connection is closed | (fixed) |
 | Consecutive refused requests or shares | 50, then the connection is closed (stale shares and shares over the per-parent cap do not count: the first are an ordinary race with a new block, the second met their target and make vardiff retarget at once) | (fixed) |
 | Shares above the share target (error 23) beyond the accepted ones: each adds one, each accepted share takes one back, never below zero | 50, then the connection is closed | (fixed) |
+| The same, of all connections of one IPv4 /24 or IPv6 /48 together, kept when they close; one is forgiven every 10 s | 200, then a connection from there that has not had a share accepted is closed at its next share, which is not hashed (error 31). One that has had a share accepted is judged by its own count alone: the work of that share is what its misses cost it | (fixed) |
 | Line from a miner | 4,096 bytes | (fixed) |
 | Jobs remembered per connection | 16 | (fixed) |
 

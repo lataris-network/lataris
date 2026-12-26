@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import { Route, Routes } from "react-router";
 import { Layout } from "./layout";
+import { CommunityPage } from "./pages/Community";
 import { CryptographyPage } from "./pages/Cryptography";
 import { DevelopersPage } from "./pages/Developers";
 import { DownloadPage } from "./pages/Download";
@@ -33,6 +34,7 @@ export const PAGES: Record<string, ComponentType> = {
   "/mining": MiningPage,
   "/testnet": TestnetPage,
   "/developers": DevelopersPage,
+  "/community": CommunityPage,
   "/status": StatusPage,
   "/faq": FaqPage,
 };

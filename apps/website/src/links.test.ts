@@ -5,7 +5,7 @@
 import { existsSync, statSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { PAGES } from "./App";
-import { COMMUNITY_URL, MAIN_EXPLORER_URL, RELEASES_URL, REPO_URL, REPORT_VULNERABILITY_URL, TESTNET_SERVICES, WEB_WALLET_URL } from "./links";
+import { CHANNELS, COMMUNITY_URL, ISSUES_URL, MAIN_EXPLORER_URL, RELEASES_URL, REPO_URL, REPORT_VULNERABILITY_URL, TESTNET_SERVICES, WEB_WALLET_URL } from "./links";
 import { ANDROID_RELEASED, ANDROID_SUMS_URL, DOWNLOAD_BASE, MACOS_SUMS_URL, downloadUrl, FILES, RELEASE_PAGE_URL, SHA256SUMS_URL } from "./release";
 import { siteHtml } from "./render.test-helpers";
 import { REPO, siteSources } from "./repo.test-helpers";
@@ -52,7 +52,7 @@ describe("every GitHub link the site renders resolves", () => {
     expect(github.length).toBeGreaterThan(30);
     for (const path of [...Object.keys(PAGES), "404"]) {
       const on = github.filter((l) => l.page === path).map((l) => l.href);
-      for (const href of [REPO_URL, RELEASES_URL, COMMUNITY_URL, REPORT_VULNERABILITY_URL, docUrl("docs")]) {
+      for (const href of [REPO_URL, RELEASES_URL, REPORT_VULNERABILITY_URL, docUrl("docs")]) {
         expect(on, `${path}: the footer's ${href}`).toContain(href);
       }
     }
@@ -61,7 +61,7 @@ describe("every GitHub link the site renders resolves", () => {
   it.each(github.map((l) => [l.href, l.page] as const).filter(([h], i, all) => all.findIndex(([x]) => x === h) === i))(
     "%s (on %s)",
     (href) => {
-      const fixed = [REPO_URL, RELEASES_URL, COMMUNITY_URL, REPORT_VULNERABILITY_URL, RELEASE_PAGE_URL];
+      const fixed = [REPO_URL, RELEASES_URL, COMMUNITY_URL, ISSUES_URL, REPORT_VULNERABILITY_URL, RELEASE_PAGE_URL];
       if (fixed.includes(href)) return;
       // A file of the release the desktop app's version names, or its SHA256SUMS (the files are attached by
       // the release, so no path in this repository stands for them).
@@ -93,7 +93,7 @@ describe("every GitHub link the site renders resolves", () => {
 });
 
 describe("no link leads anywhere unintended", () => {
-  it("every absolute address is the repository's, the main network's wallet and explorer, the testnet's services' or a public status page", () => {
+  it("every absolute address is the repository's, the main network's wallet and explorer, the testnet's services', a public status page, or one of the project's channels on the Community page", () => {
     const allowed = [
       "https://github.com/lataris-network/lataris",
       MAIN_EXPLORER_URL,
@@ -103,7 +103,10 @@ describe("no link leads anywhere unintended", () => {
       WEB_WALLET_URL,
       "https://db-ip.com",
     ];
-    const other = links.filter((l) => /^[a-z]+:/i.test(l.href) && !allowed.some((a) => l.href.startsWith(a)));
+    const channels: readonly string[] = Object.values(CHANNELS);
+    const other = links.filter(
+      (l) => /^[a-z]+:/i.test(l.href) && !allowed.some((a) => l.href.startsWith(a)) && !(l.page === "/community" && channels.includes(l.href)),
+    );
     expect(other).toEqual([]);
   });
 

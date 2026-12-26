@@ -12,18 +12,27 @@
 //!   it claims that lock with any x shown at the address, and takes back after T2 what is unspent
 //!   there (only the maker's key can).
 //!
-//! A source that does not answer is never "nothing there". One that makes a payment up stops a swap in
-//! which nothing is locked; an x proves itself.
+//! A source that does not answer is never "nothing there", nor is what a node shows that is not at its
+//! chain's tip, or for a swap from before a gap in the service's running only blocks of before it
+//! ([`Engine::at_tip`]). One that makes a payment up stops a swap in which nothing is locked;
+//! an x proves itself.
 
+use ltr_crypto::hash::sha256;
+
+use crate::allowance::sending;
 use crate::btc::build::{DUST_P2WPKH, HtlcSpend, refund_vsize};
 use crate::btc::fees::{FeeRate, fee_cap};
-use crate::chain::ChainId;
-use crate::engine::{BUMP_AFTER_BLOCKS, DONE_CONFIRMATIONS, Engine, is_passing, watchdog};
+use crate::chain::{ChainId, TipView};
+use crate::course::{self, Depth, Facts, Lock, May, Next};
+use crate::engine::settle::passing;
+use crate::engine::{BUMP_AFTER_BLOCKS, DONE_CONFIRMATIONS, Engine, watchdog};
 use crate::error::{Result, SwapError};
+use crate::lataris::LatarisChain;
 use crate::lataris::bump::LtrTxKind;
-use crate::record::{Found, LockOutPoint, State, SwapRecord, Watch};
-use crate::terms::Terms;
-use crate::timeouts::{Timeouts, refund_open};
+use crate::record::{Found, LockOutPoint, Role, State, SwapRecord, Watch};
+use crate::rounds::{BEFORE_GAP, gap_since};
+use crate::terms::{Direction, Terms};
+use crate::timeouts::{Timeouts, freshness, is_fresh, refund_open};
 
 /// Seconds between two looks at the addresses of a swap only watched, while nothing as large as the
 /// maker's lock is there and nothing is being claimed or refunded (else: every step).
@@ -44,12 +53,61 @@ pub(crate) enum Spent {
     /// Nobody spent it.
     No,
     /// Spent, not final yet.
-    Pending,
-    /// Spent for good: with x, or without (a refund).
+    Pending {
+        /// The transaction that spends it.
+        by: [u8; 32],
+        /// It shows x; `None` while the sources do not agree whether it does.
+        with_x: Option<bool>,
+        /// It is in a block.
+        mined: bool,
+    },
+    /// Spent for good, as deep as a lock has to be before it is claimed: with x, or without (a refund).
     Final {
         /// The spend shows x.
         with_x: bool,
     },
+}
+
+impl Spent {
+    /// The spend `by`, with `confirmations`, which is final at `depth`. `with_x` is `None` while the sources
+    /// do not agree whether it shows x: then it is not final.
+    pub(crate) fn judged(
+        by: [u8; 32],
+        with_x: Option<bool>,
+        confirmations: u64,
+        depth: u64,
+    ) -> Self {
+        match with_x {
+            Some(with_x) if confirmations >= depth => Self::Final { with_x },
+            _ => Self::Pending {
+                by,
+                with_x,
+                mined: confirmations > 0,
+            },
+        }
+    }
+}
+
+impl Spent {
+    /// Whether a refund can still take its place: nothing spends the output, or a transaction in no block does, such
+    /// as a refund that an older copy of the record sent. The taker's claim with x only if `against_x`.
+    pub(crate) const fn gives_way(self, against_x: bool) -> bool {
+        match self {
+            Self::No => true,
+            Self::Pending {
+                with_x,
+                mined: false,
+                ..
+            } => matches!(with_x, Some(false)) || against_x,
+            Self::Pending { .. } | Self::Final { .. } => false,
+        }
+    }
+}
+
+/// Whether a maker takes back its lock also against the taker's claim that waits to be mined, as [`course::next`]
+/// has it: not while the claim of the taker's lock, which is `settled` or not, is all that it needs.
+pub(crate) const fn against_x(settled: Option<bool>, t1_passed: bool) -> bool {
+    matches!(settled, Some(false)) || settled.is_none() && t1_passed
 }
 
 /// The outputs to keep of all that were found.
@@ -57,6 +115,82 @@ pub(crate) fn kept(mut all: Vec<Found>, agreed: u64) -> Vec<Found> {
     all.sort_by_key(|f| (f.value != agreed, u64::MAX - f.value));
     all.truncate(KEPT);
     all
+}
+
+/// What a look at a watched swap saw.
+#[derive(Clone, Copy, Debug)]
+#[allow(clippy::struct_excessive_bools)] // each is one thing that was looked at
+pub(crate) struct Look {
+    /// Both chains were read at their tips, and the address of the maker's lock.
+    pub whole: bool,
+    /// Nobody ever paid the maker's lock.
+    pub unused: bool,
+    /// The taker never paid its own.
+    pub unpaid: bool,
+    /// What is at the maker's lock.
+    pub open: Open,
+    /// The taker's lock is settled: claimed with x, or back.
+    pub settled: Option<bool>,
+    pub t1_passed: bool,
+    pub x_known: bool,
+}
+
+impl Look {
+    /// How the swap ends, if it does ([`course::next`]). In what is not a whole look a lock may be missed.
+    pub(crate) fn ending(self) -> Option<(State, &'static str)> {
+        let own = match self.open.held {
+            _ if self.unused => Lock::Never,
+            _ if !self.whole => Lock::Unclear,
+            // (Both: more than one was paid there, and the taker has one of them.)
+            Held::Nothing if self.open.claimed => Lock::Claimed(Depth::Final),
+            // (Also if x is known: from a claim that lost to the refund.)
+            Held::Nothing if self.open.refunded => Lock::Back(Depth::Final),
+            Held::Nothing if self.x_known => Lock::Claimed(Depth::Final),
+            Held::Nothing => Lock::Missing,
+            Held::Own | Held::Other => Lock::Open,
+        };
+        let other = match self.settled {
+            _ if self.unpaid => Lock::Never,
+            Some(claimed) if self.whole => {
+                if claimed {
+                    Lock::Claimed(Depth::Final)
+                } else {
+                    Lock::Back(Depth::Final)
+                }
+            }
+            _ => Lock::Unclear,
+        };
+        let facts = Facts {
+            state: State::Watching,
+            other_due: self.t1_passed,
+            x_public: self.x_known,
+            ..Facts::unlocked(Role::Maker, May::Never, own, other)
+        };
+        let next = course::next(&facts);
+        let Next::End(end) = next else { return None };
+        let why = if own == Lock::Never && other == Lock::Never {
+            "neither side's lock was ever paid"
+        } else {
+            end.why(Role::Maker)
+        };
+        Some((next.state(&facts), why))
+    }
+}
+
+/// Whether a maker that will not lock can give up its swap: only if both locks were read as never paid (`Ok(false)`).
+pub(crate) fn gives_up(taker_paid: &Result<bool>, own_used: impl FnOnce() -> Result<bool>) -> bool {
+    let seen = |paid: &Result<bool>| match paid {
+        Ok(false) => Lock::Never,
+        Ok(true) | Err(_) => Lock::Unclear,
+    };
+    let other = seen(taker_paid);
+    let own = if other == Lock::Never {
+        seen(&own_used())
+    } else {
+        Lock::Unclear
+    };
+    let facts = Facts::unlocked(Role::Maker, May::Never, own, other);
+    matches!(course::next(&facts), Next::End(_))
 }
 
 /// The pause after a look at `now`: `unpaid` if the taker never paid, `closed` once T1 passed.
@@ -72,45 +206,167 @@ pub(crate) const fn pause(unpaid: bool, closed: bool, now: u64, t1: u64) -> u64 
     }
 }
 
+/// An error if the Lataris node says that it is still catching up.
+pub(crate) fn lataris_at_tip(ltr: &dyn LatarisChain) -> Result<()> {
+    if ltr.at_tip()? {
+        Ok(())
+    } else {
+        Err(SwapError::Refused(
+            "the Lataris node has not caught up with its chain".into(),
+        ))
+    }
+}
+
+/// An error if the tip of `view` is older than `limit` seconds at `now`.
+pub(crate) fn recent(view: &TipView, now: u64, limit: u64) -> Result<()> {
+    if is_fresh(view, now, limit) {
+        Ok(())
+    } else {
+        Err(SwapError::Refused(format!(
+            "the newest {:?} block is too old: what it does not show may still be there",
+            view.chain
+        )))
+    }
+}
+
+/// An error unless `view` is younger than `gap`, when the service ran again: a node put back together with
+/// the records shows its chain as it was then, and the maker may have locked since.
+pub(crate) fn younger(view: &TipView, gap: Option<u64>) -> Result<()> {
+    if gap.is_none_or(|g| view.mtp_min > g) {
+        Ok(())
+    } else {
+        Err(SwapError::Refused(format!(
+            "the {:?} blocks may all be from before this service stood still: what they do not show may \
+             still be there",
+            view.chain
+        )))
+    }
+}
+
 impl Engine {
-    /// When the swap began: no lock of it is older.
-    fn began(rec: &SwapRecord) -> u64 {
-        rec.log.first().map_or(0, |l| l.time)
+    /// When the gap in the service's running was noted before which `rec` was accepted, if there was one.
+    fn gap(&self, rec: &SwapRecord) -> Result<Option<u64>> {
+        gap_since(self.rounds.as_ref(), rec.n, || self.time())
+    }
+
+    /// An error unless `chain` is read at its tip for `rec`: its newest block is recent, the node has every
+    /// block it knows of, and they go on after the last gap the swap is from before ([`younger`]). What is
+    /// not there in an older view may be there all the same.
+    fn at_tip(&self, rec: &SwapRecord, chain: ChainId) -> Result<()> {
+        if chain == ChainId::Bitcoin {
+            self.btc.at_tip()?;
+        } else {
+            lataris_at_tip(&*self.ltr)?;
+        }
+        let view = self.view(chain)?;
+        let limit = freshness(chain, self.networks);
+        recent(&view, self.clock.now(), limit)?;
+        younger(&view, self.gap(rec)?)
     }
 
     /// Whether anybody ever paid the address of the maker's lock, any amount, spent or not, mempool
-    /// included: one source showing it is enough. An error if that cannot be read as far back as the
-    /// swap began.
+    /// included: one source showing it is enough. An error if that cannot be read up to the chain's tip.
     pub(crate) fn own_address_used(&self, rec: &SwapRecord, terms: &Terms) -> Result<bool> {
-        match terms.direction.c2() {
+        let c2 = terms.direction.c2();
+        let at_tip = self.at_tip(rec, c2);
+        let used = match c2 {
             ChainId::Bitcoin => self
                 .btc
-                .ever_listed(&terms.btc_script_pubkey, Self::began(rec)),
-            _ => Ok(!self.ltr.find_tree_outputs(&terms.lataris_root)?.is_empty()),
+                .ever_listed(&terms.btc_script_pubkey, terms.bitcoin_since())?,
+            _ => !self.ltr.find_tree_outputs(&terms.lataris_root)?.is_empty(),
+        };
+        if used {
+            Ok(true)
+        } else {
+            at_tip.map(|()| false)
         }
     }
 
-    /// Whether the taker ever paid its lock (the agreed amount), spent or not, mempool included.
+    /// Whether the taker ever paid its lock (the agreed amount), spent or not, mempool included; an error
+    /// as for [`Self::own_address_used`].
     fn taker_ever_paid(&self, rec: &SwapRecord, terms: &Terms) -> Result<bool> {
+        let at_tip = self.at_tip(rec, terms.direction.c1());
         if self.taker_lock_seen(terms)? {
             return Ok(true);
         }
-        if terms.direction.c1() == ChainId::Bitcoin {
-            self.btc.looks_back_to(Self::began(rec))?;
-        }
+        at_tip?;
         Ok(false)
     }
 
     /// This maker locks nothing, for the reason `why`: the swap ends at once if neither lock was ever
     /// paid; if one was, or that cannot be read, it is watched.
     pub(crate) fn maker_ends(&self, rec: &mut SwapRecord, terms: &Terms, why: &str) {
-        let paid = self
-            .taker_ever_paid(rec, terms)
-            .and_then(|paid| Ok(paid || self.own_address_used(rec, terms)?));
-        if matches!(paid, Ok(false)) {
+        let paid = self.taker_ever_paid(rec, terms);
+        if gives_up(&paid, || self.own_address_used(rec, terms)) {
             self.set_state(rec, State::Abandoned, why);
         } else {
             self.start_watching(rec, why);
+        }
+    }
+
+    /// Whether this maker may lock for `rec`: not if it was accepted before a gap in the service's running
+    /// ([`crate::rounds`]). Then it is only watched from here on.
+    pub(crate) fn may_lock(&self, rec: &mut SwapRecord) -> Result<bool> {
+        let may = self.gap(rec)?.is_none();
+        if !may {
+            self.start_watching(rec, BEFORE_GAP);
+        }
+        Ok(may)
+    }
+
+    /// Whether this maker cannot have locked for `rec`, a swap from before a gap in the service's running: it
+    /// locks only once the taker's lock has the agreed confirmations, and blocks of after the gap show fewer
+    /// (or no lock). An error while that cannot be read yet. Seen once, it stays true, for the maker does not
+    /// lock for this swap any more: so it is kept ([`Watch::never_locked`]).
+    fn never_locked(&self, rec: &SwapRecord, terms: &Terms) -> Result<bool> {
+        if rec.watch.as_ref().is_some_and(|w| w.never_locked) {
+            return Ok(true);
+        }
+        let c1 = terms.direction.c1();
+        // (First the tip, then the lock: a block in between adds a confirmation.)
+        self.at_tip(rec, c1)?;
+        let lock = self.find_lock(terms, c1, terms.amount_c1)?;
+        Ok(lock.is_none_or(|(_, conf)| conf < u64::from(terms.confirmations_c1)))
+    }
+
+    /// Keep in `rec` that this maker cannot have locked for it, if it can be asked for the taker's early way
+    /// out: later the taker's lock is too deep to tell. (What cannot be read is noted by the rest of the look.)
+    fn note_never_locked(&self, rec: &mut SwapRecord, terms: &Terms) {
+        let never = terms.direction == Direction::SellLtrForBtc
+            && matches!(self.gap(rec), Ok(Some(_)))
+            && matches!(self.never_locked(rec, terms), Ok(true));
+        if never && let Some(w) = rec.watch.as_mut() {
+            w.never_locked = true;
+        }
+    }
+
+    /// Refuses the taker's early way out unless this maker never locked for `rec`, which leaves the taker with
+    /// both coins otherwise: by its record and the address of its lock, and after a gap in the service's
+    /// running, when the record may be an older copy, by [`Self::never_locked`].
+    pub(crate) fn may_cosign_abort(&self, rec: &SwapRecord, terms: &Terms) -> Result<()> {
+        let refused = |why: &str| {
+            Err(SwapError::Refused(format!(
+                "{why}: no early abort, wait until the refund opens (T1)"
+            )))
+        };
+        let used = self.own_address_used(rec, terms);
+        if matches!(used, Ok(true)) {
+            return refused("coins were paid to this maker's lock");
+        }
+        let never = match self.gap(rec) {
+            Ok(None) => used.map(|_| true),
+            Ok(Some(_)) => self.never_locked(rec, terms),
+            Err(e) => Err(e),
+        };
+        match never {
+            Ok(true) => Ok(()),
+            Ok(false) => refused(
+                "this maker's service stood still since the swap was accepted, and it may have locked before",
+            ),
+            Err(e) => Err(SwapError::Refused(format!(
+                "whether this maker has locked is not known yet ({e}): ask again in some minutes, or wait until \
+                 the refund opens (T1)"
+            ))),
         }
     }
 
@@ -125,7 +381,12 @@ impl Engine {
         Ok(match terms.direction.c2() {
             ChainId::Bitcoin => self
                 .btc
-                .outputs_of(&terms.btc_script_pubkey)?
+                .outputs_of(
+                    &terms.btc_script_pubkey,
+                    terms.bitcoin_since(),
+                    terms.amount_c2,
+                    KEPT,
+                )?
                 .into_iter()
                 .map(|(outpoint, value)| Found {
                     lock: LockOutPoint::Bitcoin { outpoint },
@@ -146,43 +407,54 @@ impl Engine {
         })
     }
 
-    /// Whether `lock` is spent: for good once a spend with x is in a block (only the claimer's key makes
-    /// one), or another is as deep as a refund has to be.
-    fn spent(&self, terms: &Terms, lock: &LockOutPoint, agreed: u32) -> Result<Spent> {
-        let (chain, confirmations) = match lock {
+    /// Whether `lock` is spent, and for good ([`Self::final_depth`]): with x, by any version of the claim
+    /// (only the claimer's key makes one), or without. A reorganisation of fewer blocks could put the other
+    /// side's spend in its place.
+    pub(crate) fn spent(&self, terms: &Terms, lock: &LockOutPoint, agreed: u32) -> Result<Spent> {
+        self.spent_as(terms, lock, agreed, |_| None)
+    }
+
+    /// The same; `known` says of a transaction whether it shows x, if this side knows that itself.
+    pub(crate) fn spent_as(
+        &self,
+        terms: &Terms,
+        lock: &LockOutPoint,
+        agreed: u32,
+        known: impl Fn(&[u8; 32]) -> Option<bool>,
+    ) -> Result<Spent> {
+        let (chain, by, with_x, confirmations) = match lock {
             LockOutPoint::Bitcoin { outpoint } => {
-                let Some(tx) = self.btc.find_spend(outpoint)? else {
+                let Some((by, with_x)) = self.btc.spend_shown(outpoint, &terms.hash_lock)? else {
                     return Ok(Spent::No);
                 };
-                (ChainId::Bitcoin, self.btc.confirmations(&tx.txid())?)
+                let confirmations = self.btc.confirmations(&by)?;
+                (ChainId::Bitcoin, by, with_x, confirmations.unwrap_or(0))
             }
             LockOutPoint::Lataris { outpoint } => {
-                let Some(spend) = self.ltr.find_spend(outpoint)? else {
+                let Some(s) = self.ltr.find_spend(outpoint)? else {
                     return Ok(Spent::No);
                 };
-                (ChainId::Lataris, Some(u64::from(spend.confirmations)))
+                let shows = |x: [u8; 32]| sha256(&x).to_bytes() == terms.hash_lock;
+                let with_x = Some(s.preimage.is_some_and(shows));
+                (ChainId::Lataris, s.txid, with_x, u64::from(s.confirmations))
             }
         };
-        let with_x = self.find_preimage(terms, lock)?.is_some();
-        let depth = if with_x {
-            DONE_CONFIRMATIONS
-        } else {
-            self.refund_depth(chain, agreed)
-        };
-        Ok(if confirmations.is_some_and(|c| c >= depth) {
-            Spent::Final { with_x }
-        } else {
-            Spent::Pending
-        })
+        let depth = self.final_depth(chain, agreed);
+        let with_x = known(&by).or(with_x);
+        Ok(Spent::judged(by, with_x, confirmations, depth))
     }
 
     /// Whether the taker's lock is settled: `Some(true)` once it is claimed with x, `Some(false)` once
-    /// every payment of the agreed amount is back with the taker (or there is none).
+    /// every payment of the agreed amount is back with the taker (or enough sources show none).
     fn taker_settled(&self, terms: &Terms) -> Result<Option<bool>> {
         let locks: Vec<LockOutPoint> = match terms.direction.c1() {
             ChainId::Bitcoin => self
                 .btc
-                .lock_facts(&terms.btc_script_pubkey, Some(terms.amount_c1))?
+                .lock_facts(
+                    &terms.btc_script_pubkey,
+                    Some(terms.amount_c1),
+                    terms.bitcoin_since(),
+                )?
                 .into_iter()
                 .map(|f| LockOutPoint::Bitcoin {
                     outpoint: f.outpoint,
@@ -198,12 +470,13 @@ impl Engine {
                 })
                 .collect(),
         };
-        let mut open = false;
+        // (A source that does not answer shows no lock either: that is an error here.)
+        let mut open = locks.is_empty() && self.taker_lock_seen(terms)?;
         for lock in &locks {
             match self.spent(terms, lock, terms.confirmations_c1)? {
                 Spent::Final { with_x: true } => return Ok(Some(true)),
                 Spent::Final { with_x: false } => {}
-                Spent::No | Spent::Pending => open = true,
+                Spent::No | Spent::Pending { .. } => open = true,
             }
         }
         Ok((!open).then_some(false))
@@ -245,69 +518,63 @@ impl Engine {
              claimed or refunded"
                 .into(),
         );
-        let mut watch = rec.watch.clone().unwrap_or_default();
         let now = self.clock.now();
         // A whole look when one is due; between two, what the last one found.
-        let looked = if now >= watch.next {
+        let due = rec.watch.as_ref().is_none_or(|w| now >= w.next);
+        // Nothing ends by what a node shows that is behind, and the next look comes soon.
+        let at_tip = due && {
+            let both = self
+                .at_tip(rec, terms.direction.c1())
+                .and_then(|()| self.at_tip(rec, terms.direction.c2()));
+            passing(rec, both)?.is_some()
+        };
+        let looked = if due {
+            self.note_never_locked(rec, terms);
             passing(rec, self.found_at_own(terms))?
         } else {
             None
         };
-        if let Some(all) = &looked {
-            watch.found = kept(all.clone(), terms.amount_c2);
+        if let (Some(all), Some(w)) = (&looked, rec.watch.as_mut()) {
+            w.found = kept(all.clone(), terms.amount_c2);
         }
-        rec.watch = Some(watch.clone());
+        let found = rec.watch.as_ref().map_or(Vec::new(), |w| w.found.clone());
 
-        let settled = self.watch_claim(rec, terms, &watch.found)?;
-        let open = self.watch_refunds(rec, terms, &watch.found)?;
+        let settled = self.watch_claim(rec, terms, &found)?;
+        let t1_passed = passing(rec, self.view(terms.direction.c1()))?
+            .is_some_and(|v| refund_open(terms.t1, &v));
+        let against_x = against_x(settled, t1_passed);
+        let open = self.watch_refunds(rec, terms, &found, against_x)?;
 
         let nothing_found = looked.as_ref().is_some_and(Vec::is_empty);
         let unpaid = match looked {
             Some(_) => passing(rec, self.taker_ever_paid(rec, terms))? == Some(false),
             None => false,
         };
-        if nothing_found
+        let unused = nothing_found
             && unpaid
-            && passing(rec, self.own_address_used(rec, terms))? == Some(false)
-        {
-            self.set_state(rec, State::Abandoned, "neither side's lock was ever paid");
-            return Ok(());
-        }
-        let t1_passed = passing(rec, self.view(terms.direction.c1()))?
-            .is_some_and(|v| refund_open(terms.t1, &v));
-        // With the taker's lock claimed nothing more is to be gained; else it may still be until T1.
-        if looked.is_some()
-            && open.held == Held::Nothing
-            && let Some(claimed) = settled
-            && (claimed || t1_passed)
-        {
-            let (state, why) = if claimed {
-                (State::Done, "the taker's lock is claimed")
-            } else if rec.preimage.is_some() {
-                (
-                    State::Abandoned,
-                    "the taker claimed this maker's lock and took its own back before it was claimed",
-                )
-            } else if open.refunded {
-                (
-                    State::Refunded,
-                    "refund confirmed; the taker has its lock back",
-                )
-            } else {
-                (
-                    State::Abandoned,
-                    "the taker's lock is settled, nothing is left here",
-                )
-            };
+            && passing(rec, self.own_address_used(rec, terms))? == Some(false);
+        let look = Look {
+            whole: at_tip && looked.is_some(),
+            unused,
+            unpaid,
+            open,
+            settled,
+            t1_passed,
+            x_known: rec.preimage.is_some(),
+        };
+        if let Some((state, why)) = look.ending() {
             self.set_state(rec, state, why);
             return Ok(());
         }
         if let Some(w) = rec.watch.as_mut() {
-            // The kit locks after the taker: without a payment of the taker nothing there is its own.
-            w.at_risk = open.held == Held::Own && !unpaid && (looked.is_some() || w.at_risk);
-            w.busy = w.at_risk || open.refunding || (rec.preimage.is_some() && settled.is_none());
+            let paid = looked.is_some().then_some(!unpaid);
+            open.note_in(w, paid, settled.is_some(), rec.preimage.is_some());
             if looked.is_some() {
-                let pause = pause(unpaid, t1_passed, now, terms.t1);
+                let pause = if at_tip {
+                    pause(unpaid, t1_passed, now, terms.t1)
+                } else {
+                    LOOK_SECS
+                };
                 w.next = now.saturating_add(pause);
             }
         }
@@ -334,24 +601,21 @@ impl Engine {
         let Some(x) = rec.preimage.filter(|_| settled.is_none()) else {
             return Ok(settled);
         };
-        let events = rec.log.len();
-        let r = if rec.claim.is_some() {
-            self.claiming(rec, terms)
-        } else {
-            self.maker_claim_c1(rec, terms, x)
-        };
+        let r = self.claim_watched(rec, terms, x);
         passing(rec, r)?;
-        if rec.state.is_final() {
-            // The end is decided for both locks together.
-            rec.state = State::Claiming;
-            rec.log.truncate(events);
-        }
         Ok(passing(rec, self.taker_settled(terms))?.flatten())
     }
 
     /// Take back after T2 what is unspent at the address of the maker's lock, one output after the
-    /// other: those of the agreed amount first, then the largest that are worth their fee.
-    fn watch_refunds(&self, rec: &mut SwapRecord, terms: &Terms, found: &[Found]) -> Result<Open> {
+    /// other: those of the agreed amount first, then the largest that are worth their fee. `against_x`: also over a
+    /// claim with x that is in no block ([`against_x`]).
+    fn watch_refunds(
+        &self,
+        rec: &mut SwapRecord,
+        terms: &Terms,
+        found: &[Found],
+        against_x: bool,
+    ) -> Result<Open> {
         let mut open = Open::default();
         let view = self.view(terms.direction.c2());
         let due = match passing(rec, view)? {
@@ -360,9 +624,11 @@ impl Engine {
         };
         for f in found {
             let own = f.value == terms.amount_c2;
+            let mine = rec.watch.as_ref().and_then(|w| w.refunding) == Some(f.lock);
             let spent = passing(rec, self.spent(terms, &f.lock, terms.confirmations_c2))?;
             if let Some(Spent::Final { with_x }) = spent {
                 open.refunded |= own && !with_x;
+                open.claimed |= own && with_x;
                 continue;
             }
             if !own && passing(rec, self.worth_its_fee(rec, terms, f))? == Some(false) {
@@ -372,13 +638,11 @@ impl Engine {
             // One refund at a time: its fee is followed until it is final.
             if let (Some(height), Some(spent)) = (due, spent)
                 && !open.refunding
+                && (mine || spent.gives_way(against_x))
             {
-                let mine = rec.watch.as_ref().and_then(|w| w.refunding) == Some(f.lock);
-                if spent == Spent::No || mine {
-                    open.refunding = true;
-                    let r = self.refund_found(rec, terms, f, mine, height);
-                    passing(rec, r)?;
-                }
+                open.refunding = true;
+                let r = sending(|| self.refund_found(rec, terms, f, mine, height));
+                passing(rec, r)?;
             }
         }
         Ok(open)
@@ -465,17 +729,22 @@ pub(crate) struct Open {
     pub refunding: bool,
     /// An output as large as the maker's lock came back.
     pub refunded: bool,
+    /// The taker has claimed one.
+    pub claimed: bool,
 }
 
-/// `r`, or `None` with a note in `rec` when a source failed or disagreed, or a transaction was refused:
-/// the other parts of a step go on, and the next step tries again.
-fn passing<T>(rec: &mut SwapRecord, r: Result<T>) -> Result<Option<T>> {
-    match r {
-        Ok(v) => Ok(Some(v)),
-        Err(e) if is_passing(&e) => {
-            rec.attention.push(e.to_string());
-            Ok(None)
+impl Open {
+    /// What `w` keeps of the step: whether coins of the maker are at risk, and whether the next step goes on
+    /// at once. `paid` if this step saw whether the taker ever paid; `settled` if the taker's lock is.
+    pub(crate) fn note_in(self, w: &mut Watch, paid: Option<bool>, settled: bool, x_known: bool) {
+        if let Some(paid) = paid {
+            w.unpaid = !paid;
         }
-        Err(e) => Err(e),
+        // The kit locks after the taker: without a payment of the taker nothing there is its own.
+        let own = self.held == Held::Own && !w.unpaid;
+        // The limits say how much may be in swaps at once. This one is over for the taker; what a source
+        // still shows at the maker's lock is only taken back, at once, for the taker may know x.
+        w.at_risk = own && !settled;
+        w.busy = own || self.refunding || (x_known && !settled);
     }
 }

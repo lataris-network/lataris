@@ -23,6 +23,10 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 
+# How many files the process may have open; the same crate as ltr-node's.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["process", "std"] }
+
 [dev-dependencies]
 ltr-consensus = { workspace = true, features = ["testkit"] }
 # A real node behind `main_rpc`: its chainstate and its RPC dispatcher, in the test's own process.

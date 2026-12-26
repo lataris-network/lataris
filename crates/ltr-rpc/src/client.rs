@@ -24,11 +24,13 @@ pub struct Client {
 }
 
 /// The HTTP client of a node or a service. It connects directly, also to a server elsewhere: a proxy that
-/// the environment names (`ALL_PROXY` and the like) would be handed the password.
+/// the environment names (`ALL_PROXY` and the like) would be handed the password. It follows no redirect: a server that
+/// sends one has read the request, whatever happens at the other address.
 fn agent(timeout: Option<Duration>) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(5)))
         .timeout_global(timeout)
+        .max_redirects(0)
         .proxy(None)
         .build()
         .into()
@@ -129,26 +131,48 @@ impl Client {
 
     /// Call `method` with `params`: an array (positional) or an object (named).
     pub fn request(&self, method: &str, params: &Value) -> Result<Value, ClientError> {
-        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
-        let mut resp = match self
-            .agent
+        let authorization = self.header()?;
+        let sent = self.send(&authorization, method, params);
+        self.read(sent.map_err(|e| self.unanswered(&e))?)
+    }
+
+    /// [`Self::call`], for a caller to whom it matters whether the server can have read `params`. A failure says so:
+    /// `false` only if it is certain that no byte of the request left (there is no cookie to read, the server's name is
+    /// not known, nothing listens at its address), `true` for every other one, an answer and a timeout too.
+    pub fn call_or_unsent(
+        &self,
+        method: &str,
+        params: &[Value],
+    ) -> Result<Value, (ClientError, bool)> {
+        let authorization = self.header().map_err(|e| (e, false))?;
+        let sent = self.send(&authorization, method, &Value::Array(params.to_vec()));
+        let resp = sent.map_err(|e| (self.unanswered(&e), may_have_left(&e)))?;
+        self.read(resp).map_err(|e| (e, true))
+    }
+
+    fn send(
+        &self,
+        authorization: &str,
+        method: &str,
+        params: &Value,
+    ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        self.agent
             .post(&self.url)
-            .header("Authorization", self.header()?)
-            .send_json(&body)
-        {
-            Ok(r) => r,
-            Err(ureq::Error::StatusCode(401)) => {
-                return Err(ClientError::Connection(
-                    "authorization failed: wrong credentials or stale cookie".into(),
-                ));
+            .header("Authorization", authorization)
+            .send_json(json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }))
+    }
+
+    /// Why a request got no answer.
+    fn unanswered(&self, e: &ureq::Error) -> ClientError {
+        ClientError::Connection(match e {
+            ureq::Error::StatusCode(401) => {
+                "authorization failed: wrong credentials or stale cookie".into()
             }
-            Err(e) => {
-                return Err(ClientError::Connection(format!(
-                    "cannot reach {}: {e}",
-                    self.url
-                )));
-            }
-        };
+            e => format!("cannot reach {}: {e}", self.url),
+        })
+    }
+
+    fn read(&self, mut resp: ureq::http::Response<ureq::Body>) -> Result<Value, ClientError> {
         let v: Value = resp
             .body_mut()
             .with_config()
@@ -166,6 +190,16 @@ impl Client {
                     .to_owned(),
             }),
         }
+    }
+}
+
+/// Whether a request that failed with `e` may have reached the server. Only a connection that is being made is refused,
+/// and it is made before anything is sent.
+fn may_have_left(e: &ureq::Error) -> bool {
+    match e {
+        ureq::Error::HostNotFound => false,
+        ureq::Error::Io(io) => io.kind() != std::io::ErrorKind::ConnectionRefused,
+        _ => true,
     }
 }
 
@@ -223,6 +257,61 @@ mod tests {
         assert!(matches!(ask(500), Err(ClientError::Connection(_))));
         assert_eq!(ask(2000).unwrap(), json!("x".repeat(1000)));
         server.join().unwrap();
+    }
+
+    /// Whether the server can have read a request is said for certain only where nothing was sent: no cookie, no such
+    /// name, nothing listening. A server that answers, refuses, hangs up or is silent may have it.
+    #[test]
+    fn a_request_that_never_left_says_so() {
+        use std::io::{Read, Write};
+        /// A server that reads a request and answers `reply`; without one it keeps silent.
+        fn server(reply: Option<&'static str>) -> String {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/", l.local_addr().unwrap());
+            std::thread::spawn(move || {
+                let mut open = Vec::new();
+                for mut c in l.incoming().flatten() {
+                    let _ = c.read(&mut [0; 4096]);
+                    match reply {
+                        Some(r) => drop(c.write_all(r.as_bytes())),
+                        None => open.push(c),
+                    }
+                }
+            });
+            url
+        }
+        let ask = |url: &str, seconds: u64| {
+            let c = Client::with_user(url, "user", "password", Duration::from_secs(seconds));
+            let (e, may_have_left) = c.call_or_unsent("any", &[]).unwrap_err();
+            // The same failure as that of a plain call.
+            assert!(matches!(e, ClientError::Connection(_)), "{url}: {e}");
+            may_have_left
+        };
+        let off = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let nowhere = format!("http://{}/", off.local_addr().unwrap());
+        drop(off);
+        // Windows asks a closed port three times, for two seconds, before it says that nothing listens there.
+        assert!(!ask(&nowhere, 30));
+        let cookie = Path::new("/nonexistent/.cookie");
+        let c = Client::with_cookie(&nowhere, cookie, Duration::from_secs(1));
+        assert!(!c.call_or_unsent("any", &[]).unwrap_err().1);
+        let unauthorized = "HTTP/1.1 401 No\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        for reply in [Some(""), Some("no HTTP\r\n\r\n"), Some(unauthorized)] {
+            assert!(ask(&server(reply), 30), "{reply:?}");
+        }
+        assert!(ask(&server(None), 1), "silent");
+        // One that read the request and names another place, where nothing listens.
+        let elsewhere = format!(
+            "HTTP/1.1 302 Found\r\nlocation: {nowhere}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        );
+        assert!(ask(&server(Some(elsewhere.leak())), 30), "a redirect");
+        // An answer is one, also if it is an error.
+        let error = "HTTP/1.1 200 OK\r\ncontent-length: 35\r\nconnection: close\r\n\r\n\
+                     {\"error\":{\"code\":-26,\"message\":\"\"}}";
+        let c = Client::with_user(&server(Some(error)), "u", "p", Duration::from_secs(1));
+        let (e, may_have_left) = c.call_or_unsent("any", &[]).unwrap_err();
+        assert!(matches!(e, ClientError::Rpc { code: -26, .. }), "{e}");
+        assert!(may_have_left);
     }
 
     #[test]

@@ -13,11 +13,13 @@
 //! JSON-RPC quorum and their own engine, [`eth::engine::EvmEngine`].
 #![forbid(unsafe_code)]
 
+pub mod allowance;
 pub mod bip32;
 pub mod btc;
 pub mod chain;
 pub mod client;
 pub mod clock;
+mod course;
 pub mod engine;
 pub mod error;
 pub mod eth;
@@ -29,6 +31,7 @@ pub mod memo;
 pub mod net;
 pub mod protocol;
 pub mod record;
+pub mod rounds;
 pub mod store;
 pub mod tags;
 pub mod terms;

@@ -14,8 +14,9 @@ use crate::eth::record::{EthTxKind, EvmSwapRecord};
 use crate::eth::terms::{EvmDirection, EvmPair, EvmQuote, EvmTerms, TIMEOUTS_EVM};
 use crate::lataris::bump::LtrTxKind;
 use crate::record::{Role, State};
+use crate::rounds::may_accept;
 use crate::terms::Signed;
-use crate::timeouts::{Refusal, i2, is_fresh, refund_open};
+use crate::timeouts::{Refusal, i2, is_fresh};
 
 /// An acceptance checked against the chains ([`EvmEngine::maker_prepare`]), to be signed and stored
 /// by [`EvmEngine::maker_commit`].
@@ -31,6 +32,8 @@ pub struct EvmAcceptance {
     /// Where the search for the taker's Ethereum lock starts.
     from_block: u64,
     now: u64,
+    /// The same by the service's own time ([`crate::rounds`]).
+    time: u64,
 }
 
 impl EvmAcceptance {
@@ -173,6 +176,7 @@ impl EvmEngine {
                 .ok_or_else(|| SwapError::overflow("T2"))?,
             from_block: self.search_start()?,
             now,
+            time: self.time(),
             quote: q,
         })
     }
@@ -192,6 +196,7 @@ impl EvmEngine {
             t2,
             from_block,
             now,
+            time,
         } = prepared;
         // Once more: the chain reads of the preparation may have taken longer than the quote lasts.
         if self.clock.now() > q.expires {
@@ -205,6 +210,7 @@ impl EvmEngine {
         }
         let identity = self.keys.maker_identity()?;
         let (c1, c2) = (q.pair.direction.c1(), q.pair.direction.c2());
+        may_accept(self.rounds.as_ref(), time.max(self.clock.now()))?;
         let n = self.counter.next_index()?;
         let maker_eth = self.maker_address()?;
         let mut terms = EvmTerms {
@@ -294,32 +300,23 @@ impl EvmEngine {
         }
         match rec.state {
             State::Accepted => self.maker_wait_for_taker(rec, &terms),
-            State::Locked => self.maker_wait_for_preimage(rec, &terms),
-            State::Claiming => self.claiming(rec, &terms),
-            State::RefundPending | State::Refunding => {
-                // The taker may still claim C2 before the refund confirms: read x, claim C1.
-                match self.maker_find_preimage(rec, &terms) {
-                    Ok(Some(x)) => self.maker_claim_c1(rec, &terms, x),
-                    Ok(None) => self.refund(rec, &terms),
-                    Err(e) => {
-                        // Operators that differ on the own Ethereum lock do not hold its refund: the
-                        // contract refuses it once the lock is claimed.
-                        if let Some(p) = rec.eth_lock
-                            && terms.pair.direction == EvmDirection::SellLtr
-                        {
-                            self.refund_when_due(rec, &p, terms.t2);
-                        }
-                        Err(e)
-                    }
-                }
+            State::Locked | State::Claiming | State::RefundPending | State::Refunding => {
+                self.advance(rec, &terms)
             }
-            State::Done | State::Refunded | State::Abandoned | State::Watching => Ok(()),
+            State::Done | State::Refunded | State::Lost | State::Abandoned | State::Watching => {
+                Ok(())
+            }
         }
     }
 
     fn maker_wait_for_taker(&self, rec: &mut EvmSwapRecord, terms: &EvmTerms) -> Result<()> {
         if self.clock.now() > terms.lock_by {
             self.maker_ends(rec, terms, "lock_by passed: not locking");
+            return Ok(());
+        }
+        // This record may be an older copy, which does not know that the maker locked already or signed the
+        // taker's LTR back.
+        if !self.may_lock(rec)? {
             return Ok(());
         }
         // Unpaid: nothing of the taker's lock anywhere, mempool included, after fund_by and its
@@ -373,11 +370,15 @@ impl EvmEngine {
             }
         }
         // Never a second lock: this record may be an older copy, put back after the first was sent.
-        if self.own_lock_used(terms)? {
+        if self.own_lock_used(rec, terms)? {
             self.start_watching(
                 rec,
                 "this maker's lock was paid before, which this record does not explain: not locking",
             );
+            return Ok(());
+        }
+        // (The answers may have taken long.)
+        if !self.may_lock(rec)? {
             return Ok(());
         }
         match terms.pair.direction {
@@ -399,152 +400,6 @@ impl EvmEngine {
                 );
                 self.set_state(rec, State::Locked, "locked LTR");
                 self.send_ltr(rec, &raw, "Lataris lock")
-            }
-        }
-    }
-
-    fn maker_wait_for_preimage(&self, rec: &mut EvmSwapRecord, terms: &EvmTerms) -> Result<()> {
-        match terms.pair.direction {
-            EvmDirection::SellLtr => {
-                let Some(p) = rec.eth_lock else {
-                    return Err(SwapError::Store("locked without an Ethereum lock".into()));
-                };
-                // Before any reading the sources must agree on: one of them hiding the claim
-                // (or down, with two) must not keep the maker from x until T1.
-                if let Some(x) = self.eth_preimage_seen(rec, terms) {
-                    return self.maker_claim_c1(rec, terms, x);
-                }
-                self.refund_when_due(rec, &p, terms.t2);
-                match self.status_of(&p)? {
-                    Status::None => return self.own_lock_not_mined(rec, terms),
-                    // Final only in the decisive block, like every refund.
-                    Status::Refunded => return self.refund(rec, terms),
-                    Status::Claimed | Status::Locked => {}
-                }
-                if let Some(x) = self.maker_find_preimage(rec, terms)? {
-                    return self.maker_claim_c1(rec, terms, x);
-                }
-                if refund_open(terms.t2, &self.view(ChainId::Ethereum)?) {
-                    self.set_state(
-                        rec,
-                        State::RefundPending,
-                        "T2 passed and x was not revealed",
-                    );
-                    return self.refund(rec, terms);
-                }
-                Ok(())
-            }
-            EvmDirection::BuyLtr => {
-                if let Some(raw) = rec.ltr_lock.clone() {
-                    self.resend_ltr(rec, &raw)?;
-                    if rec.ltr_outpoint.is_none() {
-                        rec.ltr_outpoint = self
-                            .ltr
-                            .find_tree_outputs(&terms.lataris_root)?
-                            .into_iter()
-                            .find(|o| o.outpoint.txid == raw.txid)
-                            .map(|o| o.outpoint);
-                    }
-                    self.ltr_fee_step(rec, LtrTxKind::Lock, &raw, None)?;
-                }
-                if let Some(x) = self.maker_find_preimage(rec, terms)? {
-                    return self.maker_claim_c1(rec, terms, x);
-                }
-                if refund_open(terms.t2, &self.view(ChainId::Lataris)?) {
-                    self.set_state(
-                        rec,
-                        State::RefundPending,
-                        "T2 passed and x was not revealed",
-                    );
-                    return self.refund(rec, terms);
-                }
-                Ok(())
-            }
-        }
-    }
-
-    /// `x`, if the taker revealed it claiming the maker's lock: `Ok(None)` while that lock is not
-    /// claimed. Once the maker's Ethereum lock is claimed, x is read from the claim's log; while no
-    /// source shows it yet that is an error (the step notes it and tries again), never "nothing":
-    /// a claim seen always leads to x and the maker's own claim (review E, H1).
-    pub(crate) fn maker_find_preimage(
-        &self,
-        rec: &EvmSwapRecord,
-        terms: &EvmTerms,
-    ) -> Result<Option<[u8; 32]>> {
-        if let Some(x) = rec.preimage {
-            return Ok(Some(x));
-        }
-        match terms.pair.direction {
-            EvmDirection::SellLtr => {
-                let Some(p) = &rec.eth_lock else {
-                    return Ok(None);
-                };
-                if let Some(x) = self.eth_preimage_seen(rec, terms) {
-                    return Ok(Some(x));
-                }
-                if self.status_of(p)? != Status::Claimed {
-                    return Ok(None);
-                }
-                self.eth
-                    .preimage(&self.id_of(p), &terms.hash_lock, self.search_from(rec))?
-                    .map(Some)
-                    .ok_or_else(|| SwapError::Source {
-                        source_name: "ethereum".into(),
-                        detail: "the lock is claimed but no source shows the claim's x yet".into(),
-                    })
-            }
-            EvmDirection::BuyLtr => match &rec.ltr_outpoint {
-                Some(op) => self.ltr_preimage(terms, op),
-                None => Ok(None),
-            },
-        }
-    }
-
-    /// x from a claim of the maker's Ethereum lock that any one source shows
-    /// ([`crate::eth::quorum::EthQuorum::preimage_seen`]).
-    fn eth_preimage_seen(&self, rec: &EvmSwapRecord, terms: &EvmTerms) -> Option<[u8; 32]> {
-        let p = rec.eth_lock.as_ref()?;
-        self.eth
-            .preimage_seen(&self.id_of(p), &terms.hash_lock, self.search_from(rec))
-    }
-
-    /// Claim the taker's lock with `x`, at once (I4).
-    pub(crate) fn maker_claim_c1(
-        &self,
-        rec: &mut EvmSwapRecord,
-        terms: &EvmTerms,
-        x: [u8; 32],
-    ) -> Result<()> {
-        rec.preimage = Some(x);
-        match terms.pair.direction {
-            EvmDirection::SellLtr => {
-                let found = match rec.ltr_outpoint {
-                    Some(op) => Some(op),
-                    None => self.ltr_lock(terms, terms.ltr_amount()?)?.map(|(op, _)| op),
-                };
-                let Some(op) = found else {
-                    rec.attention
-                        .push("x is revealed but the taker's lock is not found".into());
-                    return Ok(());
-                };
-                rec.ltr_outpoint = Some(op);
-                let leaf = terms.lataris_tree(&*self.rules)?.maker;
-                let amount = terms.ltr_amount()?;
-                let (raw, plan) = self.ltr_leaf_spend(rec, op, amount, &leaf, Some(x), 0)?;
-                // After T1 the taker's refund competes with it.
-                self.follow_ltr(rec, LtrTxKind::Claim, &raw, Some(&plan), amount, terms.t1);
-                rec.ltr_claim = Some(raw.clone());
-                self.set_state(rec, State::Claiming, "x revealed: claiming the taker's LTR");
-                self.send_ltr(rec, &raw, "claim")
-            }
-            EvmDirection::BuyLtr => {
-                let Some(p) = rec.eth_lock else {
-                    rec.attention
-                        .push("x is revealed but the taker's lock is not known".into());
-                    return Ok(());
-                };
-                self.send_claim(rec, &p, &x)
             }
         }
     }

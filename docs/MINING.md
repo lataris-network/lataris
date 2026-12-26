@@ -34,6 +34,7 @@ no GPU miner: RandomX is built from the operations CPUs do best.
 |---|---|---|
 | Solo | your node's `getblocktemplate` / `submitblock` | your address, whole blocks |
 | Pool | a pool speaking the Lataris pool protocol v2 (`docs/POOL.md`) | the pool; it owes you by PPLNS |
+| Together, without an operator (test network and regtest only) | your node, and other miners' nodes of a share chain (`docs/P2POOL.md`) | every miner of the last 4,320 shares, directly in the block |
 
 ## 2. Solo mining
 
@@ -101,6 +102,9 @@ ltr-miner --network testnet --pool pool.example:47450 --user <your tlt1… addre
   step by the operator in the reference pool**; choose a pool operator you trust.
 - To run a pool: `docs/POOL.md` §11.
 
+**Without an operator.** On the test network and regtest, `ltr-miner --p2pool` mines together with others with no pool
+in between: the blocks pay every miner directly. `docs/P2POOL.md` says how to start it and what it needs.
+
 ## 4. What a node pays to check
 
 A node checks every header's RandomX hash in light mode: about 15 ms a header on a desktop, on every core during
@@ -142,5 +146,5 @@ so no time per block is given here.
   single ones); solo mining against an in-process regtest node that checks RandomX, through the library and
   through the binary; the binary's `--pool` mode against a scripted pool, and against
   pools that go silent, never answer a share, refuse a block, send no job, or change the key in the middle of a
-  session (`bins/ltr-miner/tests/pool_session.rs`).
+  session (`bins/ltr-miner/tests/pool_session.rs`); the binary's `--p2pool` mode (`docs/P2POOL.md` §7).
 - `cargo test -p ltr-pool`: the pool, including `ltr-miner`'s pool mode mining through it (`docs/POOL.md` §12).
