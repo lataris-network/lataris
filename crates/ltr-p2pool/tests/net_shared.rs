@@ -23,7 +23,7 @@ use cluster::{
     share, version, with_block,
 };
 use ltr_crypto::sha256;
-use ltr_p2pool::net::engine::{Config, Input};
+use ltr_p2pool::net::engine::{Config, Input, UPLOAD};
 use ltr_p2pool::net::message::{MAX_ANSWER, Message, RawBlock};
 use ltr_p2pool::{Share, ShareId};
 use ltr_primitives::{
@@ -451,8 +451,13 @@ fn wide(i: usize) -> Transaction {
 
 /// A share of `n` that is a main block of about 100 KB.
 fn large(net: &mut Net, n: usize) -> ShareId {
+    large_of(net, n, 10)
+}
+
+/// One of about ten times `txs` KB.
+fn large_of(net: &mut Net, n: usize, txs: usize) -> ShareId {
     let best = net.best(n);
-    let (mut s, mut b) = net.make_with(n, best, EASY_HEIGHT, 9, (0..10).map(wide).collect());
+    let (mut s, mut b) = net.make_with(n, best, EASY_HEIGHT, 9, (0..txs).map(wide).collect());
     mine_block(&mut s);
     b.header = s.header;
     let id = s.id();
@@ -515,6 +520,341 @@ fn peers_that_ask_for_blocks_all_the_time_do_not_keep_a_joiner_waiting() {
         let took = net.until(1_200_000, |n| n.best(new) == n.best(a));
         assert!(took.is_some_and(|t| t <= most), "{name}: {took:?} ms");
     }
+}
+
+/// Sixty hosts ask for blocks of 760 KB all the time: one round of blocks takes 43 seconds, longer than a peer may be
+/// silent. The chain is loaded beside the joiner's own, and six blocks with it.
+#[test]
+fn a_joiner_is_not_cut_off_beside_sixty_hosts_that_ask_for_large_blocks() {
+    let mut net = Net::new(1_450, easy(300));
+    let mut config = limited(&mut net, UPLOAD);
+    let a = net.node(config.clone());
+    net.history(a, 300);
+    let ids: Vec<ShareId> = (0..6).map(|_| large_of(&mut net, a, 76)).collect();
+    net.history(a, 620);
+    for i in 0..60 {
+        let h = net.hostile(hog(ids[..2].to_vec(), 100 + i));
+        net.connect(h, a);
+    }
+    net.run(70_000);
+    assert!(net.nodes[a].engine().chain().base() > 1);
+    config.listen_port = 0;
+    let new = net.node(config);
+    net.nodes[new].lacks.extend(ids.into_iter().map(BlockHash));
+    net.tip.time = net.clock().unix;
+    let tip = net.tip;
+    net.see(a, tip);
+    net.see(new, tip);
+    net.introduce(new, a);
+    let (mut took, start) = (None, net.ms);
+    while took.is_none() && net.ms < start + 900_000 {
+        took = net.until(10_000, |n| n.best(new) == n.best(a));
+        net.find(a, HARD);
+        assert!(net.ms < start + 30_000 || net.linked(new, a), "cut off");
+    }
+    let secs = (net.ms - start) / 1_000;
+    assert!(took.is_some() && secs <= 600, "{secs} s");
+}
+
+#[test]
+fn a_host_that_waits_is_given_a_message_every_ten_seconds() {
+    let mut net = Net::new(1_451, easy(300));
+    let config = limited(&mut net, UPLOAD);
+    let a = net.node(config);
+    let ids: Vec<ShareId> = (0..2).map(|_| large_of(&mut net, a, 76)).collect();
+    net.history(a, 600);
+    for i in 0..60 {
+        let h = net.hostile(hog(ids.clone(), 100 + i));
+        net.connect(h, a);
+    }
+    net.run(60_000);
+    // It asks for all shares, and for them again as soon as it has them. Its longest wait for a message:
+    let longest = Rc::new(Cell::new(0));
+    let most = Rc::clone(&longest);
+    let (mut last, mut left) = (None, 0);
+    let h = net.hostile(script(move |look, seen| {
+        let mut acts = Vec::new();
+        let ready = shake(&seen, &mut acts, 7);
+        let whole = *look.nodes[a].engine().chain().chain_id();
+        if let Seen::Got(l, m) = seen {
+            let ask = Message::GetShares {
+                locator: vec![whole],
+                stop: whole,
+            };
+            match m {
+                Message::Shares(ids) => left = ids.len(),
+                Message::Share(_) => left -= 1,
+                _ if ready => {}
+                _ => return acts,
+            }
+            most.set(most.get().max(look.ms - last.unwrap_or(look.ms)));
+            last = Some(look.ms);
+            if left == 0 {
+                acts.push(Act::Send(l, ask));
+            }
+        }
+        acts
+    }));
+    net.connect(h, a);
+    net.run(300_000);
+    let longest = longest.get();
+    assert!((5_000..12_000).contains(&longest), "{longest} ms");
+}
+
+/// A joiner whose connection ends again and again goes on where it was: with what has come, with the proofs of work it has
+/// computed, and with the blocks it waits for.
+#[test]
+fn a_joiner_keeps_what_it_has_loaded_when_its_connection_ends() {
+    let mut net = Net::new(1_460, easy(300));
+    // About 18 shares a second, after what may be given at once: a minute for the chain.
+    let mut config = limited(&mut net, 6_000);
+    let a = net.node(config.clone());
+    net.history(a, 600);
+    let blocks = [large(&mut net, a), large(&mut net, a)];
+    net.history(a, 320);
+    net.run(70_000);
+    let kept = net.nodes[a].engine().chain().len() as u64;
+    assert!(net.nodes[a].engine().chain().base() > 1);
+    config.listen_port = 0;
+    let new = net.node(config);
+    net.nodes[new].lacks.extend(blocks.map(BlockHash));
+    net.tip.time = net.clock().unix;
+    let tip = net.tip;
+    net.see(a, tip);
+    net.see(new, tip);
+    let mut cuts = 0;
+    for _ in 0..60 {
+        net.introduce(new, a);
+        if net.until(15_000, |n| n.best(new) == n.best(a)).is_some() {
+            break;
+        }
+        net.cut(new);
+        net.run(2_000);
+        cuts += 1;
+    }
+    assert_eq!(net.best(new), net.best(a), "never level");
+    let (got, s) = (
+        net.nodes[new].shares_received as u64,
+        net.nodes[new].engine().stats(),
+    );
+    assert!(cuts >= 3, "{cuts} cuts");
+    assert_eq!(net.nodes[new].blocks_received, blocks.len());
+    // What was under way when it ended comes twice, and the first answer, which showed that the chain is another one.
+    assert!(got <= kept + 500 + cuts * 100, "{got} shares for {kept}");
+    assert!(s.hashes_joining <= kept, "{} hashes", s.hashes_joining);
+}
+
+/// A pool's node that gives a long chain slowly, and one that is to join it; the length of the chain.
+fn slow_pool(seed: u64) -> (Net, usize, usize, usize) {
+    let mut net = Net::new(seed, easy(300));
+    let mut config = limited(&mut net, 6_000);
+    let a = net.node(config.clone());
+    net.history(a, 920);
+    net.run(70_000);
+    config.listen_port = 0;
+    let new = net.node(config);
+    net.tip.time = net.clock().unix;
+    let tip = net.tip;
+    net.see(a, tip);
+    net.see(new, tip);
+    let kept = net.nodes[a].engine().chain().len();
+    (net, a, new, kept)
+}
+
+#[test]
+fn peers_that_hang_up_in_the_middle_of_a_long_chain_do_not_cost_another_ones_part() {
+    let (mut net, a, new, kept) = slow_pool(1_462);
+    // Three chosen peers in turn give all but the last twenty shares of the chain at once, and are gone.
+    let hosts: Vec<usize> = (0..3)
+        .map(|_| {
+            net.hostile(script(move |look, seen| {
+                let mut acts = Vec::new();
+                let ready = shake(&seen, &mut acts, 7);
+                let chain = look.nodes[a].engine().chain();
+                match seen {
+                    Seen::Got(l, _) if ready => {
+                        acts.push(Act::Send(l, Message::ShareInv(vec![chain.best()])));
+                    }
+                    Seen::Got(l, Message::GetShares { locator, stop }) => {
+                        let ids = chain.answer(&locator, &stop, MAX_ANSWER);
+                        let last = ids.last() == Some(&chain.best());
+                        let given = ids.len() - if last { 20 } else { 0 };
+                        acts.push(Act::Send(l, Message::Shares(ids.clone())));
+                        let shares = ids[..given].iter().map(|id| chain.share(id).unwrap());
+                        acts.extend(shares.map(|s| Act::Send(l, share(s))));
+                        acts.extend(last.then_some(Act::Hang(l)));
+                    }
+                    _ => {}
+                }
+                acts
+            }))
+        })
+        .collect();
+    let before = net.nodes[new].shares_received;
+    let (mut level, mut others) = (false, 0);
+    for i in 0..30 {
+        net.introduce(new, a);
+        level = net.until(15_000, |n| n.best(new) == n.best(a)).is_some();
+        if level {
+            break;
+        }
+        net.cut(new);
+        net.nodes[a].discarded = i < hosts.len();
+        net.run(2_000);
+        if let Some(h) = hosts.get(i) {
+            let had = net.nodes[new].shares_received;
+            net.introduce(new, *h);
+            net.until(20_000, |n| n.linked(new, *h)).expect("connected");
+            net.until(60_000, |n| !n.linked(new, *h)).expect("it ends");
+            others += net.nodes[new].shares_received - had;
+            net.nodes[a].discarded = false;
+        }
+    }
+    assert!(level, "never level");
+    assert!(others > 3 * (kept - 100), "{others} shares of the others");
+    let got = net.nodes[new].shares_received - before - others;
+    assert!(got <= kept + 1_000, "{got} shares for {kept}");
+}
+
+#[test]
+fn nothing_is_kept_of_the_chain_of_a_peer_that_connected_by_itself() {
+    // A peer is gone in the middle of its chain and comes back; both times the joiner chose it, or it came by itself.
+    for chosen in [[true, true], [false, false], [false, true]] {
+        let (mut net, a, new, _) = slow_pool(1_463);
+        let (mut asked, from_the_start) = (0, Rc::new(Cell::new(0)));
+        let count = Rc::clone(&from_the_start);
+        let h = net.hostile(script(move |look, seen| {
+            let mut acts = Vec::new();
+            let ready = shake(&seen, &mut acts, 7);
+            let chain = look.nodes[a].engine().chain();
+            match seen {
+                Seen::Got(l, _) if ready => {
+                    acts.push(Act::Send(l, Message::ShareInv(vec![chain.best()])));
+                }
+                Seen::Got(l, Message::GetShares { locator, stop }) => {
+                    asked += 1;
+                    if locator.first() == Some(chain.chain_id()) {
+                        count.set(count.get() + 1);
+                    }
+                    let ids = chain.answer(&locator, &stop, MAX_ANSWER);
+                    let given = if asked == 3 { 200 } else { ids.len() };
+                    acts.push(Act::Send(l, Message::Shares(ids.clone())));
+                    let shares = ids[..given].iter().map(|id| chain.share(id).unwrap());
+                    acts.extend(shares.map(|s| Act::Send(l, share(s))));
+                    acts.extend((asked == 3).then_some(Act::Hang(l)));
+                }
+                _ => {}
+            }
+            acts
+        }));
+        for (i, chosen) in chosen.into_iter().enumerate() {
+            if chosen {
+                net.introduce(new, h);
+            } else {
+                net.connect(h, new);
+            }
+            net.until(20_000, |n| n.linked(new, h)).expect("connected");
+            // One that came by itself waits its turn first.
+            if i == 0 {
+                let ends = net.until(900_000, |n| !n.linked(new, h));
+                ends.expect("it hangs up");
+                assert_eq!(from_the_start.replace(0), 2, "one shows where it stands");
+            }
+        }
+        let took = net.until(900_000, |n| n.best(new) == n.best(a));
+        assert!(took.is_some(), "never level");
+        let goes_on = from_the_start.get() == 0;
+        assert_eq!(goes_on, chosen == [true; 2], "{chosen:?}");
+    }
+}
+
+#[test]
+fn a_load_that_ends_between_an_uncle_and_its_share_goes_on_there() {
+    let mut net = Net::new(1_462, easy(300));
+    let mut config = net.config();
+    let a = net.node(config.clone());
+    net.history(a, 400);
+    let chain = net.nodes[a].engine().chain();
+    let below = chain.share(&chain.best()).unwrap().data.parent;
+    let (uncle, block) = net.make(a, below, HARD, 2);
+    net.feed(a, Input::Mined(Box::new(uncle.clone()), Box::new(block)));
+    net.history(a, 520);
+    net.run(70_000);
+    let (kept, uncle) = (net.nodes[a].engine().chain().len(), uncle.id());
+    // A peer whose connection ends after the uncle, when it is asked for the whole chain.
+    let (mut asked, mut end) = (0, None);
+    let h = net.hostile(script(move |look, seen| {
+        let mut acts = Vec::new();
+        let ready = shake(&seen, &mut acts, 7);
+        let chain = look.nodes[a].engine().chain();
+        match seen {
+            Seen::Tick => {
+                if let Some((l, _)) = end.take_if(|(_, at)| look.ms >= *at) {
+                    acts.push(Act::Hang(l));
+                }
+            }
+            Seen::Got(l, _) if ready => {
+                acts.push(Act::Send(l, Message::ShareInv(vec![chain.best()])));
+            }
+            Seen::Got(l, Message::GetShares { locator, stop }) => {
+                asked += 1;
+                let ids = chain.answer(&locator, &stop, MAX_ANSWER);
+                acts.push(Act::Send(l, Message::Shares(ids.clone())));
+                for id in ids {
+                    acts.push(Act::Send(l, share(chain.share(&id).unwrap())));
+                    if asked == 2 && id == uncle {
+                        end = Some((l, look.ms + 5_000));
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+        acts
+    }));
+    config.listen_port = 0;
+    let new = net.node(config);
+    net.introduce(new, h);
+    net.until(20_000, |n| n.linked(new, h)).expect("connected");
+    net.until(20_000, |n| !n.linked(new, h)).expect("it ends");
+    let part = net.nodes[new].shares_received;
+    assert!((700..1_200).contains(&part), "{part} shares");
+    let took = net.until(120_000, |n| n.best(new) == n.best(a));
+    assert!(took.is_some(), "never level");
+    let got = net.nodes[new].shares_received;
+    assert!(got <= kept + MAX_ANSWER + 10, "{got} shares for {kept}");
+}
+
+#[test]
+fn a_peer_that_follows_another_chain_when_it_is_back_is_loaded_from_the_start() {
+    let mut net = Net::new(1_461, easy(300));
+    let mut config = limited(&mut net, 6_000);
+    // Two chains, and one host that has first the one and then the other.
+    let pools = [net.node(config.clone()), net.node(config.clone())];
+    for (i, n) in pools.into_iter().enumerate() {
+        net.nodes[n].addr = format!("100.7.0.1:{}", 1_000 + i).parse().unwrap();
+        net.history(n, 920);
+    }
+    net.run(70_000);
+    config.listen_port = 0;
+    let new = net.node(config);
+    net.tip.time = net.clock().unix;
+    let tip = net.tip;
+    for n in [pools[0], pools[1], new] {
+        net.see(n, tip);
+    }
+    net.introduce(new, pools[0]);
+    net.run(20_000);
+    assert!(
+        net.nodes[new].shares_received > 550,
+        "a part of the chain has come"
+    );
+    net.nodes[pools[0]].discarded = true;
+    net.cut(new);
+    net.run(2_000);
+    net.introduce(new, pools[1]);
+    let took = net.until(200_000, |n| n.best(new) == n.best(pools[1]));
+    assert!(took.is_some(), "it waits as for a chain that was no better");
 }
 
 #[test]

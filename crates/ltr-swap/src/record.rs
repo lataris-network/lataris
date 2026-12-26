@@ -37,6 +37,9 @@ pub enum State {
     Refunding,
     /// The refund confirmed.
     Refunded,
+    /// The other side took this one's lock with x, and its own lock came back to it before this side's claim was
+    /// mined: both for good, nothing is left to claim or to refund.
+    Lost,
     /// Nothing was locked and nothing will be (`fund_by` passed, a check failed, the maker
     /// declined before locking, an abort was signed).
     Abandoned,
@@ -48,7 +51,10 @@ pub enum State {
 impl State {
     /// No further step changes anything.
     pub const fn is_final(self) -> bool {
-        matches!(self, Self::Done | Self::Refunded | Self::Abandoned)
+        matches!(
+            self,
+            Self::Done | Self::Refunded | Self::Lost | Self::Abandoned
+        )
     }
 }
 
@@ -64,18 +70,28 @@ pub struct Found {
 /// What a maker keeps of a swap whose record names no lock of its own, while one may exist all the same:
 /// an older copy of the records was put back, or somebody paid the lock's address.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // independent facts
 pub struct Watch {
     /// The addresses are looked at again at this device's time.
     pub next: u64,
     /// An unspent output as large as the maker's lock is at its address (on Ethereum: the contract
-    /// shows that lock open). Only then coins of the maker may be in the swap.
+    /// shows that lock open), and the taker's lock is not settled. Only then coins of the maker may be in
+    /// the swap.
     pub at_risk: bool,
+    /// The last look saw that the taker never paid.
+    #[serde(default)]
+    pub unpaid: bool,
     /// Something is claimed, refunded or at risk: every step goes on with it.
     pub busy: bool,
     /// What the last look found at the address of the maker's lock.
     pub found: Vec<Found>,
     /// The output whose refund was sent last.
     pub refunding: Option<LockOutPoint>,
+    /// The taker may have its early way out ([`crate::engine::Engine::maker_cosign_abort`]): the maker signed
+    /// it before, or its service stood still since the swap was accepted and the chain of the taker's lock
+    /// showed that it cannot have locked.
+    #[serde(default)]
+    pub never_locked: bool,
 }
 
 impl Watch {
@@ -276,6 +292,17 @@ impl SwapRecord {
             time,
             event: event.into(),
         });
+    }
+
+    /// The first claim, which this record holds, certainly reached no server: it is again as it was `before` that, with
+    /// x known to nobody, and the claim is made only after all checks once more. What the user is told of it stays.
+    pub(crate) fn put_back(&mut self, before: Self) {
+        let (version, attention) = (self.version, std::mem::take(&mut self.attention));
+        *self = Self {
+            attention,
+            version,
+            ..before
+        };
     }
 
     /// Set the attention list to `items` (deduplicated).

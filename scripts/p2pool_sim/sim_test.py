@@ -351,5 +351,80 @@ class ForkStart(unittest.TestCase):
         self.assertGreater(got["older"], 0)
 
 
+class Pause(unittest.TestCase):
+    """What of a gap the schedule skips (design §5.3), in the terms of the `pause` experiment."""
+
+    BUILT, NONE = experiments.PA_RULES[2][1:], experiments.PA_RULES[0][1:]
+
+    def test_the_work_before_a_pause_keeps_its_pay(self):
+        before, after, _ = experiments.pa_pause(*self.NONE, 12)
+        self.assertLess(before, .55)
+        self.assertGreater(after, 3)
+        before, after, _ = experiments.pa_pause(*self.BUILT, 12)
+        self.assertGreater(before, .97)
+        self.assertLess(after, 1.05)
+
+    def test_a_pool_that_lost_most_of_its_rate_finds_its_way(self):
+        first, second, _, settled = experiments.pa_loss(*self.BUILT, .02, 12, 1)
+        self.assertEqual(first, experiments.pa_loss(*self.NONE, .02, 12, 1)[0])
+        self.assertLess(second, 1.0)
+        self.assertLess(settled, 4.0)
+
+    def test_header_times_neither_make_nor_repeat_a_gap(self):
+        def interval(gap, latest, seed):
+            return experiments.pa_interval(gap, latest, .02, .6, experiments.pa_oldest, seed)
+        for seed in range(4):
+            self.assertLess(interval(*self.BUILT, seed), 10.5)
+        # With the last share's own time as the clock the same hour is skipped twice, and the pool stops.
+        self.assertGreater(interval(1_800, False, 3), 1_000)
+
+    def test_a_pool_too_weak_for_the_floor_does_not_owe_shares_when_it_is_stronger(self):
+        shares, window, settled = experiments.pa_weak(False, 2e3, 7, 1e5)
+        self.assertGreater(shares, 50_000)
+        self.assertLess(window, 50)
+        self.assertGreater(settled, 9)
+        for days in (1, 7):
+            shares, window, settled = experiments.pa_weak(True, 2e3, days, 1e5)
+            self.assertLess(shares, 1.1 * 8_640)
+            self.assertGreater(window, 600)
+            self.assertLess(settled, 2)
+
+    def test_a_party_alone_before_the_pool_is_back_takes_less_with_the_limit(self):
+        pays = [experiments.pa_alone(limit, 1e6, .01, 3_600)[0] for limit in (False, True)]
+        self.assertLess(pays[0], .55)
+        self.assertGreater(pays[1], .8)
+
+    def test_one_share_with_an_old_time_does_not_stop_a_pool_after_a_pause(self):
+        self.assertLess(experiments.pa_old_time(*self.BUILT, 12), 10)
+        self.assertGreater(experiments.pa_old_time(1_800, False, 12), 365 * 86_400)
+
+
+class Ceiling(unittest.TestCase):
+    """A schedule that asks for more than main does (design §5.3), in the terms of the `ceiling` experiment."""
+
+    NEITHER, AHEAD, BUILT = (rule[1:] for rule in experiments.CE_RULES)
+
+    def test_far_from_the_ceiling_it_is_the_model_of_a_pause(self):
+        for hours in (1, 12):
+            a = experiments.pa_pause(1_800, True, hours)
+            b = experiments.ce_pause("main", hours, *self.BUILT)
+            self.assertAlmostEqual(b[1], a[1], delta=.02)
+            self.assertEqual(b, experiments.ce_pause("main", hours, *self.NEITHER))
+
+    def test_shares_are_easier_than_blocks_again_as_soon_as_main_allows(self):
+        before, built = (experiments.ce_jump("main", 1.0, 30, *rule, 1, days=2)[0] for rule in (self.NEITHER, self.BUILT))
+        self.assertGreater(before, 24)
+        self.assertLess(built, 12)
+
+    def test_a_party_on_easy_main_parents_does_not_push_the_schedule(self):
+        neither, ahead, built = (experiments.ce_push("testnet", 1.0, 1.0, 12, *rule, 1)
+                                 for rule in (self.NEITHER, self.AHEAD, self.BUILT))
+        self.assertGreater(neither[1], 1.5 * 86_400)
+        self.assertEqual(ahead[1], 86_400)
+        self.assertGreater(ahead[0], 24)
+        self.assertLess(built[1], 1_800)
+        self.assertEqual(built[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

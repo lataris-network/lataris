@@ -7,6 +7,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::crypto::CryptoProvider;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{
+    ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport,
+};
 
 use crate::error::{Result, SwapError};
 
@@ -93,7 +97,8 @@ impl Response {
 
 /// Something that sends HTTP requests.
 pub trait Http: Send + Sync {
-    /// Send `req`; a non-2xx status is a response, not an error.
+    /// Send `req`; a non-2xx status is a response, not an error. An error says so where it is certain that no byte of
+    /// `req` left ([`SwapError::NeverLeft`]); one that does not say it may have come after the server read it all.
     fn send(&self, req: &Request<'_>) -> Result<Response>;
 }
 
@@ -159,6 +164,48 @@ pub fn tls_provider() -> Arc<CryptoProvider> {
     CryptoProvider::get_default().map_or_else(|| Arc::new(ring_provider()), Arc::clone)
 }
 
+/// ureq's way to a server: its name looked up, the connection made, TLS set up. The request is sent only after that,
+/// and ureq never sends one again by itself. So an error of the way ([`NoWay`]) came before the request's first byte.
+#[derive(Debug, Default)]
+struct Way<T>(T);
+
+impl Resolver for Way<DefaultResolver> {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> std::result::Result<ResolvedSocketAddrs, ureq::Error> {
+        self.0.resolve(uri, config, timeout).map_err(no_way)
+    }
+}
+
+impl Connector for Way<DefaultConnector> {
+    type Out = Box<dyn Transport>;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails<'_>,
+        chained: Option<()>,
+    ) -> std::result::Result<Option<Self::Out>, ureq::Error> {
+        self.0.connect(details, chained).map_err(no_way)
+    }
+}
+
+/// An error of the [`Way`].
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+struct NoWay(ureq::Error);
+
+/// `e`, an error of the [`Way`], marked as one. Not a timeout: of that this client never says that nothing was sent.
+fn no_way(e: ureq::Error) -> ureq::Error {
+    match e {
+        ureq::Error::Timeout(_) => e,
+        ureq::Error::Io(ref io) if io.kind() == std::io::ErrorKind::TimedOut => e,
+        e => ureq::Error::Other(Box::new(NoWay(e))),
+    }
+}
+
 /// [`Http`] over ureq and rustls.
 pub struct UreqHttp {
     agent: ureq::Agent,
@@ -220,7 +267,7 @@ impl UreqHttp {
             .root_certs(ureq::tls::RootCerts::WebPki)
             .unversioned_rustls_crypto_provider(tls_provider())
             .build();
-        let agent = ureq::Agent::config_builder()
+        let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             // A redirect is never followed: it could leave HTTPS, or carry the RPC password
             // elsewhere; a 3xx comes back as it is.
@@ -230,8 +277,12 @@ impl UreqHttp {
             // would be handed a node's password.
             .proxy(None)
             .tls_config(tls)
-            .build()
-            .new_agent();
+            .build();
+        let agent = ureq::Agent::with_parts(
+            config,
+            Way(DefaultConnector::default()),
+            Way(DefaultResolver::default()),
+        );
         Self {
             agent,
             allow_plain_loopback,
@@ -249,8 +300,13 @@ impl UreqHttp {
             .transpose()
     }
 
-    /// The error of a request to `url`, naming the proxy it went through.
+    /// The error of a request to `url`, naming the proxy it went through, and whether the request never left.
     fn error(&self, url: &str, through_proxy: bool, e: &ureq::Error) -> SwapError {
+        if let ureq::Error::Other(other) = e
+            && let Some(NoWay(e)) = other.downcast_ref()
+        {
+            return self.error(url, through_proxy, e).never_left();
+        }
         let off = match e {
             // What the proxy says of the server comes as `ErrorKind::Other`.
             ureq::Error::Io(io) => io.kind() == std::io::ErrorKind::ConnectionRefused,
@@ -271,6 +327,8 @@ impl UreqHttp {
 impl Http for UreqHttp {
     fn send(&self, req: &Request<'_>) -> Result<Response> {
         check_url(req.url, self.allow_plain_loopback)?;
+        crate::allowance::request()?;
+        let wait = Some(crate::allowance::patience(TIMEOUT));
         let proxy = self.proxy(req.url)?;
         let through_proxy = proxy.is_some();
         let err = |e: ureq::Error| self.error(req.url, through_proxy, &e);
@@ -283,7 +341,8 @@ impl Http for UreqHttp {
         });
         let mut resp = match req.method {
             Method::Get => {
-                let mut r = self.agent.get(req.url).config().proxy(proxy).build();
+                let r = self.agent.get(req.url).config();
+                let mut r = r.proxy(proxy).timeout_global(wait).build();
                 if let Some(a) = &auth {
                     r = r.header("Authorization", a);
                 }
@@ -295,6 +354,7 @@ impl Http for UreqHttp {
                     .post(req.url)
                     .config()
                     .proxy(proxy)
+                    .timeout_global(wait)
                     .build()
                     .header(
                         "Content-Type",
@@ -332,8 +392,41 @@ impl RpcAuth {
             Self::Fixed(s) => Ok(s.clone()),
             Self::Cookie(p) => std::fs::read_to_string(p)
                 .map(|s| s.trim().to_string())
-                .map_err(|e| SwapError::Http(format!("{}: {e}", p.display()))),
+                .map_err(|e| SwapError::Http(format!("{}: {e}", p.display())).never_left()),
         }
+    }
+}
+
+/// The answer to one call: the `result`, or the node's error as `(code, message)`.
+pub type RpcAnswer = std::result::Result<serde_json::Value, (i64, String)>;
+
+/// The call `id` of `method`.
+fn request(
+    id: impl Into<serde_json::Value>,
+    method: &str,
+    params: serde_json::Value,
+) -> serde_json::Value {
+    let mut call = serde_json::Map::new();
+    call.insert("jsonrpc".into(), "1.0".into());
+    call.insert("id".into(), id.into());
+    call.insert("method".into(), method.into());
+    call.insert("params".into(), params);
+    call.into()
+}
+
+/// What `v`, the answer to one call, says.
+fn answer(v: &serde_json::Value) -> RpcAnswer {
+    match v.get("error") {
+        Some(e) if !e.is_null() => Err((
+            e.get("code")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0),
+            e.get("message")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        )),
+        _ => Ok(v.get("result").cloned().unwrap_or_default()),
     }
 }
 
@@ -383,36 +476,43 @@ impl JsonRpc {
     }
 
     /// Call `method`: the `result`, or the node's error as `(code, message)`.
-    pub fn call_raw(
-        &self,
-        method: &str,
-        params: serde_json::Value,
-    ) -> Result<std::result::Result<serde_json::Value, (i64, String)>> {
-        use serde_json::Value;
-        let mut obj = serde_json::Map::new();
-        obj.insert("jsonrpc".into(), Value::from("1.0"));
-        obj.insert("id".into(), Value::from("ltr-swap"));
-        obj.insert("method".into(), Value::from(method));
-        obj.insert("params".into(), params);
-        let body = Value::Object(obj);
-        let body = serde_json::to_vec(&body).map_err(|e| self.err(&e.to_string()))?;
+    pub fn call_raw(&self, method: &str, params: serde_json::Value) -> Result<RpcAnswer> {
+        Ok(answer(
+            &self.post(method, &request("ltr-swap", method, params))?,
+        ))
+    }
+
+    /// Call `method` with each of `params`, in one request: the answers, in the order of `params`.
+    pub fn batch(&self, method: &str, params: Vec<serde_json::Value>) -> Result<Vec<RpcAnswer>> {
+        let calls = params.into_iter().enumerate();
+        let calls: Vec<_> = calls.map(|(i, p)| request(i, method, p)).collect();
+        let got = self.post(method, &calls.as_slice().into())?;
+        // (They come in any order.)
+        let got = got.as_array().map_or(&[][..], Vec::as_slice);
+        let mut all: std::collections::BTreeMap<_, _> = got
+            .iter()
+            .filter_map(|v| Some((v.get("id")?.as_u64()?, v)))
+            .collect();
+        (0u64..)
+            .zip(&calls)
+            .map(|(i, _)| {
+                let one = all.remove(&i).map(answer);
+                one.ok_or_else(|| self.err(&format!("{method}: not every call was answered")))
+            })
+            .collect()
+    }
+
+    /// Send `body`, a call of `method` or a list of them, and read the answer.
+    fn post(&self, method: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
+        let body = serde_json::to_vec(body).map_err(|e| self.err(&e.to_string()))?;
         let auth = self.auth.credentials()?;
         let mut req = Request::post(&self.url, &body, "application/json");
         req.basic_auth = Some(&auth);
         req.max_body = self.max_body;
-        let resp = self.http.send(&req).map_err(|e| self.err(&e.to_string()))?;
-        let v: Value = serde_json::from_slice(&resp.body)
-            .map_err(|_| self.err(&format!("{method}: status {} and no JSON", resp.status)))?;
-        match v.get("error") {
-            Some(e) if !e.is_null() => Ok(Err((
-                e.get("code").and_then(Value::as_i64).unwrap_or(0),
-                e.get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-            ))),
-            _ => Ok(Ok(v.get("result").cloned().unwrap_or(Value::Null))),
-        }
+        let resp = self.http.send(&req);
+        let resp = resp.map_err(|e| e.told(|why| self.err(why)))?;
+        serde_json::from_slice(&resp.body)
+            .map_err(|_| self.err(&format!("{method}: status {} and no JSON", resp.status)))
     }
 
     /// Call `method`; the `result`, or the node's error.
@@ -697,5 +797,194 @@ mod tests {
         waiter.join().unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 0, "the redirect was followed");
         assert!(r.is_err() || r.is_ok_and(|resp| resp.status == 302));
+    }
+
+    /// A server that reads what it is sent, answers `reply` and closes.
+    fn server(reply: &'static [u8]) -> SocketAddr {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let _ = c.read(&mut [0u8; 4096]);
+                let _ = c.write_all(reply);
+            }
+        });
+        addr
+    }
+
+    /// An address where nothing listens.
+    fn nowhere() -> SocketAddr {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap()
+    }
+
+    /// In a step each request counts, also the pages of one list, and a server that does not answer is waited for no
+    /// longer than it has time left.
+    #[test]
+    fn a_step_ends_the_requests_of_a_server() {
+        use crate::allowance::{LEAST_WAIT, Limit, Limited, Limits, step};
+        use crate::btc::esplora::Esplora;
+        use crate::btc::source::BitcoinSource;
+        let limits = |requests, secs| Limits {
+            look: Limit {
+                requests,
+                time: Duration::from_secs(secs),
+            },
+            ..crate::allowance::OPERATOR
+        };
+        let clock = Arc::new(crate::clock::ManualClock::new(1)) as Arc<dyn crate::clock::Clock>;
+        let source = |addr: SocketAddr, limits| {
+            let url = format!("http://{addr}");
+            let http = UreqHttp::new(true);
+            let s = Esplora::new(&url, crate::net::BtcNetwork::Regtest, http);
+            Limited::<dyn BitcoinSource>::new(Arc::new(s), limits)
+        };
+        // Every page of this list is full: another one follows.
+        let entry = format!(
+            r#"{{"txid":"{}","status":{{"confirmed":true}}}}"#,
+            "07".repeat(32)
+        );
+        let page = format!("[{}]", vec![entry; 25].join(","));
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endless = l.local_addr().unwrap();
+        let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut c in l.incoming().flatten() {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = c.read(&mut [0u8; 4096]);
+                let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length:";
+                let _ = write!(c, "{head} {}\r\n\r\n{page}", page.len());
+            }
+        });
+        let s = source(endless, limits(5, 45));
+        let script = [&[0, 20][..], &[7; 20]].concat();
+        let e = step(&clock, || s.script_history(&script, 0).unwrap_err());
+        assert!(e.to_string().contains("in this step"), "{e}");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 5);
+        // This one takes the connection and says nothing.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = source(l.local_addr().unwrap(), limits(5, 1));
+        let began = std::time::Instant::now();
+        step(&clock, || s.tip().unwrap_err());
+        assert!(began.elapsed() < LEAST_WAIT * 3, "{:?}", began.elapsed());
+    }
+
+    /// Whether a request left is known for certain only where the way to the server failed: no name, no connection, no
+    /// TLS. The error reads as before.
+    #[test]
+    fn a_request_that_never_left_says_so() {
+        // (No name server is asked for a label of more than 63 characters.)
+        let no_name = format!("https://{}.invalid/", "a".repeat(64));
+        let none = nowhere();
+        for (http, url) in [
+            (UreqHttp::new(true), format!("http://{none}/")),
+            (UreqHttp::new(true), format!("https://{none}/")),
+            (UreqHttp::new(true), no_name),
+            (
+                UreqHttp::new(true),
+                format!("https://{}/", server(b"no TLS here\r\n")),
+            ),
+            (UreqHttp::new(true), format!("https://{}/", server(b""))),
+            // Through a proxy: none is there, or it does not get to the server.
+            (
+                UreqHttp::through(true, none),
+                "https://one.invalid/".to_owned(),
+            ),
+            (
+                UreqHttp::through(true, stand_in().0),
+                "https://one.invalid/".to_owned(),
+            ),
+        ] {
+            let e = http.send(&Request::post(&url, b"x", "text/plain"));
+            let e = e.unwrap_err();
+            assert!(e.has_never_left(), "{url}: {e}");
+            assert_eq!(e.reason(), "swap_request_failed");
+            assert!(e.to_string().starts_with(&format!("http: {url}")), "{e}");
+        }
+    }
+
+    /// Everything else may have come after the server read the request.
+    #[test]
+    fn a_request_that_may_have_left_never_says_that_it_did_not() {
+        let http = UreqHttp::new(true);
+        for reply in [&b""[..], b"no HTTP here\r\n\r\n", b"HTTP/1.1 200 OK\r\n"] {
+            let url = format!("http://{}/", server(reply));
+            let e = http.send(&Request::post(&url, b"x", "text/plain"));
+            let e = e.unwrap_err();
+            assert!(!e.has_never_left(), "{reply:?}: {e}");
+        }
+        // A refusal is an answer.
+        let no = server(b"HTTP/1.1 500 No\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        let url = format!("http://{no}/");
+        let r = http.send(&Request::post(&url, b"x", "text/plain")).unwrap();
+        assert_eq!(r.status, 500);
+        // Of what took too long it is never said, also where the connection was still being made.
+        let late = std::io::Error::from(std::io::ErrorKind::TimedOut);
+        for e in [
+            ureq::Error::Timeout(ureq::Timeout::Resolve),
+            ureq::Error::Timeout(ureq::Timeout::Connect),
+            ureq::Error::Timeout(ureq::Timeout::Global),
+            ureq::Error::Io(late),
+        ] {
+            let e = http.error("u", false, &no_way(e));
+            assert!(!e.has_never_left(), "{e}");
+        }
+    }
+
+    /// Fails as told: the request never left, or nobody knows.
+    struct Fails(bool);
+
+    impl Http for Fails {
+        fn send(&self, _: &Request<'_>) -> Result<Response> {
+            let e = SwapError::Http("no answer".into());
+            Err(if self.0 { e.never_left() } else { e })
+        }
+    }
+
+    /// Whatever a transaction is sent through, what the client knows of that is not lost, and the source is named.
+    #[test]
+    fn every_source_says_whether_a_transaction_left() {
+        use crate::btc::source::BitcoinSource as _;
+        use crate::eth::rpc::EthSource as _;
+        use crate::lataris::node::LatarisNode as _;
+        let tx = crate::btc::tx::Tx {
+            version: 2,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            lock_time: 0,
+        };
+        let raw = crate::lataris::RawLtrTx {
+            txid: [1; 32],
+            bytes: vec![1],
+        };
+        let url = "http://127.0.0.1:1";
+        let net = crate::net::BtcNetwork::Regtest;
+        for never in [true, false] {
+            let http: Arc<dyn Http> = Arc::new(Fails(never));
+            let esplora = crate::btc::esplora::Esplora::new(url, net, http.clone());
+            let bitcoind = crate::btc::rpc::BitcoindRpc::new(url, "u:p", net, http.clone());
+            let eth = crate::eth::rpc::EthRpc::new("eth", url, http.clone());
+            let node = JsonRpc::new("latarisd", url, "u:p", http);
+            let node = crate::lataris::node::RpcNode::new(node);
+            for e in [
+                esplora.broadcast(&tx).unwrap_err(),
+                bitcoind.broadcast(&tx).unwrap_err(),
+                eth.send_raw(&[1]).unwrap_err(),
+                node.broadcast(&raw).unwrap_err(),
+            ] {
+                assert_eq!(e.has_never_left(), never, "{e}");
+                assert_eq!(e.reason(), "swap_source_unreachable");
+                assert!(matches!(e.kind(), SwapError::Source { .. }), "{e}");
+                assert!(crate::engine::is_passing(&e), "{e}");
+            }
+        }
+        // A node that is off has taken its cookie with it.
+        let cookie = RpcAuth::Cookie("/nonexistent/.cookie".into());
+        let off = JsonRpc::with_auth("latarisd", url, cookie, UreqHttp::new(true));
+        let e = crate::lataris::node::RpcNode::new(off).broadcast(&raw);
+        assert!(e.unwrap_err().has_never_left());
     }
 }

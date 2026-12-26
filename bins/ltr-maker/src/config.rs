@@ -50,6 +50,7 @@ use ltr_swap::eth::engine::gas::GasPlan;
 use ltr_swap::eth::keys::parse_address;
 use ltr_swap::eth::terms::{EvmDirection, EvmPair};
 use ltr_swap::eth::{Asset, Deployment, EvmNetwork};
+use ltr_swap::http::RpcAuth;
 use ltr_swap::net::{BtcNetwork, SwapNetworks};
 use ltr_swap::terms::Direction;
 use ltr_swap::{Result, SwapError};
@@ -294,13 +295,11 @@ pub struct RpcConfig {
 }
 
 impl RpcConfig {
-    /// `user:password` from the cookie file or the `auth` field.
-    pub fn credentials(&self) -> Result<String> {
+    /// The cookie file, read at every call (a node writes a new one at each start), or the `auth` field.
+    pub fn credentials(&self) -> Result<RpcAuth> {
         match (&self.cookie, &self.auth) {
-            (Some(c), _) => std::fs::read_to_string(c)
-                .map(|s| s.trim().to_string())
-                .map_err(|e| SwapError::Config(format!("{}: {e}", c.display()))),
-            (None, Some(a)) => Ok(a.clone()),
+            (Some(c), _) => Ok(RpcAuth::Cookie(c.clone())),
+            (None, Some(a)) => Ok(RpcAuth::Fixed(a.clone())),
             (None, None) => Err(SwapError::Config(format!(
                 "{}: no cookie or auth",
                 self.url

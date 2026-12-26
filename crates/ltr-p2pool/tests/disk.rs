@@ -16,7 +16,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use ltr_consensus::testkit::Sha256dPow;
-use ltr_p2pool::disk::{Disk, RealDisk, ShareFile};
+use ltr_p2pool::disk::{AS_IT_WAS, Ahead, Disk, RealDisk, ShareFile};
+use ltr_p2pool::main_chain::{MainTip, Newest};
 use ltr_p2pool::{ChainParams, Rejection, Share, ShareChain, ShareId};
 use ltr_primitives::BlockHash;
 use support::{H, NOW, T0, easy, lock};
@@ -26,7 +27,7 @@ fn genesis() -> BlockHash {
 }
 
 fn open(path: &Path, params: &ChainParams) -> (ShareFile, ShareChain) {
-    ShareFile::open(path, params.clone(), &genesis()).expect("opens")
+    ShareFile::open(path, params.clone(), &genesis(), NOW).expect("opens")
 }
 
 /// `n` more shares on the best one, every fifth with a sibling that the next one names; in the order received.
@@ -167,9 +168,173 @@ fn a_chain_comes_back_from_its_file_with_every_result_and_goes_on() {
     let mut other = params;
     other.pot_floor += 1;
     let before = std::fs::read(&path).unwrap();
-    let refused = ShareFile::open(&path, other, &genesis());
+    let refused = ShareFile::open(&path, other, &genesis(), NOW);
     assert_eq!(refused.err().unwrap().kind(), io::ErrorKind::InvalidData);
     assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn shares_ahead_of_the_clock_wait_in_their_file_until_the_clock_is_right() {
+    // Stored while the clock was ahead, or read before the clock was set after a start.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shares.dat");
+    let params = easy(50);
+    let mut h = H::new(params.clone());
+    let (mut file, _) = open(&path, &params);
+    grow(&mut h, 20, 1);
+    file.save(&mut h.chain).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let last = h.chain.share(&h.chain.best()).unwrap().header.time;
+    let at = |now| ShareFile::open(&path, params.clone(), &genesis(), now);
+    for (now, by) in [(last - 61, 1), (0, last - 60)] {
+        let refused = at(now).err().unwrap();
+        let ahead = refused.get_ref().and_then(|e| e.downcast_ref::<Ahead>());
+        assert_eq!(ahead, Some(&Ahead(by)));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+    let (_, chain) = at(last - 60).unwrap();
+    assert_eq!(chain.best(), h.chain.best());
+}
+
+fn ahead_by<T>(r: io::Result<T>) -> Option<u64> {
+    r.err().as_ref().and_then(Ahead::of).map(|a| a.0)
+}
+
+/// A main chain whose newest block has this time.
+fn tip(time: u64) -> MainTip {
+    MainTip {
+        hash: BlockHash::ZERO,
+        height: 10,
+        time,
+    }
+}
+
+#[test]
+fn shares_from_while_the_clock_was_ahead_are_left_out_once_the_main_chain_shows_that_it_is_right() {
+    const DAY: u64 = 86_400;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shares.dat");
+    let params = easy(50);
+    let mut h = H::new(params.clone());
+    let (mut file, _) = open(&path, &params);
+    let mut good = grow(&mut h, 20, 1);
+    // The node's own find while its clock was a day ahead, and another on top of it. The pool takes neither.
+    let base = h.chain.best();
+    let t = h.template(base, 10, lock(60), T0 + 210 + DAY);
+    let own = h.make(&t);
+    let own_id = h.add(own).unwrap().id;
+    let on_top = h.child(own_id, lock(60), Vec::new());
+    // The pool goes on without it, but for one share that names it as an uncle, and one more on that.
+    let next = h.child(base, lock(1), Vec::new());
+    let names_it = h.child(next, lock(60), vec![own_id]);
+    let on_that = h.child(names_it, lock(60), Vec::new());
+    let mut last = h.child(next, lock(2), Vec::new());
+    good.extend([next, last].map(|id| h.chain.share(&id).unwrap().clone()));
+    for i in 0..5 {
+        last = h.child(last, lock(3 + i), Vec::new());
+        good.push(h.chain.share(&last).unwrap().clone());
+    }
+    assert_eq!(h.chain.best(), last);
+    file.save(&mut h.chain).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let as_it_was = path.with_extension(AS_IT_WAS);
+
+    // Twelve hours later the clock is right, and the share is still ahead of it.
+    let now = T0 + 300 + DAY / 2;
+    let at = |n: Newest<'_>| ShareFile::open_at(&path, params.clone(), &genesis(), now, n);
+    let by = DAY / 2 - 150;
+    assert_eq!(ahead_by(at(Newest::Unknown)), Some(by));
+    // A clock that is behind sees the newest block in the future, and one that is ahead sees an old one.
+    for time in [now + 61, now + DAY / 2, now - 3_601, 0, u64::MAX] {
+        assert_eq!(ahead_by(at(Newest::Is(&tip(time)))), Some(by), "{time}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(!as_it_was.exists());
+    }
+    // One of the last hour shows that it is right; and if the main chain stands still, nothing ever will.
+    let right = [now + 60, now, now - 3_600].map(tip);
+    let right = right.iter().map(Newest::Is);
+    for newest in right.chain([Newest::StandsStill]) {
+        std::fs::write(&path, &before).unwrap();
+        let (file, mut chain) = at(newest).unwrap();
+        assert_eq!(file.left_out(), 4);
+        for id in [own_id, on_top, names_it, on_that] {
+            assert!(!chain.contains(&id));
+        }
+        // The rest is what a node has that never saw them.
+        let mut other = ShareChain::new(params.clone(), &genesis());
+        feed(&mut other, &h, &good);
+        assert_eq!((chain.best(), chain.len()), (last, other.len()));
+        assert_eq!(chain.cumulative_work(&last), other.cumulative_work(&last));
+        assert_eq!(next_payouts(&mut chain), next_payouts(&mut other));
+        // The file holds that now, and opens without being asked twice.
+        let (file, again) = at(Newest::Unknown).unwrap();
+        assert_eq!((file.left_out(), again.best()), (0, last));
+        assert_eq!(again.len(), chain.len());
+        // What was left out is not lost: the file as it was stays, in the place of the one from the last time.
+        assert_eq!(std::fs::read(&as_it_was).unwrap(), before);
+        assert_ne!(std::fs::read(&path).unwrap(), before);
+        std::fs::write(&as_it_was, "from an earlier time").unwrap();
+    }
+    // Where it cannot be kept, nothing is left out either.
+    std::fs::write(&path, &before).unwrap();
+    let full = Box::new(Small {
+        room: Arc::new(Mutex::new(0)),
+    });
+    let newest = Newest::StandsStill;
+    let refused = ShareFile::open_on(full, &path, params.clone(), &genesis(), now, newest);
+    assert_eq!(
+        refused.err().map(|e| e.kind()),
+        Some(io::ErrorKind::StorageFull)
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    // Where a file has one name only, the copy is whole or not there, and without it the file stays as it was.
+    std::fs::remove_file(&as_it_was).unwrap();
+    for (room, whole) in [(0, false), (before.len() / 2, false), (usize::MAX, true)] {
+        let disk = Box::new(OneName(Small {
+            room: Arc::new(Mutex::new(room)),
+        }));
+        let opened = ShareFile::open_on(disk, &path, params.clone(), &genesis(), now, newest);
+        assert_eq!(opened.is_ok(), whole, "room for {room} bytes");
+        assert_eq!(std::fs::read(&path).unwrap() == before, !whole);
+        let kept = std::fs::read(&as_it_was).ok();
+        assert_eq!(kept, whole.then(|| before.clone()), "room for {room} bytes");
+    }
+    std::fs::write(&path, &before).unwrap();
+    // A program that ended right after keeping it has one file under both names, and keeps it again.
+    std::fs::remove_file(&as_it_was).unwrap();
+    for _ in 0..2 {
+        RealDisk.keep(&path, &as_it_was).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read(&as_it_was).unwrap(), before);
+    }
+}
+
+#[test]
+fn a_chain_that_began_while_the_clock_was_ahead_begins_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shares.dat");
+    let params = easy(10);
+    let mut h = H::new(params.clone());
+    let (mut file, _) = open(&path, &params);
+    // One share a day ahead, and so many with the right time after it that it is no longer kept: what they carry of the
+    // latest time is still its.
+    let mut best = *h.chain.chain_id();
+    for i in 1..=60 {
+        let time = T0 + 10 * i + if i == 5 { 86_400 } else { 0 };
+        let t = h.template(best, 10, lock(1), time);
+        let s = h.make(&t);
+        best = h.add(s).unwrap().id;
+    }
+    h.chain.prune();
+    file.save(&mut h.chain).unwrap();
+    assert!(h.chain.base() > 5);
+    let now = T0 + 600;
+    let at = |n: Newest<'_>| ShareFile::open_at(&path, params.clone(), &genesis(), now, n);
+    assert_eq!(ahead_by(at(Newest::Unknown)), Some(86_400 + 50 - 600 - 60));
+    let (file, chain) = at(Newest::Is(&tip(now))).unwrap();
+    assert_eq!((chain.len(), chain.best()), (0, *chain.chain_id()));
+    assert_eq!((file.left_out(), chain.base()), (h.chain.len(), 1));
+    assert_eq!(at(Newest::Unknown).unwrap().1.len(), 0);
 }
 
 #[test]
@@ -290,6 +455,31 @@ impl Disk for Small {
             Err(io::ErrorKind::StorageFull.into())
         }
     }
+
+    fn keep(&mut self, path: &Path, kept: &Path) -> io::Result<()> {
+        if self.fits(&std::fs::read(path)?).1 {
+            RealDisk.keep(path, kept)
+        } else {
+            Err(io::ErrorKind::StorageFull.into())
+        }
+    }
+}
+
+/// The same on a file system that knows no second names.
+struct OneName(Small);
+
+impl Disk for OneName {
+    fn append(&mut self, path: &Path, at: u64, bytes: &[u8]) -> io::Result<()> {
+        self.0.append(path, at, bytes)
+    }
+
+    fn replace(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.0.replace(path, bytes)
+    }
+
+    fn link(&mut self, _: &Path, _: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 #[test]
@@ -313,8 +503,15 @@ fn a_disk_that_fills_up_at_any_point_leaves_a_file_that_opens_and_is_whole_again
         let disk = Box::new(Small {
             room: Arc::clone(&room),
         });
-        let (mut file, mut chain) =
-            ShareFile::open_on(disk, &path, params.clone(), &genesis()).unwrap();
+        let (mut file, mut chain) = ShareFile::open_on(
+            disk,
+            &path,
+            params.clone(),
+            &genesis(),
+            NOW,
+            Newest::Unknown,
+        )
+        .unwrap();
         for s in &shares {
             feed(&mut chain, &h, std::slice::from_ref(s));
             // The node goes on whatever the disk says.

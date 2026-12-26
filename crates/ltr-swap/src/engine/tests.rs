@@ -7,6 +7,10 @@
     clippy::panic
 )]
 
+pub(crate) mod anything;
+mod first;
+pub(crate) mod table;
+mod taken;
 mod watching;
 
 use std::sync::Arc;
@@ -23,7 +27,7 @@ use crate::btc::sighash::bip143_all;
 use crate::btc::sign::sign_low_s;
 use crate::btc::sim::{SimBitcoin, SimSource};
 use crate::btc::source::BitcoinSource;
-use crate::btc::tx::{Tx, TxIn, TxOut};
+use crate::btc::tx::{Tx, TxIn, TxOut, Witness};
 use crate::chain::ChainId;
 use crate::clock::{Clock, ManualClock};
 use crate::engine::{BtcFunder, Engine, EngineParts};
@@ -37,6 +41,7 @@ use crate::protocol::{
     StatusResponse,
 };
 use crate::record::State;
+use crate::rounds::NeverStill;
 use crate::store::{MemStore, SwapStore};
 use crate::terms::{Direction, Signed};
 
@@ -83,6 +88,9 @@ impl BitcoinSource for Flaky {
     fn tip(&self) -> Result<crate::chain::ChainTip> {
         self.inner.tip()
     }
+    fn at_tip(&self) -> Result<bool> {
+        self.inner.at_tip()
+    }
     fn block_hash(&self, h: u64) -> Result<[u8; 32]> {
         self.inner.block_hash(h)
     }
@@ -98,11 +106,11 @@ impl BitcoinSource for Flaky {
     fn merkle_proof(&self, t: &[u8; 32]) -> Result<Option<crate::btc::proof::MerkleProof>> {
         self.inner.merkle_proof(t)
     }
-    fn script_utxos(&self, s: &[u8]) -> Result<Vec<crate::btc::source::ScriptUtxo>> {
-        self.read(|| self.inner.script_utxos(s))
+    fn script_utxos(&self, s: &[u8], since: u64) -> Result<Vec<crate::btc::source::ScriptUtxo>> {
+        self.read(|| self.inner.script_utxos(s, since))
     }
-    fn script_history(&self, s: &[u8]) -> Result<Vec<[u8; 32]>> {
-        self.read(|| self.inner.script_history(s))
+    fn script_history(&self, s: &[u8], since: u64) -> Result<Vec<[u8; 32]>> {
+        self.read(|| self.inner.script_history(s, since))
     }
     fn outspend(&self, o: &crate::btc::tx::OutPoint) -> Result<Option<[u8; 32]>> {
         self.inner.outspend(o)
@@ -129,7 +137,7 @@ impl BtcFunder for SimFunder {
         let mine = p2wpkh(self.key.public());
         let utxos: Vec<DepositUtxo> = self
             .source
-            .script_utxos(&mine)?
+            .script_utxos(&mine, 0)?
             .into_iter()
             .map(|u| DepositUtxo {
                 outpoint: u.outpoint,
@@ -148,7 +156,7 @@ impl BtcFunder for SimFunder {
                     prevout: u.outpoint,
                     script_sig: vec![],
                     sequence: SEQ_RBF,
-                    witness: vec![],
+                    witness: Witness::default(),
                 })
                 .collect(),
             outputs: vec![
@@ -168,7 +176,8 @@ impl BtcFunder for SimFunder {
             tx.inputs[i].witness = vec![
                 sign_low_s(self.key.secret(), &d),
                 self.key.public().to_vec(),
-            ];
+            ]
+            .into();
         }
         Ok(tx)
     }
@@ -221,7 +230,7 @@ struct World {
 
 fn engine(
     seed: [u8; 64],
-    store: Arc<MemStore>,
+    store: Arc<dyn SwapStore>,
     btc: &SimBitcoin,
     down: &Arc<AtomicBool>,
     ltr: &SimLataris,
@@ -235,7 +244,7 @@ fn engine(
 fn engine_on(
     nets: SwapNetworks,
     seed: [u8; 64],
-    store: Arc<MemStore>,
+    store: Arc<dyn SwapStore>,
     btc: &SimBitcoin,
     down: &Arc<AtomicBool>,
     ltr: &SimLataris,
@@ -258,7 +267,7 @@ fn engine_on(
 fn engine_blind(
     nets: SwapNetworks,
     seed: [u8; 64],
-    store: Arc<MemStore>,
+    store: Arc<dyn SwapStore>,
     btc: &SimBitcoin,
     (down, blind): (&Arc<AtomicBool>, &Arc<AtomicBool>),
     ltr: &SimLataris,
@@ -290,6 +299,12 @@ fn engine_blind(
         clock: clock.clone(),
     })
     .unwrap();
+    // A maker's service that runs all the time; a taker keeps no note of that.
+    let e = if wallet == "maker" {
+        e.with_rounds(NeverStill::new(clock.clone(), Arc::new(ltr.wallet(wallet))))
+    } else {
+        e
+    };
     // Main's timings are tested with new swaps allowed there (the release refuses them).
     if nets.lataris == Network::Main {
         e.opened_on_main()
@@ -400,6 +415,14 @@ impl World {
             .time
             .max(self.ltr.tip().unwrap().time);
         self.clock.set(tip + 1);
+        // The other chain has a block of now too.
+        self.ltr.set_time(tip + 1).unwrap();
+        self.ltr.mine(1).unwrap();
+    }
+
+    /// The clock at `t`, with a block of then on both chains.
+    fn at(&self, t: u64) {
+        self.advance(t - self.clock.now());
     }
 
     fn accept(&self, direction: Direction, amount_c1: u64) -> [u8; 16] {
@@ -691,6 +714,30 @@ impl SwapStore for Ending {
     fn list(&self) -> Result<Vec<crate::record::SwapRecord>> {
         self.kept.list()
     }
+    fn unread(&self) -> Result<Vec<crate::store::Unread>> {
+        self.kept.unread()
+    }
+}
+
+/// A stored swap that cannot be read is reported at each step, and the others are stepped as ever.
+#[test]
+fn a_swap_that_cannot_be_read_is_reported() {
+    let w = world();
+    let id = w.accept(Direction::SellLtrForBtc, LTR);
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(crate::store::FileStore::open(dir.path()).unwrap());
+    store.put(&w.taker_store.get_sync(&id)).unwrap();
+    let file = format!("{}.json", hex::encode([3; 16]));
+    std::fs::write(dir.path().join("swaps").join(file), "{}").unwrap();
+    let up = Arc::new(AtomicBool::new(false));
+    let seed = w.taker_keys_seed;
+    let taker = engine(seed, store, &w.btc, &up, &w.ltr, "taker", &w.clock);
+    let all = taker.step_all().unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!((all[0].0, *all[0].1.as_ref().unwrap()), (id, State::Locked));
+    let said = all[1].1.as_ref().unwrap_err().to_string();
+    assert_eq!(all[1].0, [3; 16]);
+    assert!(said.contains("does not know this record"), "{said}");
 }
 
 /// The maker's lock is written down before it is sent: wherever the kit ends in between, one lock is made,
@@ -714,7 +761,7 @@ fn a_restart_while_the_maker_locks_makes_one_lock() {
                     maker.find_tree_outputs(&terms.lataris_root).unwrap().len()
                 } else {
                     let script = &terms.btc_script_pubkey;
-                    w.btc.source("x").script_history(script).unwrap().len()
+                    w.btc.source("x").script_history(script, 0).unwrap().len()
                 }
             };
             let sources: Vec<Arc<dyn BitcoinSource>> =
@@ -733,6 +780,10 @@ fn a_restart_while_the_maker_locks_makes_one_lock() {
                 clock: w.clock.clone(),
             })
             .unwrap()
+            .with_rounds(NeverStill::new(
+                w.clock.clone(),
+                Arc::new(w.ltr.wallet("maker")),
+            ))
             .with_funder(Arc::new(SimFunder {
                 key: keys.deposit_key(1_000).unwrap(),
                 source: w.btc.source("funder"),
@@ -1154,6 +1205,27 @@ fn wipe_and_restore_when_funded_refunds_and_after_claim_is_done() {
     assert_eq!(fresh.step(&rid).unwrap(), State::Done);
 }
 
+/// The wallet was wiped while its claim was in no block yet, but shows x: the restored swap claims at once,
+/// whatever the amount, and is not over before the coins are there.
+#[test]
+fn a_restored_swap_whose_claim_is_not_mined_goes_on() {
+    let w = world();
+    let id = w.accept(Direction::SellLtrForBtc, LTR);
+    assert_eq!(w.taker_state(&id), State::Locked);
+    w.ltr.mine(1).unwrap();
+    assert_eq!(w.maker_state(&id), State::Locked);
+    w.btc.mine(1).unwrap();
+    assert_eq!(w.taker_state(&id), State::Claiming);
+    let (fresh, store) = wiped(&w);
+    let rid = fresh.restore(crate::engine::restore::GAP).unwrap().restored[0];
+    for _ in 0..2 {
+        assert_eq!(fresh.step(&rid).unwrap(), State::Claiming, "sent, sped up");
+    }
+    assert!(store.get_sync(&rid).confirmed_amount.is_none());
+    w.btc.mine(1).unwrap();
+    assert_eq!(fresh.step(&rid).unwrap(), State::Done);
+}
+
 #[test]
 fn bogus_memo_ignored_and_unattached_deposit_listed() {
     let w = world();
@@ -1171,7 +1243,7 @@ fn bogus_memo_ignored_and_unattached_deposit_listed() {
             prevout: op,
             script_sig: vec![],
             sequence: SEQ_RBF,
-            witness: vec![],
+            witness: Witness::default(),
         }],
         outputs: vec![
             TxOut {
@@ -1186,7 +1258,7 @@ fn bogus_memo_ignored_and_unattached_deposit_listed() {
         lock_time: 0,
     };
     let d = bip143_all(&tx, 0, &p2wpkh_script_code(payer.public()), 100_000).unwrap();
-    tx.inputs[0].witness = vec![sign_low_s(payer.secret(), &d), payer.public().to_vec()];
+    tx.inputs[0].witness = vec![sign_low_s(payer.secret(), &d), payer.public().to_vec()].into();
     w.btc.source("x").broadcast(&tx).unwrap();
     w.btc.mine(1).unwrap();
     let report = w.taker.restore(crate::engine::restore::GAP).unwrap();
@@ -1251,7 +1323,7 @@ fn btc_lock_sent(w: &World, script_pubkey: &[u8]) -> bool {
         src.tx(t)
             .unwrap()
             .is_some_and(|tx| tx.outputs.iter().any(|o| o.script_pubkey == script_pubkey))
-    }) || !src.script_history(script_pubkey).unwrap().is_empty()
+    }) || !src.script_history(script_pubkey, 0).unwrap().is_empty()
 }
 
 #[test]
@@ -1577,12 +1649,16 @@ impl BitcoinSource for Listing {
     fn merkle_proof(&self, txid: &[u8; 32]) -> Result<Option<crate::btc::proof::MerkleProof>> {
         self.inner.merkle_proof(txid)
     }
-    fn script_utxos(&self, script: &[u8]) -> Result<Vec<crate::btc::source::ScriptUtxo>> {
+    fn script_utxos(
+        &self,
+        script: &[u8],
+        since: u64,
+    ) -> Result<Vec<crate::btc::source::ScriptUtxo>> {
         self.utxo_reads.fetch_add(1, Ordering::SeqCst);
-        self.inner.script_utxos(script)
+        self.inner.script_utxos(script, since)
     }
-    fn script_history(&self, script: &[u8]) -> Result<Vec<[u8; 32]>> {
-        let real = self.inner.script_history(script)?;
+    fn script_history(&self, script: &[u8], since: u64) -> Result<Vec<[u8; 32]>> {
+        let real = self.inner.script_history(script, since)?;
         Ok((0..self.made_up)
             .map(Self::made_up_id)
             .chain(real)
@@ -1819,21 +1895,6 @@ fn a_swap_never_paid_brings_no_other_in_reach() {
     let start = || next_swap_index(&w, &w.taker, &w.taker_store);
     assert_eq!(start().unwrap(), 49);
     assert!(start().is_err());
-}
-
-/// An own node lists only the last blocks: what its restore finds unspent counts, whatever it lists.
-#[test]
-fn an_own_nodes_empty_list_does_not_hide_a_deposit() {
-    let w = world();
-    let keys = SwapKeys::from_seed(&w.taker_keys_seed, NETS).unwrap();
-    let deposit = p2wpkh(keys.deposit_key(0).unwrap().public());
-    w.btc.fund(&deposit, 5_000).unwrap();
-    w.btc.mine(1).unwrap();
-    let node = Arc::new(w.btc.lying_source("own", crate::btc::sim::Lie::OldHistory));
-    let btc = BtcQuorum::own_node(node, BtcNetwork::Regtest);
-    let taker = words_with(&w, Arc::new(MemStore::default()), btc);
-    let report = taker.restore(crate::engine::restore::GAP).unwrap();
-    assert_eq!(report.deposits.len(), 1);
 }
 
 /// What a restore of a wallet without swaps asks: one list per address and server.
@@ -2607,6 +2668,104 @@ fn main_timings_a_refund_is_final_only_at_the_claims_depth() {
     }
 }
 
+/// A swap on the main timings that both sides go on with, a minute at a time.
+fn main_run(direction: Direction) -> (World, [u8; 16], MainRun) {
+    let w = main_world();
+    let id = w.accept(direction, amount_for(direction));
+    if direction == Direction::SellBtcForLtr {
+        let keys = SwapKeys::from_seed(&w.taker_keys_seed, MAIN).unwrap();
+        let deposit = keys.deposit_key(w.taker_store.get_sync(&id).n).unwrap();
+        w.btc.fund(&p2wpkh(deposit.public()), 150_000).unwrap();
+    }
+    let run = MainRun::new(&w, 60, 600);
+    (w, id, run)
+}
+
+/// The height of `chain`'s tip.
+fn height_of(w: &World, chain: ChainId) -> u64 {
+    match chain {
+        ChainId::Bitcoin => w.btc.source("x").tip().unwrap().height,
+        _ => w.ltr.tip().unwrap().height,
+    }
+}
+
+/// So is a claim: a reorganisation of fewer blocks could put the counterparty's refund in its place, and
+/// until then it is sent again when it is missing.
+#[test]
+fn main_timings_a_claim_is_final_only_at_the_depth_of_a_lock() {
+    for direction in [Direction::SellLtrForBtc, Direction::SellBtcForLtr] {
+        let (w, id, mut run) = main_run(direction);
+        // The taker claims on C2, the maker on C1.
+        let chains = [direction.c2(), direction.c1()];
+        let (mut sent, mut done) = ([None; 2], [None; 2]);
+        for _ in 0..12 * 60 {
+            let (taker, maker) = run.minute(&w, &id);
+            for (i, state) in [taker, maker].into_iter().enumerate() {
+                let height = height_of(&w, chains[i]);
+                match state {
+                    State::Claiming => sent[i] = sent[i].or(Some(height)),
+                    State::Done => done[i] = done[i].or(Some(height)),
+                    _ => {}
+                }
+            }
+            if done.iter().all(Option::is_some) {
+                break;
+            }
+        }
+        for (i, chain) in chains.into_iter().enumerate() {
+            let k = if chain == ChainId::Bitcoin { 6 } else { 60 };
+            let depth = done[i].expect("done") - sent[i].expect("claimed");
+            assert!(
+                (k..=k + 1).contains(&depth),
+                "{direction:?}, {chain:?}: {depth}"
+            );
+        }
+    }
+}
+
+/// The same for a swap that the maker only watches.
+#[test]
+fn main_timings_a_watched_claim_is_final_only_at_the_depth_of_a_lock() {
+    for direction in [Direction::SellLtrForBtc, Direction::SellBtcForLtr] {
+        let (mut w, id, mut run) = main_run(direction);
+        // An older copy of the maker's records, from before its lock.
+        let copy = loop {
+            let before = w.maker.store().get(&id).unwrap().unwrap();
+            if run.minute(&w, &id).1 == State::Locked {
+                break before;
+            }
+            assert!(w.clock.now() < before.terms().unwrap().t2, "never locked");
+        };
+        let (kit, store) = watching::kit_on(&w, &copy);
+        w.maker = Arc::new(kit);
+        let mut sent = None;
+        let deep = loop {
+            let (_, maker) = run.minute(&w, &id);
+            let height = height_of(&w, direction.c1());
+            if store.get_sync(&id).claim.is_some() {
+                sent = sent.or(Some(height));
+            }
+            if maker.is_final() {
+                assert_eq!(maker, State::Done, "{direction:?}");
+                break height - sent.expect("claimed");
+            }
+            assert!(
+                w.clock.now() < copy.terms().unwrap().t1 + 86_400,
+                "never over"
+            );
+        };
+        let k = if direction.c1() == ChainId::Bitcoin {
+            6
+        } else {
+            60
+        };
+        assert!(
+            deep >= k,
+            "{direction:?}: over {deep} blocks after the claim"
+        );
+    }
+}
+
 #[test]
 fn main_timings_slow_bitcoin_the_maker_never_locks_and_the_taker_refunds() {
     // Bitcoin blocks an hour apart: the taker's lock is 6 deep after lock_by (6 h). The maker gives
@@ -2669,7 +2828,7 @@ fn an_unpaid_acceptance_is_dropped_shortly_after_fund_by() {
             State::Accepted,
             "{d:?}: within the grace"
         );
-        w.clock.set(t.fund_by + crate::engine::FUND_GRACE + 1);
+        w.at(t.fund_by + crate::engine::FUND_GRACE + 1);
         assert!(w.clock.now() < t.lock_by);
         assert_eq!(w.maker_state(&id), State::Abandoned, "{d:?}: dropped");
     }
@@ -2760,7 +2919,7 @@ fn a_lock_in_the_mempool_or_a_silent_source_keeps_the_acceptance() {
     let id = w.accept(Direction::SellBtcForLtr, SATS);
     let t = w.terms(&id);
     w.maker_blind.store(true, Ordering::SeqCst);
-    w.clock.set(t.fund_by + crate::engine::FUND_GRACE + 60);
+    w.at(t.fund_by + crate::engine::FUND_GRACE + 60);
     assert_eq!(w.maker_state(&id), State::Accepted, "sources silent");
     let rec = w.maker.store().get(&id).unwrap().unwrap();
     assert!(!rec.attention.is_empty(), "the record says why it waits");
@@ -2779,7 +2938,7 @@ fn dust_at_the_lock_does_not_keep_an_unpaid_acceptance() {
     let id = w.accept(Direction::SellBtcForLtr, SATS);
     let t = w.terms(&id);
     w.btc.fund(&t.btc_script_pubkey, 1_000).unwrap();
-    w.clock.set(t.fund_by + crate::engine::FUND_GRACE + 60);
+    w.at(t.fund_by + crate::engine::FUND_GRACE + 60);
     assert_eq!(w.maker_state(&id), State::Abandoned, "dust on Bitcoin");
     let w = world();
     let id = w.accept(Direction::SellLtrForBtc, LTR);
@@ -2788,7 +2947,7 @@ fn dust_at_the_lock_does_not_keep_an_unpaid_acceptance() {
     let other = w.ltr.wallet("someone");
     let dust = other.build_fund_tree(&t.lataris_root, 1_000, None).unwrap();
     other.broadcast(&dust).unwrap();
-    w.clock.set(t.fund_by + crate::engine::FUND_GRACE + 60);
+    w.at(t.fund_by + crate::engine::FUND_GRACE + 60);
     assert_eq!(w.maker_state(&id), State::Abandoned, "dust on Lataris");
 }
 
@@ -2973,7 +3132,7 @@ fn a_sweep_refuses_another_network_a_fee_out_of_proportion_and_dust() {
 }
 
 /// The taker of `w` again, over `store`, reading Bitcoin through sources that list outputs spent
-/// in their mempool as unspent (Bitcoin Core's `scantxoutset`), its broadcasts failing while
+/// in their mempool as unspent, its broadcasts failing while
 /// `down` is set.
 fn taker_like_a_node(w: &World, store: Arc<MemStore>, down: &Arc<AtomicBool>) -> Engine {
     use crate::btc::sim::Lie;

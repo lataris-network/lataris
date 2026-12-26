@@ -119,9 +119,12 @@ test's total.
 
 Deployment: 1,181,526 gas, 6,586 bytes of runtime code. The wallet's gas figures before a call can be
 simulated (`crates/ltr-swap/src/eth/contract.rs`) stay above these maximums: lock 120,000 (ETH) and
-160,000 (token), claim 180,000, refund 160,000. A lock and the taker's first claim are simulated on each JSON-RPC
-operator first and sent with that estimate plus 30 %; a claim whose `x` is public and a refund rest on no operator's
-estimate and are sent with the figures above, or with 110,000 where the address does not pay for them.
+160,000 (token), claim 180,000, refund 160,000. A lock is simulated on each JSON-RPC operator first and sent with that
+estimate plus 30 %. Before the taker's first claim the recipient's `release` is simulated in its place, because a
+simulated claim would show the preimage to every operator; the claim is sent with its figure above or, where the
+address does not pay for that, with the estimate, 20,000 for what a claim costs more, and 30 %. A claim whose `x` is
+public and a refund rest on no operator's estimate and are sent with the figures above, or with 110,000 where the
+address does not pay for them.
 
 ## Design notes
 **Trust assumptions.** USDC and USDT are upgradeable and their issuers can freeze addresses,

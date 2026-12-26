@@ -19,7 +19,7 @@ use ltr_p2pool::chain::{Arrival, arrival_policy};
 use ltr_p2pool::split::{SplitInput, Window, split_with_points};
 use ltr_p2pool::{Invalid, Rejection, Wait};
 use ltr_primitives::{OutPoint, SEQUENCE_FINAL, Transaction, TxIn, TxOut, Witness};
-use support::{H, MAIN_BITS, Main, NOW, T0, easy, lock, main_id, mine, mine_with};
+use support::{H, MAIN_BITS, Main, NOW, SUBSIDY, T0, easy, lock, main_id, mine, mine_with};
 
 fn invalid(r: Result<ltr_p2pool::Accepted, Rejection>) -> Invalid {
     match r {
@@ -64,6 +64,97 @@ fn tree(window: u32) -> Tree {
 fn sorted(mut v: Vec<ltr_p2pool::ShareId>) -> Vec<ltr_p2pool::ShareId> {
     v.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
     v
+}
+
+#[test]
+fn no_share_stands_on_a_main_block_from_before_the_start() {
+    let mut h = H::new(easy(4_320));
+    for i in 0..10 {
+        h.main.headers.get_mut(&main_id(i)).unwrap().after_start = false;
+    }
+    let g = h.genesis();
+    // The first share, and a later one that goes back by a block, which the rule on the depth would let pass.
+    let first = h.child(g, lock(1), vec![]);
+    for parent in [g, first] {
+        let mut t = h.template(parent, 9, lock(2), T0 + 100);
+        assert_eq!(h.chain.build(&t).err(), Some(Invalid::BeforeStart));
+        // One made by somebody else.
+        t.main.after_start = true;
+        let s = h.make(&t);
+        let id = s.id();
+        assert_eq!(invalid(h.add(s)), Invalid::BeforeStart);
+        assert!(h.chain.is_known_invalid(&id));
+    }
+}
+
+/// What a block leaves of the subsidy is nobody's for good, so the pool counts no share whose block would.
+#[test]
+fn no_share_claims_less_than_the_subsidy_at_its_height() {
+    let mut h = H::new(easy(4_320));
+    // The subsidy halves with the block after main block 10, and the one after main block 11 has none.
+    for (height, subsidy) in [(10, SUBSIDY / 2), (11, 0)] {
+        h.main
+            .headers
+            .get_mut(&main_id(height))
+            .unwrap()
+            .child_subsidy = subsidy;
+    }
+    let g = h.genesis();
+    // The first share, and later ones.
+    let first = h.child(g, lock(1), vec![]);
+    for (parent, main_h, least) in [
+        (g, 9, SUBSIDY),
+        (first, 9, SUBSIDY),
+        (first, 10, SUBSIDY / 2),
+        (first, 11, 1),
+    ] {
+        let mut t = h.template(parent, main_h, lock(2), T0 + 100);
+        t.coinbase_value = least - 1;
+        if least > 1 {
+            let why = Invalid::Value {
+                least,
+                found: least - 1,
+            };
+            assert_eq!(h.chain.build(&t).err(), Some(why.clone()));
+            // One made by somebody else. Its data are no more bound to its id than any others, so that is not remembered.
+            t.main.child_subsidy = 0;
+            let s = h.make(&t);
+            let id = s.id();
+            assert_eq!(invalid(h.add(s)), why);
+            assert!(!h.chain.is_known_invalid(&id));
+        }
+        for value in [least, least + 7] {
+            t.coinbase_value = value;
+            let s = h.make(&t);
+            assert!(h.add(s).is_ok(), "{value} at {main_h}");
+        }
+    }
+}
+
+#[test]
+fn the_best_chain_needs_the_main_parents_of_its_shares_and_of_the_uncles_it_names() {
+    let mut h = H::new(easy(4_320));
+    let mut add = |parent, main_h, payout, uncles| {
+        let height = h.chain.height(&parent).unwrap() + 1;
+        let mut t = h.template(parent, main_h, lock(payout), T0 + 10 * height);
+        t.uncles = uncles;
+        let s = h.make(&t);
+        h.add(s).expect("accepted").id
+    };
+    let g = *H::new(easy(4_320)).chain.chain_id();
+    let s1 = add(g, 10, 1, vec![]);
+    add(g, 11, 2, vec![]);
+    let s2 = add(s1, 12, 3, vec![]);
+    let named = add(s1, 13, 4, vec![]);
+    add(named, 14, 5, vec![]);
+    let s3 = add(s2, 15, 6, vec![named]);
+    add(s2, 16, 7, vec![]);
+    assert_eq!(h.chain.best(), s3);
+    let mut needed: Vec<_> = h.chain.main_parents().collect();
+    needed.sort_unstable_by_key(|(id, _)| (10..=16).find(|i| main_id(*i) == *id));
+    let best = [true, false, true, true, false, true, false];
+    let wanted = (10..=16).map(main_id).zip(best);
+    assert_eq!(needed, wanted.collect::<Vec<_>>());
 }
 
 #[test]
@@ -305,14 +396,17 @@ fn main_parent_rules_each_refuse_alone() {
     tpl = h.template(s1, 100, lock(2), T0 + 20);
     let s2 = h.make(&tpl);
     let s2 = h.add(s2).unwrap().id;
-    let low = h.make(&h.template(s2, 89, lock(3), T0 + 30));
-    assert_eq!(
-        invalid(h.add(low)),
-        Invalid::MainParentTooOld {
-            mh: 90,
-            parent_mh: 101
-        }
-    );
+    let too_old = Invalid::MainParentTooOld {
+        mh: 90,
+        parent_mh: 101,
+    };
+    let below = h.template(s2, 89, lock(3), T0 + 30);
+    // Nobody mines for a share that every node would refuse.
+    assert_eq!(h.chain.build(&below).unwrap_err(), too_old);
+    let mut low = h.make(&h.template(s2, 90, lock(3), T0 + 30));
+    low.header.prev_hash = main_id(89);
+    mine(&mut low);
+    assert_eq!(invalid(h.add(low)), too_old);
     let ok = h.make(&h.template(s2, 90, lock(3), T0 + 30));
     assert!(h.add(ok).is_ok());
 }
@@ -531,11 +625,11 @@ fn mutated_branches_or_share_data_are_refused_without_marking_the_id() {
     let mut bad_value = good.clone();
     bad_value.data.coinbase_value += 1;
     assert_eq!(invalid(h.add(bad_value)), Invalid::WitnessItem);
-    let mut bad_anchor = good.clone();
-    bad_anchor.data.anchor_time += 1;
+    let mut bad_schedule = good.clone();
+    bad_schedule.data.behind += 1;
     assert!(matches!(
-        invalid(h.add(bad_anchor)),
-        Invalid::AnchorTime { .. }
+        invalid(h.add(bad_schedule)),
+        Invalid::Behind { .. }
     ));
     let mut bad_height = good.clone();
     bad_height.data.height = 3;

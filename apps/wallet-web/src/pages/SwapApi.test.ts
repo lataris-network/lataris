@@ -234,7 +234,7 @@ describe("errors", () => {
   });
 });
 
-const STATES: SwapState[] = ["accepted", "locked", "claiming", "done", "refund_pending", "refunding", "refunded", "abandoned"];
+const STATES: SwapState[] = ["accepted", "locked", "claiming", "done", "refund_pending", "refunding", "refunded", "lost", "abandoned"];
 const NEXTS: Next[] = ["send_deposit", "fund", "wait_maker_lock", "wait_confirmations", "claim", "wait_claim", "wait_refund_time", "wait_refund", "unlock", "send_on", "withdraw", "none"];
 const CODES: AttentionCode[] = [
   "sources_disagree",
@@ -266,9 +266,10 @@ describe("the words for each state", () => {
       "Refund pending",
       "Refunding",
       "Refunded",
+      "Lost",
       "Stopped",
     ]);
-    expect(words.map((w) => w.kind)).toEqual(["pending", "pending", "pending", "done", "pending", "pending", "done", "failed"]);
+    expect(words.map((w) => w.kind)).toEqual(["pending", "pending", "pending", "done", "pending", "pending", "done", "failed", "failed"]);
   });
 
   it("says a swap that needs attention so, unless it is over", () => {
@@ -324,6 +325,7 @@ describe("the track", () => {
     expect(phases("claiming", 3, leg)).toEqual(["lock:done", "maker:done", "claim:now"]);
     expect(phases("done", 3, leg)).toEqual(["lock:done", "maker:done", "claim:done"]);
     expect(phases("abandoned", 1)).toEqual(["lock:next", "maker:next", "claim:next"]);
+    expect(phases("lost", 3)).toEqual(["lock:done", "maker:done", "claim:next"]);
   });
 
   it("replaces what had not happened with the refund", () => {

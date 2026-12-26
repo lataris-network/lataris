@@ -1,6 +1,7 @@
 //! `ltr-miner`: a standalone miner for Lataris. Solo, it works through a node's
 //! `getblocktemplate` (with long-poll) and `submitblock`; with `--pool`, through a pool that
-//! speaks the Lataris pool protocol v2 (docs/POOL.md). It hashes RandomX-LTR ([POW-4]) on CPU
+//! speaks the Lataris pool protocol v2 (docs/POOL.md); with `--p2pool`, on the test network and regtest, in the pool
+//! without an operator (docs/P2POOL.md). It hashes RandomX-LTR ([POW-4]) on CPU
 //! threads: in fast mode with the 2,080 MiB dataset where the memory allows, in light mode with the
 //! 256 MiB cache otherwise. There is no GPU miner: RandomX is made of 64-bit integer and
 //! floating-point work that general-purpose CPUs do best (ADR 0022).
@@ -11,6 +12,8 @@ pub mod hasher;
 pub mod miner;
 #[cfg(feature = "cli")]
 pub mod output;
+#[cfg(feature = "cli")]
+pub mod p2pool;
 #[cfg(feature = "cli")]
 pub mod pool;
 pub mod search;
@@ -23,7 +26,7 @@ use std::time::{Duration, Instant};
 use hasher::{HEADER_LEN, Mode, Prepared};
 use ltr_primitives::BlockHash;
 
-/// What [`bench`] measured.
+/// What [`bench()`] measured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bench {
     /// Hashes per second over all threads.

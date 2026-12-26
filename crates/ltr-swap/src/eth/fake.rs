@@ -30,6 +30,8 @@ pub(crate) struct FakeState {
     /// blocks before: what a read at an older block sees.
     pub(crate) status_before: BTreeMap<[u8; 32], (u64, Status)>,
     pub(crate) reverts: bool,
+    /// It says of every call it is asked to simulate that it would fail; the rest it answers.
+    pub(crate) calls_off: bool,
     pub(crate) gas: u64,
     pub(crate) priority: u128,
     /// The nonce and balance of every address [`Self::nonces`] and [`Self::balances`] do not name.
@@ -38,9 +40,17 @@ pub(crate) struct FakeState {
     pub(crate) nonces: BTreeMap<Address, u64>,
     pub(crate) balances: BTreeMap<Address, u128>,
     pub(crate) sent: Vec<Vec<u8>>,
+    /// What it does with a transaction it is given.
+    pub(crate) takes: crate::engine::tests::table::Takes,
+    /// Every call it was asked to simulate.
+    pub(crate) simulated: Vec<CallRequest>,
+    /// The block with this lock comes in when a nonce is asked for.
+    pub(crate) mined_with_nonce: Option<[u8; 32]>,
     pub(crate) down: bool,
     /// Every answer takes so many seconds of this clock.
     pub(crate) slow: Option<(std::sync::Arc<crate::clock::ManualClock>, u64)>,
+    /// It gives no more answers than that: a test in which it is asked without an end fails, and does not hang.
+    pub(crate) most: Option<u32>,
     /// `eth_getLogs` fails (a provider's range cap, a timeout), the rest answers.
     pub(crate) logs_fail: bool,
     /// `eth_getTransactionReceipt` fails, the rest answers.
@@ -105,7 +115,11 @@ impl FakeSource {
     }
 
     fn up(&self) -> Result<std::sync::MutexGuard<'_, FakeState>> {
-        let s = self.state.lock().unwrap();
+        let mut s = self.state.lock().unwrap();
+        if let Some(most) = &mut s.most {
+            assert!(*most > 0, "{} is asked without an end", self.name);
+            *most -= 1;
+        }
         if let Some((clock, secs)) = &s.slow {
             clock.set(crate::clock::Clock::now(&**clock) + secs);
         }
@@ -218,9 +232,10 @@ impl EthSource for FakeSource {
         Ok(Ok(vec![0; 32]))
     }
 
-    fn estimate_gas(&self, _req: &CallRequest) -> Result<std::result::Result<u64, String>> {
-        let s = self.up()?;
-        Ok(if s.reverts {
+    fn estimate_gas(&self, req: &CallRequest) -> Result<std::result::Result<u64, String>> {
+        let mut s = self.up()?;
+        s.simulated.push(req.clone());
+        Ok(if s.reverts || s.calls_off {
             Err("execution reverted".into())
         } else {
             Ok(s.gas)
@@ -228,7 +243,11 @@ impl EthSource for FakeSource {
     }
 
     fn nonce(&self, address: &Address, _pending: bool) -> Result<u64> {
-        Ok(self.up()?.nonce_of(address))
+        let mut s = self.up()?;
+        if let Some(lock) = s.mined_with_nonce.take() {
+            s.status.insert(lock, Status::Locked);
+        }
+        Ok(s.nonce_of(address))
     }
 
     fn balance(&self, address: &Address) -> Result<u128> {
@@ -246,8 +265,8 @@ impl EthSource for FakeSource {
     }
 
     fn send_raw(&self, raw: &[u8]) -> Result<[u8; 32]> {
-        drop(self.up()?);
-        self.state.lock().unwrap().sent.push(raw.to_vec());
+        let takes = self.up()?.takes;
+        takes.given(|| self.with(|s| s.sent.push(raw.to_vec())))?;
         Ok(keccak256(raw))
     }
 

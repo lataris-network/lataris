@@ -15,6 +15,7 @@ use ltr_crypto::Hash256;
 use ltr_json::ClientError;
 use ltr_primitives::encode::Encode;
 use ltr_primitives::{Amount, Block, BlockHash, Transaction, Txid, decode};
+use ltr_swap::allowance::request;
 use ltr_swap::chain::ChainTip;
 use ltr_swap::lataris::bump::LockChild;
 use ltr_swap::lataris::node::{LatarisNode, LatarisWallet};
@@ -67,11 +68,17 @@ impl HostNode {
             last: Mutex::new(None),
         }
     }
+
+    /// The host, for one more request of a swap's step ([`ltr_swap::allowance`]).
+    fn asked(&self) -> Result<Arc<dyn Host>> {
+        request()?;
+        host(&self.host)
+    }
 }
 
 impl LatarisNode for HostNode {
     fn tip(&self) -> Result<ChainTip> {
-        let h = host(&self.host)?;
+        let h = self.asked()?;
         let node = h.node();
         let best = node.best_block_hash().map_err(node_err)?;
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
@@ -85,6 +92,7 @@ impl LatarisNode for HostNode {
         let mut prev = head.prev;
         while times.len() < MTP_SPAN {
             let Some(p) = prev else { break };
+            request()?;
             let hi = node.header(&p).map_err(node_err)?;
             times.push(hi.time);
             prev = hi.prev;
@@ -103,7 +111,7 @@ impl LatarisNode for HostNode {
 
     fn height(&self) -> Result<u64> {
         Ok(u64::from(
-            host(&self.host)?.node().tip_height().map_err(node_err)?,
+            self.asked()?.node().tip_height().map_err(node_err)?,
         ))
     }
 
@@ -111,7 +119,8 @@ impl LatarisNode for HostNode {
         let Ok(height) = u32::try_from(height) else {
             return Ok(None);
         };
-        Ok(host(&self.host)?
+        Ok(self
+            .asked()?
             .node()
             .block_hash(height)
             .map_err(node_err)?
@@ -119,14 +128,15 @@ impl LatarisNode for HostNode {
     }
 
     fn block(&self, hash: &[u8; 32]) -> Result<Block> {
-        host(&self.host)?
+        self.asked()?
             .node()
             .block(&BlockHash(Hash256::from_bytes(*hash)))
             .map_err(node_err)
     }
 
     fn mempool(&self) -> Result<Vec<[u8; 32]>> {
-        Ok(host(&self.host)?
+        Ok(self
+            .asked()?
             .node()
             .mempool_txids()
             .map_err(node_err)?
@@ -136,7 +146,7 @@ impl LatarisNode for HostNode {
     }
 
     fn mempool_tx(&self, txid: &[u8; 32]) -> Result<Option<Transaction>> {
-        host(&self.host)?
+        self.asked()?
             .node()
             .mempool_tx(&Txid(Hash256::from_bytes(*txid)))
             .map_err(node_err)
@@ -144,12 +154,16 @@ impl LatarisNode for HostNode {
 
     fn broadcast(&self, tx: &RawLtrTx) -> Result<()> {
         let t: Transaction = decode(&tx.bytes).map_err(|e| SwapError::Decode(e.to_string()))?;
-        sent(host(&self.host)?.node().broadcast(&t))
+        match self.asked()?.node().broadcast_or_unsent(&t) {
+            Ok(_) => Ok(()),
+            Err((e, true)) => sent(Err(e)),
+            Err((e, false)) => sent(Err(e)).map_err(SwapError::never_left),
+        }
     }
 
     fn rebroadcast(&self, tx: &RawLtrTx) -> Result<()> {
         let t: Transaction = decode(&tx.bytes).map_err(|e| SwapError::Decode(e.to_string()))?;
-        sent(host(&self.host)?.node().rebroadcast(&t))
+        sent(self.asked()?.node().rebroadcast(&t))
     }
 }
 

@@ -187,7 +187,9 @@ impl Engine {
             }
             let key = self.keys.deposit_key(n)?;
             let deposit = p2wpkh(key.public());
-            let mut history = self.btc.script_history(&deposit)?;
+            let mut history = self
+                .btc
+                .script_history(&deposit, self.networks.bitcoin_since())?;
             for (txid, tx) in &self.btc.history_txs(&mut history, &deposit, &mut reads) {
                 for out in &tx.outputs {
                     let Some(memo) = memo_from_script(&out.script_pubkey) else {
@@ -268,7 +270,12 @@ impl Engine {
         let deposit = |m| Ok(p2wpkh(self.keys.deposit_key(m)?.public()));
         let traced = |m| {
             let script = deposit(m)?;
-            Ok(self.agreed_history(&self.btc.script_history(&script)?, &script))
+            Ok(self.agreed_history(
+                &self
+                    .btc
+                    .script_history(&script, self.networks.bitcoin_since())?,
+                &script,
+            ))
         };
         match out_of_reach(n, used.map(|r| r.n), traced)? {
             None => Ok(()),
@@ -285,7 +292,9 @@ impl Engine {
         if self.btc.never_listed(history) {
             return Ok(0);
         }
-        let utxos = self.btc.script_utxos(deposit)?;
+        let utxos = self
+            .btc
+            .script_utxos(deposit, self.networks.bitcoin_since())?;
         let confirmed = utxos.iter().filter(|u| u.height.is_some());
         Ok(confirmed.map(|u| u.value).fold(0, u64::saturating_add))
     }
@@ -454,10 +463,16 @@ impl Engine {
             watch: None,
         };
         rec.note(self.clock.now(), "restored from the recovery words");
-        match self.store.put(&rec) {
-            // A record of this swap exists: it is left as it is.
+        self.keep_restored(&rec)
+    }
+
+    /// Store `rec`, which was rebuilt. If a record of this swap exists, that one is left as it is, also if this program
+    /// cannot read it: `None`.
+    fn keep_restored(&self, rec: &SwapRecord) -> Result<Option<[u8; 16]>> {
+        match self.store.put(rec) {
             Err(crate::error::SwapError::Stale(_)) => Ok(None),
-            r => r.map(|()| Some(id)),
+            Err(_) if self.store.unread()?.iter().any(|u| u.id == rec.id) => Ok(None),
+            r => r.map(|()| Some(rec.id)),
         }
     }
 }

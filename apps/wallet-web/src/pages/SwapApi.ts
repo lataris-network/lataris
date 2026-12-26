@@ -108,7 +108,7 @@ export interface Quotes {
   errors: { maker: Maker; error: string; reason?: string; min_units?: number; max_units?: number }[];
 }
 
-export type SwapState = "accepted" | "locked" | "claiming" | "done" | "refund_pending" | "refunding" | "refunded" | "abandoned";
+export type SwapState = "accepted" | "locked" | "claiming" | "done" | "refund_pending" | "refunding" | "refunded" | "lost" | "abandoned";
 export type Next =
   | "send_deposit"
   | "fund"
@@ -741,7 +741,7 @@ export type Lamp = { kind: "done" | "pending" | "failed"; tone: "ok" | "warn" | 
 
 /** Where a swap stands, as a lamp and a word: "In progress · step 2 of 3", "Done", "Needs attention". */
 export function stateLamp(s: Pick<SwapStatus, "state" | "step" | "attention" | "can_confirm">): Lamp {
-  if ((s.attention.length > 0 || s.can_confirm === true) && s.state !== "done" && s.state !== "refunded") {
+  if ((s.attention.length > 0 || s.can_confirm === true) && s.state !== "done" && s.state !== "refunded" && s.state !== "lost") {
     return { kind: "pending", tone: "warn", text: t("swap.needs_attention") };
   }
   switch (s.state) {
@@ -757,6 +757,8 @@ export function stateLamp(s: Pick<SwapStatus, "state" | "step" | "attention" | "
       return { kind: "pending", tone: "warn", text: t("swap.refunding") };
     case "refunded":
       return { kind: "done", tone: "ok", text: t("swap.refunded") };
+    case "lost":
+      return { kind: "failed", tone: "danger", text: t("swap.lost") };
     case "abandoned":
       return { kind: "failed", tone: "muted", text: t("swap.stopped") };
   }
@@ -854,6 +856,8 @@ export function track(s: Pick<SwapStatus, "state" | "step" | "maker_lock">): { k
     const n = i + 1;
     if (s.state === "done") return { kind, phase: "done" };
     if (s.state === "abandoned") return { kind, phase: "next" };
+    // Both locks were made, and the claim never was.
+    if (s.state === "lost") return { kind, phase: kind === "claim" ? "next" : "done" };
     return { kind, phase: n < s.step ? "done" : n === s.step ? "now" : "next" };
   });
 }

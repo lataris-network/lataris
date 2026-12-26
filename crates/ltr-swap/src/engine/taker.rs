@@ -7,8 +7,8 @@ use crate::btc::fees::{FeeRate, ladder};
 use crate::btc::quorum::Trace;
 use crate::btc::script::p2wpkh;
 use crate::btc::tx::OutPoint;
-use crate::chain::ChainId;
-use crate::engine::{Engine, watchdog};
+use crate::course::{self, Facts, Lock, May, Next};
+use crate::engine::Engine;
 use crate::error::{Result, SwapError};
 use crate::lataris::bump::LtrTxKind;
 use crate::lataris::{LeafSpendPlan, TREE_SIGNING_CONTEXT, sign_tree};
@@ -17,7 +17,7 @@ use crate::protocol::{AbortRequest, AcceptRequest, MakerApi};
 use crate::record::{LockOutPoint, Payout, RawTx, Role, State, SwapRecord};
 use crate::store::SwapStore;
 use crate::terms::{Direction, Quote, Signed, TakerExpectation, Terms, check_terms_for_taker};
-use crate::timeouts::{Refusal, Window, confirmations, i1, i3, refund_open};
+use crate::timeouts::{Refusal, Window, i1};
 
 /// An index found unused, for one swap ([`Engine::taker_index`]).
 #[derive(Debug)]
@@ -56,8 +56,6 @@ const UNSERVED_SKIPS: u32 = 3;
 /// Fee target (blocks) of the funding transaction: the maker needs it K deep before `lock_by`
 /// ([`crate::timeouts::LOCK_WAIT_MULTIPLE`] counts on it being mined about a block after it is sent).
 const FUND_TARGET: u16 = 2;
-/// Fee target (blocks) of the taker's claim.
-const CLAIM_TARGET: u16 = 2;
 /// The funding transaction pays at most this share of the swap amount in fees, in basis points
 /// (10 %); above it the swap waits for a saner rate.
 const MAX_FUNDING_FEE_BPS: u64 = 1_000;
@@ -202,7 +200,9 @@ impl Engine {
         take_index(&*self.store, |n| {
             self.within_reach(n)?;
             let deposit = p2wpkh(self.keys.deposit_key(n)?.public());
-            let history = self.btc.script_history(&deposit)?;
+            let history = self
+                .btc
+                .script_history(&deposit, self.networks.bitcoin_since())?;
             let free = match self.btc.trace(&history, &deposit)? {
                 Trace::None => true,
                 Trace::Unserved => {
@@ -231,40 +231,44 @@ impl Engine {
         let terms = rec.terms()?;
         match rec.state {
             State::Accepted => self.taker_fund(rec, &terms),
-            State::Locked => self.taker_wait_for_maker(rec, &terms),
-            State::Claiming => self.claiming(rec, &terms),
-            State::RefundPending | State::Refunding => watchdog::refund(self, rec, &terms),
-            State::Done | State::Refunded | State::Abandoned | State::Watching => Ok(()),
+            State::Locked | State::Claiming | State::RefundPending | State::Refunding => {
+                self.settle(rec, &terms)
+            }
+            State::Done | State::Refunded | State::Lost | State::Abandoned | State::Watching => {
+                Ok(())
+            }
         }
     }
 
-    fn taker_fund(&self, rec: &mut SwapRecord, terms: &Terms) -> Result<()> {
+    /// Whether the taker may lock, and why not (I1).
+    fn may_fund(&self, terms: &Terms) -> Result<(May, String)> {
         if let Err(e) = self.new_swaps_open() {
-            self.set_state(rec, State::Abandoned, &format!("{e}: nothing was locked"));
-            return Ok(());
+            return Ok((May::Never, format!("{e}: nothing was locked")));
         }
-        let now = self.clock.now();
-        if now > terms.fund_by {
-            self.set_state(
-                rec,
-                State::Abandoned,
-                "fund_by passed before funding: nothing was locked",
-            );
-            return Ok(());
+        if self.clock.now() > terms.fund_by {
+            let why = "fund_by passed before funding: nothing was locked";
+            return Ok((May::Never, why.into()));
         }
-        let views = self.views(terms)?;
-        match i1(&Window::of(terms), &views) {
-            Ok(()) => {}
-            Err(r @ Refusal::Stale(_)) => {
-                rec.attention.push(format!("not funding: {r}"));
+        Ok(match i1(&Window::of(terms), &self.views(terms)?) {
+            Ok(()) => (May::Now, String::new()),
+            Err(r @ Refusal::Stale(_)) => (May::Later, format!("not funding: {r}")),
+            Err(r) => (May::Never, format!("I1 refused ({r}): ask for a new quote")),
+        })
+    }
+
+    fn taker_fund(&self, rec: &mut SwapRecord, terms: &Terms) -> Result<()> {
+        let (may, why) = self.may_fund(terms)?;
+        // (A taker locks once, and its record says so before the lock is sent.)
+        let facts = Facts::unlocked(Role::Taker, may, Lock::Never, Lock::Unclear);
+        let next = course::next(&facts);
+        match next {
+            Next::Lock => {}
+            Next::End(_) => {
+                self.set_state(rec, next.state(&facts), &why);
                 return Ok(());
             }
-            Err(r) => {
-                self.set_state(
-                    rec,
-                    State::Abandoned,
-                    &format!("I1 refused ({r}): ask for a new quote"),
-                );
+            _ => {
+                rec.attention.push(why);
                 return Ok(());
             }
         }
@@ -318,7 +322,7 @@ impl Engine {
         // Only this swap's own deposit address, and only confirmed deposits.
         let utxos: Vec<_> = self
             .btc
-            .script_utxos(&deposit)?
+            .script_utxos(&deposit, self.networks.bitcoin_since())?
             .into_iter()
             .filter(|u| u.height.is_some())
             .map(|u| crate::btc::build::DepositUtxo {
@@ -401,127 +405,24 @@ impl Engine {
             .collect()
     }
 
-    /// Send the own lock again while no source knows it, note its output once seen, and speed it
-    /// up while it waits ([`crate::lataris::bump`]).
-    pub(crate) fn follow_own_lock(&self, rec: &mut SwapRecord, terms: &Terms) -> Result<()> {
-        let Some(raw) = rec.own_lock.clone() else {
-            return Ok(());
-        };
-        self.resend_if_unknown(rec, &raw)?;
+    /// Note the output of the own lock `raw` once it is seen, and speed that up while the swap waits
+    /// for it ([`crate::lataris::bump`]).
+    pub(crate) fn follow_own_lock(
+        &self,
+        rec: &mut SwapRecord,
+        terms: &Terms,
+        raw: &RawTx,
+    ) -> Result<()> {
         if rec.own_outpoint.is_none()
-            && let RawTx::Lataris(t) = &raw
+            && let RawTx::Lataris(t) = raw
             && let Some(op) = self.own_ltr_outpoint(terms, &t.txid)?
         {
             rec.own_outpoint = Some(LockOutPoint::Lataris { outpoint: op });
         }
-        self.ltr_fee_step(rec, LtrTxKind::Lock, &raw, None)?;
+        if rec.state == State::Locked {
+            self.ltr_fee_step(rec, LtrTxKind::Lock, raw, None)?;
+        }
         Ok(())
-    }
-
-    fn taker_wait_for_maker(&self, rec: &mut SwapRecord, terms: &Terms) -> Result<()> {
-        self.follow_own_lock(rec, terms)?;
-        let c1 = terms.direction.c1();
-        let c2 = terms.direction.c2();
-        // Spent already (a restore after the swap moved on, or a joint abort): the chains say how.
-        if let Some(own) = rec.own_outpoint
-            && self.spent_by_other(rec, &own, rec.refund.as_ref())?
-        {
-            if self.find_preimage(terms, &own)?.is_some() {
-                self.set_state(
-                    rec,
-                    State::Done,
-                    "the maker claimed this lock with x: the swap completed",
-                );
-            } else {
-                self.set_state(rec, State::Refunded, "this lock was refunded");
-            }
-            return Ok(());
-        }
-        if refund_open(terms.t1, &self.view(c1)?) {
-            self.set_state(
-                rec,
-                State::RefundPending,
-                "T1 passed without a usable maker lock",
-            );
-            return watchdog::refund(self, rec, terms);
-        }
-        let Some((lock, conf)) = self.find_lock(terms, c2, terms.amount_c2)? else {
-            if self.clock.now() > terms.lock_by {
-                rec.attention
-                    .push("the maker has not locked: the refund opens at T1".into());
-            }
-            return Ok(());
-        };
-        rec.other_outpoint = Some(lock);
-        // Claimed already (by this wallet, before a wipe): x is on chain.
-        if self.find_preimage(terms, &lock)?.is_some() {
-            self.set_state(
-                rec,
-                State::Done,
-                "the maker's lock was already claimed with x",
-            );
-            return Ok(());
-        }
-        let k = u64::from(confirmations(c2, self.networks).max(terms.confirmations_c2));
-        if conf < k {
-            return Ok(());
-        }
-        // A restored swap does not know the agreed amount: it never reveals x for less than
-        // the restore minimum (a dust payment to the lock).
-        if rec.restored && terms.amount_c2 < super::restore::min_restored_lock(c2) {
-            rec.attention
-                .push("the lock found is too small to claim: refunding at T1 instead".into());
-            return Ok(());
-        }
-        let now = self.clock.now();
-        let view2 = self.view(c2)?;
-        match i3(
-            &Window::of(terms),
-            &view2,
-            now,
-            crate::timeouts::freshness(c2, self.networks),
-        ) {
-            Ok(()) => {}
-            Err(r @ Refusal::Stale(_)) => {
-                rec.attention.push(format!("not claiming yet: {r}"));
-                return Ok(());
-            }
-            Err(r) => {
-                self.set_state(
-                    rec,
-                    State::RefundPending,
-                    &format!("I3 refused ({r}): never revealing; refund at T1"),
-                );
-                return Ok(());
-            }
-        }
-        // The user, not the chains, knows whether that is the amount agreed on. I3 goes first:
-        // unconfirmed when its time passes, the swap refunds like any other left too late.
-        if rec.awaits_amount(terms) {
-            rec.attention
-                .push(super::restore::CONFIRM_AMOUNT.to_string());
-            return Ok(());
-        }
-        let x = self.keys.preimage(rec.n)?;
-        let raw = match lock {
-            LockOutPoint::Bitcoin { outpoint } => {
-                let rate = self.btc.deadline_fee_estimate(CLAIM_TARGET);
-                self.btc_claim(rec, terms, outpoint, terms.amount_c2, &x, rate)?
-            }
-            LockOutPoint::Lataris { outpoint } => {
-                let leaf = self.taker_leaf(rec, terms)?;
-                // After T2 the maker's refund competes with it.
-                self.ltr_claim(rec, outpoint, terms.amount_c2, &leaf, *x, terms.t2)?
-            }
-        };
-        rec.claim = Some(raw.clone());
-        rec.bumped_at = Some(view2.height_max);
-        self.set_state(
-            rec,
-            State::Claiming,
-            "claiming the maker's lock (x revealed)",
-        );
-        self.persist_then_send(rec, &raw, "claim")
     }
 
     /// Return the taker's LTR early through the joint leaf, co-signed by a maker that has not
@@ -595,64 +496,5 @@ impl Engine {
         self.persist_then_send(&mut rec, &raw, "joint abort")?;
         self.save(&mut rec)?;
         Ok(rec.state)
-    }
-
-    /// Wait for this wallet's claim to confirm; bump a stuck claim (Bitcoin: RBF; Lataris: sent
-    /// again, then replaced, [`crate::lataris::bump`]).
-    pub(crate) fn claiming(&self, rec: &mut SwapRecord, terms: &Terms) -> Result<()> {
-        let Some(claim) = rec.claim.clone() else {
-            return Err(SwapError::Store("claiming without a claim".into()));
-        };
-        if self.ltr_confirmed(rec, LtrTxKind::Claim)? {
-            self.set_state(rec, State::Done, "claim confirmed");
-            return Ok(());
-        }
-        let conf = self.resend_if_unknown(rec, &claim)?;
-        if conf.is_some_and(|c| c >= crate::engine::DONE_CONFIRMATIONS) {
-            self.set_state(rec, State::Done, "claim confirmed");
-            return Ok(());
-        }
-        let Some(lock) = rec.other_outpoint else {
-            return Ok(());
-        };
-        if self.spent_by_other(rec, &lock, Some(&claim))? {
-            rec.attention
-                .push("the lock was spent by another transaction (a refund won the race)".into());
-            return Ok(());
-        }
-        if let RawTx::Lataris(_) = &claim {
-            let x = rec
-                .preimage
-                .or_else(|| self.keys.preimage(rec.n).ok().map(|x| *x));
-            self.ltr_fee_step(rec, LtrTxKind::Claim, &claim, x)?;
-        }
-        if let (LockOutPoint::Bitcoin { outpoint }, RawTx::Bitcoin { .. }) = (lock, &claim) {
-            let height = self.view(ChainId::Bitcoin)?.height_max;
-            if rec
-                .bumped_at
-                .is_some_and(|h| height >= h.saturating_add(crate::engine::BUMP_AFTER_BLOCKS))
-            {
-                let tx = claim.as_bitcoin()?;
-                let value = match rec.role {
-                    Role::Taker => terms.amount_c2,
-                    Role::Maker => terms.amount_c1,
-                };
-                let paid = super::spent_value(&tx, &rec.payout.btc_script).unwrap_or(0);
-                let fee = value.saturating_sub(paid);
-                let vsize = tx.vsize().max(1);
-                let rate = FeeRate(fee.saturating_mul(2_000) / vsize);
-                let x = rec
-                    .preimage
-                    .or_else(|| self.keys.preimage(rec.n).ok().map(|x| *x));
-                let Some(x) = x else { return Ok(()) };
-                let bumped = self.btc_claim(rec, terms, outpoint, value, &x, rate)?;
-                if bumped.txid()? != claim.txid()? {
-                    rec.claim = Some(bumped.clone());
-                    rec.bumped_at = Some(height);
-                    self.persist_then_send(rec, &bumped, "claim fee bump (RBF)")?;
-                }
-            }
-        }
-        Ok(())
     }
 }

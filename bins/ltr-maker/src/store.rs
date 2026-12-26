@@ -9,7 +9,8 @@ use ltr_swap::eth::engine::gas::{GasBook, TopUp};
 use ltr_swap::eth::record::EvmSwapRecord;
 use ltr_swap::eth::store::{EvmSwapStore, check_newer_evm};
 use ltr_swap::record::SwapRecord;
-use ltr_swap::store::{SwapStore, check_newer};
+use ltr_swap::rounds::{RoundBook, Rounds};
+use ltr_swap::store::{Row, SwapStore, Unread, check_newer, sorted_out};
 use ltr_swap::{Result, SwapError};
 use redb::backends::InMemoryBackend;
 use redb::{
@@ -22,7 +23,10 @@ const EVM_SWAPS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("evm_s
 const META: TableDefinition<'_, &str, u32> = TableDefinition::new("meta");
 const CLIENTS: TableDefinition<'_, &[u8], &str> = TableDefinition::new("clients");
 const TOP_UPS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("gas_top_ups");
+const ROUNDS: TableDefinition<'_, &str, (u64, u32, u64)> = TableDefinition::new("rounds");
 const COUNTER: &str = "counter";
+/// The one row of `rounds`: when the service last ran, the first key index it locks, and since when.
+const RAN: &str = "ran";
 
 /// Records in a redb database.
 pub struct RedbStore {
@@ -34,10 +38,7 @@ fn err(e: impl std::fmt::Display) -> SwapError {
 }
 
 /// The rows of `table` in `tx`; none if it was never made.
-fn rows<T: serde::de::DeserializeOwned>(
-    tx: &ReadTransaction,
-    table: TableDefinition<'_, &[u8], &[u8]>,
-) -> Result<Vec<T>> {
+fn rows(tx: &ReadTransaction, table: TableDefinition<'_, &[u8], &[u8]>) -> Result<Vec<Row>> {
     let t = match tx.open_table(table) {
         Ok(t) => t,
         Err(TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
@@ -45,21 +46,31 @@ fn rows<T: serde::de::DeserializeOwned>(
     };
     let mut out = Vec::new();
     for row in t.iter().map_err(err)? {
-        let (_, v) = row.map_err(err)?;
-        out.push(serde_json::from_slice(v.value()).map_err(err)?);
+        let (id, v) = row.map_err(err)?;
+        let id = id.value().try_into().unwrap_or_default();
+        out.push((id, Ok(v.value().to_vec())));
     }
     Ok(out)
 }
 
+/// The swaps in a database: those of the Bitcoin pairs, those of the Ethereum pairs, and what this program cannot
+/// read.
+pub type Swaps = (Vec<SwapRecord>, Vec<EvmSwapRecord>, Vec<Unread>);
+
 /// Every swap in the database at `path`, read without writing to it. Refused while the service runs.
-pub fn read_swaps(path: &Path) -> Result<(Vec<SwapRecord>, Vec<EvmSwapRecord>)> {
+pub fn read_swaps(path: &Path) -> Result<Swaps> {
     let file = path.display();
     if !path.exists() {
         return Err(SwapError::Store(format!(
             "{file} does not exist: the service has not run with this configuration yet"
         )));
     }
-    let all = |tx: &ReadTransaction| Ok((rows(tx, SWAPS)?, rows(tx, EVM_SWAPS)?));
+    let all = |tx: &ReadTransaction| {
+        let (btc, mut unread) = sorted_out(rows(tx, SWAPS)?);
+        let (evm, more) = sorted_out(rows(tx, EVM_SWAPS)?);
+        unread.extend(more);
+        Ok((btc, evm, unread))
+    };
     match ReadOnlyDatabase::open(path) {
         Ok(db) => all(&db.begin_read().map_err(err)?),
         Err(DatabaseError::DatabaseAlreadyOpen) => Err(SwapError::Store(format!(
@@ -95,6 +106,7 @@ impl RedbStore {
         tx.open_table(META).map_err(err)?;
         tx.open_table(CLIENTS).map_err(err)?;
         tx.open_table(TOP_UPS).map_err(err)?;
+        tx.open_table(ROUNDS).map_err(err)?;
         tx.commit().map_err(err)?;
         Ok(Self { db })
     }
@@ -164,14 +176,12 @@ impl SwapStore for RedbStore {
     }
 
     fn list(&self) -> Result<Vec<SwapRecord>> {
-        let tx = self.db.begin_read().map_err(err)?;
-        let t = tx.open_table(SWAPS).map_err(err)?;
-        let mut out = Vec::new();
-        for row in t.iter().map_err(err)? {
-            let (_, v) = row.map_err(err)?;
-            out.push(serde_json::from_slice(v.value()).map_err(err)?);
-        }
-        Ok(out)
+        Ok(sorted_out(rows(&self.db.begin_read().map_err(err)?, SWAPS)?).0)
+    }
+
+    fn unread(&self) -> Result<Vec<Unread>> {
+        let all = rows(&self.db.begin_read().map_err(err)?, SWAPS)?;
+        Ok(sorted_out::<SwapRecord>(all).1)
     }
 }
 
@@ -203,14 +213,45 @@ impl EvmSwapStore for RedbStore {
     }
 
     fn list(&self) -> Result<Vec<EvmSwapRecord>> {
+        Ok(sorted_out(rows(&self.db.begin_read().map_err(err)?, EVM_SWAPS)?).0)
+    }
+
+    fn unread(&self) -> Result<Vec<Unread>> {
+        let all = rows(&self.db.begin_read().map_err(err)?, EVM_SWAPS)?;
+        Ok(sorted_out::<EvmSwapRecord>(all).1)
+    }
+}
+
+impl RoundBook for RedbStore {
+    fn beat(&self, now: u64) -> Result<bool> {
+        // One write transaction: no swap is accepted between the reading of the index and the note.
+        let tx = self.db.begin_write().map_err(err)?;
+        let gap = {
+            let meta = tx.open_table(META).map_err(err)?;
+            let index = meta.get(COUNTER).map_err(err)?.map_or(0, |v| v.value());
+            let mut t = tx.open_table(ROUNDS).map_err(err)?;
+            let before = t.get(RAN).map_err(err)?.map(|v| rounds(v.value()));
+            let (next, gap) = Rounds::beat(before, now, index);
+            t.insert(RAN, (next.last, next.locks_from, next.since))
+                .map_err(err)?;
+            gap
+        };
+        tx.commit().map_err(err)?;
+        Ok(gap)
+    }
+
+    fn rounds(&self) -> Result<Option<Rounds>> {
         let tx = self.db.begin_read().map_err(err)?;
-        let t = tx.open_table(EVM_SWAPS).map_err(err)?;
-        let mut out = Vec::new();
-        for row in t.iter().map_err(err)? {
-            let (_, v) = row.map_err(err)?;
-            out.push(serde_json::from_slice(v.value()).map_err(err)?);
-        }
-        Ok(out)
+        let t = tx.open_table(ROUNDS).map_err(err)?;
+        Ok(t.get(RAN).map_err(err)?.map(|v| rounds(v.value())))
+    }
+}
+
+const fn rounds((last, locks_from, since): (u64, u32, u64)) -> Rounds {
+    Rounds {
+        last,
+        locks_from,
+        since,
     }
 }
 
@@ -310,6 +351,42 @@ impl ClientBook for MemClients {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// A copy of the file has the time of its last round in it: put back later, it locks nothing it holds.
+    #[test]
+    fn a_copy_of_the_records_knows_when_the_service_last_ran() {
+        const T: u64 = 1_800_000_000;
+        let dir = tempfile::tempdir().unwrap();
+        let (p, copy) = (dir.path().join("swaps.redb"), dir.path().join("copy.redb"));
+        {
+            let s = RedbStore::open(&p).unwrap();
+            assert_eq!(s.rounds().unwrap(), None);
+            assert!(!s.beat(T).unwrap(), "a first start");
+            assert_eq!(s.next_index().unwrap(), 0);
+            assert!(!s.beat(T + 30).unwrap());
+        }
+        std::fs::copy(&p, &copy).unwrap();
+        let ran = |last, locks_from, since| {
+            Some(Rounds {
+                last,
+                locks_from,
+                since,
+            })
+        };
+        {
+            // An ordinary restart, and what is accepted later.
+            let s = RedbStore::open(&p).unwrap();
+            assert_eq!(s.rounds().unwrap(), ran(T + 30, 0, T));
+            assert!(!s.beat(T + 90).unwrap());
+            assert_eq!(s.next_index().unwrap(), 1);
+            assert_eq!(s.rounds().unwrap(), ran(T + 90, 0, T));
+        }
+        let s = RedbStore::open(&copy).unwrap();
+        assert!(s.beat(T + 3_600).unwrap());
+        assert_eq!(s.rounds().unwrap(), ran(T + 3_600, 1, T + 3_600));
+        assert!(!s.beat(T + 3_630).unwrap());
+        assert_eq!(s.rounds().unwrap(), ran(T + 3_630, 1, T + 3_600));
+    }
 
     #[test]
     fn counter_survives_reopen() {
@@ -412,11 +489,47 @@ mod tests {
         drop(s);
         for file in stopped.into_iter().chain([path]) {
             let before = std::fs::read(&file).unwrap();
-            let (btc, evm) = read_swaps(&file).unwrap();
-            assert_eq!((btc.len(), evm.len()), (0, 1));
+            let (btc, evm, unread) = read_swaps(&file).unwrap();
+            assert_eq!((btc.len(), evm.len(), unread.len()), (0, 1, 0));
             assert_eq!(evm[0], record);
             assert_eq!(std::fs::read(&file).unwrap(), before, "not written to");
         }
+    }
+
+    /// A row of a newer version is left out, named and kept; the others are read as ever.
+    #[test]
+    fn a_record_that_cannot_be_read_stops_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("swaps.redb");
+        let s = RedbStore::open(&path).unwrap();
+        let record: EvmSwapRecord = serde_json::from_str(EVM_RECORD).unwrap();
+        EvmSwapStore::put(&s, &record).unwrap();
+        let tx = s.db.begin_write().unwrap();
+        for (table, id) in [(SWAPS, [8u8; 16]), (EVM_SWAPS, [9; 16])] {
+            let mut t = tx.open_table(table).unwrap();
+            t.insert(id.as_slice(), br#"{"new":1}"#.as_slice()).unwrap();
+        }
+        tx.commit().unwrap();
+        let named = |all: Vec<Unread>| all.iter().map(|u| u.id).collect::<Vec<_>>();
+        assert_eq!(
+            EvmSwapStore::list(&s).unwrap(),
+            std::slice::from_ref(&record)
+        );
+        assert_eq!(named(EvmSwapStore::unread(&s).unwrap()), [[9; 16]]);
+        assert!(EvmSwapStore::all(&s).is_err());
+        assert_eq!(SwapStore::list(&s).unwrap(), []);
+        assert_eq!(named(SwapStore::unread(&s).unwrap()), [[8; 16]]);
+        assert!(SwapStore::all(&s).is_err());
+        let mut over = record.clone();
+        (over.id, over.version) = ([9; 16], 9);
+        assert!(matches!(
+            EvmSwapStore::put(&s, &over),
+            Err(SwapError::Store(_))
+        ));
+        drop(s);
+        let (btc, evm, unread) = read_swaps(&path).unwrap();
+        assert_eq!((btc, evm), (vec![], vec![record]));
+        assert_eq!(named(unread), [[8; 16], [9; 16]]);
     }
 
     const TOP_UP: &str = r#"{"operator":"a.example","address":"0x0000000000000000000000000000000000000002","wei":"36000000000000000","at":1800000000,"tx":{"kind":"gas","raw":"02","hash":"0x1111111111111111111111111111111111111111111111111111111111111111","from":"0x0000000000000000000000000000000000000001","nonce":0,"max_fee":"1","priority":"1","gas_limit":21000,"to":"0x0000000000000000000000000000000000000002","value":"36000000000000000","data":"","sent_height":1},"settled":false}"#;

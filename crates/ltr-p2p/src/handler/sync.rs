@@ -502,15 +502,7 @@ impl Handler {
                 self.blocks_in_flight.remove(&hash);
             }
         } else {
-            self.forget_partial(&hash);
-            if let Some(p) = self.peers.get_mut(&id) {
-                p.blocks_in_flight.remove(&hash);
-            }
-            if let Some(other) = self.blocks_in_flight.remove(&hash)
-                && let Some(o) = self.peers.get_mut(&other)
-            {
-                o.blocks_in_flight.remove(&hash);
-            }
+            self.no_longer_wanted(&hash);
         }
         match result {
             Ok(outcome) => {
@@ -524,6 +516,17 @@ impl Handler {
             Err(e) => self.on_chain_error(id, &e, true),
         }
         self.schedule_downloads();
+    }
+
+    /// Nobody has to send `hash` any more, whichever way it came: every request for it ends, also that of a peer which
+    /// was to send only its missing transactions. One that stayed open would get an honest peer dropped after the
+    /// block timeout ([P2P-5]).
+    pub(super) fn no_longer_wanted(&mut self, hash: &BlockHash) {
+        self.forget_partial(hash);
+        self.blocks_in_flight.remove(hash);
+        for p in self.peers.values_mut() {
+            p.blocks_in_flight.remove(hash);
+        }
     }
 
     /// Score a peer for a header or block that failed ([P2P-10]).

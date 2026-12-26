@@ -98,7 +98,7 @@ function SwapRun({ s, readAt }: { s: SwapStatus; readAt: number }) {
   const ids = useId();
   const lamp = stateLamp(s);
   const steps = track(s);
-  const finished = s.state === "done" || s.state === "refunded" || s.state === "abandoned";
+  const finished = s.state === "done" || s.state === "refunded" || s.state === "lost" || s.state === "abandoned";
   const plate = plateOf(s, left);
   const plateId = `${ids}-plate`;
   const claiming = !finished && (s.next === "claim" || s.next === "wait_claim" || s.state === "claiming");
@@ -119,7 +119,7 @@ function SwapRun({ s, readAt }: { s: SwapStatus; readAt: number }) {
           </Status>
         </p>
       </div>
-      {(unlockNotice || attention.length > 0 || s.state === "abandoned") && (
+      {(unlockNotice || attention.length > 0 || s.state === "lost" || s.state === "abandoned") && (
         <div className="swap-notices">
           {unlockNotice && (
             <div className="notice notice-warn" role="status">
@@ -144,6 +144,11 @@ function SwapRun({ s, readAt }: { s: SwapStatus; readAt: number }) {
               )}
             </div>
           ))}
+          {s.state === "lost" && (
+            <div className="notice notice-warn" role="note">
+              <p>{t("swap.the_maker_took_your_coins_and_its_own_back")}</p>
+            </div>
+          )}
           {s.state === "abandoned" && (
             <div className="notice" role="note">
               <p>{hasDepositLeft(s) ? t("swap.this_swap_stopped_with_coins_at_the_deposit") : t("swap.this_swap_stopped_before_your_coins_were_locked")}</p>
@@ -338,6 +343,7 @@ function plateOf(s: SwapStatus, left: (secs: number) => number): { label: string
             ? t("swap.your_coins_came_back_to_your_ethereum_address")
             : t("swap.your_bitcoin_came_back_to_the_deposit_address"),
       };
+    case "lost":
     case "abandoned":
       return null;
   }

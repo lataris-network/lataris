@@ -7,12 +7,13 @@ use crate::btc::fees::FeeRate;
 use crate::btc::script::p2wpkh;
 use crate::btc::tx::OutPoint;
 use crate::chain::{ChainId, ChainTip};
-use crate::engine::{Engine, watchdog};
+use crate::engine::Engine;
 use crate::error::{Result, SwapError};
 use crate::lataris::bump::LtrTxKind;
 use crate::lataris::sign_tree;
 use crate::protocol::{AbortRequest, AbortResponse, AcceptRequest, StatusResponse};
 use crate::record::{LockOutPoint, Payout, RawTx, Role, State, SwapRecord};
+use crate::rounds::may_accept;
 use crate::terms::{Direction, Quote, Signed, Terms};
 use crate::timeouts::{Refusal, Timeouts, Window, confirmations, freshness, i2, is_fresh};
 
@@ -28,6 +29,8 @@ pub struct Acceptance {
     t1: u64,
     t2: u64,
     now: u64,
+    /// The same by the service's own time ([`crate::rounds`]).
+    time: u64,
 }
 
 /// Fee target (blocks) of the maker's lock.
@@ -148,6 +151,7 @@ impl Engine {
                 .checked_add(schedule.timeouts.d2)
                 .ok_or_else(|| SwapError::overflow("T2"))?,
             now,
+            time: self.time(),
             quote: q,
         })
     }
@@ -165,6 +169,7 @@ impl Engine {
             t1,
             t2,
             now,
+            time,
         } = prepared;
         // Once more: the chain reads of the preparation may have taken longer than the quote lasts.
         if self.clock.now() > q.expires {
@@ -178,6 +183,7 @@ impl Engine {
         }
         let identity = self.keys.maker_identity()?;
         let (c1, c2) = (q.direction.c1(), q.direction.c2());
+        may_accept(self.rounds.as_ref(), time.max(self.clock.now()))?;
         let n = self.store.next_index()?;
         let mut terms = Terms {
             swap_id: q.quote_id,
@@ -267,9 +273,10 @@ impl Engine {
     }
 
     /// Co-sign the joint leaf so the taker gets its LTR back early. Only while this maker has
-    /// not locked, by its record and by the chain; the swap is marked as only watched (stored) before
-    /// the signature leaves, so the maker never locks afterwards. Refused at once while a step holds the swap: a step that
-    /// is funding the maker's lock finishes first, and the abort then finds it locked.
+    /// not locked, by its record and by the chains ([`Self::may_cosign_abort`]); the swap is marked as only
+    /// watched (stored) before the signature leaves, so the maker never locks afterwards. Refused at once
+    /// while a step holds the swap: a step that is funding the maker's lock finishes first, and the abort then
+    /// finds it locked.
     pub fn maker_cosign_abort(&self, req: &AbortRequest) -> Result<AbortResponse> {
         let id = decode_array::<16>(&req.swap_id, "swap id")?;
         let lock = self.swap_lock(&id);
@@ -307,15 +314,15 @@ impl Engine {
             ));
         }
         // A lock this record does not know (an older copy of it) would leave the taker with both.
-        if self.own_address_used(&rec, &terms)? {
-            return Err(SwapError::Refused(
-                "coins were paid to this maker's lock: no early abort".into(),
-            ));
-        }
+        self.may_cosign_abort(&rec, &terms)?;
         // Never trust the message sent: rebuild it.
         let prepared = self.ltr.prepare_leaf_spend(plan)?;
         if rec.state == State::Accepted {
             self.start_watching(&mut rec, "co-signed an early abort: never locking");
+        }
+        // Signed once, it may be signed again: the taker may not have got it.
+        if let Some(w) = rec.watch.as_mut() {
+            w.never_locked = true;
         }
         // Stored (compare and swap) before the signature leaves.
         self.save(&mut rec)?;
@@ -332,27 +339,27 @@ impl Engine {
         }
         match rec.state {
             State::Accepted => self.maker_wait_for_taker(rec, &terms),
-            State::Locked => self.maker_wait_for_preimage(rec, &terms),
-            State::Claiming => self.claiming(rec, &terms),
-            State::RefundPending | State::Refunding => {
-                // The taker may still claim C2 before the refund confirms: read x and claim C1.
-                if let Some(lock) = rec.own_outpoint
-                    && let Some(x) = self.find_preimage(&terms, &lock)?
-                {
-                    return self.maker_claim_c1(rec, &terms, x);
-                }
-                watchdog::refund(self, rec, &terms)
+            State::Locked | State::Claiming | State::RefundPending | State::Refunding => {
+                self.settle(rec, &terms)
             }
-            State::Done | State::Refunded | State::Abandoned | State::Watching => Ok(()),
+            State::Done | State::Refunded | State::Lost | State::Abandoned | State::Watching => {
+                Ok(())
+            }
         }
     }
 
-    fn maker_wait_for_taker(&self, rec: &mut SwapRecord, terms: &Terms) -> Result<()> {
+    /// Whether an accepted swap is over before the maker locks: too late, unpaid, or accepted before a gap
+    /// in the service's running.
+    fn ends_unlocked(&self, rec: &mut SwapRecord, terms: &Terms) -> Result<bool> {
         if self.clock.now() > terms.lock_by {
             self.maker_ends(rec, terms, "lock_by passed: not locking");
-            return Ok(());
+            return Ok(true);
         }
-        let c1 = terms.direction.c1();
+        // This record may be an older copy, which does not know that the maker locked already or signed the
+        // taker's LTR back.
+        if !self.may_lock(rec)? {
+            return Ok(true);
+        }
         // Unpaid: nothing of the taker's lock anywhere, mempool included, after fund_by and its
         // grace. A source that cannot be read stops this step instead (an error, not "nothing").
         if self.clock.now() > terms.fund_by.saturating_add(super::FUND_GRACE)
@@ -363,8 +370,16 @@ impl Engine {
                 terms,
                 "fund_by passed and no lock of the taker is visible: not locking",
             );
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn maker_wait_for_taker(&self, rec: &mut SwapRecord, terms: &Terms) -> Result<()> {
+        if self.ends_unlocked(rec, terms)? {
             return Ok(());
         }
+        let c1 = terms.direction.c1();
         let found = self.find_lock(terms, c1, terms.amount_c1)?;
         let k = u64::from(terms.confirmations_c1);
         let Some((lock, conf)) = found.filter(|(_, c)| *c >= k) else {
@@ -398,6 +413,10 @@ impl Engine {
                 rec,
                 "coins this record does not explain were paid to the address of the lock: not locking",
             );
+            return Ok(());
+        }
+        // (The answers may have taken long.)
+        if !self.may_lock(rec)? {
             return Ok(());
         }
         // Nothing moved the swap on since this step read it (an abort co-signed, another
@@ -460,9 +479,11 @@ impl Engine {
     /// mempool; an error when the sources cannot be read.
     pub(crate) fn taker_lock_seen(&self, terms: &Terms) -> Result<bool> {
         match terms.direction.c1() {
-            ChainId::Bitcoin => self
-                .btc
-                .any_output(&terms.btc_script_pubkey, terms.amount_c1),
+            ChainId::Bitcoin => self.btc.any_output(
+                &terms.btc_script_pubkey,
+                terms.amount_c1,
+                terms.bitcoin_since(),
+            ),
             _ => Ok(self
                 .ltr
                 .find_tree_outputs(&terms.lataris_root)?
@@ -484,70 +505,6 @@ impl Engine {
                 "the swap changed while this step ran: not locking".into(),
             ))
         }
-    }
-
-    fn maker_wait_for_preimage(&self, rec: &mut SwapRecord, terms: &Terms) -> Result<()> {
-        self.follow_own_lock(rec, terms)?;
-        if let Some(lock) = rec.own_outpoint
-            && let Some(x) = self.find_preimage(terms, &lock)?
-        {
-            return self.maker_claim_c1(rec, terms, x);
-        }
-        let c2 = terms.direction.c2();
-        if crate::timeouts::refund_open(terms.t2, &self.view(c2)?) {
-            self.set_state(
-                rec,
-                State::RefundPending,
-                "T2 passed and x was not revealed",
-            );
-            return watchdog::refund(self, rec, terms);
-        }
-        Ok(())
-    }
-
-    /// Claim the taker's lock with `x`, at once (I4: Bitcoin at the 1-block estimate × 1.5).
-    pub(crate) fn maker_claim_c1(
-        &self,
-        rec: &mut SwapRecord,
-        terms: &Terms,
-        x: [u8; 32],
-    ) -> Result<()> {
-        rec.preimage = Some(x);
-        let c1 = terms.direction.c1();
-        let found = match rec.other_outpoint {
-            Some(l) => Some(l),
-            None => self.find_lock(terms, c1, terms.amount_c1)?.map(|(l, _)| l),
-        };
-        let Some(lock) = found else {
-            rec.attention
-                .push("x is revealed but the taker's lock is not found".into());
-            return Ok(());
-        };
-        rec.other_outpoint = Some(lock);
-        let raw = match lock {
-            LockOutPoint::Bitcoin { outpoint } => {
-                let rate = self
-                    .btc
-                    .deadline_fee_estimate(1)
-                    .max(FeeRate::MIN_RELAY)
-                    .scaled(3, 2)
-                    .unwrap_or(FeeRate::MIN_RELAY);
-                self.btc_claim(rec, terms, outpoint, terms.amount_c1, &x, rate)?
-            }
-            LockOutPoint::Lataris { outpoint } => {
-                let tree = terms.lataris_tree(&*self.rules)?;
-                // After T1 the taker's refund competes with it.
-                self.ltr_claim(rec, outpoint, terms.amount_c1, &tree.maker, x, terms.t1)?
-            }
-        };
-        rec.claim = Some(raw.clone());
-        rec.bumped_at = Some(self.view(c1)?.height_max);
-        self.set_state(
-            rec,
-            State::Claiming,
-            "x revealed: claiming the taker's lock",
-        );
-        self.persist_then_send(rec, &raw, "claim")
     }
 }
 

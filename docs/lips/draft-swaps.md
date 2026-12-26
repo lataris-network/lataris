@@ -92,16 +92,27 @@ both amounts, `H`, `T1`, `T2`, `fund_by`, `lock_by`, the confirmations each side
 Lataris root and the Bitcoin `script_pubkey`. The taker rebuilds both locks before storing the terms.
 
 The maker co-signs the joint leaf (`/v1/abort`) only while it has not locked, and stores that it never will
-before the signature leaves.
+before the signature leaves. For a swap accepted before a gap in its running (below) its record does not say whether it
+has locked. It never locks before C1 has the agreed confirmations, so it co-signs only if blocks of after the gap showed
+C1 with fewer, or not at all; it looks as soon as it runs again and stores what it saw. Otherwise it refuses, and the
+taker refunds at T1.
 
 A maker's record that names no lock proves nothing: the records may be an older copy. So a maker locks only if its
-lock's address was never paid (on Ethereum: no operator knows the lock's id), and co-signs the joint leaf only then. It ends
-a swap without a lock of its own at once only if the taker's lock was never paid either. Otherwise it goes on
-reading both locks without locking: it claims C1 with an `x` shown at its own lock, takes back after T2 what is unspent
-there, and ends once C1 is claimed, or after T1 when C1 is settled and nothing of its own is left. It funds its lock only
-after the taker's, so a swap whose C1 was never paid holds nothing of the maker's. A source that fails, disagrees or
-does not look back far enough is never read as "never paid"; a node of the maker's own that is still catching up must be
-left to finish first (docs/MAKER.md, "Keys and backups"). To the taker such a swap is `abandoned`.
+lock's address was never paid (on Ethereum: no operator knows the lock's id), and co-signs the joint leaf only then.
+What no chain shows, a lock not yet seen or a joint leaf that it co-signed, only time tells: with its records the maker
+keeps when its service last ran, and after a gap of more than 5 minutes it never locks for a swap accepted before the
+gap. It takes the later one of its clock and Lataris' median time past (which is 5 to 10 minutes behind, so with a slow
+clock a gap of up to 15 minutes can look like none), and tells what was accepted before by the order of its swaps, not
+by a time. It accepts nothing while a gap is not noted yet.
+
+It ends a swap without a lock of its own at once only if the taker's lock was never paid either. Otherwise it goes
+on reading both locks without locking: it claims C1 with an `x` shown at its own lock, takes
+back after T2 what is unspent there, and ends once C1 is claimed, or after T1 when C1 is settled and nothing of its own
+is left. It funds its lock only after the taker's, so a swap whose C1 was never paid holds nothing of the maker's. A
+source that fails, disagrees or is behind is never read as "never paid", nor, for a swap from before a gap, is a chain
+whose median time past is not later than the end of the gap: a node put back together with the records shows an old view
+as its tip (docs/MAKER.md, "Keys and backups"). Two makers never run on copies of the same records: neither knows what
+the other does. To the taker such a swap is `abandoned`.
 
 ### Timeouts
 `T_c = MTP_c(tip) + D_c` for chain c, taken by the maker at acceptance from its view of each chain. A refund on
@@ -153,15 +164,23 @@ difficulty-1 blocks, signet blocks carry almost no work and their signatures are
 header chain proves only that the servers linked K headers at minimum work: trust rests on the servers. The
 user's own `bitcoind` validates every header itself, and it must answer for the swap's network before
 anything is read from it. Blocks are read from it raw (`getblock <hash> 0`) and decoded by the wallet: a block
-weighs at most 4,000,000 units, so it is at most 4 MB, 8 MB as hex, and answers of up to 16 MiB are read.
+weighs at most 4,000,000 units, so it is at most 4 MB, 8 MB as hex. Whatever a valid block may hold is read: counts and
+lengths have no limits of their own, and witnesses are passed over but for the spend that is looked for. A transaction
+that could not be read, such as one with a hundred thousand witness items, would hide a claim in the same block. Its
+mempool is read in batches of 64 transactions, each once, of at most 400,000 units; answers of up to 64 MiB are read. If
+the chain is reorganised while its blocks are read or since the mempool was listed, the answer is an error, not
+"nothing there".
 A tip's time and median time past are computed from its last 11 headers, checked the same way, and the sources
 must have the same block two under the lowest tip.
 A preimage proves itself (`SHA256(x) = H`): one source showing it is enough to claim, whatever spend of the
 lock the other sources show.
 
-A refund is final only at the depth a claim needs on its chain (K; on Ethereum, the decisive block): a
-shallower reorganisation could put the counterparty's late claim, which reveals `x`, in its place. Until then
-the swap stays in `Refunding` and the maker keeps looking for `x`.
+A claim and a refund are final at the same depth, the one a lock needs on that chain before it is claimed (K, or what
+the terms ask for if that is more; on Ethereum, the decisive block): a shallower reorganisation could put the other
+side's spend in its place, a refund in that of a claim, or a late claim, which reveals `x`, in that of a refund. The
+spend of the lock decides, with `x` or without, not the id of the version sent last: an earlier version may be the one
+that is mined. Until then the swap stays in `Claiming` or `Refunding`, and the maker keeps looking for `x`. A spend that
+a source names and does not show, or that is known to exist and is not found, is an error, never "unspent".
 
 ### Refunds and fee bumping (Bitcoin)
 At funding the locker pre-signs a refund ladder at 1×, 2×, 4× and 8× the fee estimate, each capped at 20 % of
@@ -176,6 +195,45 @@ HTLC built from `H_n`, `T1` and `maker_btc_pk` is a P2WSH output of it. The rest
 the chains show: claimed, refunded, or still open (a maker lock not seen at restore is not looked for, so
 that swap refunds at T1). The memo does not hold the agreed amounts, so a taker's restored swap reveals `x` only
 for an amount the user confirmed (Security considerations, "Chain reading").
+
+### Once `x` is public
+A taker's swap does not end because the maker claimed C1 with `x`. Once any source shows `x` in a spend of C1 or C2
+(`SHA256(x) = H` proves it), the taker claims C2 at once: I3, the confirmations and the user's word on the amount only
+keep `x` from being revealed for too little, and there is nothing left to reveal. This holds after T2, against a refund
+that is not mined, for any amount that pays for its own claim, and for an output that a single source shows (a claim
+of one that is not there fails).
+
+`x` counts as public, too, from the moment the taker's own first claim may have reached a server, in a mempool or not:
+the maker can have `x` from there. The claim is stored before its first byte leaves, and a stored claim counts as sent.
+It is taken back only if each server that it was given to failed, for certain, before a byte of it left: no address for
+the server's name, no connection, no TLS. A timeout is not that, nor is any answer, a refusal included. Then `x` is as
+private as before, and the next claim goes out only after all checks once more; if they fail for good, because less
+than R is left before T2, the taker never reveals and refunds at T1.
+
+### How a swap goes on and ends
+Each side reads where its own lock and the other side's stand: open; spent with `x` or without, in the mempool, in a
+block or final; not found; or not to be told, because a source fails, is behind or disagrees. One rule makes the next
+step of that, the same for the taker and the maker and on every pair (`crates/ltr-swap/src/course.rs`):
+
+1. The other side's lock is spent with `x`, final: the swap is done.
+2. The own lock is spent without `x`, final: it is refunded.
+3. The own lock is spent with `x` and the other side's without, both final: it is lost.
+4. Nothing of this side was locked, and there is nothing to claim: it is abandoned. (A maker needs the proof that neither
+   lock was ever paid; without it the swap is watched.)
+5. A spend as in 1 or 2 that is in a block is waited for until it is final.
+6. Otherwise, once `x` is public, the other side's lock is claimed, and while `x` is not, only the taker claims it, once
+   its checks hold (I3, the confirmations, the amount). A first claim that certainly reached no server leaves `x`
+   private.
+7. The own lock is refunded once its time has come. It waits for the claim only while the other side cannot refund yet:
+   from then on both are sent, and one of the two is mined.
+
+"Final" is the depth at which a lock may be claimed (K), agreed by the sources. A spend that is in no block decides
+nothing: it can be replaced, so the claim and the refund go on against it at rising fees. What is not found, or cannot be
+told, ends nothing.
+
+A swap that a maker only watches (its record may be an older copy) follows the same steps for every output at the address
+of its own lock, and ends later: only once nothing is left there and the taker's lock is claimed, or T1 has passed and
+the taker's lock is back or was never paid.
 
 ## Ethereum revision: LTR ↔ ETH, USDC, USDT
 Everything above applies, with Ethereum in place of Bitcoin, except as follows.
@@ -233,25 +291,38 @@ claim's gas (estimate × 3) when it buys ETH or a token; the amount and the gas 
 the pinned code. A lock is a fact when two operators show the identical `Locked` event, its id rebuilds from
 its fields and memo, its block is canonical on both and they agree on its status; decisions read at the
 decisive height with the same block hash on every operator; tips differ by at most 2 blocks and 30 minutes.
-A claim that would show `x` for the first time is simulated on every operator first. One operator showing
+Before a claim that would show `x` for the first time, every operator simulates the recipient's `release` of the
+lock: the contract's checks and its way of paying are the claim's, and it holds no `x`, so an operator that says it
+would fail has learned nothing. One operator showing
 `x` in a `Claimed` event with `sha256(x) = H`, up to its own latest block, is enough to claim, whatever the
 others answer about the lock's status or their tips. The taker never sends its first claim while fewer than
-two operators answer or one of them does not simulate it, since even a failed claim would publish `x`; it
+two operators answer or one of them says that this call fails, since even a failed claim would publish `x`; it
 carries at least the fixed claim gas (180,000) while the address pays that. Once `x` is public (the maker's
 claim always, the taker's after its first) the claim waits for no agreement: each operator that answers is
 sent a version built from its own answers, and so is the refund of an open lock past its time (Security
 considerations, "Chain reading"). A refund seen before the claim was mined ends the claim only in the decisive
 block; until then a reorganisation can open the lock again. Only the status all
-operators show ends the swap. Once the maker took the LTR with `x`, the taker claims the Ethereum lock until that shows
-it claimed or refunded in the decisive block, also after T1: an operator that is down or says otherwise ends nothing.
-A wallet restored from its words does the same, in both directions: if the maker already used `x`, it claims the maker's
-lock if that is still open, without asking for the amount, and on Ethereum also when only one operator shows it.
+operators show ends the swap.
+
+**Once `x` is public.** As for Bitcoin: the maker's use of `x` ends nothing for the taker. It claims the maker's lock,
+also after T1 and in a wallet restored from its words, which is not asked for the amount any more. The swap is done when
+that lock is claimed, and lost when it is refunded and the taker's own lock is claimed, each in the decisive block (LTR:
+K deep) by the word of all operators that answer. A lock that is not found, or a claim or refund that is not final, is
+looked at again. A restored wallet does not know the amount of an Ethereum lock, so several can fit, and an operator can
+make one up: what all operators agree on is claimed as usual; a larger one that only some show open is claimed through
+those, and the swap does not end while there is one. An operator is given claims of one such lock only, at three nonces
+at most, so what it can spend is the gas of three calls that revert. The claims share the swap's address: at one nonce
+the larger lock's goes over the smaller's, and a nonce that a larger one may have taken does not count towards the three
+of a smaller. What stays possible: an operator that also decides what is in three blocks can spend the three nonces of
+the real lock with a smaller made-up one.
 
 **Restore.** For each `n`: the wallet's Lataris carriers of version `0x02` whose taker refund leaf and
 sibling rebuild a tree output (the taker sold LTR; the maker's lock is then the one of `H_n` paying swap
 address `n` from the memo's maker address at T2 with an empty memo); and every `Locked` event of `H_n` whose
 `refundTo` is swap address `n` and whose memo opens with matching T1, asset and maker (the taker sold ETH
 or a token). A copied lock with a bogus memo is ignored.
+A swap restored like that knows its own Ethereum lock from the chain alone. While no operator shows it, it counts as
+missing and is looked for again, never as one that was not made.
 
 **Main.** The same protocol, with main's confirmations and timeouts above.
 
@@ -356,12 +427,29 @@ every failure case, and end to end against `bitcoind` 32.1 regtest and `latarisd
     rebuilt on that one word, the note names the operator, and the search is made again. (A maker's lock that only one
     operator shows is not reported: anyone could make that up. The swap is found by the wallet's own lock.) Still possible: on Ethereum one operator naming a used nonce for every swap address can refuse new indices
     (nothing is locked or lost).
+  - *Closed:* one source's answers no longer decide how long a step lasts. Each source has a number of requests and a
+    time in each step of a swap, a part of its own for sending claims and refunds, and another for what it is asked
+    only because of one other source: 600 requests and 115 seconds in all next to one other source. One that has used
+    them up is read as one that is down until the step is over, and the others are asked as ever, so `x` that an
+    honest one shows is read in the same step, whatever the one before it did. The search for a lock's events goes up
+    to the newest block that the searched operator itself has, and back by time, never by another operator's height: a
+    height that is too high would make it endless, and one that is too low would hide `x`. A restore reads each index
+    in such steps too, with a turn of the open swaps between them. What is asked outside of a step (a quote, the start
+    of a swap) holds up no open swap. Still possible: whoever pays for some hundred real locks with the same hash lock
+    in the contract makes an honest operator use up its part for one step after another; that swap can then wait for
+    its refund, and nobody else gets its coins.
+  - *Closed:* one Bitcoin server of two holds no refund of the taker back. At T1 the refund goes out by the median
+    time past that the servers agree on, or, while they agree on none, by the device's clock: a refund that is sent
+    too early is not final, every node refuses it, and nothing is lost by the try. Its fee is raised only once the
+    agreed time has come. Whether a spend shows `x` that the servers do not agree about is open, for the witness is
+    not covered by the transaction's id; and a lock whose output was seen is missing only when every server says so.
   - *Closed:* a claim whose `x` is public needs no two operators to answer, or to agree, and neither does the refund
     of the own lock once it is open. The contract lets anyone send either and pays the lock's recipient, or its owner;
     so a maker sends them from **one address per operator**, `m/44'/60'/7'/1/o` with `o` the first 31 bits of
     `keccak256` of the operator's host name (stable over restarts, the order of the settings and a restore from the
     words), apart from the inventory address that locks. An operator is given only what is signed for its own address,
-    built on its own answers and the wallet's records. What is guaranteed, and what the tests state: *with at least one
+    built on its own answers and the wallet's records, and only while it shows that lock open itself: a lock that
+    another one makes up costs nothing there. What is guaranteed, and what the tests state: *with at least one
     operator that is honest, reachable and quick enough, and gas at its address, each claim and refund of the maker is
     mined through it, whatever the other operators answer, collect or broadcast, for any number of swaps, after any
     history, also with lost records.* What the others can still do is take time, within these limits. Slow answers: an
@@ -369,7 +457,8 @@ every failure case, and end to end against `bitcoind` 32.1 regtest and `latarisd
     an hour with 24 other swaps open. Gas: its address is filled ahead for four swaps; if more is needed at once, a
     transfer from the inventory address can be delayed by about 10 minutes, and it needs ETH to be there and
     `gas_top_up_per_day` not to be used up. Not guaranteed: a claim through an operator that takes more than 20 seconds
-    for each answer (fewer with many swaps open: 12 seconds are too slow with 24), or while no honest one is reachable; it goes out when that is over, and has until T1 for it.
+    for each answer (fewer with many swaps open: 12 seconds are too slow with 24), or while no honest one is reachable;
+    it goes out when that is over, and has until T1 for it.
     An operator that lies can spend the gas at its own address, which is bounded per day (docs/MAKER.md), and nothing
     else. Whether an operator's address needs gas is decided by that operator's own answers, so another one can neither
     hold a transfer back nor bring one about; one that an open claim or refund needs goes before the maker's locks. A maker asks its operators in turn, for one swap after another; so that slow answers do not hold up a round,

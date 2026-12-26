@@ -28,6 +28,7 @@ testnet (docs/DESKTOP.md, "Swaps").
 | `crates/ltr-swap/src/timeouts.rs` | D1/M/D2/R, freshness, confirmations, the checks I1–I3 |
 | `crates/ltr-swap/src/engine/` | The state machine for both roles, the refund watchdog, restore |
 | `crates/ltr-swap/src/store.rs`, `record.rs` | Swap records, written durably before any broadcast: files, the wallet's database (`WalletStore`), or the kit's redb |
+| `crates/ltr-swap/src/rounds.rs` | When a maker's service last ran: no lock for what it accepted before a gap |
 | `crates/ltr-wallet-api/src/swap/` | The apps' swaps (feature `swap`): the runtime (one engine per loaded wallet, keys by lock state, the stepping loop), the wallet glue, the swap methods (docs/WALLET.md, "Swaps") |
 | `apps/wallet-web/src/pages/Swap*.tsx` | The swap screens of the desktop (and Android) app; the browser wallet only links to the apps |
 | `crates/ltr-swap/src/makerlist.rs`, `contrib/makers/` | The signed maker list |
@@ -46,10 +47,19 @@ testnet (docs/DESKTOP.md, "Swaps").
 4. After K confirmations of the maker's lock, and only if I3 holds, the taker claims C2, revealing `x`.
 5. The maker reads `x` (mempool or chain) and claims C1.
 
+A claim or a refund ends the swap once the spend of the lock has the confirmations that a lock needs (K; on Ethereum the
+decisive block), whichever version of the transaction was mined. On main that is about an hour after it is in a block of
+Bitcoin or Lataris: until then the swap shows `claiming` or `refunding` (a maker's swap that is only watched,
+`watching`). The maker's use of `x` ends nothing for the taker: its swap is over once its own claim or its own refund is
+final, or once the maker has both locks for good (`lost`). One rule decides every next step and every ending, for both
+sides and all pairs (`crates/ltr-swap/src/course.rs`; the LIP, "How a swap goes on and ends").
+
 States (`record::State`): `accepted` → `locked` → `claiming` → `done`; `refund_pending` → `refunding` →
-`refunded`; `abandoned` when nothing was or will be locked. A maker's swap can also be `watching`: the maker locks
-nothing for it (any more), but one of the two locks was paid, or that cannot be read. Every transaction is stored before it is sent and
-sent again after a restart, never rebuilt differently.
+`refunded`; `abandoned` when nothing was or will be locked; `lost` when the other side claimed this side's lock with `x`
+and its own lock came back to it before this side's claim was mined, both for good. A maker's swap can also be
+`watching`: the maker locks nothing for it (any more), but one of the two locks was paid, or that cannot be read. Every
+transaction is stored before it is sent and sent again after a restart, never rebuilt differently. One is taken back: a
+taker's first claim that certainly reached no server ("When something goes wrong").
 
 ## Deadlines and timeouts
 One table (`crates/ltr-swap/src/timeouts.rs`, `schedule`; `eth::terms::evm_schedule` for the Ethereum pairs) gives
@@ -107,7 +117,9 @@ D2, R. The maker signs terms from it, the taker bounds them by it (`bounded`, `b
 | The taker never funds | 15 minutes after `fund_by` with no lock of the taker for the agreed amount visible on any source (mempool included), the maker drops the acceptance; a payment of another amount (dust) keeps nothing, a source that cannot be read drops nothing |
 | The taker is offline after the maker locks | Back before `T2 − R`: it claims. Later: it refunds at T1; the maker refunds at T2 |
 | The maker is offline after the reveal | It claims C1 when back, before T1 (else its loss) |
-| The maker's records are an older copy | It never locks at an address that was paid before, whoever paid. A swap that it will not lock ends at once only if neither lock was ever paid; else it is watched: C1 is claimed when `x` is shown, what is unspent at the maker's own lock comes back after T2, and the swap ends once C1 is claimed, or after T1 with nothing left. A source that fails or disagrees counts as neither. What this cannot see: docs/MAKER.md, "Keys and backups" |
+| The maker's records are an older copy | It never locks for a swap that was accepted before its service stood still for more than 5 minutes, nor at an address that was paid before, whoever paid. A swap that it will not lock ends at once only if neither lock was ever paid; else it is watched: C1 is claimed when `x` is shown, what is unspent at the maker's own lock comes back after T2, and the swap ends once C1 is claimed, or after T1 with nothing left. A source that fails, disagrees or is behind counts as neither, nor do blocks of before the stop. The early abort is signed only where it cannot have locked: blocks of after the stop show the taker's lock with fewer than the agreed confirmations. Two kits on copies of one file are not told apart: never run them. What this cannot see: docs/MAKER.md, "Keys and backups" |
+| `x` is public, and the taker's claim is not mined: no mempool has it any more, or it was sent before the device was wiped | From then on nothing is left to protect. As soon as any source shows `x` in a spend of either lock, the taker claims the maker's lock at once (`course.rs`, `engine/settle.rs`, `eth/engine/settle.rs`): without I3, confirmations or a word of the user on the amount, whatever a restored swap finds there above the cost of the claim, also after T2, over a refund that is only in the mempool, and also where one source alone shows the lock. A lock that is not found, or a source that fails, is behind or says something else, ends nothing, and the next step looks again. If the maker's refund was mined first and for good, the swap is `lost` when the maker has the taker's lock too, else the taker's lock is refunded at T1 |
+| The taker's first claim is stored, but the servers of that chain cannot be reached | It counts as sent, and `x` as public, unless every one of them failed for certain before a byte of the claim left: its name has no address, nothing takes the connection, TLS is not set up (`SwapError::NeverLeft`). A timeout, an answer, a refusal and the end of the app in between all count as sent. If none was reached, the swap is as it was before the claim: it shows `not_sent`, makes all checks again at the next step, and refunds at T1 if they fail for good. The phone's light client cannot tell (it keeps a transaction for the next peer), so there a claim always counts as sent |
 | A chain stalls or a tip is stale | I1–I3 refuse; nothing is revealed; a stalled chain opens no refund |
 | Sources disagree | No reveal, no lock; the swap shows "needs attention" |
 | A Bitcoin refund is stuck | RBF to twice the fee every 2 blocks up to 20 % of the value, then a CPFP child; a locked wallet sends the top pre-signed rung |
@@ -232,12 +244,19 @@ credited and withdrawn later, so a revealed `x` never strands a claim.
   networks' K, or whose `fund_by`/`lock_by` are late or leave too little time to lock; fees are the median of the operators' base fee and tip, at most
   1,000 gwei per gas and a 100 gwei tip, and a lock of ETH (or, selling LTR for ETH, the claim it will need) waits
   while its gas would pass 10 % of the amount; nothing ends a swap on one operator's word (statuses identical on every
-  answering operator, a nonce counts as used only when all show it, the next nonce is a median), and the tip must be
-  one chain (the block two under the lowest tip identical everywhere, no tip older than it); a restore takes the
+  answering operator, a nonce counts as used only when all show it, the next nonce is a median), and a claim or refund
+  ends one only in the decisive block (LTR: K deep); the tip must be one chain (the block two under the lowest tip
+  identical everywhere, no tip older than it); a restore takes the
   largest matching lock, never reveals `x` for less than 0.01 ETH, 10 USDC or 600,000 LTR units, and above that only
   for the amount the user confirmed (`EvmEngine::confirm_restored`); nothing is quoted,
   accepted or locked on Lataris before policy trees are active; the kit rate-limits the `/v1/evm` routes per client
   and takes one acceptance at a time across both books.
+
+## Records of another version
+A record that the program cannot read (a newer version wrote it, or it is damaged) is left out, stays as it is and is
+named (`EvmSwapStore::unread`, `SwapStore::unread`; the wallet's `restore_note`, the kit's log and `ltr-maker swaps`);
+the other swaps go on. Do not go back to an older program while a swap is open: it does nothing for a swap that it
+cannot read, and those made before this rule do nothing for any.
 
 ## Chain access
 Bitcoin: the user's own `bitcoind` (`txindex=1`, `blockfilterindex=1`) alone, or at least two independent
@@ -257,6 +276,28 @@ lower middle one of an even count, for a claim, a refund and their bumps the hig
 (`BtcQuorum::deadline_fee_estimate`), so with two servers one answering low cannot price a transaction with a
 deadline (review F, L3). Lataris: the local node.
 
+Of an own `bitcoind`, what was paid to an address and what spent it is read through its block filters, from the first
+block that can have either to the tip, each block once (`btc/rpc/scan.rs`), and its mempool transaction by transaction,
+each once for all swaps (`btc/rpc/pool.rs`). Filters that have not reached the tip, or a spend that is known to exist
+and is not found, are an error, never "nothing there".
+
+A Bitcoin lock of this side that no server knows, and one of whose inputs another transaction has spent for good (as
+deep as a spend has to be to be final, by the word of enough servers), can never be mined: the swap ends then, unless
+`x` is public.
+
+The taker's refund of a Bitcoin lock goes out once the servers' agreed median time past is later than T1, or, while
+they do not agree on one (one of two is down), once this device's clock is: a refund that is sent too early is refused
+and costs nothing.
+
+What one server or operator may cost in one step of a swap is limited in one place, before every source of all three
+chains, in the kit and in the wallets (`crates/ltr-swap/src/allowance.rs`): 400 requests and 45 seconds for reading,
+with parts of their own for sending a claim or a refund and for what it is asked because of another one's answers, 600
+requests and 115 seconds in all with two of them. One that has used up its part counts as down until the step is over;
+the others have their own. The search for the events of an Ethereum lock ends at the operator's own newest block and
+goes back as many blocks as fit into the time since the swap began (one per 6 seconds at the most), so a height that
+somebody makes up neither lengthens it nor hides anything; what was read is kept, and the next step goes on behind it.
+A transaction is proven once, however many of its outputs pay the lock's address, and its 32 largest are looked at.
+
 Two addresses of one server (the same host name, whatever the port, path or user name) would confirm each other:
 with such a list, of Esplora or of Ethereum servers, the wallet service gives no quote and starts no swap, and names
 the server; open swaps go on. The maker kit does the same for its Ethereum pairs, with an error in its log at the
@@ -268,8 +309,9 @@ Ethereum: at least two independent JSON-RPC operators. Every operator must be on
 serve exactly the pinned runtime code. A lock counts when two operators show the identical `Locked` event, its
 id rebuilds from its fields, its block is canonical on both and they agree on its status; decisions read at the
 `finalized` block on main, 6 blocks deep on Sepolia (2 on a local chain), with the same block hash on every
-operator. Tips may differ by at most 2 blocks and 30 minutes. The taker's first claim, which shows `x`, is
-simulated on every operator first. A transaction whose block is reorganised away is sent again; one whose nonce
+operator. Tips may differ by at most 2 blocks and 30 minutes. Before the taker's first claim, which shows `x`, every
+operator simulates the `release` of the same lock: the same checks and the same payment, without `x`, so an operator
+that calls it off does not have `x`. A transaction whose block is reorganised away is sent again; one whose nonce
 was taken is built again from the contract's state (the contract makes lock, claim and refund idempotent); one
 pending for 3 blocks is replaced at 1.25× its fees. Once `x` is public a claim asks for no agreement: each
 operator that answers gets a version built from its own nonce, fees and balance, replaced every 36 seconds

@@ -196,6 +196,12 @@ impl NodeApi for NodeClient {
         parse(&v, "txid").map_err(ClientError::Connection)
     }
 
+    fn broadcast_or_unsent(&self, tx: &Transaction) -> Result<Txid, (ClientError, bool)> {
+        let raw = json!(hex::encode(tx.encode()));
+        let v = self.client.call_or_unsent("sendrawtransaction", &[raw])?;
+        parse(&v, "txid").map_err(|e| (ClientError::Connection(e), true))
+    }
+
     /// A mempool transaction's fee (units), virtual size, and whether it has unconfirmed parents;
     /// `None` if the node does not hold it.
     fn mempool_entry(&self, txid: &Txid) -> Option<(u64, u64, bool)> {

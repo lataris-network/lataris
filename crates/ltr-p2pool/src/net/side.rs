@@ -2,7 +2,7 @@
 //! peers, or this node after a restart, may need them. They are kept on disk beside the shares, and checked again after
 //! every start: until then they are neither used nor given away.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use ltr_crypto::sha256d;
 use ltr_primitives::encode::Reader;
@@ -10,8 +10,13 @@ use ltr_primitives::{BlockHash, BlockHeader, Decode, DecodeError, Encode, HEADER
 
 use crate::ShareId;
 
-/// Headers kept, the oldest given up first. Each has a main block's work, so nobody pushes the others out cheaply.
+/// Headers kept, the oldest given up first, but those last that a share in the store needs: where the main chain's targets
+/// are easy, anybody can make as many others as they like.
 const KEPT: usize = 4_096;
+/// So many more may come before some are given up, since finding out which are needed takes a look at every share.
+const SPARE: usize = 256;
+/// More than this are not kept in any case: what only side branches of the share chain need goes before the rest.
+const MOST: usize = 4 * KEPT;
 /// The file: its tag, with the format's version.
 const TAG: [u8; 8] = *b"LTRPHDR1";
 
@@ -26,25 +31,81 @@ enum State {
 }
 
 /// The headers, in the order they came.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SideHeaders {
     headers: HashMap<BlockHash, (BlockHeader, State)>,
     order: VecDeque<BlockHash>,
+    /// How many there may be before some are given up.
+    room: usize,
     changed: bool,
 }
 
+impl Default for SideHeaders {
+    fn default() -> Self {
+        Self {
+            headers: HashMap::new(),
+            order: VecDeque::new(),
+            room: KEPT + SPARE,
+            changed: false,
+        }
+    }
+}
+
 impl SideHeaders {
-    /// A header whose rules and proof of work hold.
-    pub(crate) fn insert(&mut self, id: BlockHash, header: BlockHeader) {
+    /// A header whose rules and proof of work hold. `parents`: the main parents of the shares in the store, each with
+    /// whether the best share chain needs it.
+    pub(crate) fn insert<I: Iterator<Item = (BlockHash, bool)>>(
+        &mut self,
+        id: BlockHash,
+        header: BlockHeader,
+        parents: impl FnOnce() -> I,
+    ) {
         if self.headers.insert(id, (header, State::Checked)).is_none() {
             self.changed = true;
             self.order.push_back(id);
-            if self.order.len() > KEPT
-                && let Some(old) = self.order.pop_front()
-            {
-                self.headers.remove(&old);
+            if self.order.len() > self.room {
+                self.make_room(parents());
             }
         }
+    }
+
+    /// Give up the oldest that none of `parents` is or comes after; and if too many are left, the oldest that the best
+    /// share chain does not need, and at last the oldest.
+    fn make_room(&mut self, parents: impl Iterator<Item = (BlockHash, bool)>) {
+        let (mut best, mut all) = (HashSet::new(), HashSet::new());
+        for (id, of_the_best) in parents {
+            self.lineage(id, &mut all);
+            if of_the_best {
+                self.lineage(id, &mut best);
+            }
+        }
+        self.give_up(KEPT, |id| !all.contains(id));
+        self.give_up(MOST, |id| !best.contains(id));
+        self.give_up(MOST, |_| true);
+        self.room = self.order.len() + SPARE;
+    }
+
+    /// Add `id` and its ancestors here to `to`, up to the first that is in it already.
+    fn lineage(&self, mut id: BlockHash, to: &mut HashSet<BlockHash>) {
+        while let Some((h, _)) = self.headers.get(&id)
+            && to.insert(id)
+        {
+            id = h.prev_hash;
+        }
+    }
+
+    /// Drop the oldest that `may` go until `most` are left.
+    fn give_up(&mut self, most: usize, may: impl Fn(&BlockHash) -> bool) {
+        let mut more = self.order.len().saturating_sub(most);
+        let headers = &mut self.headers;
+        self.order.retain(|id| {
+            let goes = more > 0 && may(id);
+            if goes {
+                headers.remove(id);
+                more -= 1;
+            }
+            !goes
+        });
     }
 
     /// A checked header.
@@ -129,7 +190,7 @@ impl SideHeaders {
                 return Err(DecodeError::Invalid("tag"));
             }
             let mut out = Vec::new();
-            while r.remaining() >= HEADER_SIZE && out.len() < KEPT {
+            while r.remaining() >= HEADER_SIZE && out.len() < MOST + SPARE {
                 out.push(BlockHeader::decode_from(&mut r)?);
             }
             r.finish()?;
@@ -155,13 +216,22 @@ impl SideHeaders {
 mod tests {
     use super::*;
     use ltr_crypto::Hash256;
+    use std::cell::Cell;
+
+    fn no_shares() -> std::iter::Empty<(BlockHash, bool)> {
+        std::iter::empty()
+    }
 
     fn chain(n: u32) -> Vec<BlockHeader> {
+        branch(1, n)
+    }
+
+    fn branch(version: u32, n: u32) -> Vec<BlockHeader> {
         let mut prev = BlockHash::ZERO;
         (0..n)
             .map(|i| {
                 let h = BlockHeader {
-                    version: 1,
+                    version,
                     prev_hash: prev,
                     merkle_root: Hash256::ZERO,
                     witness_root: Hash256::ZERO,
@@ -180,7 +250,7 @@ mod tests {
         let mut side = SideHeaders::default();
         let c = chain(4);
         for h in &c {
-            side.insert(h.hash(), *h);
+            side.insert(h.hash(), *h, no_shares);
         }
         assert!(side.is_changed());
         side.saved();
@@ -193,7 +263,7 @@ mod tests {
         assert_eq!(back.unchecked(&last, 2), c[2..]);
         assert_eq!(back.next_new(|_| false), Some(c[0].hash()));
         for h in &c[..3] {
-            back.insert(h.hash(), *h);
+            back.insert(h.hash(), *h, no_shares);
         }
         assert_eq!(back.get(&c[1].hash()), Some(&c[1]));
         assert_eq!(back.next_new(|_| false), Some(last));
@@ -211,7 +281,7 @@ mod tests {
     fn a_damaged_file_or_another_chains_is_not_read() {
         let mut side = SideHeaders::default();
         for h in chain(2) {
-            side.insert(h.hash(), h);
+            side.insert(h.hash(), h, no_shares);
         }
         let bytes = side.serialize(&Hash256::ZERO);
         for i in 0..bytes.len() {
@@ -226,13 +296,64 @@ mod tests {
     #[test]
     fn only_so_many_headers_are_kept() {
         let mut side = SideHeaders::default();
-        let c = chain(KEPT as u32 + 2);
+        let c = chain(6_000);
         for h in &c {
-            side.insert(h.hash(), *h);
+            side.insert(h.hash(), *h, no_shares);
+            assert!(side.order.len() <= KEPT + SPARE);
         }
-        assert_eq!((side.headers.len(), side.order.len()), (KEPT, KEPT));
+        assert_eq!(side.headers.len(), side.order.len());
+        assert!(side.order.len() >= KEPT);
         assert_eq!(side.get(&c[1].hash()), None);
-        assert_eq!(side.get(&c[2].hash()), Some(&c[2]));
-        assert!(side.serialize(&Hash256::ZERO).len() < 500_000);
+        assert_eq!(side.get(&c[2_000].hash()), Some(&c[2_000]));
+        assert!(side.serialize(&Hash256::ZERO).len() < 530_000);
+    }
+
+    #[test]
+    fn a_header_that_a_share_needs_is_not_pushed_out() {
+        // Shares name the third header of one branch and the last of a very long one.
+        let mut side = SideHeaders::default();
+        let (short, long) = (branch(1, 4), branch(2, 20_000));
+        let looks = Cell::new(0);
+        let needs = || {
+            looks.set(looks.get() + 1);
+            [(short[2].hash(), true), (long[19_999].hash(), true)].into_iter()
+        };
+        for h in short.iter().chain(&branch(3, 9_000)) {
+            side.insert(h.hash(), *h, needs);
+        }
+        assert!(side.order.len() <= KEPT + SPARE);
+        for (h, there) in short.iter().zip([true, true, true, false]) {
+            assert_eq!(side.get(&h.hash()).is_some(), there);
+        }
+        // Whatever is needed, there is a limit, and what is kept comes back from the disk.
+        for h in long.iter().rev() {
+            side.insert(h.hash(), *h, needs);
+            assert!(side.order.len() <= MOST + SPARE);
+        }
+        assert!(looks.get() <= 29_000 / SPARE, "{} looks", looks.get());
+        let bytes = side.serialize(&Hash256::ZERO);
+        let back = SideHeaders::deserialize(&bytes, &Hash256::ZERO).unwrap();
+        assert_eq!(back.order, side.order);
+    }
+
+    #[test]
+    fn what_only_side_branches_need_goes_before_what_the_best_chain_needs() {
+        // The best chain stands on a branch that came first; a side branch follows one longer than there may be.
+        let mut side = SideHeaders::default();
+        let (best, other) = (branch(1, 3_000), branch(2, 20_000));
+        let best_id = best[2_999].hash();
+        let needed = |h: &BlockHeader, of_the_best| {
+            let id = h.hash();
+            move || [(best_id, true), (id, of_the_best)].into_iter()
+        };
+        for h in &best {
+            side.insert(h.hash(), *h, needed(h, true));
+        }
+        for h in &other {
+            side.insert(h.hash(), *h, needed(h, false));
+            assert!(side.order.len() <= MOST + SPARE);
+        }
+        assert!(side.order.len() >= MOST);
+        assert!(best.iter().all(|h| side.get(&h.hash()).is_some()));
     }
 }

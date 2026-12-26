@@ -57,6 +57,14 @@ pub struct TipView {
     pub sources: usize,
 }
 
+/// Whether a node's `getblockchaininfo` says that it has every block it knows of and is past its first
+/// download; `None` if it does not say.
+pub(crate) fn info_at_tip(info: &serde_json::Value) -> Option<bool> {
+    let number = |k: &str| info.get(k).and_then(serde_json::Value::as_u64);
+    let loading = info.get("initialblockdownload")?.as_bool()?;
+    Some(!loading && number("blocks")? >= number("headers")?)
+}
+
 /// The agreed view of `tips` from independent sources; at least `min_sources` must answer and
 /// agree within [`MAX_HEIGHT_SPREAD`] and [`MAX_TIME_SPREAD`].
 pub fn agree_tips(chain: ChainId, tips: &[ChainTip], min_sources: usize) -> Result<TipView> {

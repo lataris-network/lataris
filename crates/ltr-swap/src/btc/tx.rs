@@ -1,13 +1,13 @@
 //! A minimal Bitcoin transaction: the segwit serialization (BIP144), txid and wtxid, weight.
+//!
+//! Whatever a block may hold is read: no count and no length has a limit of its own, for a transaction that
+//! could not be read would hide the others of its block, the claim that shows x among them. What bounds the
+//! memory is the length of the input, which the client bounds ([`crate::http::Request::max_body`]): each input,
+//! output and item takes its bytes there, and a witness is kept as those bytes ([`Witness`]).
 
 use ltr_crypto::hash::sha256d;
 
 use crate::error::{Result, SwapError};
-
-/// Most inputs, outputs or witness items accepted when parsing (far above anything a swap uses).
-const MAX_ITEMS: u64 = 100_000;
-/// Longest script or witness item accepted when parsing.
-const MAX_ITEM_LEN: u64 = 4_000_000;
 
 /// A transaction output being spent: txid in internal byte order (as serialized) and index.
 #[derive(
@@ -42,6 +42,55 @@ pub fn txid_from_hex(s: &str) -> Result<[u8; 32]> {
     Ok(out)
 }
 
+/// The witness stack of an input, kept as it is serialized. A block can hold millions of empty items: a vector
+/// of vectors would take 24 times their bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Witness {
+    len: usize,
+    /// Each item after its length.
+    bytes: Vec<u8>,
+}
+
+impl Witness {
+    /// How many items there are.
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether there is none.
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The items, the first one first.
+    pub fn iter(&self) -> impl Iterator<Item = &[u8]> {
+        let mut pos = 0usize;
+        (0..self.len).map_while(move |_| read_item(&self.bytes, &mut pos).ok())
+    }
+
+    /// Item `n`.
+    pub fn get(&self, n: usize) -> Option<&[u8]> {
+        self.iter().nth(n)
+    }
+}
+
+impl<T: AsRef<[u8]>> FromIterator<T> for Witness {
+    fn from_iter<I: IntoIterator<Item = T>>(items: I) -> Self {
+        let mut w = Self::default();
+        for item in items {
+            write_bytes(&mut w.bytes, item.as_ref());
+            w.len = w.len.saturating_add(1);
+        }
+        w
+    }
+}
+
+impl From<Vec<Vec<u8>>> for Witness {
+    fn from(items: Vec<Vec<u8>>) -> Self {
+        items.into_iter().collect()
+    }
+}
+
 /// An input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TxIn {
@@ -52,7 +101,7 @@ pub struct TxIn {
     /// `nSequence`.
     pub sequence: u32,
     /// The witness stack.
-    pub witness: Vec<Vec<u8>>,
+    pub witness: Witness,
 }
 
 /// An output.
@@ -129,20 +178,15 @@ pub fn read_compact(bytes: &[u8], pos: &mut usize) -> Result<u64> {
     Ok(n)
 }
 
-fn read_bytes(bytes: &[u8], pos: &mut usize) -> Result<Vec<u8>> {
-    let n = read_compact(bytes, pos)?;
-    if n > MAX_ITEM_LEN {
-        return Err(SwapError::Decode("item too long".into()));
-    }
-    let n = usize::try_from(n).map_err(|_| SwapError::Decode("length".into()))?;
-    Ok(take(bytes, pos, n)?.to_vec())
+/// A script or a witness item: its length, then its bytes.
+fn read_item<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<&'a [u8]> {
+    let n = read_count(bytes, pos)?;
+    take(bytes, pos, n)
 }
 
+/// A count or a length. It may say anything: what it counts is read from the bytes that are there.
 fn read_count(bytes: &[u8], pos: &mut usize) -> Result<usize> {
     let n = read_compact(bytes, pos)?;
-    if n > MAX_ITEMS {
-        return Err(SwapError::Decode("too many items".into()));
-    }
     usize::try_from(n).map_err(|_| SwapError::Decode("count".into()))
 }
 
@@ -182,10 +226,8 @@ impl Tx {
         }
         if with_witness {
             for i in &self.inputs {
-                write_compact(&mut out, u64::try_from(i.witness.len()).unwrap_or(u64::MAX));
-                for item in &i.witness {
-                    write_bytes(&mut out, item);
-                }
+                write_compact(&mut out, u64::try_from(i.witness.len).unwrap_or(u64::MAX));
+                out.extend_from_slice(&i.witness.bytes);
             }
         }
         out.extend_from_slice(&self.lock_time.to_le_bytes());
@@ -204,15 +246,20 @@ impl Tx {
 
     /// Parse a serialized transaction (with or without witnesses); every byte must be used.
     pub fn deserialize(bytes: &[u8]) -> Result<Self> {
-        let (tx, used) = Self::deserialize_prefix(bytes)?;
+        let (tx, used) = Self::read(bytes, true)?;
         if used != bytes.len() {
             return Err(SwapError::Decode("bytes after the transaction".into()));
         }
         Ok(tx)
     }
 
-    /// Parse the transaction at the start of `bytes` (in a block): it and the bytes it used.
-    pub fn deserialize_prefix(bytes: &[u8]) -> Result<(Self, usize)> {
+    /// The transaction at the start of `bytes`, in a block, without its witnesses, and the bytes it used.
+    pub fn in_block(bytes: &[u8]) -> Result<(Self, usize)> {
+        Self::read(bytes, false)
+    }
+
+    /// The transaction at the start of `bytes`, its witnesses only if `keep` is set, and the bytes it used.
+    fn read(bytes: &[u8], keep: bool) -> Result<(Self, usize)> {
         let mut pos = 0usize;
         let version = u32::from_le_bytes(take_array(bytes, &mut pos)?);
         let mut segwit = false;
@@ -225,33 +272,40 @@ impl Tx {
         for _ in 0..n_in {
             let txid = take_array::<32>(bytes, &mut pos)?;
             let vout = u32::from_le_bytes(take_array(bytes, &mut pos)?);
-            let script_sig = read_bytes(bytes, &mut pos)?;
+            let script_sig = read_item(bytes, &mut pos)?.to_vec();
             let sequence = u32::from_le_bytes(take_array(bytes, &mut pos)?);
             inputs.push(TxIn {
                 prevout: OutPoint { txid, vout },
                 script_sig,
                 sequence,
-                witness: Vec::new(),
+                witness: Witness::default(),
             });
         }
         let n_out = read_count(bytes, &mut pos)?;
         let mut outputs = Vec::with_capacity(n_out.min(1_000));
         for _ in 0..n_out {
             let value = u64::from_le_bytes(take_array(bytes, &mut pos)?);
-            let script_pubkey = read_bytes(bytes, &mut pos)?;
+            let script_pubkey = read_item(bytes, &mut pos)?.to_vec();
             outputs.push(TxOut {
                 value,
                 script_pubkey,
             });
         }
         if segwit {
+            let mut any = false;
             for i in &mut inputs {
-                let n = read_count(bytes, &mut pos)?;
-                for _ in 0..n {
-                    i.witness.push(read_bytes(bytes, &mut pos)?);
+                let len = read_count(bytes, &mut pos)?;
+                let start = pos;
+                for _ in 0..len {
+                    read_item(bytes, &mut pos)?;
+                }
+                any |= len > 0;
+                if keep {
+                    let items = bytes.get(start..pos).unwrap_or_default().to_vec();
+                    i.witness = Witness { len, bytes: items };
                 }
             }
-            if inputs.iter().all(|i| i.witness.is_empty()) {
+            if !any {
                 return Err(SwapError::Decode("a segwit marker with no witness".into()));
             }
         }
@@ -310,7 +364,7 @@ mod tests {
                 },
                 script_sig: Vec::new(),
                 sequence: 0xFFFF_FFFD,
-                witness: vec![vec![1; 72], vec![], vec![0x51]],
+                witness: vec![vec![1; 72], vec![], vec![0x51]].into(),
             }],
             outputs: vec![
                 TxOut {
@@ -335,11 +389,87 @@ mod tests {
         assert_eq!(&bytes[4..6], &[0x00, 0x01], "segwit marker and flag");
         assert_eq!(Tx::deserialize(&bytes).unwrap(), tx);
         let mut bare = tx.clone();
-        bare.inputs[0].witness.clear();
+        bare.inputs[0].witness = Witness::default();
         assert_eq!(bare.serialize(), bare.serialize_base());
         assert_eq!(Tx::deserialize(&bare.serialize()).unwrap(), bare);
         assert_eq!(bare.txid(), tx.txid(), "the txid ignores witnesses");
         assert_ne!(bare.wtxid(), tx.wtxid());
+    }
+
+    #[test]
+    fn a_witness_gives_its_items() {
+        let items = vec![vec![1; 72], vec![], vec![0x51; 70_000]];
+        let w = Witness::from(items.clone());
+        assert_eq!((w.len(), w.is_empty()), (3, false));
+        assert_eq!(w.iter().map(<[u8]>::to_vec).collect::<Vec<_>>(), items);
+        assert_eq!((w.get(1), w.get(3)), (Some(&[][..]), None));
+        assert!(Witness::default().is_empty());
+    }
+
+    /// Whatever a valid block can hold is read, each limit at its most: 4,000,000 weight units for inputs,
+    /// outputs, scripts and items. No more memory is taken than the bytes there.
+    #[test]
+    fn the_largest_transactions_of_a_block_are_read() {
+        const WEIGHT: usize = 4_000_000;
+        let of = |witness: Vec<Vec<u8>>| {
+            let mut tx = sample();
+            tx.inputs[0].witness = witness.into();
+            tx
+        };
+        let mut inputs = sample();
+        inputs.inputs = vec![inputs.inputs[0].clone(); WEIGHT / 4 / 41];
+        let mut outputs = sample();
+        let least = TxOut {
+            value: 0,
+            script_pubkey: vec![],
+        };
+        outputs.outputs = vec![least; WEIGHT / 4 / 9];
+        let mut script = sample();
+        script.inputs[0].script_sig = vec![0x61; WEIGHT / 8];
+        script.outputs[0].script_pubkey = vec![0x61; WEIGHT / 8];
+        let all = [
+            ("100,001 empty items", of(vec![vec![]; 100_001])),
+            ("nothing but empty items", of(vec![vec![]; WEIGHT])),
+            ("one item", of(vec![vec![7; WEIGHT]])),
+            ("inputs", inputs),
+            ("outputs", outputs),
+            ("scripts", script),
+        ];
+        for (what, tx) in all {
+            let bytes = tx.serialize();
+            let read = Tx::deserialize(&bytes).unwrap();
+            assert!(read == tx, "{what}");
+            let held: usize = read.inputs.iter().map(|i| i.witness.bytes.capacity()).sum();
+            assert!(
+                held <= bytes.len(),
+                "{what}: {held} bytes for the witnesses"
+            );
+            // In a block: the same without them, and what follows is found.
+            let mut two = bytes.clone();
+            two.extend_from_slice(&sample().serialize());
+            let (first, used) = Tx::in_block(&two).unwrap();
+            assert_eq!((first.txid(), used), (tx.txid(), bytes.len()), "{what}");
+            assert!(first.inputs.iter().all(|i| i.witness.is_empty()), "{what}");
+            assert_eq!(
+                Tx::in_block(&two[used..]).unwrap().0.txid(),
+                sample().txid()
+            );
+        }
+    }
+
+    /// A count that the bytes do not bear out takes no memory.
+    #[test]
+    fn a_count_without_its_bytes_is_refused() {
+        let bytes = sample().serialize();
+        // The version, marker and flag; then the count of the inputs.
+        for count in [
+            vec![0xFE, 0, 0, 0, 0x80],
+            [vec![0xFF], vec![0xFF; 8]].concat(),
+        ] {
+            let made_up = [bytes[..6].to_vec(), count, bytes[7..].to_vec()].concat();
+            assert!(Tx::deserialize(&made_up).is_err());
+            assert!(Tx::in_block(&made_up).is_err());
+        }
     }
 
     #[test]

@@ -6,7 +6,6 @@
 use ltr_json::json::put_amount;
 use ltr_primitives::Amount;
 use ltr_swap::chain::ChainId;
-use ltr_swap::engine::DONE_CONFIRMATIONS;
 use ltr_swap::lataris::bump::LtrFees;
 use ltr_swap::net::SwapNetworks;
 use ltr_swap::record::{LockOutPoint, RawTx, Role, State, SwapRecord};
@@ -162,7 +161,7 @@ pub const fn step_of(state: State) -> u8 {
     match state {
         State::Accepted | State::Abandoned | State::Watching => 1,
         State::Locked | State::RefundPending | State::Refunding | State::Refunded => 2,
-        State::Claiming | State::Done => 3,
+        State::Claiming | State::Done | State::Lost => 3,
     }
 }
 
@@ -197,7 +196,7 @@ pub fn next_of(rec: &SwapRecord, terms: &Terms, facts: &ChainFacts, keys: bool) 
         State::Claiming => "wait_claim",
         State::RefundPending => "wait_refund_time",
         State::Refunding => "wait_refund",
-        State::Done | State::Refunded | State::Abandoned | State::Watching => "none",
+        State::Done | State::Refunded | State::Lost | State::Abandoned | State::Watching => "none",
     }
 }
 
@@ -244,6 +243,8 @@ pub fn status_json(rec: &SwapRecord, facts: &ChainFacts, ctx: &StatusContext) ->
         _ => None,
     };
     let needed_c1 = u64::from(terms.confirmations_c1.max(1));
+    // A refund is final at the depth a claim of the lock needs, as a claim is.
+    let final_c1 = u64::from(confirmations(c1, terms.networks)).max(needed_c1);
     let own_lock = rec
         .own_lock
         .as_ref()
@@ -266,14 +267,14 @@ pub fn status_json(rec: &SwapRecord, facts: &ChainFacts, ctx: &StatusContext) ->
         ChainId::Ethereum => String::new(),
     };
     let claim = rec.claim.as_ref().map(|raw| {
-        let mut v = leg(c2, &txid_text(raw), facts.claim, DONE_CONFIRMATIONS);
+        let mut v = leg(c2, &txid_text(raw), facts.claim, needed_c2(&terms));
         ltr_json::json::set(&mut v, "to", json!(payout_address));
         v
     });
     let refund = rec
         .refund
         .as_ref()
-        .map(|raw| leg(c1, &txid_text(raw), facts.refund, DONE_CONFIRMATIONS));
+        .map(|raw| leg(c1, &txid_text(raw), facts.refund, final_c1));
     let deposit = match (terms.direction, rec.state, &facts.deposit) {
         (Direction::SellBtcForLtr, State::Accepted, Some((address, have))) => {
             let mut d = json!({ "address": address });
@@ -591,6 +592,7 @@ mod tests {
             (State::RefundPending, "wait_refund_time"),
             (State::Refunding, "wait_refund"),
             (State::Refunded, "none"),
+            (State::Lost, "none"),
             (State::Abandoned, "none"),
         ] {
             let rec = record(sell_btc, state);

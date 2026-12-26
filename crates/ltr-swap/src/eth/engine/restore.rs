@@ -21,12 +21,13 @@
 
 use ltr_crypto::hash::Hash256;
 
+use crate::allowance::steps;
 use crate::engine::restore::{beyond_reach, leaves_a_trace, out_of_reach};
 use crate::error::{Result, SwapError};
 use crate::eth::contract::{LockedEvent, memo_hash};
 use crate::eth::engine::EvmEngine;
 use crate::eth::memo::{EvmMemoFields, open_evm, open_evm_slice};
-use crate::eth::quorum::LockFact;
+use crate::eth::quorum::{LockFact, Since};
 use crate::eth::record::EvmSwapRecord;
 use crate::eth::terms::{EvmDirection, EvmPair, EvmTerms};
 use crate::eth::{Address, Asset};
@@ -223,50 +224,10 @@ impl EvmEngine {
         let carriers = self.ltr.carriers()?;
         let (mut n, mut misses, mut highest) = (0u32, 0u32, None);
         while misses < gap {
-            let mut referenced = self.recorded(n)?;
-            let address = self.eth_keys.key(n)?.address();
-            // The logs are searched (many requests) only where there can be a lock: this wallet's own was
-            // sent from the address, the maker's answers a Lataris lock with a memo.
-            let sent = self.eth.any_mined_nonce(&address)? > 0;
-            for h in self.keys.evm_hash_locks(n)? {
-                let mut memos = Vec::new();
-                for c in &carriers {
-                    memos.extend(self.ltr_match((n, h), c)?);
-                }
-                if !sent && memos.is_empty() {
-                    continue;
-                }
-                let (facts, others) = self.eth.locks_and_others(&h, self.eth.from_block())?;
-                // (Where enough of them show one, the swap is found: a copy that one adds is no other.)
-                let mine = self.eth_matches((n, h), &facts)?;
-                for (name, event) in others.into_iter().filter(|_| mine.is_empty()) {
-                    if !report.incomplete.contains(&name)
-                        && self.own_memo((n, h), &event)?.is_some()
-                    {
-                        report.incomplete.push(name);
-                    }
-                }
-                for m in memos {
-                    referenced = true;
-                    if let Some(id) = self.rebuild_sold_ltr((n, h), m, &facts)? {
-                        report.restored.push(id);
-                    }
-                }
-                for (m, fact) in mine {
-                    referenced = true;
-                    if let Some(id) = self.rebuild_sold_evm((n, h), &m, &fact)? {
-                        report.restored.push(id);
-                    }
-                }
-            }
-            // Agreed values only (the least balance, the nonce every source has reached): one
-            // source showing activity at every address must not keep the scan going for ever.
-            let balance = self.eth.balance(&address)?;
-            let used = sent && self.eth.mined_nonce(&address)? > 0;
-            if balance > 0 {
-                report.funded.push((n, address, balance, referenced));
-            }
-            if referenced || used || balance > 0 {
+            let found = steps(&self.clock, between, || {
+                self.restore_index(n, &carriers, &mut report)
+            })?;
+            if found {
                 misses = 0;
                 highest = Some(n);
             } else {
@@ -281,6 +242,59 @@ impl EvmEngine {
             self.counter.bump_index_past(h)?;
         }
         Ok(report)
+    }
+
+    /// Rebuild what there is of index `n`; whether it was ever used.
+    fn restore_index(
+        &self,
+        n: u32,
+        carriers: &[CarrierTx],
+        report: &mut EvmRestoreReport,
+    ) -> Result<bool> {
+        let mut referenced = self.recorded(n)?;
+        let address = self.eth_keys.key(n)?.address();
+        // The logs are searched (many requests) only where there can be a lock: this wallet's own was
+        // sent from the address, the maker's answers a Lataris lock with a memo.
+        let sent = self.eth.any_mined_nonce(&address)? > 0;
+        for h in self.keys.evm_hash_locks(n)? {
+            let mut memos = Vec::new();
+            for c in carriers {
+                memos.extend(self.ltr_match((n, h), c)?);
+            }
+            if !sent && memos.is_empty() {
+                continue;
+            }
+            let (facts, others) = self
+                .eth
+                .locks_and_others(&h, Since::block(self.eth.from_block()))?;
+            // (Where enough of them show one, the swap is found: a copy that one adds is no other.)
+            let mine = self.eth_matches((n, h), &facts)?;
+            for (name, event) in others.into_iter().filter(|_| mine.is_empty()) {
+                if !report.incomplete.contains(&name) && self.own_memo((n, h), &event)?.is_some() {
+                    report.incomplete.push(name);
+                }
+            }
+            for m in memos {
+                referenced = true;
+                if let Some(id) = self.rebuild_sold_ltr((n, h), m, &facts)? {
+                    report.restored.push(id);
+                }
+            }
+            for (m, fact) in mine {
+                referenced = true;
+                if let Some(id) = self.rebuild_sold_evm((n, h), &m, &fact)? {
+                    report.restored.push(id);
+                }
+            }
+        }
+        // Agreed values only (the least balance, the nonce every source has reached): one
+        // source showing activity at every address must not keep the scan going for ever.
+        let balance = self.eth.balance(&address)?;
+        let used = sent && self.eth.mined_nonce(&address)? > 0;
+        if balance > 0 {
+            report.funded.push((n, address, balance, referenced));
+        }
+        Ok(referenced || used || balance > 0)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -380,6 +394,7 @@ impl EvmEngine {
         // Created once: a record that appeared since the scan began is left as it is.
         match self.store.put(&rec) {
             Err(SwapError::Stale(_)) => return Ok(None),
+            Err(_) if self.store.unread()?.iter().any(|u| u.id == rec.id) => return Ok(None),
             r => r?,
         }
         Ok(Some(rec.id))

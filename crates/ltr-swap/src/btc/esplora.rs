@@ -43,7 +43,7 @@ impl Esplora {
         let r = self
             .http
             .send(&Request::get(&url))
-            .map_err(|e| self.err(&e.to_string()))?;
+            .map_err(|e| e.told(|why| self.err(why)))?;
         Ok((r.status, r.body))
     }
 
@@ -206,7 +206,7 @@ impl BitcoinSource for Esplora {
         }))
     }
 
-    fn script_utxos(&self, script_pubkey: &[u8]) -> Result<Vec<ScriptUtxo>> {
+    fn script_utxos(&self, script_pubkey: &[u8], _since: u64) -> Result<Vec<ScriptUtxo>> {
         let list: Vec<UtxoJson> =
             self.json(&self.get_ok(&format!("/address/{}/utxo", self.address(script_pubkey)?))?)?;
         list.into_iter()
@@ -227,7 +227,7 @@ impl BitcoinSource for Esplora {
             .collect()
     }
 
-    fn script_history(&self, script_pubkey: &[u8]) -> Result<Vec<[u8; 32]>> {
+    fn script_history(&self, script_pubkey: &[u8], _since: u64) -> Result<Vec<[u8; 32]>> {
         let started = Instant::now();
         let addr = self.address(script_pubkey)?;
         let first: Vec<TxidJson> = self.json(&self.get_ok(&format!("/address/{addr}/txs"))?)?;
@@ -280,7 +280,7 @@ impl BitcoinSource for Esplora {
         let r = self
             .http
             .send(&Request::post(&url, body.as_bytes(), "text/plain"))
-            .map_err(|e| self.err(&e.to_string()))?;
+            .map_err(|e| e.told(|why| self.err(why)))?;
         let text = String::from_utf8_lossy(&r.body).to_string();
         if (200..300).contains(&r.status) {
             return Ok(tx.txid());
@@ -340,7 +340,7 @@ mod tests {
                 },
                 script_sig: vec![],
                 sequence: 0xFFFF_FFFD,
-                witness: vec![vec![1, 2]],
+                witness: vec![vec![1, 2]].into(),
             }],
             outputs: vec![TxOut {
                 value: 1_000,
@@ -422,7 +422,7 @@ mod tests {
             200,
             &format!(r#"[{{"txid":"{id}","vout":0,"value":1000,"status":{{"confirmed":false}}}},{{"txid":"{HASH}","vout":3,"value":5,"status":{{"confirmed":true,"block_height":7}}}}]"#),
         );
-        let u = e.script_utxos(&script).unwrap();
+        let u = e.script_utxos(&script, 0).unwrap();
         assert_eq!(u.len(), 2);
         assert_eq!(u[0].height, None);
         assert_eq!(u[1].height, Some(7));
@@ -434,7 +434,7 @@ mod tests {
             200,
             &format!(r#"[{{"txid":"{id}"}},{{"txid":"{HASH}"}}]"#),
         );
-        assert_eq!(e.script_history(&script).unwrap().len(), 2);
+        assert_eq!(e.script_history(&script, 0).unwrap().len(), 2);
 
         http.on(
             "GET",
@@ -514,8 +514,8 @@ mod tests {
         http.on("GET", &format!("{B}/address/{addr}/txs"), 200, &page);
         let next = format!("{B}/address/{addr}/txs/chain/{HASH}");
         http.on("GET", &next, 200, &page);
-        assert!(e.script_history(&script).is_ok(), "in time");
+        assert!(e.script_history(&script, 0).is_ok(), "in time");
         e.list_time = Duration::ZERO;
-        assert!(e.script_history(&script).is_err());
+        assert!(e.script_history(&script, 0).is_err());
     }
 }

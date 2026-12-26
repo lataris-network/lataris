@@ -10,7 +10,7 @@
 //!   fresh nonce space. The header time follows the clock (never below the template's `mintime`).
 //!   When the key changes, workers drop their machines and the dataset is rebuilt for the new key.
 //! - The **calling thread** submits solutions with `submitblock`, keeps the statistics, and starts a
-//!   thread that ended again ([`Post`]).
+//!   thread that ended again (`Post`).
 
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -239,7 +239,7 @@ fn worker(
 
 /// The pause before a thread that ended is started again; it doubles with each failure in a row, up to
 /// [`PAUSE_MAX`].
-const PAUSE_FIRST: Duration = Duration::from_secs(1);
+pub(crate) const PAUSE_FIRST: Duration = Duration::from_secs(1);
 /// The longest pause.
 const PAUSE_MAX: Duration = Duration::from_secs(60);
 /// A thread that ran this long before it ended starts a new count of failures.
@@ -253,7 +253,7 @@ type Running = JoinHandle<Result<(), String>>;
 /// A thread of the miner and how to start it: one that ends while the miner runs is started again, so
 /// that the others do not go on without it unnoticed. (A panic ends the whole program where panics
 /// abort, as in the release builds.)
-struct Post {
+pub(crate) struct Post {
     name: String,
     start: Box<dyn Fn() -> io::Result<Running>>,
     thread: Option<Running>,
@@ -265,7 +265,10 @@ struct Post {
 
 impl Post {
     /// A thread named `name` that runs `work`, started at the first [`Post::look`].
-    fn new(name: String, work: impl Fn() -> Result<(), String> + Clone + Send + 'static) -> Self {
+    pub(crate) fn new(
+        name: String,
+        work: impl Fn() -> Result<(), String> + Clone + Send + 'static,
+    ) -> Self {
         let start = {
             let name = name.clone();
             move || {
@@ -285,10 +288,15 @@ impl Post {
         }
     }
 
+    /// Whether no thread of it runs now.
+    pub(crate) fn is_over(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
     /// See, at `now`, that the thread runs: one that ended is started again after a pause (`first_pause`, then
     /// twice as long each time). The first failure in a row is logged; the last of [`GIVE_UP`] is the
     /// error returned.
-    fn look(&mut self, now: Instant, first_pause: Duration) -> Result<(), String> {
+    pub(crate) fn look(&mut self, now: Instant, first_pause: Duration) -> Result<(), String> {
         let why = match self.thread.take() {
             Some(t) if !t.is_finished() => {
                 self.thread = Some(t);

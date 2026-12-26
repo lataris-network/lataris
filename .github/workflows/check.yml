@@ -360,6 +360,9 @@ jobs:
           cd apps/mobile/src-tauri
           cargo fmt -- --check
           cargo clippy --locked --all-targets -- -D warnings
+          # The swap end-to-end test (tests/swap_e2e.rs) needs a bitcoind and does not run here, and --all-targets
+          # leaves it out (its feature is off): checked by itself, so that it follows what it uses.
+          cargo clippy --locked --features swap-e2e --test swap_e2e -- -D warnings
           cargo clippy --locked --all-targets --target aarch64-linux-android -- -D warnings
           cargo clippy --locked --all-targets --target x86_64-linux-android -- -D warnings
       - name: mobile crate - tests
@@ -576,8 +579,8 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-  # The workspace on Windows (MSVC), its tests in three jobs side by side: one job ran them for over an hour, the
-  # P2P suite alone for a quarter of it. Every workspace member is in exactly one `packages` list below
+  # The workspace on Windows (MSVC), its tests in four jobs side by side: one job would run them for over two hours,
+  # ltr-wallet's alone for almost one. Every workspace member is in exactly one `packages` list below
   # (scripts/assurance_test.py fails otherwise, so a new crate cannot go untested here). ltr-light's and
   # ltr-light-miner's tests run the latarisd program Cargo built beside them, so they share a list with it.
   windows:
@@ -595,8 +598,12 @@ jobs:
             packages: -p ltr-p2p -p ltr-rpc -p ltr-light -p ltr-light-miner -p latarisd
             randomx_timings: false
           - id: wallet
-            shard: wallet, swaps, services
-            packages: -p ltr-wallet -p ltr-wallet-api -p ltr-walletd -p ltr-wallet-web -p ltr-swap -p ltr-maker -p ltr-explorer -p ltr-faucet -p lataris-sdk -p ltr-benches -p ltr-functional-tests -p ltr-wasm-check
+            shard: wallet
+            packages: -p ltr-wallet -p ltr-wallet-api
+            randomx_timings: false
+          - id: services
+            shard: swaps, services
+            packages: -p ltr-walletd -p ltr-wallet-web -p ltr-swap -p ltr-maker -p ltr-explorer -p ltr-faucet -p lataris-sdk -p ltr-benches -p ltr-functional-tests -p ltr-wasm-check
             randomx_timings: false
     runs-on: windows-2025
     timeout-minutes: 90

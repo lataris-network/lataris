@@ -11,7 +11,7 @@ use ltr_wallet::{Wallet, WalletError};
 
 use crate::error::{Result, SwapError};
 use crate::eth::record::EvmSwapRecord;
-use crate::store::write_atomic;
+use crate::store::{Unread, json_files, sorted_out, write_atomic};
 
 /// The first byte of an Ethereum-pair record in the wallet's swap rows ([WAL-13] kind 8, shared
 /// with the Bitcoin pairs, whose rows are JSON objects starting with `{`).
@@ -32,8 +32,18 @@ pub trait EvmSwapStore: Send + Sync {
     fn put(&self, record: &EvmSwapRecord) -> Result<()>;
     /// The record of swap `id`.
     fn get(&self, id: &[u8; 16]) -> Result<Option<EvmSwapRecord>>;
-    /// Every record.
+    /// Every record that this program can read.
     fn list(&self) -> Result<Vec<EvmSwapRecord>>;
+    /// What is stored of the swaps that it cannot read (a newer version wrote them, or a file is damaged): the swap,
+    /// as far as that is known, and why. They stay as they are, and hold up none of the others.
+    fn unread(&self) -> Result<Vec<Unread>>;
+    /// Every record; an error while one of them cannot be read. For what counts all of them, as a maker's limits do.
+    fn all(&self) -> Result<Vec<EvmSwapRecord>> {
+        match self.unread()?.first() {
+            Some(u) => Err(u.error()),
+            None => self.list(),
+        }
+    }
 }
 
 /// Refuse to write `new` over `stored` unless it is newer (compare and swap on the version).
@@ -108,19 +118,12 @@ impl EvmSwapStore for EvmFileStore {
 
     fn list(&self) -> Result<Vec<EvmSwapRecord>> {
         let _g = self.guard()?;
-        let mut out = Vec::new();
-        for entry in std::fs::read_dir(&self.dir).map_err(|e| io("list swaps", &e))? {
-            let path = entry.map_err(|e| io("list swaps", &e))?.path();
-            if path.extension().is_none_or(|e| e != "json") {
-                continue;
-            }
-            let b = std::fs::read(&path).map_err(|e| io("read a swap", &e))?;
-            out.push(
-                serde_json::from_slice(&b)
-                    .map_err(|e| SwapError::Store(format!("{}: {e}", path.display())))?,
-            );
-        }
-        Ok(out)
+        Ok(sorted_out(json_files(&self.dir)?).0)
+    }
+
+    fn unread(&self) -> Result<Vec<Unread>> {
+        let _g = self.guard()?;
+        Ok(sorted_out::<EvmSwapRecord>(json_files(&self.dir)?).1)
     }
 }
 
@@ -198,14 +201,22 @@ impl EvmSwapStore for EvmWalletStore {
         if w.is_db_sealed() && !w.swap_rows_held() {
             return Err(wallet_err(WalletError::DbLocked));
         }
-        let mut out = Vec::new();
-        for (id, row) in w.swap_rows() {
-            if let Some(r) = parse_row(&id, &row)? {
-                out.push(r);
-            }
-        }
-        Ok(out)
+        Ok(own_rows(&mut w).0)
     }
+
+    fn unread(&self) -> Result<Vec<Unread>> {
+        let mut w = self.wallet();
+        if w.is_db_sealed() && !w.swap_rows_held() {
+            return Err(wallet_err(WalletError::DbLocked));
+        }
+        Ok(own_rows(&mut w).1)
+    }
+}
+
+/// The Ethereum pairs' records among the wallet's rows, and those of them that cannot be read.
+fn own_rows(w: &mut Wallet) -> (Vec<EvmSwapRecord>, Vec<Unread>) {
+    let rows = w.swap_rows().into_iter();
+    sorted_out(rows.filter_map(|(id, b)| Some((id, Ok(evm_row(&b)?.to_vec())))))
 }
 
 /// Records in memory (tests; a wallet keeping them in its own database).
@@ -236,6 +247,10 @@ impl EvmSwapStore for EvmMemStore {
 
     fn list(&self) -> Result<Vec<EvmSwapRecord>> {
         Ok(self.guard()?.values().cloned().collect())
+    }
+
+    fn unread(&self) -> Result<Vec<Unread>> {
+        Ok(Vec::new())
     }
 }
 
@@ -338,6 +353,28 @@ pub(crate) mod tests {
         assert_eq!(s.get(&[1; 16]).unwrap().unwrap(), record(1));
     }
 
+    /// As for the Bitcoin pairs: a record of a newer version is left out, named and kept.
+    #[test]
+    fn a_record_that_cannot_be_read_stops_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = EvmFileStore::open(dir.path()).unwrap();
+        s.put(&record(2)).unwrap();
+        let newer = serde_json::to_string(&record(3)).unwrap();
+        let newer = newer.replace("\"accepted\"", "\"resting\"");
+        std::fs::write(s.path(&[3; 16]), &newer).unwrap();
+        let ids: Vec<_> = s.list().unwrap().iter().map(|r| r.id).collect();
+        assert_eq!(ids, [[2; 16]]);
+        let unread = s.unread().unwrap();
+        assert_eq!((unread.len(), unread[0].id), (1, [3; 16]));
+        let said = s.all().unwrap_err().to_string();
+        assert!(said.contains("does not know this record"), "{said}");
+        let mut over = record(3);
+        over.version = 9;
+        assert!(matches!(s.put(&over), Err(SwapError::Store(_))));
+        let kept = std::fs::read_to_string(s.path(&[3; 16])).unwrap();
+        assert_eq!(kept, newer);
+    }
+
     #[test]
     fn a_stale_write_never_replaces_a_newer_record() {
         let dir = tempfile::tempdir().unwrap();
@@ -407,6 +444,20 @@ pub(crate) mod tests {
         open.state = State::Locked;
         open.version = 1;
         evm.put(&open).unwrap();
+        // Rows of a newer version, one of each kind: each store leaves out and names its own.
+        {
+            let mut w = wallet.lock().unwrap();
+            w.put_swap_row([8; 16], b"{\"new\":1}".to_vec()).unwrap();
+            let row = [&[EVM_ROW_TAG], b"{\"new\":1}".as_slice()].concat();
+            w.put_swap_row([9; 16], row).unwrap();
+        }
+        assert_eq!(
+            (btc.list().unwrap().len(), evm.list().unwrap().len()),
+            (1, 2)
+        );
+        let named = |all: Vec<Unread>| all.iter().map(|u| u.id).collect::<Vec<_>>();
+        assert_eq!(named(btc.unread().unwrap()), [[8; 16]]);
+        assert_eq!(named(evm.unread().unwrap()), [[9; 16]]);
         // Locked, the encrypted database seals; the open swaps' rows (of both kinds) stay.
         wallet.lock().unwrap().lock();
         assert_eq!(btc.list().unwrap().len(), 1);

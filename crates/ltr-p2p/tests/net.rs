@@ -4283,6 +4283,110 @@ async fn a_bogus_compact_block_does_not_hold_up_the_next_block() {
     );
 }
 
+/// A node two of whose peers relay its next block: the first one's compact block waits for its `blocktxn`. Returned:
+/// the node, both peers, the block, and the two transactions, of which the block has the first.
+async fn a_block_that_waits_for_its_first_peer() -> (TestNode, Raw, Raw, Block, [Transaction; 2]) {
+    use ltr_p2p::cmpct::CompactBlock;
+    let n = TestNode::start(|c| c.timing.block_stall = Duration::from_secs(3));
+    n.mine(105);
+    let (tx1, _) = spend_coinbase(&n, 2, |v| vec![TestKey::new(3).out(v - 10_000)]);
+    let (tx2, _) = spend_coinbase(&n, 3, |v| vec![TestKey::new(3).out(v - 10_000)]);
+    let tip = n.node.state().chain.tip().header;
+    let block = build_block(
+        n.node.params(),
+        &tip,
+        n.tip().0 + 1,
+        tip.time + 1,
+        &TestKey::new(9).lock(),
+        Amount::from_units(10_000),
+        vec![tx1.clone()],
+    );
+    let mut first = Raw::connect([127, 0, 0, 2], n.addr()).await;
+    first.handshake().await;
+    let mut second = Raw::connect([127, 0, 0, 3], n.addr()).await;
+    second.handshake().await;
+    first
+        .send(&Message::CmpctBlock(Box::new(CompactBlock::from_block(
+            &block, 1,
+        ))))
+        .await;
+    first
+        .expect("getblocktxn", |m| {
+            matches!(m, Message::GetBlockTxn(_)).then_some(())
+        })
+        .await;
+    (n, first, second, block, [tx1, tx2])
+}
+
+/// The first peer answers after the block came another way: nothing is in flight from it any more, and it is neither
+/// scored nor dropped once a request may be open no longer.
+async fn the_first_peer_stays(n: &TestNode, first: &mut Raw, block: &Block, tx: Transaction) {
+    use ltr_p2p::cmpct::BlockTxn;
+    first
+        .send(&Message::BlockTxn(Box::new(BlockTxn {
+            block: block.hash(),
+            txs: vec![tx],
+        })))
+        .await;
+    let _ = until_pong(first, 1).await;
+    let peer = peer_from(n, [127, 0, 0, 2]).expect("still connected");
+    assert_eq!(peer.blocks_in_flight, 0, "the block is there");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        peer_from(n, [127, 0, 0, 2]).is_some(),
+        "an honest peer was dropped for a block that this node has"
+    );
+    assert_eq!(score_of(n, [127, 0, 0, 2]), Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_block_that_came_from_the_miner_leaves_nothing_in_flight() {
+    // covers: [P2P-5] [P2P-17]
+    // The block is handed in over RPC, as every miner of a pool without an operator does, while a peer's compact
+    // block waits for its transactions; another peer's compact block of it ended the waiting, but not the request.
+    use ltr_p2p::cmpct::CompactBlock;
+    let (n, mut first, mut second, block, [tx, _]) = a_block_that_waits_for_its_first_peer().await;
+    n.node.submit_block(&block).unwrap();
+    assert_eq!(n.tip().1, block.hash());
+    second
+        .send(&Message::CmpctBlock(Box::new(CompactBlock::from_block(
+            &block, 2,
+        ))))
+        .await;
+    let _ = until_pong(&mut second, 2).await;
+    the_first_peer_stays(&n, &mut first, &block, tx).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wrong_compact_block_gets_no_other_peer_dropped() {
+    // covers: [P2P-5] [P2P-17]
+    // The second peer's compact block is whole, but with another transaction in it: the block is asked of that peer
+    // in full. Its arrival ended that request only, and the first peer's stayed open until it was dropped for it.
+    use ltr_p2p::cmpct::{CompactBlock, PrefilledTx};
+    let (n, mut first, mut second, block, [tx, other]) =
+        a_block_that_waits_for_its_first_peer().await;
+    let prefilled = [block.txs[0].clone(), other];
+    let wrong = CompactBlock {
+        header: block.header,
+        nonce: 2,
+        short_ids: vec![],
+        prefilled: (0..)
+            .zip(prefilled)
+            .map(|(index, tx)| PrefilledTx { index, tx })
+            .collect(),
+    };
+    second.send(&Message::CmpctBlock(Box::new(wrong))).await;
+    second
+        .expect("getdata for the block in full", |m| match m {
+            Message::GetData(inv) => inv.iter().any(|i| i.hash == block.hash().0).then_some(()),
+            _ => None,
+        })
+        .await;
+    second.send(&Message::Block(Box::new(block.clone()))).await;
+    wait_for("the block", 5, || n.tip().1 == block.hash()).await;
+    the_first_peer_stays(&n, &mut first, &block, tx).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn private_addresses_are_kept_only_as_the_peer_s_own_or_an_added_node() {
     // covers: [P2P-8]

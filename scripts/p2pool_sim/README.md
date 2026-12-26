@@ -32,6 +32,8 @@ scripts/heavy.sh python3 -I scripts/p2pool_sim/experiments.py selfish --runs 8 -
 | `withholding` | Discarding shares that are main blocks: in a closed pool and by infiltration | steady state + Monte Carlo | 8 | seconds |
 | `asert` | The share target after the pool's hash rate ×10, ×0.1, ×2, ×0.5; arrival rates against the verification budgets | engine | 3 per scenario | ~1 min |
 | `forkstart` | Which of two chains without a common share in store a node follows (design §5.5): the rate a private chain needs after pauses of 6 to 48 hours, by where the comparison starts; two parts of a pool that meet again; circles among three chains | work by main height | 6 per pause | ~1 min |
+| `pause` | What a gap in the shares does to the targets and to the pay (design §5.3), by how much of it the schedule counts; a pool that comes back smaller, one that was too weak for the floor, a party that comes and goes or is back alone before the others, header times that make or hide a gap | one line of shares | 6 per case | ~2 min |
+| `ceiling` | Where main's target is easier than the one the schedule asks for (design §5.3): a pool whose rate grows 10, 30 or 100 times, a party that mines on main parents with a time ahead, and the main cases of `pause` for a pool that is all of its network; with none, one and both of the limits at that end | one line of shares beside a main chain that follows its rate | 4 per case | ~1 min |
 
 The base seed is 20261220 unless `--seed` is given; each run's seed is derived from it and the run's
 coordinates, so a single row can be reproduced alone.

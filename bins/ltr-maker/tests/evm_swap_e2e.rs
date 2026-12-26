@@ -108,6 +108,8 @@ struct World {
     taker: Arc<EvmEngine>,
     taker_ltr: Arc<NodeLataris>,
     maker: Arc<EvmEngine>,
+    /// The maker's records, which also note that its service runs.
+    records: Arc<RedbStore>,
     maker_ltr: Arc<NodeLataris>,
     api: EvmMakerClient,
     miner_ltr: String,
@@ -213,13 +215,14 @@ fn world() -> World {
         rules: Arc::new(NodeTreeRules),
         clock: clock.clone(),
     })
-    .unwrap();
+    .unwrap()
+    .with_rounds(store.clone());
     let k = kill.clone();
     let maker = EvmEngine::new(EvmEngineParts {
         keys: SwapKeys::from_seed(&MAKER_SEED, NETS).unwrap(),
         eth_keys: EthKeys::from_seed(&MAKER_SEED).unwrap(),
         counter: store.clone(),
-        store,
+        store: store.clone(),
         eth: Arc::new(EthQuorum::own_node(
             Arc::new(EthRpc::new("anvil", &eth.url, UreqHttp::new(true))),
             deployment.clone(),
@@ -229,7 +232,8 @@ fn world() -> World {
         clock: clock.clone(),
     })
     .unwrap()
-    .with_pause(Arc::new(move || k.exists()));
+    .with_pause(Arc::new(move || k.exists()))
+    .with_rounds(store.clone());
     let maker = Arc::new(maker);
     let app = Arc::new(App {
         engine: Arc::new(btc_engine),
@@ -271,6 +275,7 @@ fn world() -> World {
         taker,
         taker_ltr,
         maker,
+        records: store,
         maker_ltr,
         miner_ltr,
         proxy,
@@ -285,7 +290,13 @@ impl World {
             .call("generatetoaddress", json!([n, self.miner_ltr]));
     }
 
+    /// The maker's service runs on until now.
+    fn maker_runs(&self) {
+        support::runs_until(&*self.records, self.maker.time());
+    }
+
     fn accept(&self, asset: Asset, direction: EvmDirection, amount_c1: u128) -> [u8; 16] {
+        self.maker_runs();
         let pair = EvmPair { asset, direction };
         let quote = self
             .api
@@ -320,6 +331,7 @@ impl World {
     }
 
     fn maker_step(&self, id: &[u8; 16]) -> State {
+        self.maker_runs();
         let state = self.maker.step(id).unwrap();
         let rec = self.maker.store().get(id).unwrap().unwrap();
         if !rec.attention.is_empty() {
@@ -496,7 +508,7 @@ fn complete_sell_usdc_for_ltr() {
 #[test]
 #[ignore = "needs anvil and latarisd: scripts/swap-e2e-eth.sh"]
 fn forced_refund_sell_eth() {
-    let w = world();
+    let mut w = world();
     let id = w.accept(Asset::Eth, EvmDirection::BuyLtr, WEI);
     w.fund_taker(&id);
     assert_eq!(w.taker_step(&id), State::Locked);
@@ -517,6 +529,8 @@ fn forced_refund_sell_eth() {
         "refunded {back} wei"
     );
     w.eth.mine(3);
+    // Nothing ends while the maker's Lataris node shows old blocks only.
+    w.ltr_past(w.eth.tip().1 - 3_600);
     assert_eq!(w.maker_step(&id), State::Abandoned);
     let rec = w.maker.store().get(&id).unwrap().unwrap();
     assert_eq!(rec.eth_txs, [], "nothing was ever sent");

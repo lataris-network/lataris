@@ -24,22 +24,26 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ltr_consensus::testkit::Sha256dPow;
 use ltr_p2p::addrman::AddrMan;
 use ltr_p2p::banlist::BanList;
+use ltr_p2p::transport::HELLO_LEN;
 use ltr_p2p::util::Rng;
 use ltr_p2p::wire::Version;
 use ltr_p2pool::chain::Template;
+use ltr_p2pool::disk::{Ahead, ShareFile};
 use ltr_p2pool::fork::Past;
-use ltr_p2pool::main_chain::{MainChain, MainError, MainTemplate, MainTip, Submitted};
+use ltr_p2pool::main_chain::{
+    MainChain, MainError, MainState, MainTemplate, MainTip, Newest, Submitted,
+};
 use ltr_p2pool::net::conn::{self, Gate, Receiver, Sender, contents};
 use ltr_p2pool::net::driver::{Files, Node};
 use ltr_p2pool::net::engine::{Clock, Config, Engine, Input, Memory, UPLOAD, desktop_budgets};
 use ltr_p2pool::net::message::{Message, PROTOCOL, RawBlock, largest_payload};
 use ltr_p2pool::net::side::SideHeaders;
-use ltr_p2pool::{MainParent, Share, ShareChain, ShareId};
+use ltr_p2pool::{MainParent, MainView, Share, ShareChain, ShareId};
 use ltr_primitives::{
     Amount, Block, BlockHash, BlockHeader, Network, OutPoint, OutputLock, SEQUENCE_FINAL,
     Transaction, TxIn, TxOut, Txid, Witness,
 };
-use support::{MAIN_BITS, easy, lock, main_id, mine, mine_block};
+use support::{MAIN_BITS, SUBSIDY, easy, lock, main_id, mine, mine_block};
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
@@ -55,6 +59,8 @@ struct Main {
     /// Questions for headers so far, and whether they are kept waiting.
     headers_asked: AtomicUsize,
     headers_wait: AtomicBool,
+    /// It refuses every block, and keeps none.
+    refuses: AtomicBool,
 }
 
 fn parent_of(id: &BlockHash) -> MainParent {
@@ -72,6 +78,8 @@ fn parent(id: &BlockHash) -> Option<MainParent> {
             MAIN_BITS
         },
         child_seed: BlockHash::ZERO,
+        child_subsidy: SUBSIDY,
+        after_start: true,
     })
 }
 
@@ -82,6 +90,10 @@ impl MainChain for Main {
             height: HARD,
             time: now(),
         })
+    }
+
+    fn state(&self) -> Result<MainState, MainError> {
+        Err(MainError("not in this test".into()))
     }
 
     fn active(&self, from: u32, most: u32) -> Result<Vec<BlockHash>, MainError> {
@@ -113,6 +125,9 @@ impl MainChain for Main {
     }
 
     fn submit(&self, block: &Block) -> Result<Submitted, MainError> {
+        if self.refuses.load(Relaxed) {
+            return Ok(Submitted::Refused("bad-prevblk".into()));
+        }
         let mut blocks = self.blocks.lock().unwrap();
         match blocks.insert(block.header.hash(), block.clone()) {
             Some(_) => Ok(Submitted::Known),
@@ -146,7 +161,8 @@ async fn node_on(
         network,
         outbound: 8,
         inbound,
-        listen_port: listener.local_addr().unwrap().port(),
+        // The node knows better.
+        listen_port: 0,
         user_agent: "/test/".into(),
         budgets: desktop_budgets(1),
         hear: 0,
@@ -155,7 +171,14 @@ async fn node_on(
     let genesis = ltr_consensus::params(Network::Devnet).genesis_hash;
     let mut rng = Rng::from_seed(u64::from(i));
     let (files, chain, memory) = if let Some(dir) = dir {
-        let (f, c, m) = Files::open(dir, config.chain.clone(), &genesis, &mut rng).unwrap();
+        let (f, c, m) = Files::open(
+            dir,
+            config.chain.clone(),
+            &genesis,
+            &mut rng,
+            Newest::Unknown,
+        )
+        .unwrap();
         (Some(f), c, m)
     } else {
         let memory = Memory {
@@ -174,7 +197,7 @@ async fn node_on(
     };
     let mut engine = Engine::new(config, chain, Arc::new(Sha256dPow), memory, rng, clock);
     for p in peers {
-        engine.name_peer(*p);
+        engine.name_peer(&p.to_string(), &[*p]);
     }
     let main: Arc<Main> = Arc::clone(main);
     Node::start(engine, files, main, Some(listener), network, inbound).unwrap()
@@ -198,7 +221,7 @@ async fn find_with(n: &Node, main_h: u32, who: u16, txs: Vec<Transaction>) -> Sh
                 payout: lock(who),
                 uncles: chain.eligible_uncles(&best),
                 time: now().max(chain.median_time_after(&best).map_or(0, |m| m + 1)),
-                coinbase_value: 5_000_000_000,
+                coinbase_value: SUBSIDY,
                 extranonce: Vec::new(),
                 txs,
             };
@@ -283,7 +306,8 @@ async fn a_node_that_starts_again_has_its_shares_and_its_peers() {
     // How far it had followed the main chain is in a file: that it runs again does not mean it was away.
     let genesis = ltr_consensus::params(Network::Devnet).genesis_hash;
     let mut rng = Rng::from_seed(5);
-    let (_, _, memory) = Files::open(dir.path(), easy(50), &genesis, &mut rng).unwrap();
+    let (_, _, memory) =
+        Files::open(dir.path(), easy(50), &genesis, &mut rng, Newest::Unknown).unwrap();
     assert_ne!(memory.past, Past::default());
     assert_eq!(memory.past, was.memory().past);
     // The chain is there before anybody is asked, and nothing was hashed for it.
@@ -297,6 +321,70 @@ async fn a_node_that_starts_again_has_its_shares_and_its_peers() {
     // Nobody named a peer to it: it hears of the next share only because it remembers the one it had.
     let next = find(&a, HARD, 1).await;
     all_at(&[&a, &b], next).await;
+}
+
+#[test]
+fn a_node_whose_clock_was_ahead_opens_its_files_once_the_main_chain_is_in_step() {
+    struct View;
+    impl MainView for View {
+        fn main_parent(&self, id: &BlockHash) -> Option<MainParent> {
+            parent(id)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let genesis = ltr_consensus::params(Network::Devnet).genesis_hash;
+    let path = dir.path().join("shares.dat");
+    let (mut file, mut chain) = ShareFile::open(&path, easy(50), &genesis, now()).unwrap();
+    let mut ids = Vec::new();
+    for time in [now() - 100, now() + 86_400] {
+        let main_parent = main_id(HARD);
+        let template = Template {
+            parent: chain.best(),
+            main_parent,
+            main: parent_of(&main_parent),
+            payout: lock(1),
+            uncles: Vec::new(),
+            time,
+            coinbase_value: SUBSIDY,
+            extranonce: Vec::new(),
+            txs: Vec::new(),
+        };
+        let (mut share, _) = chain.build(&template).unwrap();
+        mine(&mut share);
+        let accepted = chain.accept(share, &View, &Sha256dPow, time).unwrap();
+        ids.push(accepted.id);
+    }
+    file.save(&mut chain).unwrap();
+    let mut rng = Rng::from_seed(1);
+    let mut open = |newest| Files::open(dir.path(), easy(50), &genesis, &mut rng, newest);
+    let refused = open(Newest::Unknown).err().unwrap();
+    assert!(Ahead::of(&refused).is_some_and(|a| a.0 > 80_000));
+    let tip = Main::default().tip().unwrap();
+    let (files, chain, _) = open(Newest::Is(&tip)).unwrap();
+    assert_eq!((files.left_out(), chain.best()), (1, ids[0]));
+}
+
+/// A Lataris node keeps nothing of a block whose parent it refused, and the share counts all the same (§7.3).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_block_the_main_chain_refuses_is_there_for_whoever_joins() {
+    let main = Arc::new(Main::default());
+    main.refuses.store(true, Relaxed);
+    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let a = node(15, &main, &[], Some(dirs[0].path())).await;
+    let block = find(&a, EASY, 1).await;
+    all_at(&[&a], block).await;
+    let last = find(&a, HARD, 1).await;
+    all_at(&[&a], last).await;
+    a.stop().await.unwrap();
+    // Started again, it has the block from the disk; and so has the next one, which it gave the block to.
+    for (i, two) in (16..).step_by(2).zip(dirs.windows(2)) {
+        let old = node(i, &main, &[], Some(two[0].path())).await;
+        let peer = [old.address().unwrap()];
+        let new = node(i + 1, &main, &peer, Some(two[1].path())).await;
+        all_at(&[&new], last).await;
+        old.stop().await.unwrap();
+        new.stop().await.unwrap();
+    }
 }
 
 /// Whether the other side has closed `s`: something is there to read, and it is the end.
@@ -324,26 +412,31 @@ async fn one_host_does_not_take_every_place_for_new_connections() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn silent_connections_that_take_every_place_keep_nobody_out() {
+async fn eighty_silent_connections_of_twenty_hosts_keep_nobody_out() {
     let main = Arc::new(Main::default());
     let a = node(11, &main, &[], None).await;
     let mut silent = Vec::new();
-    for host in 2..10 {
-        for _ in 0..4 {
-            let s = TcpSocket::new_v4().unwrap();
-            s.bind(format!("127.0.0.{host}:0").parse().unwrap())
-                .unwrap();
-            silent.push(s.connect(a.address().unwrap()).await.unwrap());
-        }
+    for host in 2..22 {
+        silent.extend(silent_from(&a, host, 4).await);
     }
-    // Before the time of the others is over: one of them made room.
     let _hand = by_hand(&a, Network::Regtest, 300).await;
-    let mut gone = 0;
+    // There is a place for each: nobody has made room.
     for s in &mut silent {
-        let wait = tokio::time::timeout(Duration::from_millis(20), closed(s)).await;
-        gone += usize::from(wait == Ok(true));
+        let wait = tokio::time::timeout(Duration::from_millis(5), closed(s)).await;
+        assert!(wait.is_err());
     }
-    assert_eq!(gone, 1);
+}
+
+/// `n` connections from 127.0.0.`host`.
+async fn silent_from(a: &Node, host: u8, n: usize) -> Vec<TcpStream> {
+    let mut out = Vec::new();
+    for _ in 0..n {
+        let s = TcpSocket::new_v4().unwrap();
+        s.bind(format!("127.0.0.{host}:0").parse().unwrap())
+            .unwrap();
+        out.push(s.connect(a.address().unwrap()).await.unwrap());
+    }
+    out
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -411,14 +504,18 @@ struct Hand {
     /// The socket under it, and how much more it sends.
     wire: std::net::TcpStream,
     left: Arc<AtomicUsize>,
+    /// Where the node says that it accepts peers.
+    port: u16,
 }
 
 /// One that has connected to `a` and is past the version exchange.
 async fn by_hand(a: &Node, network: Network, nonce: u64) -> Hand {
     let chain_id = a.with(|e| *e.chain().chain_id()).await.unwrap();
     let to = a.address().unwrap();
-    let stream = std::net::TcpStream::connect(to).unwrap();
-    stream.set_nonblocking(true).unwrap();
+    // From an address of its own: left to itself, macOS connects from the address that it connects to.
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let stream = socket.connect(to).await.unwrap().into_std().unwrap();
     let wire = stream.try_clone().unwrap();
     let (r, w) = TcpStream::from_std(stream).unwrap().into_split();
     let left = Arc::new(AtomicUsize::new(usize::MAX));
@@ -443,8 +540,29 @@ async fn by_hand(a: &Node, network: Network, nonce: u64) -> Hand {
     }
     // The pong shows that the version exchange is over.
     let gate = Gate::new(network, false);
-    while rx.read(&gate).await.unwrap().map(|(m, _)| m) != Some(Message::Pong(9)) {}
-    Hand { rx, tx, wire, left }
+    let mut port = 0;
+    loop {
+        match rx.read(&gate).await.unwrap().map(|(m, _)| m) {
+            Some(Message::Version(v)) => port = v.listen_port,
+            Some(Message::Pong(9)) => break,
+            _ => {}
+        }
+    }
+    Hand {
+        rx,
+        tx,
+        wire,
+        left,
+        port,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_tells_the_port_it_really_accepts_peers_on() {
+    // Its settings asked for any port that is free.
+    let a = node(11, &Arc::default(), &[], None).await;
+    let peer = by_hand(&a, Network::Regtest, 1).await;
+    assert_eq!(peer.port, a.address().unwrap().port());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -519,7 +637,7 @@ async fn largest(a: &Node) -> (Share, RawBlock) {
                 payout: lock(3),
                 uncles: Vec::new(),
                 time: now(),
-                coinbase_value: 5_000_000_000,
+                coinbase_value: SUBSIDY,
                 extranonce: Vec::new(),
                 txs: Vec::new(),
             };
@@ -529,6 +647,45 @@ async fn largest(a: &Node) -> (Share, RawBlock) {
         .unwrap();
     block.txs.extend((0..14_000).map(small));
     (share, RawBlock::new(&block))
+}
+
+/// What the places for connections that are setting up cost: silent ones, and ones that sent all but the last byte of
+/// their first message. The other ends are part of the process.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement, not a check"]
+async fn the_memory_that_connections_being_set_up_can_fill() {
+    let main = Arc::new(Main::default());
+    let a = node(12, &main, &[], None).await;
+    let chain_id = a.with(|e| *e.chain().chain_id()).await.unwrap();
+    for sent in [0, HELLO_LEN - 1] {
+        let before = resident_kib();
+        let mut open = Vec::new();
+        for i in 0..512_u32 {
+            let s = TcpSocket::new_v4().unwrap();
+            // This one only: a measurement needs more hosts than a check may use.
+            s.bind(format!("127.0.1.{}:0", 1 + i / 4).parse().unwrap())
+                .unwrap();
+            let mut s = s.connect(a.address().unwrap()).await.unwrap();
+            let mut hello = vec![0; sent];
+            for (to, from) in hello.iter_mut().zip(conn::magic(&chain_id)) {
+                *to = from;
+            }
+            s.write_all(&hello).await.unwrap();
+            open.push(s);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let mut stay = 0;
+        for s in &mut open {
+            let wait = tokio::time::timeout(Duration::from_millis(1), closed(s));
+            stay += usize::from(wait.await.is_err());
+        }
+        println!(
+            "512 connections that sent {sent} bytes, {stay} open: {} KiB more",
+            resident_kib() - before
+        );
+        drop(open);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
 
 /// `cargo test --release -p ltr-p2pool --test net_tcp -- --ignored --nocapture`. The peers are part of the process, but

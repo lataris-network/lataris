@@ -312,6 +312,18 @@ impl Engine {
         }
     }
 
+    /// Blocks came to the main chain several at a time: this node's own Lataris node was off or behind. What nobody could
+    /// give meanwhile, while a peer was left alone for it, may be there now.
+    pub(super) fn main_goes_on(&mut self) {
+        let now = self.now.at;
+        let given_up = |f: &Fetch| matches!(f.stage, Stage::GivenUp(_));
+        self.fetches.retain(|_, f| !given_up(f));
+        self.lookups.retain(|_, again| again.is_none());
+        for p in self.peers.values_mut() {
+            p.ask_after = p.ask_after.min(now);
+        }
+    }
+
     /// What `peer` says of the header `last` and those before it. The answer names the question: one that comes late is
     /// not taken for the answer to another.
     pub(super) fn on_main_headers(
@@ -460,7 +472,9 @@ impl Engine {
                 }
                 (Verdict::Valid, _) => {
                     let hash = header.hash();
-                    self.memory.side.insert(hash, header);
+                    let chain = &self.chain;
+                    let parents = || chain.main_parents();
+                    self.memory.side.insert(hash, header, parents);
                     if let Some(Fetch {
                         stage: Stage::Checking { done, .. },
                         ..

@@ -110,6 +110,15 @@ impl SwapNetworks {
         Ok(())
     }
 
+    /// A time before anybody can have paid a swap's deposit address, by Bitcoin's median time past: a day
+    /// before the first block of this Lataris network (on a local chain, always).
+    pub const fn bitcoin_since(&self) -> u64 {
+        match self.bitcoin {
+            BtcNetwork::Regtest => 0,
+            _ => ltr_consensus::params::genesis_time(self.lataris).saturating_sub(86_400),
+        }
+    }
+
     /// The Lataris coin type ([WAL-2]): 0 on main, 1 elsewhere.
     pub const fn lataris_coin(&self) -> u32 {
         ltr_wallet::derive::coin_type(self.lataris)

@@ -12,7 +12,7 @@ use crate::btc::build::{HtlcSpend, cpfp, refund_vsize};
 use crate::btc::fees::{FeeRate, fee_cap};
 use crate::btc::script::p2wpkh;
 use crate::chain::ChainId;
-use crate::engine::{BUMP_AFTER_BLOCKS, DONE_CONFIRMATIONS, Engine};
+use crate::engine::{BUMP_AFTER_BLOCKS, Engine};
 use crate::error::{Result, SwapError};
 use crate::lataris::bump::LtrTxKind;
 use crate::record::{LockOutPoint, RawTx, Role, State, SwapRecord};
@@ -23,7 +23,7 @@ use crate::timeouts::refund_open;
 pub(crate) const REFUND_TARGET: u16 = 2;
 
 /// The chain, refund time and value of this wallet's own lock.
-fn own_leg(rec: &SwapRecord, terms: &Terms) -> (ChainId, u64, u64) {
+pub(crate) fn own_leg(rec: &SwapRecord, terms: &Terms) -> (ChainId, u64, u64) {
     match rec.role {
         Role::Taker => (terms.direction.c1(), terms.t1, terms.amount_c1),
         Role::Maker => (terms.direction.c2(), terms.t2, terms.amount_c2),
@@ -31,55 +31,33 @@ fn own_leg(rec: &SwapRecord, terms: &Terms) -> (ChainId, u64, u64) {
 }
 
 /// The confirmations the terms agreed for this wallet's own lock's chain.
-const fn own_confirmations(rec: &SwapRecord, terms: &Terms) -> u32 {
+pub(crate) const fn own_confirmations(rec: &SwapRecord, terms: &Terms) -> u32 {
     match rec.role {
         Role::Taker => terms.confirmations_c1,
         Role::Maker => terms.confirmations_c2,
     }
 }
 
-/// Advance a swap in `RefundPending` or `Refunding`.
-pub(crate) fn refund(engine: &Engine, rec: &mut SwapRecord, terms: &Terms) -> Result<()> {
-    let (chain, t, value) = own_leg(rec, terms);
+/// Take back this wallet's own lock, which is due and in no block: go on with the refund that is out (sent again
+/// while no source knows it, and at a higher fee), or make one. Whether it is final is read from the lock's spend:
+/// another version than the last may be mined.
+pub(crate) fn take_back(engine: &Engine, rec: &mut SwapRecord, terms: &Terms) -> Result<()> {
     let Some(lock) = rec.own_outpoint else {
-        // The own lock was never seen on chain: nothing to refund yet.
-        if rec.own_lock.is_none() {
-            engine.set_state(rec, State::Abandoned, "nothing was locked");
-        } else {
-            rec.attention.push("the own lock is not seen yet".into());
-        }
         return Ok(());
     };
-    let view = engine.view(chain)?;
-    if rec.state == State::RefundPending {
-        if !refund_open(t, &view) {
-            return Ok(());
-        }
-        return send_refund(engine, rec, terms, lock, (t, value), view.height_max);
-    }
-
-    // Refunding.
+    let (chain, t, value) = own_leg(rec, terms);
+    // (What was sent before its time waits for that: only from then on it waits for its fee.)
+    let height = engine.view(chain).ok();
+    let height = height.filter(|v| refund_open(t, v)).map(|v| v.height_max);
     let Some(refund) = rec.refund.clone() else {
-        return Err(SwapError::Store("refunding without a refund".into()));
+        return send_refund(engine, rec, terms, lock, (t, value), height);
     };
-    // Final only at the depth a claim needs ([`Engine::refund_depth`]); until then the step
-    // keeps reading x (the maker's step does so in `Refunding` before coming here).
-    let depth = engine.refund_depth(chain, own_confirmations(rec, terms));
-    if engine.ltr_confirmed_at(rec, LtrTxKind::Refund, depth)? {
-        engine.set_state(rec, State::Refunded, "refund confirmed");
-        return Ok(());
+    if rec.state != State::Refunding {
+        engine.set_state(rec, State::Refunding, "going on with the refund");
     }
-    let conf = engine.resend_if_unknown(rec, &refund)?;
+    engine.resend_if_unknown(rec, &refund)?;
     if let Some(child) = rec.cpfp.clone() {
         engine.resend_if_unknown(rec, &child)?;
-    }
-    if conf.is_some_and(|c| c >= depth) {
-        engine.set_state(rec, State::Refunded, "refund confirmed");
-        return Ok(());
-    }
-    if conf.is_some_and(|c| c >= DONE_CONFIRMATIONS) {
-        // Mined, not yet final: nothing to send or bump.
-        return Ok(());
     }
     let LockOutPoint::Bitcoin { outpoint } = lock else {
         // Lataris: sent again, then replaced at a higher fee, even while locked (the swap's own
@@ -87,22 +65,14 @@ pub(crate) fn refund(engine: &Engine, rec: &mut SwapRecord, terms: &Terms) -> Re
         engine.ltr_fee_step(rec, LtrTxKind::Refund, &refund, None)?;
         return Ok(());
     };
-    if engine.is_locked()
-        || rec
-            .bumped_at
-            .is_none_or(|h| view.height_max < h.saturating_add(BUMP_AFTER_BLOCKS))
-    {
+    let Some(height) = height else {
+        return Ok(());
+    };
+    let sent = *rec.bumped_at.get_or_insert(height);
+    if engine.is_locked() || height < sent.saturating_add(BUMP_AFTER_BLOCKS) {
         return Ok(());
     }
-    bump(
-        engine,
-        rec,
-        terms,
-        outpoint,
-        value,
-        &refund,
-        view.height_max,
-    )
+    bump(engine, rec, terms, outpoint, value, &refund, height)
 }
 
 /// Send the refund of the own lock, now open: the own leaf on Lataris; on Bitcoin a refund at
@@ -113,12 +83,8 @@ fn send_refund(
     terms: &Terms,
     lock: LockOutPoint,
     (t, value): (u64, u64),
-    height: u64,
+    height: Option<u64>,
 ) -> Result<()> {
-    if engine.spent_by_other(rec, &lock, None)? {
-        rec.attention.push("the lock is already spent".into());
-        return Ok(());
-    }
     let raw = match lock {
         LockOutPoint::Lataris { outpoint } => {
             let leaf = match rec.role {
@@ -154,7 +120,9 @@ fn send_refund(
         }
     };
     rec.refund = Some(raw.clone());
-    rec.bumped_at = Some(height);
+    if matches!(lock, LockOutPoint::Bitcoin { .. }) {
+        rec.bumped_at = height;
+    }
     engine.set_state(rec, State::Refunding, "refund open: refund sent");
     engine.persist_then_send(rec, &raw, "refund")
 }

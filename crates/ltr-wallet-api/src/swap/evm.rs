@@ -321,7 +321,7 @@ fn next_of(rec: &EvmSwapRecord, terms: &EvmTerms, facts: &EvmFacts, keys: bool) 
         State::Claiming => "wait_claim",
         State::RefundPending => "wait_refund_time",
         State::Refunding => "wait_refund",
-        State::Done | State::Refunded | State::Abandoned | State::Watching => {
+        State::Done | State::Refunded | State::Lost | State::Abandoned | State::Watching => {
             if rec.needs_withdraw() {
                 "withdraw"
             } else if rec.needs_sweep() {

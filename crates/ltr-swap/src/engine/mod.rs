@@ -19,6 +19,7 @@
 
 pub mod maker;
 pub mod restore;
+pub(crate) mod settle;
 pub mod sweep;
 pub mod taker;
 pub mod watchdog;
@@ -36,6 +37,7 @@ type SwapLock = Arc<Mutex<()>>;
 
 use ltr_crypto::hash::{Hash256, sha256};
 
+use crate::allowance::{self, Limited, OWN_NODE};
 use crate::btc::build::{HtlcSpend, claim_vsize};
 use crate::btc::fees::FeeRate;
 use crate::btc::quorum::BtcQuorum;
@@ -50,6 +52,7 @@ use crate::lataris::{
 };
 use crate::net::SwapNetworks;
 use crate::record::{LockOutPoint, RawTx, Role, State, SwapRecord};
+use crate::rounds::RoundBook;
 use crate::store::SwapStore;
 use crate::terms::Terms;
 use crate::timeouts::{Schedule, Views, freshness};
@@ -128,6 +131,7 @@ pub struct Engine {
     clock: Arc<dyn Clock>,
     funder: Option<Arc<dyn BtcFunder>>,
     paused: PauseFn,
+    rounds: Option<Arc<dyn RoundBook>>,
     locked: AtomicBool,
     fund_by_secs: u64,
     lock_by_secs: u64,
@@ -160,11 +164,12 @@ impl Engine {
             keys: parts.keys,
             store: parts.store,
             btc: parts.btc,
-            ltr: parts.ltr,
+            ltr: Limited::new(parts.ltr, OWN_NODE),
             rules: parts.rules,
             clock: parts.clock,
             funder: None,
             paused: Arc::new(|| false),
+            rounds: None,
             locked: AtomicBool::new(false),
             fund_by_secs: u64::MAX,
             lock_by_secs: u64::MAX,
@@ -201,6 +206,19 @@ impl Engine {
     pub fn with_pause(mut self, paused: PauseFn) -> Self {
         self.paused = paused;
         self
+    }
+
+    /// Where the maker's service notes that it runs ([`crate::rounds`]): no lock is sent for a swap that was
+    /// accepted before a gap. A maker needs it: without one it accepts and locks nothing.
+    #[must_use]
+    pub fn with_rounds(mut self, rounds: Arc<dyn RoundBook>) -> Self {
+        self.rounds = Some(rounds);
+        self
+    }
+
+    /// The service's time ([`crate::rounds::time`]).
+    pub fn time(&self) -> u64 {
+        crate::rounds::time(&*self.clock, &*self.ltr)
     }
 
     /// The most the maker gives the taker to fund (`fund_by_secs`) and holds a swap before it
@@ -308,8 +326,13 @@ impl Engine {
         self.store.put(rec)
     }
 
-    /// Advance swap `id` as far as the chains allow now; its state afterwards.
+    /// Advance swap `id` as far as the chains allow now, and no source takes more than its part of the time
+    /// ([`crate::allowance`]); its state afterwards.
     pub fn step(&self, id: &[u8; 16]) -> Result<State> {
+        allowance::step(&self.clock, || self.one_step(id))
+    }
+
+    fn one_step(&self, id: &[u8; 16]) -> Result<State> {
         let lock = self.swap_lock(id);
         let _held = Self::hold(&lock);
         let mut rec = self
@@ -344,29 +367,34 @@ impl Engine {
         Ok(rec.state)
     }
 
-    /// Step every swap that is not finished.
+    /// Step every swap that is not finished; an error for each whose record cannot be read.
     pub fn step_all(&self) -> Result<Vec<([u8; 16], Result<State>)>> {
-        Ok(self
-            .store
-            .list()?
-            .into_iter()
-            .filter(|r| !r.state.is_final())
-            .map(|r| (r.id, self.step(&r.id)))
-            .collect())
+        let open = self.store.list()?.into_iter();
+        let open = open.filter(|r| !r.state.is_final());
+        let mut out: Vec<_> = open.map(|r| (r.id, self.step(&r.id))).collect();
+        let unread = self.store.unread()?;
+        out.extend(unread.iter().map(|u| (u.id, Err(u.error()))));
+        Ok(out)
     }
 
     /// Persist `rec` (with the transaction it now holds), then send `raw`. A failed send is
     /// noted, not fatal: the record has the transaction and the next step sends it again.
     fn persist_then_send(&self, rec: &mut SwapRecord, raw: &RawTx, what: &str) -> Result<()> {
+        self.persist_then_try(rec, raw, what).map(|_| ())
+    }
+
+    /// The same; whether `raw` may have left ([`SwapError::NeverLeft`]).
+    fn persist_then_try(&self, rec: &mut SwapRecord, raw: &RawTx, what: &str) -> Result<bool> {
         rec.note(
             self.clock.now(),
             format!("{what}: {}", hex::encode(raw.txid()?)),
         );
         self.save(rec)?;
-        if let Err(e) = self.send(raw) {
-            rec.attention.push(format!("{what} not sent yet: {e}"));
-        }
-        Ok(())
+        let Err(e) = self.send(raw) else {
+            return Ok(true);
+        };
+        rec.attention.push(format!("{what} not sent yet: {e}"));
+        Ok(!e.has_never_left())
     }
 
     fn send(&self, raw: &RawTx) -> Result<()> {
@@ -404,20 +432,18 @@ impl Engine {
         amount: Option<u64>,
     ) -> Result<Option<(LockOutPoint, u64, u64)>> {
         match chain {
-            ChainId::Bitcoin => {
-                Ok(self
-                    .btc
-                    .lock_fact(&terms.btc_script_pubkey, amount)?
-                    .map(|f| {
-                        (
-                            LockOutPoint::Bitcoin {
-                                outpoint: f.outpoint,
-                            },
-                            f.confirmations,
-                            f.value,
-                        )
-                    }))
-            }
+            ChainId::Bitcoin => Ok(self
+                .btc
+                .lock_fact(&terms.btc_script_pubkey, amount, terms.bitcoin_since())?
+                .map(|f| {
+                    (
+                        LockOutPoint::Bitcoin {
+                            outpoint: f.outpoint,
+                        },
+                        f.confirmations,
+                        f.value,
+                    )
+                })),
             ChainId::Lataris => Ok(self
                 .ltr
                 .find_tree_outputs(&terms.lataris_root)?
@@ -459,7 +485,7 @@ impl Engine {
         Ok(match chain {
             ChainId::Bitcoin => self
                 .btc
-                .lock_facts(&terms.btc_script_pubkey, None)?
+                .lock_facts(&terms.btc_script_pubkey, None, terms.bitcoin_since())?
                 .into_iter()
                 .max_by_key(|f| f.value)
                 .map(|f| {
@@ -552,22 +578,6 @@ impl Engine {
         Ok(x.filter(|x| sha256(x).to_bytes() == terms.hash_lock))
     }
 
-    /// Whether `lock` has been spent by a transaction other than `ours` (or any version of a
-    /// Lataris claim or refund of `rec`: an earlier one may be mined instead of its replacement).
-    fn spent_by_other(
-        &self,
-        rec: &SwapRecord,
-        lock: &LockOutPoint,
-        ours: Option<&RawTx>,
-    ) -> Result<bool> {
-        let ours = ours.map(RawTx::txid).transpose()?;
-        let spender = match lock {
-            LockOutPoint::Bitcoin { outpoint } => self.btc.find_spend(outpoint)?.map(|t| t.txid()),
-            LockOutPoint::Lataris { outpoint } => self.ltr.find_spend(outpoint)?.map(|s| s.txid),
-        };
-        Ok(spender.is_some_and(|s| Some(s) != ours && !rec.ltr_fees.is_ours(&s)))
-    }
-
     /// Follow the Lataris transaction `raw` this wallet just built, to be stored and sent next
     /// ([`crate::lataris::bump`]): `amount` is what it moves, `deadline` the relevant timeout on
     /// the Lataris clock. A Bitcoin transaction is not followed here.
@@ -603,29 +613,12 @@ impl Engine {
         }
     }
 
-    /// Any version of this wallet's Lataris `kind` has `DONE_CONFIRMATIONS`.
-    fn ltr_confirmed(&self, rec: &SwapRecord, kind: LtrTxKind) -> Result<bool> {
-        self.ltr_confirmed_at(rec, kind, DONE_CONFIRMATIONS)
-    }
-
-    /// Any version of this wallet's Lataris `kind` has `depth` confirmations.
-    pub(crate) fn ltr_confirmed_at(
-        &self,
-        rec: &SwapRecord,
-        kind: LtrTxKind,
-        depth: u64,
-    ) -> Result<bool> {
-        Ok(rec
-            .ltr_fees
-            .confirmations(kind, &*self.ltr)?
-            .is_some_and(|c| u64::from(c) >= depth))
-    }
-
-    /// The depth at which a refund on `chain` is final: the confirmations a lock there needs
-    /// before it is claimed (the network's, or more if the terms agreed more). A shallower
-    /// reorganisation could still swap the refund for the counterparty's late claim, which
-    /// reveals x: until then the swap stays in `Refunding` and keeps looking for x.
-    pub(crate) fn refund_depth(&self, chain: ChainId, agreed: u32) -> u64 {
+    /// The depth at which a claim or a refund on `chain` is final: the confirmations a lock there needs
+    /// before it is claimed (the network's, or more if the terms agreed more). A shallower reorganisation
+    /// could still put the counterparty's refund in the place of a claim, or its late claim, which reveals
+    /// x, in the place of a refund: until then the swap stays in `Claiming`, and sends its claim again when
+    /// it is missing, or in `Refunding`, and keeps looking for x.
+    pub(crate) fn final_depth(&self, chain: ChainId, agreed: u32) -> u64 {
         u64::from(crate::timeouts::confirmations(chain, self.networks).max(agreed))
             .max(DONE_CONFIRMATIONS)
     }
@@ -710,23 +703,6 @@ impl Engine {
         ))
     }
 
-    /// This wallet's claim of the Lataris lock at `outpoint` holding `value`, through `leaf` with
-    /// `x`, followed for its fee until it confirms ([`crate::lataris::bump`]): after `deadline`, that
-    /// lock's refund time, the counterparty's refund competes with it.
-    fn ltr_claim(
-        &self,
-        rec: &mut SwapRecord,
-        outpoint: LtrOutPoint,
-        value: u64,
-        leaf: &BuiltLeaf,
-        x: [u8; 32],
-        deadline: u64,
-    ) -> Result<RawTx> {
-        let (raw, plan) = self.ltr_leaf_spend(rec, outpoint, value, leaf, Some(x), 0)?;
-        self.follow_ltr(rec, LtrTxKind::Claim, &raw, Some(&plan), value, deadline);
-        Ok(raw)
-    }
-
     /// A signed claim of the Bitcoin HTLC at `outpoint` with `x`, at `rate`.
     fn btc_claim(
         &self,
@@ -780,9 +756,9 @@ impl Engine {
 
 /// A source that fails or disagrees, or a refused broadcast, is not the end of a step: the record says
 /// so and the next step tries again.
-pub(crate) const fn is_passing(e: &SwapError) -> bool {
+pub(crate) fn is_passing(e: &SwapError) -> bool {
     matches!(
-        e,
+        e.kind(),
         SwapError::Source { .. }
             | SwapError::Disagree(_)
             | SwapError::Http(_)

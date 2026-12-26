@@ -1045,4 +1045,25 @@ mod tests {
             }
         }
     }
+
+    /// No Bitcoin lock is looked for later than it can have been paid ([`Terms::bitcoin_since`]).
+    #[test]
+    fn a_bitcoin_lock_is_looked_for_from_before_the_swap_on() {
+        for (lataris, bitcoin) in [
+            (Network::Main, BtcNetwork::Main),
+            (Network::Devnet, BtcNetwork::Signet),
+            (Network::Regtest, BtcNetwork::Regtest),
+        ] {
+            let networks = SwapNetworks { lataris, bitcoin };
+            for direction in [Direction::SellBtcForLtr, Direction::SellLtrForBtc] {
+                let t = schedule(networks, direction).timeouts;
+                let d = if direction.c1() == ChainId::Bitcoin {
+                    t.d1
+                } else {
+                    t.d2
+                };
+                assert!(d + TERMS_SLACK < crate::terms::BITCOIN_LEG / 2);
+            }
+        }
+    }
 }

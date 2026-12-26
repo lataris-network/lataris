@@ -2,7 +2,7 @@
 
   python3 -I scripts/p2pool_sim/experiments.py <name> [--runs N] [--seed S]
   names: latency, kwindow, selfish, stubborn, forkrule, grinding, parentgrind, withholding, asert,
-         forkstart, all
+         forkstart, pause, ceiling, all
 
 Every number is from a model, not from a network: see the README for what the model leaves out.
 """
@@ -1265,10 +1265,579 @@ def exp_forkstart(runs, seed):
     write("forkstart", "\n".join(md), data)
 
 
+# ================================================================================================ pause
+
+PA_HOUR = 3_600.0
+PA_WINDOW = 4_320
+PA_RULES = (("no gap skipped", None, False), ("10 min", 600, True), ("**30 min (built)**", 1_800, True),
+            ("60 min", 3_600, True))
+PA_OTHERS = (("30 min, by the parent's own time", 1_800, False),)
+
+
+PA_FLOOR = 65_537 / 10          # hashes a second: at this rate a share at the floor takes 10 s
+
+
+class PauseChain:
+    """Shares in a line, without latency or uncles; work 1 is a share of 10 s at rate 1, and the first one's. The
+    schedule's clock is the latest time of all shares so far, or the last share's own time without `latest`; where it goes
+    on by more than `gap`, the schedule starts later by the rest. No share is lighter than `floor`, and with `limit` the
+    schedule is never further behind than that takes; it is never more than a day ahead (design §5.3)."""
+
+    def __init__(self, gap, latest, floor=0.0, limit=True):
+        self.gap, self.by_latest, self.floor = gap, latest, floor
+        self.most = -1_800.0 * math.log2(floor) if floor and limit else math.inf
+        self.t, self.h, self.anchor, self.latest = [0.0], 1, 0.0, 0.0
+        self.window, self.inside = deque(), {}
+        self.paid, self.work = {}, {}
+
+    def next_work(self):
+        late = (self.latest if self.by_latest else self.t[-1]) - self.anchor - 10.0 * self.h
+        return max(self.floor, 2.0 ** -(max(-108_000.0, min(108_000.0, late)) / 1_800.0))
+
+    def median(self):
+        x = sorted(self.t[-11:])
+        return x[len(x) // 2]
+
+    def add(self, at, tag):
+        w = self.next_work()
+        if self.gap is not None:
+            self.anchor += max(0.0, at - (self.latest if self.by_latest else self.t[-1]) - self.gap)
+        self.latest = max(self.latest, at)
+        self.t.append(at)
+        self.h += 1
+        due = self.latest - 10.0 * self.h
+        self.anchor = min(max(self.anchor, due - self.most), due + DAY)
+        del self.t[:-11]
+        self.window.append((w, tag))
+        self.inside[tag] = self.inside.get(tag, 0.0) + w
+        self.work[tag] = self.work.get(tag, 0.0) + w
+        if len(self.window) > PA_WINDOW:
+            old, of = self.window.popleft()
+            self.inside[of] -= old
+
+    def pay(self, amount):
+        whole = sum(self.inside.values())
+        for tag, w in self.inside.items():
+            if whole > 0:
+                self.paid[tag] = self.paid.get(tag, 0.0) + amount * w / whole
+
+    def per_work(self, tag):
+        return self.paid.get(tag, 0.0) / max(1e-9, self.work.get(tag, 0.0)) / 10.0
+
+
+def pa_run(c, plan, rng=None, start=0.0, tag=None, stamp=None, each=None):
+    """Mine `plan`, a list of (until, {party: rate}); without `rng` every share takes its mean time."""
+    t = start
+    for until, rates in plan:
+        rate = sum(rates.values())
+        names, parts = list(rates), list(rates.values())
+        while rate > 0:
+            mean = c.next_work() * 10.0 / rate
+            dt = rng.expovariate(1 / mean) if rng else mean
+            c.pay(rate * (min(t + dt, until) - t))
+            if t + dt > until:
+                break
+            t += dt
+            who = rng.choices(names, parts)[0] if rng else names[0]
+            c.add(stamp(who, t, c) if stamp else t, tag(who, t) if tag else who)
+            if each and each(t):
+                return
+        t = until
+
+
+def pa_pause(gap, latest, hours, on=0.0, party=0.0, seed=None, stamp=None):
+    """The pay per work of the window before a pause and of the first hour after it, and that of the part `on` of the
+    rate that mines through it or of `party`, the part that writes other header times after it; 1 = the usual."""
+    c, begin = PauseChain(gap, latest), 3 * PA_WINDOW * 10.0
+    end = begin + hours * PA_HOUR
+
+    def tag(who, t):
+        if t <= begin:
+            return "before" if t > begin - PA_WINDOW * 10.0 else "older"
+        return "through" if t <= end else (who + "first" if t <= end + PA_HOUR else "later")
+    pa_run(c, [(begin, {"": 1.0}), (end, {"": on} if on else {}),
+               (end + 40 * PA_HOUR, {"": 1.0 - party, "party ": party} if party else {"": 1.0})],
+           random.Random(seed) if seed is not None else None, tag=tag, stamp=stamp)
+    return c.per_work("before"), c.per_work("party first" if party else "first"), c.per_work("through")
+
+
+def pa_loss(gap, latest, left, hours, seed):
+    """Hours from the end of a pause to the 1st, 2nd and 10th share and to shares 30 s apart, with `left` of the rate."""
+    c, rng, begin = PauseChain(gap, latest), random.Random(seed), 6 * PA_HOUR
+    pa_run(c, [(begin, {"": 1.0})], rng)
+    start, got, settled = begin + hours * PA_HOUR, [], []
+
+    def each(t):
+        got.append((t - start) / PA_HOUR)
+        if not settled and c.next_work() * 10.0 / left <= 30.0:
+            settled.append(got[-1])
+        return bool(settled) and len(got) >= 10
+    pa_run(c, [(start + 4_000 * PA_HOUR, {"": left})], rng, start=start, each=each)
+    return got[0], got[1], got[9], settled[0]
+
+
+def pa_oldest(who, t, c):
+    return c.median() + 1 if who == "party " else t
+
+
+def pa_oldest_newest(who, t, c):
+    if who != "party ":
+        return t
+    low = c.median() + 1
+    return low if c.t[-1] > low + 1 else t + 60
+
+
+def pa_hide(who, t, c):
+    """Up to the present in steps that are not skipped."""
+    if who != "party ":
+        return t
+    return t + 60 if c.gap is None else max(c.median() + 1, min(t + 60, c.latest + c.gap))
+
+
+def pa_interval(gap, latest, rate, party, stamp, seed, days=5):
+    """Mean seconds a share when `party` of the rate writes other header times."""
+    c = PauseChain(gap, latest)
+    pa_run(c, [(days * DAY, {"": (1 - party) * rate, "party ": party * rate})], random.Random(seed), stamp=stamp)
+    return days * DAY / (c.h - 1)
+
+
+def pa_old_time(gap, latest, hours):
+    """The mean time to the next share when the second one after a pause has the oldest header time allowed."""
+    c, begin = PauseChain(gap, latest), 6 * PA_HOUR
+    pa_run(c, [(begin, {"": 1.0})])
+    c.add(begin + hours * PA_HOUR, "")
+    c.add(c.median() + 1, "")
+    return c.next_work() * 10.0
+
+
+def pa_weak(limit, low, days, high):
+    """A pool with `low` H/s for so many days and `high` after: the shares of the first day after, the shortest time in
+    minutes that a window then takes, and the hours until shares are 9 s apart."""
+    c, start, times, settled = PauseChain(1_800, True, 1.0, limit), days * DAY, [], []
+    pa_run(c, [(start, {"": low / PA_FLOOR})])
+
+    def each(t):
+        times.append(t)
+        if not settled and c.next_work() * 10.0 * PA_FLOOR / high >= 9.0:
+            settled.append(t)
+        return bool(settled) and t >= start + DAY
+    pa_run(c, [(start + 30 * DAY, {"": high / PA_FLOOR})], start=start, each=each)
+    window = min(b - a for a, b in zip(times, times[PA_WINDOW:]))
+    return sum(t <= start + DAY for t in times), window / 60, (settled[0] - start) / PA_HOUR
+
+
+def pa_alone(limit, rate, part, before):
+    """A pool of `rate` H/s stops for 12 hours, and `part` of its rate is back alone for the last `before` seconds of
+    them, with header times that go up in steps which are not skipped. The pay per work of the 12 hours before, of that
+    part's and of the first hour after (1 = the usual), and that part's work in usual shares."""
+    c, begin = PauseChain(1_800, True, PA_FLOOR / rate, limit), 3 * PA_WINDOW * 10.0
+    end = begin + 12 * PA_HOUR
+
+    def tag(who, t):
+        if who:
+            return "alone"
+        return "older" if t <= begin - PA_WINDOW * 10.0 else "before" if t <= begin else \
+            "first" if t <= end + PA_HOUR else "later"
+    pa_run(c, [(begin, {"": 1.0}), (end - before, {}), (end, {"party ": part} if part else {}),
+               (end + 40 * PA_HOUR, {"": 1.0})], tag=tag, stamp=pa_hide)
+    return c.per_work("before"), c.per_work("alone"), c.per_work("first"), c.work.get("alone", 0.0)
+
+
+def exp_pause(runs, seed):
+    """What a gap in the shares does to the targets and to the pay (design §5.3), by how much of it the schedule skips."""
+    t0 = time.time()
+    data = dict(pay=[], through=[], loss=[], party=[], old=[], interval=[], hide=[], weak=[], alone=[])
+
+    def rows_of(cases, rules, cell, key):
+        rows = []
+        for case, args in cases:
+            row = [case]
+            for name, gap, latest in rules:
+                text, value = cell(gap, latest, *args)
+                data[key].append(dict(case=case, rule=name.strip("*"), value=value))
+                row.append(text)
+            rows.append(row)
+        return rows
+
+    def pay(gap, latest, hours, on=0.0):
+        v = pa_pause(gap, latest, hours, on)
+        return " / ".join([f"{100 * v[0]:.0f} %", f"{v[1]:.2f}"] + ([f"{v[2]:.2f}"] if on else [])), v
+
+    def loss(gap, latest, left, hours):
+        got = sorted(zip(*[pa_loss(gap, latest, left, hours, run_seed(seed, "loss", left, r)) for r in range(50 * runs)]))
+        mid = [sorted(x)[len(x) // 2] for x in got]
+        return " / ".join(f"{x:.2f}" for x in mid), mid
+
+    def party(gap, latest, part, on, off):
+        c, plan, t = PauseChain(gap, latest), [], 0.0
+        while t < 10 * DAY:
+            plan += [(t + on * PA_HOUR, {"party": part, "rest": 1 - part}), (t + (on + off) * PA_HOUR, {"rest": 1 - part})]
+            t = plan[-1][0]
+        pa_run(c, plan, random.Random(run_seed(seed, "party", part, on, off)))
+        v = (c.per_work("party"), c.per_work("rest"))
+        return f"{v[0]:.2f} / {v[1]:.2f}", v
+
+    def interval(gap, latest, rate, part, stamp):
+        v = sorted(pa_interval(gap, latest, rate, part, stamp, run_seed(seed, "interval", rate, part, r))
+                   for r in range(runs))
+        return f"{v[len(v) // 2]:,.1f} ({v[-1]:,.1f}) s", v
+
+    def old(gap, latest, hours):
+        v = pa_old_time(gap, latest, hours)
+        return f"{v:,.0f} s" if v < 1e6 else f"{v / 365.25 / DAY:,.0f} years", v
+
+    def hide(gap, latest, part):
+        got = [pa_pause(gap, latest, 12, party=part, seed=run_seed(seed, "hide", part, r), stamp=pa_hide)
+               for r in range(2 * runs)]
+        v = [sum(x[i] for x in got) / len(got) for i in (0, 1)]
+        return f"{100 * v[0]:.0f} % / {v[1]:.2f}", v
+
+    def weak(limit, low, days, high):
+        v = pa_weak(limit, low, days, high)
+        data["weak"].append(dict(low=low, days=days, high=high, limit=limit, value=v))
+        return f"{v[0]:,} / {v[1]:,.0f} min / {v[2]:.1f} h"
+
+    def alone(limit, rate, part, before):
+        v = pa_alone(limit, rate, part, before)
+        data["alone"].append(dict(rate=rate, part=part, before=before, limit=limit, value=v))
+        return f"{100 * v[0]:.0f} % / {v[1]:.2f} / {v[2]:.2f} / {v[3]:.2f}" if part else f"{100 * v[0]:.0f} % / – / {v[2]:.2f} / 0"
+
+    def head(first, rules):
+        return [first] + [name for name, _, _ in rules]
+    every = PA_RULES + PA_OTHERS
+    md = ["## A gap in the shares", "",
+          "One line of shares, no latency, a pool far above the floor. A column says how much of a gap the schedule counts; "
+          "the rest of it is skipped. The clock is the latest time of all shares so far; where nothing is skipped, and where "
+          f"a column says so, it is the last share's own time. Base seed {seed}.", "",
+          "The whole pool stops and comes back: the pay of the 12 hours before, and of the first hour after for the same "
+          "work (1 = the usual):", "",
+          table(head("pause", PA_RULES), rows_of([(f"{h} h", (h,)) for h in (1, 3, 6, 12, 24)], PA_RULES, pay, "pay")), "",
+          "A part of the rate mines on through a pause of 12 hours: the same two, and the pay of that part's work:", "",
+          table(head("part", PA_RULES),
+                rows_of([(f"{100 * f:g} %", (12, f)) for f in (.002, .02, .1, .5)], PA_RULES, pay, "through")), "",
+          "The rate is lower for good: hours to the 1st, the 2nd and the 10th share and until shares are 30 s apart, "
+          f"median of {50 * runs} runs:", "",
+          table(head("left, after a pause of", PA_RULES),
+                rows_of([(f"{100 * f:g} %, {h} h", (f, h)) for f in (.1, .02, .002) for h in (0, 12)], PA_RULES, loss,
+                        "loss")), "",
+          "A party comes and goes for ten days: pay for the same work, the party's / the rest's:", "",
+          table(head("part, hours on / off", PA_RULES),
+                rows_of([(f"{100 * a:.0f} %, {on} / {off}", (a, on, off)) for a in (.5, .9, .99)
+                         for on, off in ((1, 1), (1, 6), (6, 12), (12, 12))], PA_RULES, party, "party")), "",
+          "The second share after a pause has the oldest header time allowed, one from before the pause: mean time to the "
+          "next share, with the whole rate:", "",
+          table(head("pause", every), rows_of([(f"{h} h", (h,)) for h in (3, 12, 24)], every, old, "old")), "",
+          "A party writes the oldest header time allowed, or the oldest and the newest in turn, for five days: mean time "
+          f"between shares (10 s is right), median and worst of {runs} runs:", "",
+          table(head("the pool's rate, the party's part, times", every),
+                rows_of([(f"{100 * r:.0f} %, {100 * a:.0f} %, {n}", (r, a, f)) for r in (1.0, .02) for a in (.3, .6, .9)
+                         for n, f in (("oldest", pa_oldest), ("in turn", pa_oldest_newest))], every, interval, "interval")),
+          "", "A party hides a pause of 12 hours by header times that go up in steps: the pay of the 12 hours before, and "
+          f"of the party's first hour, mean of {2 * runs} runs:", "",
+          table(head("the party's part", PA_RULES),
+                rows_of([(f"{100 * a:.0f} %", (a,)) for a in (.1, .3, .6, .9)], PA_RULES, hide, "hide")), "",
+          "A pool that is too weak for a share in 10 s at the floor (6,554 H/s), and then stronger: the shares of the first "
+          "day after (8,640 are usual), the shortest time that a window then takes (720 min are usual), and the time until "
+          "shares are 9 s apart:", "",
+          table(["rate before, for, rate after", "the schedule falls behind without limit", "**as far as the floor needs (built)**"],
+                [[f"{low / 1e3:g} kH/s, {days:g} days, {high / 1e3:,.0f} kH/s"] + [weak(limit, low, days, high) for limit in (False, True)]
+                 for low, days, high in ((2e3, .5, 1e5), (2e3, 7, 1e5), (2e3, 21, 1e5), (2e3, 21, 1e6))]), "",
+          "The whole pool stops for 12 hours, and a party is back a little earlier, alone, with header times in steps that "
+          "are not skipped: the pay of the 12 hours before, of the party's work and of the first hour after for the same "
+          "work (1 = the usual), and the party's work in usual shares:", "",
+          table(["the party", "the schedule", "a pool of 10 MH/s", "1 MH/s", "100 kH/s"],
+                [[name, rule] + [alone(limit, rate, part, before) for rate in (1e7, 1e6, 1e5)] for name, part, before in
+                 (("nobody", 0, 0), ("1 % of the rate, an hour", .01, 3_600), ("10 %, ten minutes", .1, 600),
+                  ("10 %, an hour", .1, 3_600)) for rule, limit in (("without limit", False), ("**built**", True))]), "",
+          f"({time.time() - t0:.0f} s)"]
+    write("pause", "\n".join(md), data)
+
+
+# ================================================================================================ ceiling
+
+# Spacing, half-life, least hashes a block; "launch" is main up to its height 43,200.
+CE_NETS = {"main": (60.0, 172_800.0, 65_537.0), "launch": (60.0, 3_600.0, 65_537.0), "testnet": (30.0, 1_800.0, 1_024.0)}
+CE_RULES = (("neither", None, False), ("a day ahead at most", DAY, False), ("**both (built)**", DAY, True))
+
+
+class MainTarget:
+    """Main's hashes a block: they follow its rate by ASERT, and are never fewer than `least`."""
+
+    def __init__(self, net, rate):
+        self.spacing, self.half_life, self.least = CE_NETS[net]
+        self.first, self.late = max(self.least, rate * self.spacing), 0.0
+
+    def work(self):
+        return max(self.least, self.first * 2.0 ** max(-1_000.0, min(1_000.0, -self.late / self.half_life)))
+
+    def run(self, seconds, rate):
+        """So many seconds in which others mine with `rate`, in their mean."""
+        while seconds > 0:
+            step = min(seconds, self.half_life / 20) if rate else seconds
+            self.late += step - self.spacing * rate * step / self.work()
+            seconds -= step
+
+
+class CeilingChain:
+    """Shares in a line beside a main chain, by design §5.3, in hashes and seconds: no latency, no uncles, and every share
+    and block after its mean time or, with `rng`, after a drawn one. `ahead` is `A`, or None without that limit; with
+    `free` a share whose schedule alone asks for more than main does moves the schedule on by nothing.
+    A share's worth is the part of a main block it is; `per_worth` is what one brought against that, 1 = as much."""
+
+    def __init__(self, net, pool, others=0.0, ahead=None, free=False, genesis=None, rng=None):
+        self.main, self.others, self.rng = MainTarget(net, pool + others), others, rng
+        self.genesis = max(PA_FLOOR * 10, (genesis or pool) * 10.0)
+        self.behind = 1_800.0 * math.log2(self.genesis / (PA_FLOOR * 10))
+        self.ahead, self.free = ahead, free
+        self.t = self.latest = self.anchor = 0.0
+        self.h, self.own = 1, self.genesis          # the best share's height, and what its schedule alone asked for
+        self.times = deque([0.0], 11)
+        self.window, self.inside, self.paid, self.worth = deque(), {}, {}, {}
+        self.most_ahead, self.shares = 0.0, []       # (time, whether at the ceiling, tag)
+
+    def asks(self):
+        """What the schedule alone asks of the next share."""
+        lag = self.latest - self.anchor - 10.0 * (self.h - 1)
+        return max(PA_FLOOR * 10, self.genesis * 2.0 ** max(-1_000.0, min(1_000.0, -lag / 1_800.0)))
+
+    def add(self, stamp, tag, header, side=False):
+        """A share with this header time, whose own header asks for `header` hashes; `side`: not on the main chain."""
+        asked = self.asks()
+        w, ceiling, main = min(asked, header), asked > header, self.main.work()
+        whole = sum(self.inside.values())
+        for of, x in self.inside.items():
+            if whole > 0:
+                self.paid[of] = self.paid.get(of, 0.0) + (0.0 if side else min(1.0, w / main)) * x / whole
+        self.inside[tag] = self.inside.get(tag, 0.0) + w
+        self.worth[tag] = self.worth.get(tag, 0.0) + w / main
+        self.window.append((w, tag))
+        if len(self.window) > PA_WINDOW:
+            old, of = self.window.popleft()
+            self.inside[of] -= old
+        if not side:
+            self.main.late -= self.main.spacing * min(1.0, w / main)
+        self.shares.append((self.t, ceiling, tag))
+        # The schedule of the next one.
+        latest = max(self.latest, stamp)
+        self.anchor += max(0.0, latest - self.latest - 1_800.0) - (10.0 if ceiling and self.free else 0.0)
+        self.latest = latest
+        self.h += 1
+        self.times.append(stamp)
+        due = latest - 10.0 * (self.h - 1)
+        self.anchor = max(self.anchor, due - self.behind)
+        if self.ahead is not None:
+            self.anchor = min(self.anchor, due + self.ahead)
+        self.most_ahead = max(self.most_ahead, self.anchor - due)
+
+    def per_worth(self, tag):
+        return self.paid.get(tag, 0.0) / self.worth[tag] if self.worth.get(tag) else math.nan
+
+    def run(self, until, rates, tag=None, stamp=None, side=()):
+        """Mine until then with {party: hashes a second}. The parties in `side` name a main parent whose time is two hours
+        ahead: a block on it takes 2^(7,200 / main's half-life) times fewer hashes, and is no block of the main chain."""
+        draw = (lambda: self.rng.expovariate(1.0)) if self.rng else (lambda: 1.0)
+        left = draw()                                   # of the hashes that the next share takes, in means
+        while self.t < until:
+            main, asked = self.main.work(), self.asks()
+            headers = {p: max(self.main.least, main * 2.0 ** (-7_200.0 / self.main.half_life)) if p in side else main
+                       for p in rates}
+            speed = {p: r / min(asked, headers[p]) for p, r in rates.items() if r > 0}
+            whole = sum(speed.values())
+            # Main's target falls while nobody finds anything, so it is looked at again after a while.
+            step = min(until - self.t, self.main.half_life / 20, left / whole if whole else math.inf)
+            self.main.run(step, self.others)
+            self.t += step
+            left -= step * whole
+            if left < 1e-9:
+                who = self.rng.choices(list(speed), list(speed.values()))[0] if self.rng else next(iter(speed))
+                self.add(stamp(who, self.t, self) if stamp else self.t, tag(who, self.t) if tag else who, headers[who],
+                         who in side)
+                left = draw()
+
+
+def ce_last(c, start):
+    """Hours from `start` to the last share at the ceiling."""
+    return max([t - start for t, ceiling, tag in c.shares if ceiling and t > start and tag != "party"], default=0.0) / PA_HOUR
+
+
+def ce_count(c, begin, end):
+    return sum(begin < t <= end for t, _, _ in c.shares) / max(1.0, end - begin) * PA_HOUR
+
+
+def ce_jump(net, part, times, ahead, free, seed, days=10):
+    """The pool, `part` of the network, has `times` its rate from one moment on."""
+    pool, start = 1e6, DAY
+    c = CeilingChain(net, pool, pool / part - pool, ahead, free, rng=random.Random(seed))
+
+    def tag(_, t):
+        h = (t - start) / PA_HOUR
+        return "older" if h <= -12 else "before" if h <= 0 else "first" if h <= 2 else "later" if h <= 48 else "end"
+    c.run(start, {"": pool}, tag)
+    c.run(start + days * DAY, {"": pool * times}, tag)
+    over = ce_last(c, start)
+    during = ce_count(c, start, start + max(1.0, over) * PA_HOUR)
+    return over, c.most_ahead, during, c.per_worth("before"), c.per_worth("first"), c.per_worth("later")
+
+
+def ce_push(net, part, rate, hours, ahead, free, seed):
+    """A party with `rate` times the network's rate mines for `hours` on parents whose time is two hours ahead, and one main
+    block in ten of its own to have such a parent."""
+    network, start = 1e6, DAY
+    pool, end = part * network, start + hours * PA_HOUR
+    c = CeilingChain(net, pool, network - pool, ahead, free, rng=random.Random(seed))
+
+    def tag(who, t):
+        h = (t - start) / PA_HOUR
+        return who or ("older" if h <= -12 else "before" if h <= 0 else "during" if t <= end else "after")
+    c.run(start, {"": pool}, tag)
+    parents = network / 9                           # a tenth of all blocks
+    c.others += parents
+    c.run(end, {"": pool, "party": max(0.0, rate * network - parents)}, tag, side=("party",))
+    c.others -= parents
+    c.run(end + 3 * DAY, {"": pool}, tag)
+    over = ce_last(c, end)
+    return (over, c.most_ahead, ce_count(c, start - 12 * PA_HOUR, start), ce_count(c, end, end + max(1.0, over) * PA_HOUR),
+            c.per_worth("before"), c.per_worth("during"), c.per_worth("after"), c.per_worth("party"))
+
+
+def ce_pause(net, hours, ahead, free):
+    """`pa_pause` for a pool that is all of the network, with 1 MH/s."""
+    pool, begin = 1e6, 3 * PA_WINDOW * 10.0
+    end = begin + hours * PA_HOUR
+    c = CeilingChain(net, pool, 0.0, ahead, free)
+
+    def tag(_, t):
+        if t <= begin:
+            return "before" if t > begin - PA_WINDOW * 10.0 else "older"
+        return "first" if t <= end + PA_HOUR else "later"
+    c.run(begin, {"": pool}, tag)
+    c.run(end, {}, tag)
+    c.run(end + 40 * PA_HOUR, {"": pool}, tag)
+    return c.per_worth("before"), c.per_worth("first"), ce_last(c, end)
+
+
+def ce_weak(net, low, days, high, ahead, free):
+    """`pa_weak` for a pool that is all of the network: shares of the first day, the shortest window in minutes, and hours
+    until the last share at the ceiling."""
+    c, start = CeilingChain(net, low, 0.0, ahead, free, genesis=1.0), days * DAY
+    c.run(start, {"": low})
+    c.run(start + 3 * DAY, {"": high})
+    times = [t for t, _, _ in c.shares if t > start]
+    window = min((b - a for a, b in zip(times, times[PA_WINDOW:])), default=math.nan)
+    return sum(t <= start + DAY for t in times), window / 60, ce_last(c, start)
+
+
+def ce_alone(net, pool, part, before, ahead, free):
+    """`pa_alone` for a pool that is all of the network."""
+    begin = 3 * PA_WINDOW * 10.0
+    end = begin + 12 * PA_HOUR
+    c = CeilingChain(net, pool, 0.0, ahead, free)
+
+    def tag(who, t):
+        if who:
+            return "alone"
+        return "older" if t <= begin - PA_WINDOW * 10.0 else "before" if t <= begin else \
+            "first" if t <= end + PA_HOUR else "later"
+
+    def steps(who, t, c):
+        return max(sorted(c.times)[len(c.times) // 2] + 1, min(t + 60, c.latest + 1_800)) if who else t
+    c.run(begin, {"": pool}, tag)
+    c.run(end - before, {}, tag)
+    c.run(end, {"party ": part * pool}, tag, steps)
+    c.run(end + 40 * PA_HOUR, {"": pool}, tag)
+    return c.per_worth("before"), c.per_worth("alone"), c.per_worth("first"), ce_last(c, end)
+
+
+def exp_ceiling(runs, seed):
+    """What the two limits at the hard end do (design §5.3): the schedule is a day ahead at most, and a share at the ceiling
+    does not move it on."""
+    t0 = time.time()
+    data = dict(jump=[], push=[], pause=[], weak=[], alone=[])
+
+    def cells(key, case, cell):
+        row = [case]
+        for name, ahead, free in CE_RULES:
+            text, value = cell(ahead, free)
+            data[key].append(dict(case=case, rule=name.strip("*"), value=value))
+            row.append(text)
+        return row
+
+    def mean(rows):
+        return [sum(v) / len(v) if (v := [r[i] for r in rows if not math.isnan(r[i])]) else math.nan
+                for i in range(len(rows[0]))]
+
+    def jump(net, part, times):
+        def cell(ahead, free):
+            v = mean([ce_jump(net, part, times, ahead, free, run_seed(seed, "jump", net, part, times, r)) for r in range(runs)])
+            return f"{v[0]:.1f} h, {v[1]:,.0f} s, {v[2]:.0f} / {v[3]:.2f}, {v[4]:.2f}, {v[5]:.2f}", v
+        return cell
+
+    def push(net, part, rate, hours):
+        def cell(ahead, free):
+            v = mean([ce_push(net, part, rate, hours, ahead, free, run_seed(seed, "push", net, part, rate, hours, r))
+                      for r in range(runs)])
+            return f"{v[0]:.1f} h, {v[1]:,.0f} s, {v[3]:.0f} / {v[4]:.2f}, {v[5]:.2f}, {v[6]:.2f}, {v[7]:.2f}", v
+        return cell
+
+    def pause(net, hours):
+        def cell(ahead, free):
+            v = ce_pause(net, hours, ahead, free)
+            return f"{100 * v[0]:.0f} %, {v[1]:.2f}, {v[2]:.1f} h", v
+        return cell
+
+    def weak(net, low, days, high):
+        def cell(ahead, free):
+            v = ce_weak(net, low, days, high, ahead, free)
+            return f"{v[0]:,}, {v[1]:,.0f} min, {v[2]:.1f} h", v
+        return cell
+
+    def alone(net, pool, part, before):
+        def cell(ahead, free):
+            v = ce_alone(net, pool, part, before, ahead, free)
+            return f"{100 * v[0]:.0f} %, {v[1]:.2f}, {v[2]:.2f}, {v[3]:.1f} h", v
+        return cell
+    head = [name for name, _, _ in CE_RULES]
+    md = ["## Where main's target is easier than the schedule's", "",
+          "One line of shares beside a main chain whose target follows its rate by ASERT, no latency. Pay is what a share "
+          "brought against the part of a main block that it is (1 = as much as alone). The columns say which of the two "
+          f"limits of design §5.3 hold. `launch` is main up to its height 43,200, where the half-life is an hour. Base seed {seed}.",
+          "", f"The rate of a pool grows from one moment on: hours until its last share that has to be a main block, how far the "
+          f"schedule was ahead at most, shares an hour until then / pay of the 12 hours before, of the first 2 hours after and "
+          f"of the next 46. Mean of {runs} runs:", "",
+          table(["network, the pool's part of it, its rate"] + head,
+                [cells("jump", f"{net}, {100 * part:.0f} %, × {times}", jump(net, part, times))
+                 for net in ("main", "launch", "testnet") for part in (1.0, .3) for times in (10, 30, 100)]), "",
+          "A party mines on main parents whose time is two hours ahead, so its shares are blocks at a lower target, but not on "
+          "the main chain: the same, counted from its end, / pay of the pool in the 12 hours before, meanwhile and after, and "
+          f"of the party. Mean of {runs} runs:", "",
+          table(["network, the pool's part, the party's rate, for"] + head,
+                [cells("push", f"{net}, {100 * part:.0f} %, {rate:g} × the network, {hours} h", push(net, part, rate, hours))
+                 for net, parts in (("testnet", (1.0, .3, .1)), ("launch", (1.0, .1)), ("main", (1.0,))) for part in parts
+                 for rate, hours in ((.3, 12), (.5, 12), (1.0, 3), (1.0, 12))]), "",
+          "The tables of the `pause` experiment for a pool that is all of its network, 1 MH/s where no rate is given. It stops "
+          "and comes back: pay of the 12 hours before, of the first hour after, and hours until the last share that has to be "
+          "a main block:", "",
+          table(["network, pause"] + head,
+                [cells("pause", f"{net}, {h} h", pause(net, h)) for net in ("main", "testnet") for h in (1, 6, 12, 24)]), "",
+          "It is weaker than the floor, and then stronger: shares of the first day after, the shortest time of a window, and "
+          "the same hours:", "",
+          table(["network, rate before, for, rate after"] + head,
+                [cells("weak", f"{net}, {low / 1e3:g} kH/s, {days:g} days, {high / 1e3:,.0f} kH/s", weak(net, low, days, high))
+                 for net in ("main", "testnet") for low, days, high in ((2e3, .5, 1e5), (2e3, 7, 1e5), (2e3, 21, 1e6))]), "",
+          "It stops for 12 hours, and a party is back a little earlier, alone: pay of the 12 hours before, of the party, of the "
+          "first hour after, and the same hours:", "",
+          table(["network, the pool, the party"] + head,
+                [cells("alone", f"{net}, {pool / 1e6:g} MH/s, {name}", alone(net, pool, part, before))
+                 for net in ("main", "testnet") for pool in (1e7, 1e6, 1e5) for name, part, before in
+                 (("1 % for an hour", .01, 3_600), ("10 % for an hour", .1, 3_600))]), "",
+          f"({time.time() - t0:.0f} s)"]
+    write("ceiling", "\n".join(md), data)
+
+
 EXPERIMENTS = {"latency": (exp_latency, 4), "kwindow": (exp_kwindow, 5), "selfish": (exp_selfish, 8),
                "stubborn": (exp_stubborn, 8), "forkrule": (exp_forkrule, 6), "grinding": (exp_grinding, 4),
                "parentgrind": (exp_parentgrind, 4), "withholding": (exp_withholding, 8), "asert": (exp_asert, 3),
-               "forkstart": (exp_forkstart, 6)}
+               "forkstart": (exp_forkstart, 6), "pause": (exp_pause, 6), "ceiling": (exp_ceiling, 4)}
 
 
 def main():

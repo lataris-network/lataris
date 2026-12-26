@@ -15,8 +15,10 @@ use clap::Parser;
 use ltr_miner::hasher::Mode;
 use ltr_miner::miner::{self, MinerConfig, ROLL_AFTER};
 use ltr_miner::output::Lines;
+use ltr_miner::p2pool::{self, NodeRpc, P2poolConfig};
 use ltr_miner::pool::{self, PoolConfig};
-use ltr_primitives::{Address, Network};
+use ltr_p2pool::PayoutLock;
+use ltr_primitives::{Address, Network, OutputLock};
 use ltr_rpc::client::Client;
 use tracing_subscriber::EnvFilter;
 
@@ -36,14 +38,15 @@ fn parse_network(s: &str) -> Result<Network, String> {
 #[command(
     name = "ltr-miner",
     version,
-    about = "Lataris miner: RandomX-LTR on the CPU, solo or pool"
+    about = "Lataris miner: RandomX-LTR on the CPU, solo or pool",
+    group = clap::ArgGroup::new("pooled").multiple(false)
 )]
 #[allow(clippy::struct_excessive_bools, reason = "command-line flags")]
 struct Args {
     /// Network: main, testnet or regtest (devnet is the same network as testnet).
     #[arg(long, env = "LTR_NETWORK", default_value = "main", value_parser = parse_network)]
     network: Network,
-    /// Address that receives the block rewards (solo mining).
+    /// Address that receives the block rewards (solo mining), or this miner's part of them (--p2pool).
     #[arg(
         long,
         env = "LTR_MINER_ADDRESS",
@@ -51,7 +54,7 @@ struct Args {
     )]
     address: Option<String>,
     /// Mine for a pool (Lataris pool protocol v2, docs/POOL.md) at host:port instead of a node.
-    #[arg(long, value_name = "HOST:PORT", requires = "user")]
+    #[arg(long, value_name = "HOST:PORT", requires = "user", group = "pooled")]
     pool: Option<String>,
     /// Pool mode: the payout address the pool credits.
     #[arg(long, value_name = "ADDRESS", requires = "pool")]
@@ -59,9 +62,26 @@ struct Args {
     /// Pool mode: a worker name.
     #[arg(long, default_value = "", requires = "pool")]
     worker: String,
-    /// Pool mode: stop after this many accepted shares (0: run until stopped).
-    #[arg(long, default_value_t = 0, requires = "pool")]
+    /// Pool mode and --p2pool: stop after this many accepted shares (0: run until stopped).
+    #[arg(long, default_value_t = 0, requires = "pooled")]
     shares: u64,
+    /// Test network and regtest only: mine together with others without a pool operator (docs/P2POOL.md).
+    /// The miner runs a node of the share chain beside your Lataris node; the blocks pay every miner
+    /// directly.
+    #[arg(long, group = "pooled", conflicts_with = "bench")]
+    p2pool: bool,
+    /// --p2pool: a node of the share chain to stay connected to (repeat for more; the network's
+    /// port if none is given).
+    #[arg(long, value_name = "HOST[:PORT]", requires = "p2pool")]
+    p2pool_peer: Vec<String>,
+    /// --p2pool: accept other nodes of the share chain here, for example 0.0.0.0:47460 (default:
+    /// accept none).
+    #[arg(long, value_name = "IP:PORT", requires = "p2pool")]
+    p2pool_listen: Option<std::net::SocketAddr>,
+    /// --p2pool: the directory of the share chain, for one miner at a time (default:
+    /// <datadir>/<network>/p2pool).
+    #[arg(long, value_name = "DIR", requires = "p2pool")]
+    p2pool_dir: Option<PathBuf>,
     /// Worker threads (default: all CPUs).
     #[arg(long, short = 't')]
     threads: Option<usize>,
@@ -77,7 +97,7 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     blocks: u64,
     /// Coinbase tag.
-    #[arg(long, default_value = "/ltr-miner/")]
+    #[arg(long, default_value = "/ltr-miner/", conflicts_with = "p2pool")]
     tag: String,
     #[cfg_attr(
         unix,
@@ -161,6 +181,74 @@ fn watch_signals(stop: Arc<AtomicBool>) {
     });
 }
 
+/// The node's data directory.
+fn datadir(args: &Args) -> Result<PathBuf, String> {
+    let datadir = args.datadir.clone();
+    let datadir = datadir.or_else(ltr_rpc::datadir::default_datadir);
+    Ok(datadir.ok_or(ltr_rpc::datadir::NO_DATADIR)?)
+}
+
+/// A client of the node whose calls take `timeout` at most.
+fn node_client(args: &Args, timeout: Duration) -> Result<Client, String> {
+    let node_url = args
+        .node_url
+        .clone()
+        .unwrap_or_else(|| format!("http://127.0.0.1:{}/", args.network.default_rpc_port()));
+    if let (Some(u), Some(p)) = (&args.node_rpcuser, &args.node_rpcpassword) {
+        return Ok(Client::with_user(&node_url, u, p, timeout));
+    }
+    let datadir = datadir(args)?;
+    let cookie = args.node_cookie.clone().unwrap_or_else(|| {
+        datadir
+            .join(args.network.name())
+            .join(ltr_rpc::auth::COOKIE_FILE)
+    });
+    Ok(Client::with_cookie(&node_url, &cookie, timeout))
+}
+
+/// `--p2pool`: the pool without an operator.
+fn run_p2pool(args: &Args, threads: usize, payee: &OutputLock) -> Result<(), String> {
+    let payout = PayoutLock::from_output_lock(payee)
+        .ok_or("invalid --address: --p2pool cannot pay an address of this kind")?;
+    let dir = match &args.p2pool_dir {
+        Some(dir) => dir.clone(),
+        None => datadir(args)?.join(args.network.name()).join("p2pool"),
+    };
+    let config = P2poolConfig {
+        network: args.network,
+        payout,
+        dir,
+        peers: args.p2pool_peer.clone(),
+        listen: args.p2pool_listen,
+        threads,
+        mode: args.mode,
+        large_pages: args.large_pages,
+        stats_every: Duration::from_secs(args.stats_secs.max(1)),
+        roll_after: ROLL_AFTER,
+        max_shares: args.shares,
+        max_blocks: args.blocks,
+    };
+    let rpc = NodeRpc {
+        quick: node_client(args, p2pool::QUICK)?,
+        patient: node_client(args, RPC_TIMEOUT)?,
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    watch_signals(Arc::clone(&stop));
+    let s = p2pool::run(&config, rpc, &stop)?;
+    print_last(&format!(
+        "p2pool: shares {} accepted {} blocks {} accepted {} | {} hashes in {}.{:03} s = {}H/s",
+        s.shares,
+        s.taken,
+        s.blocks,
+        s.accepted,
+        miner::si(u128::from(s.hashes)),
+        s.elapsed_ms / 1000,
+        s.elapsed_ms % 1000,
+        miner::si(u128::from(s.hashrate()))
+    ));
+    Ok(())
+}
+
 fn run(args: &Args) -> Result<(), String> {
     let threads = args
         .threads
@@ -217,25 +305,10 @@ fn run(args: &Args) -> Result<(), String> {
     let payee = Address::parse_for(address, args.network)
         .map_err(|e| format!("invalid --address: {e}"))?
         .lock();
-    let node_url = args
-        .node_url
-        .clone()
-        .unwrap_or_else(|| format!("http://127.0.0.1:{}/", args.network.default_rpc_port()));
-    let client = if let (Some(u), Some(p)) = (&args.node_rpcuser, &args.node_rpcpassword) {
-        Client::with_user(&node_url, u, p, RPC_TIMEOUT)
-    } else {
-        let datadir = args
-            .datadir
-            .clone()
-            .or_else(ltr_rpc::datadir::default_datadir)
-            .ok_or(ltr_rpc::datadir::NO_DATADIR)?;
-        let cookie = args.node_cookie.clone().unwrap_or_else(|| {
-            datadir
-                .join(args.network.name())
-                .join(ltr_rpc::auth::COOKIE_FILE)
-        });
-        Client::with_cookie(&node_url, &cookie, RPC_TIMEOUT)
-    };
+    if args.p2pool {
+        return run_p2pool(args, threads, &payee);
+    }
+    let client = node_client(args, RPC_TIMEOUT)?;
     let config = MinerConfig {
         threads,
         payee,

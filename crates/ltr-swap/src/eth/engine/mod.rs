@@ -3,8 +3,9 @@
 //!
 //! - Taker selling LTR: once its swap address holds the claim's gas (estimate × 3) and I1
 //!   holds, it funds the Lataris tree with the memo (`0x02`) → waits for the maker's `SwapLock`
-//!   lock: exact fields, at the decisive depth, seen by two operators → I3 → simulates the claim
-//!   on every operator → claims (reveals `x`) → done; or refunds its LTR at T1.
+//!   lock: exact fields, at the decisive depth, seen by two operators → I3 → has every operator
+//!   simulate a call that needs what the claim needs (never the claim itself: it holds `x`) →
+//!   claims (reveals `x`) → done; or refunds its LTR at T1.
 //! - Taker buying LTR: once its swap address holds the amount and the gas, it approves exactly
 //!   (`approve(0)` first when an allowance is left: USDT) and locks with the memo → waits for the
 //!   maker's Lataris lock → I3 → claims it with `x` → done; or refunds on Ethereum at T1.
@@ -27,7 +28,8 @@ pub mod claim;
 pub mod gas;
 pub mod maker;
 pub mod restore;
-pub mod taker;
+pub mod settle;
+mod taker;
 mod turns;
 pub mod watchdog;
 pub mod watching;
@@ -41,13 +43,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use ltr_crypto::hash::Hash256;
 use ltr_primitives::Network;
 
+use crate::allowance::{self, Limited, OWN_NODE};
 use crate::chain::{ChainId, TipView, agree_tips};
 use crate::clock::Clock;
-use crate::engine::PauseFn;
+use crate::engine::{PauseFn, is_passing};
 use crate::error::{Result, SwapError};
 use crate::eth::contract::{LockParams, Status, lock_id};
 use crate::eth::keys::{EthKey, EthKeys, MAKER_WALLET_INDEX};
-use crate::eth::quorum::{EthQuorum, Fees, LockFact};
+use crate::eth::quorum::{EthQuorum, Fees, LockFact, Since};
 use crate::eth::record::{EthTx, EthTxKind, EvmSwapRecord};
 use crate::eth::store::EvmSwapStore;
 use crate::eth::terms::{EvmDirection, EvmTerms};
@@ -60,6 +63,7 @@ use crate::lataris::{
 };
 use crate::net::{BtcNetwork, SwapNetworks};
 use crate::record::{Role, State};
+use crate::rounds::RoundBook;
 use crate::store::SwapStore;
 use crate::timeouts::{Views, freshness};
 
@@ -115,6 +119,8 @@ pub const WITHDRAW_RETRY_BLOCKS: u64 = 300;
 /// Blocks under the tip a new swap's log searches start (a source a little behind still answers
 /// the window that holds the swap's events).
 pub const SEARCH_MARGIN: u64 = 16;
+/// T1 is less than this after a swap began, in every schedule (a day).
+const LONGEST_D1: u64 = 86_400;
 
 /// What a swap's lock guards: nothing but the right to read, decide and store its record.
 type SwapLock = Arc<Mutex<()>>;
@@ -172,6 +178,7 @@ pub struct EvmEngine {
     rules: Arc<dyn TreeRules>,
     clock: Arc<dyn Clock>,
     paused: PauseFn,
+    rounds: Option<Arc<dyn RoundBook>>,
     fund_by_secs: u64,
     lock_by_secs: u64,
     /// One lock per swap (see the module documentation).
@@ -215,10 +222,11 @@ impl EvmEngine {
             counter: parts.counter,
             store: parts.store,
             eth: parts.eth,
-            ltr: parts.ltr,
+            ltr: Limited::new(parts.ltr, OWN_NODE),
             rules: parts.rules,
             clock: parts.clock,
             paused: Arc::new(|| false),
+            rounds: None,
             fund_by_secs: u64::MAX,
             lock_by_secs: u64::MAX,
             swap_locks: Mutex::new(HashMap::new()),
@@ -231,6 +239,19 @@ impl EvmEngine {
     pub fn with_pause(mut self, paused: PauseFn) -> Self {
         self.paused = paused;
         self
+    }
+
+    /// Where the maker's service notes that it runs ([`crate::rounds`]): no lock is sent for a swap that was
+    /// accepted before a gap. A maker needs it: without one it accepts and locks nothing.
+    #[must_use]
+    pub fn with_rounds(mut self, rounds: Arc<dyn RoundBook>) -> Self {
+        self.rounds = Some(rounds);
+        self
+    }
+
+    /// The service's time ([`crate::rounds::time`]).
+    pub fn time(&self) -> u64 {
+        crate::rounds::time(&*self.clock, &*self.ltr)
     }
 
     /// The most the maker gives the taker to fund and holds a swap before it locks, in seconds
@@ -379,8 +400,13 @@ impl EvmEngine {
         }
     }
 
-    /// Advance swap `id` as far as the chains allow now; its state afterwards.
+    /// Advance swap `id` as far as the chains allow now, and no source takes more than its part of the time
+    /// ([`crate::allowance`]); its state afterwards.
     pub fn step(&self, id: &[u8; 16]) -> Result<State> {
+        allowance::step(&self.clock, || self.one_step(id))
+    }
+
+    fn one_step(&self, id: &[u8; 16]) -> Result<State> {
         let lock = self.swap_lock(id);
         let _held = Self::hold(&lock);
         let mut rec = self.get(id)?;
@@ -402,13 +428,10 @@ impl EvmEngine {
             }
         };
         if let Err(e) = r {
-            match e {
-                SwapError::Source { .. }
-                | SwapError::Disagree(_)
-                | SwapError::Http(_)
-                | SwapError::Refused(_) => rec.attention.push(e.to_string()),
-                other => return Err(other),
+            if !is_passing(&e) {
+                return Err(e);
             }
+            rec.attention.push(e.to_string());
         }
         if rec != before {
             self.save(&mut rec)?;
@@ -460,15 +483,21 @@ impl EvmEngine {
     /// Persist `rec`, then send the Lataris transaction `raw` (a failed send is noted; the next
     /// step sends it again).
     fn send_ltr(&self, rec: &mut EvmSwapRecord, raw: &RawLtrTx, what: &str) -> Result<()> {
+        self.try_ltr(rec, raw, what).map(|_| ())
+    }
+
+    /// The same; whether `raw` may have left ([`SwapError::NeverLeft`]).
+    fn try_ltr(&self, rec: &mut EvmSwapRecord, raw: &RawLtrTx, what: &str) -> Result<bool> {
         rec.note(
             self.clock.now(),
             format!("{what}: {}", hex::encode(raw.txid)),
         );
         self.save(rec)?;
-        if let Err(e) = self.ltr.broadcast(raw) {
-            rec.attention.push(format!("{what} not sent yet: {e}"));
-        }
-        Ok(())
+        let Err(e) = self.ltr.broadcast(raw) else {
+            return Ok(true);
+        };
+        rec.attention.push(format!("{what} not sent yet: {e}"));
+        Ok(!e.has_never_left())
     }
 
     /// Send `raw` again if the node does not know it; its confirmations.
@@ -574,6 +603,11 @@ impl EvmEngine {
 
     /// Persist `rec` with `txs` appended, then broadcast them in order (failures noted).
     fn send_eth(&self, rec: &mut EvmSwapRecord, txs: &[EthTx], what: &str) -> Result<()> {
+        self.try_eth(rec, txs, what).map(|_| ())
+    }
+
+    /// The same; whether any of `txs` may have left ([`SwapError::NeverLeft`]).
+    fn try_eth(&self, rec: &mut EvmSwapRecord, txs: &[EthTx], what: &str) -> Result<bool> {
         for t in txs {
             rec.note(
                 self.clock.now(),
@@ -582,13 +616,16 @@ impl EvmEngine {
         }
         rec.eth_txs.extend(txs.iter().cloned());
         self.save(rec)?;
+        let mut may_have_left = false;
         for t in txs {
             if let Err(e) = self.eth.broadcast(&t.raw) {
                 rec.attention.push(format!("{what} not sent yet: {e}"));
+                may_have_left |= !e.has_never_left();
                 break;
             }
+            may_have_left = true;
         }
-        Ok(())
+        Ok(may_have_left)
     }
 
     /// The gas limit of a call, from the median simulation of the operators, with a margin; refused
@@ -610,10 +647,15 @@ impl EvmEngine {
         limit_from_estimate(est, cap)
     }
 
-    /// The block `rec`'s logs are searched from: a little under the tip when the swap began, or
-    /// the deployment's block (review E, M2: never the whole chain in one query).
-    pub fn search_from(&self, rec: &EvmSwapRecord) -> u64 {
-        rec.eth_from_block.unwrap_or(0).max(self.eth.from_block())
+    /// From where on `rec`'s logs are searched: a little under the tip when the swap began, or the deployment's block,
+    /// and in no block from before the swap can have begun by its T1.
+    pub fn search_from(&self, rec: &EvmSwapRecord) -> Since {
+        Since {
+            block: rec.eth_from_block.unwrap_or(0).max(self.eth.from_block()),
+            time: rec
+                .terms()
+                .map_or(0, |terms| terms.t1.saturating_sub(LONGEST_D1)),
+        }
     }
 
     /// The block a new swap's logs are searched from: [`SEARCH_MARGIN`] under the lowest tip.
@@ -627,12 +669,12 @@ impl EvmEngine {
     }
 
     /// The fact of the Ethereum lock with exactly `want`'s fields (any memo when `any_memo`),
-    /// searched from block `from`.
+    /// searched `from` there.
     fn eth_lock_fact(
         &self,
         want: &LockParams,
         any_memo: bool,
-        from: u64,
+        from: Since,
     ) -> Result<Option<LockFact>> {
         Ok(self
             .eth
@@ -758,14 +800,6 @@ impl EvmEngine {
                 .attention
                 .push(format!("the fee of this {kind:?} is not followed: {e}")),
         }
-    }
-
-    /// The most confirmations of any version of this wallet's Lataris `kind`.
-    fn ltr_versions_confirmed(&self, rec: &EvmSwapRecord, kind: LtrTxKind) -> Result<u64> {
-        Ok(rec
-            .ltr_fees
-            .confirmations(kind, &*self.ltr)?
-            .map_or(0, u64::from))
     }
 
     /// Advance the fee watch of this wallet's Lataris `kind` whose version sent last is

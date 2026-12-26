@@ -71,7 +71,7 @@ impl Engine {
 
     /// The deposit coins this swap's own Bitcoin lock spends, while that lock is unconfirmed and can
     /// still confirm: stored is not sent (a stop before the broadcast), and a source may list a coin
-    /// as unspent while its mempool holds the lock (Bitcoin Core's `scantxoutset`). A lock one of
+    /// as unspent while its mempool holds the lock. A lock one of
     /// whose coins a confirmed transaction of another spends can never confirm, and frees the rest.
     fn own_lock_inputs(&self, rec: &SwapRecord) -> Result<Vec<OutPoint>> {
         let Some(raw @ RawTx::Bitcoin { .. }) = &rec.own_lock else {
@@ -101,7 +101,9 @@ impl Engine {
         &self,
         rec: &SwapRecord,
     ) -> Result<(Vec<ScriptUtxo>, Vec<ScriptUtxo>, Option<&'static str>)> {
-        let all = self.btc.script_utxos(&self.deposit_script(rec)?)?;
+        let all = self
+            .btc
+            .script_utxos(&self.deposit_script(rec)?, self.networks.bitcoin_since())?;
         let terms = rec.terms()?;
         let funds_from_it = !rec.state.is_final()
             && rec.role == Role::Taker
@@ -270,7 +272,9 @@ impl Engine {
             return Ok(None);
         }
         let tx = raw.as_bitcoin()?;
-        let here = self.btc.script_utxos(deposit)?;
+        let here = self
+            .btc
+            .script_utxos(deposit, self.networks.bitcoin_since())?;
         let spends: Vec<u64> = tx
             .inputs
             .iter()

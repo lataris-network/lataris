@@ -247,6 +247,16 @@ const SWAPS: Record<string, Json> = {
     refund_open: true,
     refund_in: 0,
   }),
+  // The maker took the coins with x and its own back before the claim was mined.
+  lost: sellLtr("lost", {
+    state: "lost",
+    step: 3,
+    next: "none",
+    own_lock: leg("lataris", LOCK_TX, 790, 10),
+    maker_lock: leg("bitcoin", MAKER_TX, 40, 2),
+    refund_open: true,
+    refund_in: 0,
+  }),
   abandoned: sellLtr("abandoned", { state: "abandoned", step: 1, next: "none", refund_in: 0 }),
   attention: sellLtr("attention", {
     next: "unlock",
@@ -306,6 +316,7 @@ const LAMP: Record<string, string> = {
   "refund-pending": en["swap.refund_pending"],
   refunding: en["swap.refunding"],
   refunded: en["swap.refunded"],
+  lost: en["swap.lost"],
   abandoned: en["swap.stopped"],
   "abandoned-deposit": en["swap.stopped"],
   "deposit-left": en["swap.refunded"],

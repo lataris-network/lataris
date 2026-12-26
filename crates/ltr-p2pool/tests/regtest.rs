@@ -41,6 +41,8 @@ impl MainView for Node<'_> {
             mtp: cs.median_time_past(id),
             child_bits: cs.bits_after(e),
             child_seed: cs.block_hash(p.seed_height(e.height + 1))?,
+            child_subsidy: p.subsidy(e.height + 1).units(),
+            after_start: true,
         })
     }
 }
@@ -118,7 +120,7 @@ fn a_65_output_pool_block_is_the_regtest_tip_passes_mains_block_checks_and_its_o
             parent,
             STEP * i,
             lock(u16::try_from(i).unwrap()),
-            1_000_000,
+            p.subsidy(STEP * i + 1).units(),
         );
         let ok = chain.accept(share, &Node(&cs), &pow, NOW).unwrap();
         assert!(ok.is_block && ok.best);

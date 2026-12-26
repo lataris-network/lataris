@@ -1,7 +1,7 @@
 //! The share chain of a mining pool with no operator, as `docs/design/p2pool.md` proposes it: Stages 1 and 2 of its
-//! build plan (§14), the chain itself and the network that passes its shares on. No program uses either yet.
+//! build plan (§14), the chain itself and the network that passes its shares on, and a miner's jobs on it.
 //!
-//! - [`params`]: the share chain's parameters, their 43-byte encoding and the chain id (§17, §5.1).
+//! - [`params`]: the share chain's parameters, their encoding and the chain id (§17, §5.1).
 //! - [`share`]: `ShareData` and `Share`, their exact encodings and limits, the commitment and the coinbase
 //!   witness item (§5.1, §5.2).
 //! - [`target`]: the share target (ASERT on the share chain, the floor and the ceiling) and a share's weight
@@ -13,7 +13,8 @@
 //! - [`fork`]: which of two share chains a node follows when they part below what it keeps (§5.5).
 //! - [`disk`]: the share chain's file (§10).
 //! - [`main_chain`]: what a share-chain node asks of the main chain; [`main_rpc`]: a full node's answers over its RPC.
-//! - [`net`]: the share network (§7, §8): messages, connections, sync, relay and budgets.
+//! - [`job`]: what a miner hashes for its next share.
+//! - [`net`]: the share network (§7, §8): messages, connections, sync, relay and budgets; and a running miner's jobs.
 //!
 //! The design is a proposal, not a rule of Lataris: nothing here changes what a Lataris node accepts. A block a
 //! share describes is an ordinary block (§12).
@@ -23,6 +24,7 @@ pub mod coinbase;
 pub mod disk;
 pub mod fork;
 mod hash;
+pub mod job;
 pub mod main_chain;
 pub mod main_rpc;
 pub mod net;
@@ -32,7 +34,7 @@ pub mod split;
 pub mod target;
 
 pub use chain::{
-    Accepted, Checked, Invalid, MainParent, MainView, Proved, Rejection, ShareChain, Wait,
+    Accepted, Checked, Figures, Invalid, MainParent, MainView, Proved, Rejection, ShareChain, Wait,
 };
 pub use params::ChainParams;
 pub use share::{PayoutLock, Share, ShareData};

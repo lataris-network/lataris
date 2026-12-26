@@ -44,13 +44,15 @@ pub trait BitcoinSource: Send + Sync {
     fn tx_status(&self, txid: &[u8; 32]) -> Result<Option<TxStatus>>;
     /// The Merkle proof of a confirmed transaction (`None`: unknown or unconfirmed).
     fn merkle_proof(&self, txid: &[u8; 32]) -> Result<Option<MerkleProof>>;
-    /// Unspent outputs paying `script_pubkey` (a segwit script), with the mempool's.
-    fn script_utxos(&self, script_pubkey: &[u8]) -> Result<Vec<ScriptUtxo>>;
-    /// Every transaction touching `script_pubkey`, with the mempool's.
-    fn script_history(&self, script_pubkey: &[u8]) -> Result<Vec<[u8; 32]>>;
-    /// Whether [`Self::script_history`] goes back to `time`: always, unless the source reads only
-    /// the newest blocks.
-    fn history_since(&self, _time: u64) -> Result<bool> {
+    /// Unspent outputs paying `script_pubkey` (a segwit script), with the mempool's. Of blocks whose median
+    /// time past is before `since` none need be shown: a source that reads block by block starts there.
+    fn script_utxos(&self, script_pubkey: &[u8], since: u64) -> Result<Vec<ScriptUtxo>>;
+    /// Every transaction touching `script_pubkey`, with the mempool's, the newest first; `since` as for
+    /// [`Self::script_utxos`].
+    fn script_history(&self, script_pubkey: &[u8], since: u64) -> Result<Vec<[u8; 32]>>;
+    /// Whether it has every block it knows of: an own node may still be catching up, and what it does
+    /// not show then is not "never there". A public server is taken to be at its tip.
+    fn at_tip(&self) -> Result<bool> {
         Ok(true)
     }
     /// The transaction spending `outpoint`, in the mempool or on chain.

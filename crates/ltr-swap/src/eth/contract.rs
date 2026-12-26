@@ -37,6 +37,9 @@ pub const LOCK_GAS_TOKEN: u64 = 160_000;
 /// A claim, the push to the recipient included (the gas report's maximum is 170,274: a token
 /// push that burns its 100,000-gas cap and is credited).
 pub const CLAIM_GAS: u64 = 180_000;
+/// What a claim may cost over a `release` of the same lock: the first payment of a token to an address (17,100), the
+/// preimage and its hash (under 1,500).
+pub const CLAIM_OVER_RELEASE: u64 = 20_000;
 /// A refund, the push included.
 pub const REFUND_GAS: u64 = 160_000;
 /// A claim or refund that pays a plain address, as every swap's does (the gas report's median for a
@@ -201,6 +204,21 @@ pub fn claim_data(p: &LockParams, preimage: &[u8; 32]) -> Vec<u8> {
 /// `refund(…)`.
 pub fn refund_data(p: &LockParams) -> Vec<u8> {
     encode_call(REFUND_SIG, &fields(p))
+}
+
+/// The id of the lock that `claim(…)` or `refund(…)` with this `data` is for: both begin with the lock's
+/// fields. `None` if it is too short for one.
+pub(crate) fn called_lock(chain_id: u64, contract: &Address, data: &[u8]) -> Option<[u8; 32]> {
+    let fields = data.get(4..4 + 7 * 32)?;
+    let mut all = encode(&[Token::Uint(u128::from(chain_id)), Token::Address(*contract)]);
+    all.extend_from_slice(fields);
+    Some(keccak256(&all))
+}
+
+/// The amount of the lock that `claim(…)` or `refund(…)` with this `data` is for.
+pub(crate) fn called_amount(data: &[u8]) -> Option<u128> {
+    let word = data.get(4 + 32..4 + 2 * 32)?;
+    Some(u128::from_be_bytes(word.get(16..)?.try_into().ok()?))
 }
 
 /// `release(…)` (the recipient returns the lock early).
@@ -450,6 +468,16 @@ mod tests {
             block_hash: [5; 32],
             tx_hash: [6; 32],
             log_index: 0,
+        }
+    }
+
+    #[test]
+    fn a_call_names_its_lock() {
+        let p = params();
+        let id = Some(lock_id(31_337, &CONTRACT, &p));
+        for data in [claim_data(&p, &[9; 32]), refund_data(&p)] {
+            assert_eq!(called_lock(31_337, &CONTRACT, &data), id);
+            assert_eq!(called_lock(31_337, &CONTRACT, &data[..227]), None);
         }
     }
 

@@ -32,8 +32,6 @@ pub enum Lie {
     AlteredValues,
     /// It hides every script's history.
     Hide,
-    /// It lists no script's history, as an own node whose window has passed, but the unspent outputs.
-    OldHistory,
     /// It lists this transaction for every script, on the chain's first 500 reads of a history.
     History([u8; 32]),
     /// It says every transaction is still in the mempool.
@@ -48,8 +46,8 @@ pub enum Lie {
     Outspend([u8; 32]),
     /// Its chain has other blocks than the others' at every height.
     Fork,
-    /// It lists as unspent an output that only a transaction in the mempool spends, as Bitcoin
-    /// Core's `scantxoutset` does (it reads the chain's UTXO set alone).
+    /// It lists as unspent an output that only a transaction in the mempool spends, as a node that
+    /// reads the unspent outputs of its blocks alone.
     MempoolSpendsUnseen,
 }
 
@@ -71,6 +69,7 @@ struct State {
     fee_rate: FeeRate,
     faucet: u64,
     history_reads: u32,
+    syncing: bool,
 }
 
 fn refuse<T>(why: &str) -> Result<T> {
@@ -88,6 +87,14 @@ impl State {
             .map(|b| b.time)
             .collect();
         median_time_past(&times).unwrap_or(0)
+    }
+
+    /// Whether a source asked for what is not before `since` shows `txid`: not if it is in a block whose
+    /// median time past is before that (a node that reads block by block starts there).
+    fn shown_since(&self, txid: &[u8; 32], since: u64) -> bool {
+        let height = self.txs.get(txid).and_then(|(_, h)| *h);
+        let len = |h: u64| usize::try_from(h).unwrap_or(usize::MAX).saturating_add(1);
+        height.is_none_or(|h| self.mtp_at(len(h)) >= since)
     }
 
     fn tip(&self, behind: u64) -> Result<ChainTip> {
@@ -252,15 +259,14 @@ fn check_input(tx: &Tx, index: usize, prev: &TxOut) -> Result<()> {
         .inputs
         .get(index)
         .ok_or_else(|| SwapError::Range("input".into()))?;
-    let w = &input.witness;
+    let w: Vec<&[u8]> = input.witness.iter().collect();
     let spk = &prev.script_pubkey;
     match (spk.first(), spk.get(1), spk.len()) {
         (Some(0x00), Some(0x14), 22) => {
             let [sig, pk] = w.as_slice() else {
                 return refuse("p2wpkh witness");
             };
-            let pk: [u8; 33] = pk
-                .as_slice()
+            let pk: [u8; 33] = (*pk)
                 .try_into()
                 .map_err(|_| SwapError::Refused("pk".into()))?;
             if spk.get(2..) != Some(&hash160(&pk)[..]) {
@@ -284,7 +290,7 @@ fn check_input(tx: &Tx, index: usize, prev: &TxOut) -> Result<()> {
             };
             let d = bip143_all(tx, index, script, prev.value)?;
             match w.as_slice() {
-                [sig, x, one, _] if one.as_slice() == [1] => {
+                [sig, x, one, _] if **one == [1] => {
                     if x.len() != 32 || sha256(x).to_bytes() != p.hash_lock {
                         return refuse("hash lock");
                     }
@@ -293,7 +299,7 @@ fn check_input(tx: &Tx, index: usize, prev: &TxOut) -> Result<()> {
                     }
                     Ok(())
                 }
-                [sig, empty, _] if empty.is_empty() => {
+                [sig, [], _] => {
                     if tx.lock_time < p.lock_time
                         || tx.lock_time < LOCKTIME_THRESHOLD
                         || input.sequence == 0xFFFF_FFFF
@@ -353,6 +359,7 @@ impl SimBitcoin {
             fee_rate: FeeRate(2_000),
             faucet: 0,
             history_reads: 0,
+            syncing: false,
         };
         s.mine_one()?;
         Ok(Self {
@@ -440,9 +447,24 @@ impl SimBitcoin {
         Ok(())
     }
 
+    /// Whether its sources say that they know of later blocks than they have.
+    pub fn set_syncing(&self, syncing: bool) -> Result<()> {
+        self.lock()?.syncing = syncing;
+        Ok(())
+    }
+
     /// How often a source was asked for a script's history.
     pub fn history_reads(&self) -> Result<u32> {
         Ok(self.lock()?.history_reads)
+    }
+
+    /// Every node forgets its mempool.
+    pub fn lose_mempool(&self) -> Result<()> {
+        let mut s = self.lock()?;
+        for txid in s.mempool.clone() {
+            s.evict(&txid);
+        }
+        Ok(())
     }
 
     /// Transactions waiting in the mempool.
@@ -498,6 +520,10 @@ impl BitcoinSource for SimSource {
             Lie::Mtp(mtp) => ChainTip { mtp, ..tip },
             _ => tip,
         })
+    }
+
+    fn at_tip(&self) -> Result<bool> {
+        Ok(!self.chain.lock()?.syncing)
     }
 
     fn block_hash(&self, height: u64) -> Result<[u8; 32]> {
@@ -573,7 +599,7 @@ impl BitcoinSource for SimSource {
         }))
     }
 
-    fn script_utxos(&self, script_pubkey: &[u8]) -> Result<Vec<ScriptUtxo>> {
+    fn script_utxos(&self, script_pubkey: &[u8], since: u64) -> Result<Vec<ScriptUtxo>> {
         let s = self.chain.lock()?;
         if self.lie == Lie::Hide {
             return Ok(Vec::new());
@@ -585,7 +611,7 @@ impl BitcoinSource for SimSource {
                     self.lie != Lie::MempoolSpendsUnseen
                         || s.txs.get(by).is_some_and(|(_, h)| h.is_some())
                 });
-                o.script_pubkey == script_pubkey && !spent
+                o.script_pubkey == script_pubkey && !spent && s.shown_since(&op.txid, since)
             })
             .map(|(op, o)| ScriptUtxo {
                 outpoint: *op,
@@ -595,15 +621,11 @@ impl BitcoinSource for SimSource {
             .collect())
     }
 
-    fn history_since(&self, _time: u64) -> Result<bool> {
-        Ok(self.lie != Lie::OldHistory)
-    }
-
-    fn script_history(&self, script_pubkey: &[u8]) -> Result<Vec<[u8; 32]>> {
+    fn script_history(&self, script_pubkey: &[u8], since: u64) -> Result<Vec<[u8; 32]>> {
         let mut s = self.chain.lock()?;
         s.history_reads = s.history_reads.saturating_add(1);
         match self.lie {
-            Lie::Hide | Lie::OldHistory => return Ok(Vec::new()),
+            Lie::Hide => return Ok(Vec::new()),
             Lie::History(txid) if s.history_reads < 500 => return Ok(vec![txid]),
             _ => {}
         }
@@ -615,7 +637,7 @@ impl BitcoinSource for SimSource {
                     .get(&i.prevout)
                     .is_some_and(|o| o.script_pubkey == script_pubkey)
             });
-            if pays || spends {
+            if (pays || spends) && s.shown_since(txid, since) {
                 out.push(*txid);
             }
         }

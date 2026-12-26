@@ -16,6 +16,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use crate::allowance;
 use crate::error::{Result, SwapError};
 use crate::eth::contract::CLAIM_GAS;
 use crate::eth::engine::claim::{FIRST_TIP_MAX, RAISE_SECS};
@@ -162,11 +163,22 @@ fn calls_open(records: &[EvmSwapRecord], now: u64) -> u128 {
     let open = |r: &&EvmSwapRecord| {
         r.role == Role::Maker
             && r.terms().is_ok_and(|t| match t.pair.direction {
-                EvmDirection::BuyLtr => r.counted_state() == State::Claiming,
+                // (After T2 it takes its own lock back beside the claim: that one still needs its gas.)
+                EvmDirection::BuyLtr => match r.counted_state() {
+                    State::Claiming => true,
+                    State::RefundPending | State::Refunding => r.preimage.is_some(),
+                    _ => false,
+                },
                 EvmDirection::SellLtr => match r.counted_state() {
                     State::RefundPending | State::Refunding => true,
                     State::Locked => now >= t.t2,
-                    _ => false,
+                    // One that is only watched counts towards no limit once the taker is done, but its
+                    // refund goes on.
+                    _ => {
+                        r.state == State::Watching
+                            && now >= t.t2
+                            && r.watch.as_ref().is_some_and(|w| w.busy)
+                    }
                 },
             })
     };
@@ -182,7 +194,7 @@ impl EvmEngine {
     pub fn gas_round<T>(&self, f: impl FnOnce() -> T) -> T {
         during(Work::Gas, || {
             self.eth.new_round();
-            f()
+            allowance::step(&self.clock, f)
         })
     }
 
@@ -447,7 +459,7 @@ impl EvmEngine {
     /// transaction's hash, `None` if there is nothing worth its gas. Only while no swap is open.
     pub fn gas_back(&self, operator: &str) -> Result<Option<[u8; 32]>> {
         let open = |r: &EvmSwapRecord| r.role == Role::Maker && !r.state.is_final();
-        if self.store.list()?.iter().any(open) {
+        if self.store.all()?.iter().any(open) {
             return Err(SwapError::Refused(
                 "a swap is open: its claim or refund may need this gas".into(),
             ));

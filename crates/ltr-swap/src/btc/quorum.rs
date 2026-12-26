@@ -9,10 +9,12 @@
 //! proof's block, and each block counted above it, as their chain ([`BtcQuorum::lock_facts`]):
 //! an operator that serves bad data, or hides the lock, does not stop the read.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::allowance::{Limited, Limits, OPERATOR, OWN_NODE, because_of};
 use crate::btc::fees::FeeRate;
 use crate::btc::proof::{
     header_hash, header_merkle_root, header_prev, header_time, header_work_ok, verify_merkle,
@@ -43,6 +45,13 @@ const RESTORE_STRAY_IDS: usize = 200;
 const RESTORE_STRAY_TIME: Duration = Duration::from_secs(600);
 /// Headers kept from earlier reads; more start the store anew.
 const KEPT_HEADERS: usize = 512;
+/// The transactions of which it is kept what they pay a script; more start the store anew.
+const KEPT_PAID: usize = 4_096;
+/// How many outputs of one transaction count, the largest.
+const OUTPUTS_OF_ONE: usize = 32;
+/// How many outputs that one source shows of a script count, the largest, and of those the oldest: each transaction
+/// takes a proof, and what follows from it is asked of all sources.
+pub(crate) const SHOWN_BY_ONE: usize = 8;
 
 /// A lock seen by enough sources.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,9 +119,15 @@ fn too_long(source: &dyn BitcoinSource) -> SwapError {
     }
 }
 
+/// The outputs of one transaction that pay a script: their places and values.
+type Paid = Vec<(u32, u64)>;
+
+/// The source that gave a transaction, its id, and the script.
+type PaidKey = (String, [u8; 32], Vec<u8>);
+
 /// Several sources read as one.
 pub struct BtcQuorum {
-    sources: Vec<Arc<dyn BitcoinSource>>,
+    sources: Vec<Arc<Limited<dyn BitcoinSource>>>,
     network: BtcNetwork,
     /// Whose proof-of-work limit headers are checked against: the network's, except in tests
     /// that run main's timings on the in-memory chain (its headers carry regtest work).
@@ -121,6 +136,8 @@ pub struct BtcQuorum {
     fallback_fee: FeeRate,
     /// Headers read before, by hash ([`BtcQuorum::header`]).
     headers: Mutex<HashMap<[u8; 32], [u8; 80]>>,
+    /// What transactions read before pay a script ([`BtcQuorum::paid_by`]).
+    paid: Mutex<HashMap<PaidKey, Paid>>,
     /// [`LIST_TIME`], except in tests.
     list_time: Duration,
 }
@@ -137,6 +154,13 @@ struct Sighting {
     proven: u64,
 }
 
+/// The preimage of `hash_lock` in the witness (item 1) with which `tx` spends `outpoint`.
+fn preimage_in(tx: &Tx, outpoint: &OutPoint, hash_lock: &[u8; 32]) -> Option<[u8; 32]> {
+    let input = tx.inputs.iter().find(|i| i.prevout == *outpoint)?;
+    let x = <[u8; 32]>::try_from(input.witness.get(1)?).ok()?;
+    (ltr_crypto::hash::sha256(&x).to_bytes() == *hash_lock).then_some(x)
+}
+
 impl BtcQuorum {
     /// At least two independent sources.
     pub fn new(sources: Vec<Arc<dyn BitcoinSource>>, network: BtcNetwork) -> Result<Self> {
@@ -145,28 +169,34 @@ impl BtcQuorum {
                 "Bitcoin needs at least two independent sources, or the user's own bitcoind".into(),
             ));
         }
-        Ok(Self {
-            sources,
+        Ok(Self::over(sources, OPERATOR, network, 2))
+    }
+
+    /// `sources`, each for no more than `limits` in a step ([`crate::allowance`]).
+    fn over(
+        sources: Vec<Arc<dyn BitcoinSource>>,
+        limits: Limits,
+        network: BtcNetwork,
+        min_sources: usize,
+    ) -> Self {
+        Self {
+            sources: sources
+                .into_iter()
+                .map(|s| Limited::new(s, limits))
+                .collect(),
             network,
             pow_network: network,
-            min_sources: 2,
+            min_sources,
             fallback_fee: FeeRate(2_000),
             headers: Mutex::default(),
+            paid: Mutex::default(),
             list_time: LIST_TIME,
-        })
+        }
     }
 
     /// The user's own node, alone.
     pub fn own_node(source: Arc<dyn BitcoinSource>, network: BtcNetwork) -> Self {
-        Self {
-            sources: vec![source],
-            network,
-            pow_network: network,
-            min_sources: 1,
-            fallback_fee: FeeRate(2_000),
-            headers: Mutex::default(),
-            list_time: LIST_TIME,
-        }
+        Self::over(vec![source], OWN_NODE, network, 1)
     }
 
     /// Headers checked against regtest's proof-of-work limit: main's timings on the in-memory
@@ -288,49 +318,88 @@ impl BtcQuorum {
         Ok(header)
     }
 
-    /// What one source shows of outputs paying exactly `amount` (any amount: `None`) to
-    /// `script_pubkey`, each confirmed one checked by Merkle proof and header proof of work.
-    fn sightings(
+    /// What transaction `txid` pays `script_pubkey`, of its outputs the [`OUTPUTS_OF_ONE`] largest; `None` if `source`
+    /// does not know it. What was read before is not asked again: the id names every output, whichever source gave
+    /// them. So a list of any length is read to its end in some steps, however little of it fits into one.
+    fn paid_by(
         &self,
         source: &dyn BitcoinSource,
+        txid: &[u8; 32],
+        script_pubkey: &[u8],
+    ) -> Result<Option<Paid>> {
+        let kept = || self.paid.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (source.name().to_owned(), *txid, script_pubkey.to_vec());
+        if let Some(paid) = kept().get(&key) {
+            return Ok(Some(paid.clone()));
+        }
+        let Some(tx) = source.tx(txid)? else {
+            return Ok(None);
+        };
+        if tx.txid() != *txid {
+            return Err(SwapError::Disagree(format!(
+                "{} served another transaction",
+                source.name()
+            )));
+        }
+        let outputs = (0u32..).zip(&tx.outputs);
+        let mut paid: Paid = outputs
+            .filter(|(_, o)| o.script_pubkey == script_pubkey)
+            .map(|(vout, o)| (vout, o.value))
+            .collect();
+        paid.sort_by_key(|(_, value)| Reverse(*value));
+        paid.truncate(OUTPUTS_OF_ONE);
+        let mut kept = kept();
+        if kept.len() >= KEPT_PAID {
+            kept.clear();
+        }
+        kept.insert(key, paid.clone());
+        Ok(Some(paid))
+    }
+
+    /// What one source shows of outputs paying exactly `amount` (any amount: `None`) to
+    /// `script_pubkey`, the [`SHOWN_BY_ONE`] largest, each confirmed one checked by Merkle proof and header
+    /// proof of work.
+    fn sightings(
+        &self,
+        source: &Limited<dyn BitcoinSource>,
         script_pubkey: &[u8],
         amount: Option<u64>,
+        since: u64,
     ) -> Result<Vec<Sighting>> {
         let tip = source.tip()?.height;
-        let mut out = Vec::new();
-        let history = source.script_history(script_pubkey)?;
+        let history = source.script_history(script_pubkey, since)?;
         let started = Instant::now();
-        for txid in history {
+        let mut listed = BTreeSet::new();
+        let mut paid = Vec::new();
+        // (The newest first: turned round, the oldest of the same value come first below.)
+        for txid in history.iter().rev().filter(|t| listed.insert(**t)) {
             if started.elapsed() > self.list_time {
                 return Err(too_long(source));
             }
-            let Some(tx) = source.tx(&txid)? else {
-                continue;
-            };
-            if tx.txid() != txid {
-                return Err(SwapError::Disagree(format!(
-                    "{} served another transaction",
-                    source.name()
-                )));
-            }
-            for (vout, o) in tx.outputs.iter().enumerate() {
-                if o.script_pubkey != script_pubkey || amount.is_some_and(|a| a != o.value) {
-                    continue;
-                }
-                let outpoint = OutPoint {
-                    txid,
-                    vout: u32::try_from(vout).map_err(|_| SwapError::overflow("vout"))?,
+            let outputs = self.paid_by(source, txid, script_pubkey)?;
+            let outputs = outputs.into_iter().flatten();
+            let asked = outputs.filter(|(_, value)| amount.is_none_or(|a| a == *value));
+            paid.extend(asked.map(|(vout, value)| (OutPoint { txid: *txid, vout }, value)));
+        }
+        paid.sort_by_key(|(_, value)| Reverse(*value));
+        paid.truncate(SHOWN_BY_ONE);
+        let mut proofs: BTreeMap<[u8; 32], (u64, u64)> = BTreeMap::new();
+        paid.into_iter()
+            .map(|(outpoint, value)| {
+                // One proof for all outputs of a transaction.
+                let (confirmations, proven) = match proofs.get(&outpoint.txid) {
+                    Some(proof) => *proof,
+                    None => self.proven_confirmations(source, &outpoint.txid, tip)?,
                 };
-                let (confirmations, proven) = self.proven_confirmations(source, &txid, tip)?;
-                out.push(Sighting {
+                proofs.insert(outpoint.txid, (confirmations, proven));
+                Ok(Sighting {
                     outpoint,
-                    value: o.value,
+                    value,
                     confirmations,
                     proven,
-                });
-            }
-        }
-        Ok(out)
+                })
+            })
+            .collect()
     }
 
     /// The block (height, hash) one source has `txid` in, by a Merkle proof to a header with work
@@ -369,7 +438,7 @@ impl BtcQuorum {
     /// its own tip, and on the blocks enough sources show ([`Sighting::proven`]).
     fn proven_confirmations(
         &self,
-        source: &dyn BitcoinSource,
+        source: &Limited<dyn BitcoinSource>,
         txid: &[u8; 32],
         tip: u64,
     ) -> Result<(u64, u64)> {
@@ -378,7 +447,7 @@ impl BtcQuorum {
         };
         // The proof's block must be the one enough sources have at that height: a header with
         // valid work on a branch nobody else follows proves nothing (unconfirmed until then).
-        if !self.on_agreed_chain(height, &hash) {
+        if !self.on_agreed_chain(source, height, &hash) {
             return Ok((0, 0));
         }
         let claimed = tip
@@ -392,7 +461,7 @@ impl BtcQuorum {
         let above = self.check_header_chain(source, height, hash, claimed)?;
         let agreed = (height.saturating_add(1)..)
             .zip(&above)
-            .take_while(|(h, at)| self.on_agreed_chain(*h, at))
+            .take_while(|(h, at)| self.on_agreed_chain(source, *h, at))
             .count();
         let proven = u64::try_from(agreed)
             .unwrap_or(0)
@@ -401,13 +470,19 @@ impl BtcQuorum {
         Ok((claimed, proven))
     }
 
-    /// Whether at least `min_sources` sources have the block `hash` at `height`.
-    fn on_agreed_chain(&self, height: u64, hash: &[u8; 32]) -> bool {
-        self.sources
-            .iter()
-            .filter(|s| s.block_hash(height).is_ok_and(|h| h == *hash))
-            .count()
-            >= self.min_sources
+    /// Whether at least `min_sources` sources have the block `hash`, which `source` names, at `height`.
+    fn on_agreed_chain(
+        &self,
+        source: &Limited<dyn BitcoinSource>,
+        height: u64,
+        hash: &[u8; 32],
+    ) -> bool {
+        because_of(source, || {
+            let has = |s: &&Arc<Limited<dyn BitcoinSource>>| {
+                s.block_hash(height).is_ok_and(|h| h == *hash)
+            };
+            self.sources.iter().filter(has).count() >= self.min_sources
+        })
     }
 
     /// The headers above the proof's block (at `height`, `hash`), each linked to the one below
@@ -448,9 +523,14 @@ impl BtcQuorum {
 
     /// The output paying exactly `amount` (any amount: `None`) to `script_pubkey`, the deepest of
     /// [`BtcQuorum::lock_facts`].
-    pub fn lock_fact(&self, script_pubkey: &[u8], amount: Option<u64>) -> Result<Option<LockFact>> {
+    pub fn lock_fact(
+        &self,
+        script_pubkey: &[u8],
+        amount: Option<u64>,
+        since: u64,
+    ) -> Result<Option<LockFact>> {
         let mut best: Option<LockFact> = None;
-        for f in self.lock_facts(script_pubkey, amount)? {
+        for f in self.lock_facts(script_pubkey, amount, since)? {
             if best.is_none_or(|b| f.confirmations > b.confirmations) {
                 best = Some(f);
             }
@@ -474,19 +554,43 @@ impl BtcQuorum {
     /// A source caught giving a bad proof or a transaction that is not the one asked for is left
     /// out of this read. If fewer than `min_sources` are then left and no proof decides, the
     /// answer is "sources disagree", never "no lock".
-    pub fn lock_facts(&self, script_pubkey: &[u8], amount: Option<u64>) -> Result<Vec<LockFact>> {
+    pub fn lock_facts(
+        &self,
+        script_pubkey: &[u8],
+        amount: Option<u64>,
+        since: u64,
+    ) -> Result<Vec<LockFact>> {
+        let (seen, caught) = self.seen(script_pubkey, amount, since);
+        let facts = self.facts(&seen);
+        match caught {
+            Some(e) if facts.is_empty() && seen.len() < self.min_sources => Err(e),
+            _ => Ok(facts),
+        }
+    }
+
+    /// What each source that answers shows ([`Self::sightings`]), and the error of one that was caught lying.
+    fn seen(
+        &self,
+        script_pubkey: &[u8],
+        amount: Option<u64>,
+        since: u64,
+    ) -> (Vec<Vec<Sighting>>, Option<SwapError>) {
         let mut seen: Vec<Vec<Sighting>> = Vec::new();
         let mut caught = None;
         for s in &self.sources {
-            match self.sightings(s.as_ref(), script_pubkey, amount) {
+            match self.sightings(s.as_ref(), script_pubkey, amount, since) {
                 Ok(v) => seen.push(v),
                 Err(e @ SwapError::Disagree(_)) => caught = Some(e),
                 Err(_) => {}
             }
         }
+        (seen, caught)
+    }
+
+    /// The facts in what the sources show, as [`Self::lock_facts`] describes them.
+    fn facts(&self, seen: &[Vec<Sighting>]) -> Vec<LockFact> {
         let mut facts: Vec<LockFact> = Vec::new();
-        let candidates: Vec<Sighting> = seen.iter().flatten().copied().collect();
-        for c in candidates {
+        for c in seen.iter().flatten() {
             if facts.iter().any(|f| f.outpoint == c.outpoint) {
                 continue;
             }
@@ -509,20 +613,37 @@ impl BtcQuorum {
                 confirmations,
             });
         }
-        match caught {
-            Some(e) if facts.is_empty() && seen.len() < self.min_sources => Err(e),
-            _ => Ok(facts),
+        facts
+    }
+
+    /// Every output paying `amount` (any amount: `None`) to `script_pubkey` that a source shows, spent or not, mempool
+    /// included, with its value and whether it is a fact ([`Self::lock_facts`]). For a claim that gives nothing away:
+    /// one of an output that is not there fails.
+    pub(crate) fn outputs_shown(
+        &self,
+        script_pubkey: &[u8],
+        amount: Option<u64>,
+        since: u64,
+    ) -> Vec<(OutPoint, u64, bool)> {
+        let (seen, _) = self.seen(script_pubkey, amount, since);
+        let facts = self.facts(&seen).into_iter();
+        let mut out: Vec<_> = facts.map(|f| (f.outpoint, f.value, true)).collect();
+        for s in seen.iter().flatten() {
+            if out.iter().all(|(o, _, _)| *o != s.outpoint) {
+                out.push((s.outpoint, s.value, false));
+            }
         }
+        out
     }
 
     /// Whether any source shows an output paying exactly `amount` to `script_pubkey`, confirmed
     /// or in its mempool: one is enough (a payment of another amount, dust, is not it). An error
     /// unless at least `min_sources` answered, so a source that cannot be read is never taken for
     /// "nothing there".
-    pub fn any_output(&self, script_pubkey: &[u8], amount: u64) -> Result<bool> {
+    pub fn any_output(&self, script_pubkey: &[u8], amount: u64, since: u64) -> Result<bool> {
         let mut answered = 0usize;
         for s in &self.sources {
-            if let Ok(seen) = self.sightings(s.as_ref(), script_pubkey, Some(amount)) {
+            if let Ok(seen) = self.sightings(s.as_ref(), script_pubkey, Some(amount), since) {
                 if !seen.is_empty() {
                     return Ok(true);
                 }
@@ -538,29 +659,36 @@ impl BtcQuorum {
         Ok(false)
     }
 
-    /// What each source says spends `outpoint`: a transaction that really spends it (checked
-    /// by its id and its inputs), per source; an error if no source answered.
+    /// What each source says spends `outpoint`: a transaction that really spends it (checked by its id and
+    /// its inputs), per source; an error if none answered. One that names a spend and does not show it has
+    /// not answered.
     fn spends_of(&self, outpoint: &OutPoint) -> Result<Vec<Tx>> {
-        let mut errors = 0usize;
+        let shown = |s: &dyn BitcoinSource| -> Result<Option<Tx>> {
+            let Some(txid) = s.outspend(outpoint)? else {
+                return Ok(None);
+            };
+            let spends =
+                |tx: &Tx| tx.txid() == txid && tx.inputs.iter().any(|i| i.prevout == *outpoint);
+            s.tx(&txid)?.filter(spends).map(Some).ok_or_else(|| {
+                SwapError::Disagree(format!("{} names a spend that it does not show", s.name()))
+            })
+        };
+        let mut failed = 0usize;
+        let mut last = None;
         let mut out = Vec::new();
         for s in &self.sources {
-            match s.outspend(outpoint) {
-                Ok(Some(txid)) => {
-                    if let Ok(Some(tx)) = s.tx(&txid)
-                        && tx.txid() == txid
-                        && tx.inputs.iter().any(|i| i.prevout == *outpoint)
-                    {
-                        out.push(tx);
-                    }
+            match shown(s.as_ref()) {
+                Ok(tx) => out.extend(tx),
+                Err(e) => {
+                    failed = failed.saturating_add(1);
+                    last = Some(e);
                 }
-                Ok(None) => {}
-                Err(_) => errors = errors.saturating_add(1),
             }
         }
-        if errors == self.sources.len() {
-            return Err(SwapError::Disagree("no source answered".into()));
+        match last {
+            Some(e) if failed == self.sources.len() => Err(e),
+            _ => Ok(out),
         }
-        Ok(out)
     }
 
     /// The transaction spending `outpoint`, once at least `min_sources` sources show the same
@@ -584,14 +712,38 @@ impl BtcQuorum {
         outpoint: &OutPoint,
         hash_lock: &[u8; 32],
     ) -> Result<Option<[u8; 32]>> {
-        Ok(self.spends_of(outpoint)?.iter().find_map(|tx| {
-            tx.inputs
-                .iter()
-                .find(|i| i.prevout == *outpoint)
-                .and_then(|i| i.witness.get(1))
-                .and_then(|w| <[u8; 32]>::try_from(w.as_slice()).ok())
-                .filter(|x| ltr_crypto::hash::sha256(x).to_bytes() == *hash_lock)
-        }))
+        let spends = self.spends_of(outpoint)?;
+        Ok(spends
+            .iter()
+            .find_map(|tx| preimage_in(tx, outpoint, hash_lock)))
+    }
+
+    /// The transaction spending `outpoint`, as [`Self::find_spend`] finds it, and whether it reveals the
+    /// preimage of `hash_lock`: `None` if fewer than `min_sources` of its copies show it, but one does. Its
+    /// id does not cover the witness: a source can leave x out, or put in an x that it knows.
+    pub fn spend_shown(
+        &self,
+        outpoint: &OutPoint,
+        hash_lock: &[u8; 32],
+    ) -> Result<Option<([u8; 32], Option<bool>)>> {
+        let spends = self.spends_of(outpoint)?;
+        let copies = |id: &[u8; 32]| spends.iter().filter(|t| t.txid() == *id).count();
+        let mut ids = spends.iter().map(Tx::txid);
+        let Some(txid) = ids.find(|id| copies(id) >= self.min_sources) else {
+            return Ok(None);
+        };
+        let mut shows = 0usize;
+        for tx in spends.iter().filter(|t| t.txid() == txid) {
+            if preimage_in(tx, outpoint, hash_lock).is_some() {
+                shows = shows.saturating_add(1);
+            }
+        }
+        let with_x = match shows {
+            0 => Some(false),
+            n if n >= self.min_sources => Some(true),
+            _ => None,
+        };
+        Ok(Some((txid, with_x)))
     }
 
     /// Confirmations of `txid` (the least among sources that know it; `None` unless enough do).
@@ -617,21 +769,27 @@ impl BtcQuorum {
         Ok(confs.into_iter().min())
     }
 
-    /// Send `tx` through every source; an error only if none took it.
+    /// Whether every source says that it does not know `txid`.
+    pub(crate) fn unknown_to_all(&self, txid: &[u8; 32]) -> bool {
+        let mut all = self.sources.iter();
+        all.all(|s| matches!(s.tx_status(txid), Ok(None)))
+    }
+
+    /// Send `tx` through every source; an error only if none took it. It says that `tx` never left
+    /// ([`SwapError::NeverLeft`]) only if that is certain for each of them.
     pub fn broadcast(&self, tx: &Tx) -> Result<()> {
-        let mut last = None;
+        let mut errors = Vec::new();
         let mut ok = false;
         for s in &self.sources {
             match s.broadcast(tx) {
                 Ok(_) => ok = true,
-                Err(e) => last = Some(e),
+                Err(e) => errors.push(e),
             }
         }
-        match (ok, last) {
-            (true, _) => Ok(()),
-            (false, Some(e)) => Err(e),
-            (false, None) => Err(SwapError::Disagree("no source".into())),
+        if ok {
+            return Ok(());
         }
+        Err(SwapError::of_all(errors).unwrap_or_else(|| SwapError::Disagree("no source".into())))
     }
 
     /// The median of the sources' estimates (the lower middle one of an even count), once at
@@ -668,11 +826,11 @@ impl BtcQuorum {
     }
 
     /// Unspent outputs paying `script_pubkey` that enough sources agree on.
-    pub fn script_utxos(&self, script_pubkey: &[u8]) -> Result<Vec<ScriptUtxo>> {
+    pub fn script_utxos(&self, script_pubkey: &[u8], since: u64) -> Result<Vec<ScriptUtxo>> {
         let lists: Vec<Vec<ScriptUtxo>> = self
             .sources
             .iter()
-            .filter_map(|s| s.script_utxos(script_pubkey).ok())
+            .filter_map(|s| s.script_utxos(script_pubkey, since).ok())
             .collect();
         if lists.len() < self.min_sources {
             return Err(SwapError::Disagree("too few sources answered".into()));
@@ -703,12 +861,12 @@ impl BtcQuorum {
     }
 
     /// What each source lists for `script_pubkey`; an error only if none answered.
-    pub fn script_history(&self, script_pubkey: &[u8]) -> Result<ScriptHistory> {
+    pub fn script_history(&self, script_pubkey: &[u8], since: u64) -> Result<ScriptHistory> {
         let lists: Vec<_> = self
             .sources
             .iter()
             .enumerate()
-            .filter_map(|(i, s)| Some((i, s.script_history(script_pubkey).ok()?)))
+            .filter_map(|(i, s)| Some((i, s.script_history(script_pubkey, since).ok()?)))
             .collect();
         if lists.is_empty() {
             return Err(SwapError::Disagree("no source gave a history".into()));
@@ -717,76 +875,75 @@ impl BtcQuorum {
     }
 
     /// Whether any source lists a transaction of `script_pubkey`: one is enough. "Never" only if enough
-    /// sources answered, and their lists go back to `since`, when the script was made.
+    /// sources answered.
     pub(crate) fn ever_listed(&self, script_pubkey: &[u8], since: u64) -> Result<bool> {
-        let lists = self.script_history(script_pubkey)?.lists;
+        let lists = self.script_history(script_pubkey, since)?.lists;
         if lists.iter().any(|(_, l)| !l.is_empty()) {
             return Ok(true);
         }
         if lists.len() < self.min_sources {
             return Err(SwapError::Disagree("too few sources gave a history".into()));
         }
-        self.looks_back_to(since)?;
         Ok(false)
     }
 
-    /// An error unless enough sources list what a script did since `time`.
-    pub(crate) fn looks_back_to(&self, time: u64) -> Result<()> {
-        let far = |s: &&Arc<dyn BitcoinSource>| s.history_since(time).unwrap_or(false);
-        if self.sources.iter().filter(far).count() < self.min_sources {
+    /// An error unless enough sources say that they have every block they know of.
+    pub(crate) fn at_tip(&self) -> Result<()> {
+        let there = |s: &&Arc<Limited<dyn BitcoinSource>>| s.at_tip().unwrap_or(false);
+        if self.sources.iter().filter(there).count() < self.min_sources {
             return Err(SwapError::Disagree(
-                "too few sources look back to when the swap began".into(),
+                "Bitcoin: too few sources have caught up with the chain".into(),
             ));
         }
         Ok(())
     }
 
     /// Every output that ever paid `script_pubkey`, spent or not, mempool included, that any source
-    /// shows (its transaction has the id listed), with its value; what a source does not give within
+    /// shows (its transaction has the id listed), with its value: of each source `most`, those of `agreed` first, then
+    /// the largest, so that one which makes them up takes no place of another's. What a source does not give within
     /// its time is left out. An error if too few sources answered.
-    pub(crate) fn outputs_of(&self, script_pubkey: &[u8]) -> Result<Vec<(OutPoint, u64)>> {
-        let lists = self.script_history(script_pubkey)?.lists;
+    pub(crate) fn outputs_of(
+        &self,
+        script_pubkey: &[u8],
+        since: u64,
+        agreed: u64,
+        most: usize,
+    ) -> Result<Vec<(OutPoint, u64)>> {
+        let lists = self.script_history(script_pubkey, since)?.lists;
         if lists.len() < self.min_sources {
             return Err(SwapError::Disagree("too few sources gave a history".into()));
         }
-        let mut read: BTreeSet<[u8; 32]> = BTreeSet::new();
-        let mut out = Vec::new();
+        let most = most.checked_div(lists.len()).unwrap_or(0).max(SHOWN_BY_ONE);
+        let mut out: Vec<(OutPoint, u64)> = Vec::new();
         for (i, list) in &lists {
             let Some(source) = self.sources.get(*i) else {
                 continue;
             };
             let started = Instant::now();
-            for txid in list {
+            let mut listed = BTreeSet::new();
+            let mut paid = Vec::new();
+            for txid in list.iter().filter(|t| listed.insert(**t)) {
                 if started.elapsed() >= self.list_time {
                     break;
                 }
-                if read.contains(txid) {
-                    continue;
-                }
-                let Ok(Some(tx)) = source.tx(txid) else {
+                let Ok(Some(outputs)) = self.paid_by(source.as_ref(), txid, script_pubkey) else {
                     continue;
                 };
-                if tx.txid() != *txid {
-                    continue;
-                }
-                read.insert(*txid);
-                for (vout, o) in tx.outputs.iter().enumerate() {
-                    if o.script_pubkey == script_pubkey {
-                        let vout = u32::try_from(vout).map_err(|_| SwapError::overflow("vout"))?;
-                        out.push((OutPoint { txid: *txid, vout }, o.value));
-                    }
-                }
+                let outputs = outputs.into_iter();
+                paid.extend(outputs.map(|(vout, value)| (OutPoint { txid: *txid, vout }, value)));
             }
+            paid.sort_by_key(|(_, value)| (*value != agreed, Reverse(*value)));
+            paid.truncate(most);
+            paid.retain(|p| !out.contains(p));
+            out.extend(paid);
         }
         Ok(out)
     }
 
-    /// Whether as many independent servers as are needed answered with an empty list: the script has no
-    /// unspent outputs either. Never so for an own node, whose lists go back only so far.
+    /// Whether as many sources as are needed answered with an empty list: the script has no unspent outputs
+    /// either.
     pub(crate) fn never_listed(&self, history: &ScriptHistory) -> bool {
-        self.min_sources > 1
-            && history.lists.len() >= self.min_sources
-            && history.lists.iter().all(|(_, l)| l.is_empty())
+        history.lists.len() >= self.min_sources && history.lists.iter().all(|(_, l)| l.is_empty())
     }
 
     /// Whether `history`, what the sources list for `script_pubkey`, shows that it was ever paid.
@@ -846,7 +1003,7 @@ impl BtcQuorum {
     /// What `txid`, listed by `source` alone, proves of a payment to `script_pubkey`.
     fn proven_payment(
         &self,
-        source: &dyn BitcoinSource,
+        source: &Limited<dyn BitcoinSource>,
         txid: &[u8; 32],
         script_pubkey: &[u8],
     ) -> Result<Trace> {
@@ -858,7 +1015,7 @@ impl BtcQuorum {
         }
         Ok(match self.proven_block(source, txid)? {
             None => Trace::None,
-            Some((height, hash)) if self.on_agreed_chain(height, &hash) => Trace::Agreed,
+            Some((height, hash)) if self.on_agreed_chain(source, height, &hash) => Trace::Agreed,
             Some(_) => Trace::Disputed,
         })
     }
@@ -954,9 +1111,15 @@ impl BtcQuorum {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
-    use crate::btc::sim::{Lie, SimBitcoin};
-    use crate::btc::tx::{TxIn, TxOut};
+    use crate::allowance;
+    use crate::btc::proof::MerkleProof;
+    use crate::btc::sim::{Lie, SimBitcoin, SimSource};
+    use crate::btc::source::TxStatus;
+    use crate::btc::tx::{TxIn, TxOut, Witness};
+    use crate::clock::{Clock, ManualClock};
 
     const T0: u64 = 1_800_000_000;
 
@@ -980,33 +1143,175 @@ mod tests {
         s
     }
 
-    /// "Never paid" needs enough sources that say so and look back far enough; "paid" needs one.
+    /// "Never paid" needs enough sources that say so; "paid" needs one.
     #[test]
-    fn never_paid_is_said_only_by_enough_sources_that_look_back() {
+    fn never_paid_is_said_only_by_enough_sources() {
         let c = chain();
         let s = p2wsh();
-        assert!(!quorum(&c, Lie::None).ever_listed(&s, T0).unwrap());
-        let short = quorum(&c, Lie::OldHistory);
-        assert!(matches!(
-            short.ever_listed(&s, T0),
-            Err(SwapError::Disagree(_))
-        ));
+        assert!(!quorum(&c, Lie::None).ever_listed(&s, 0).unwrap());
         c.fund(&s, 5_000).unwrap();
-        for lie in [Lie::None, Lie::Hide, Lie::OldHistory] {
-            assert!(quorum(&c, lie).ever_listed(&s, T0).unwrap(), "{lie:?}");
+        for lie in [Lie::None, Lie::Hide] {
+            assert!(quorum(&c, lie).ever_listed(&s, 0).unwrap(), "{lie:?}");
         }
-        let all = quorum(&c, Lie::Hide).outputs_of(&s).unwrap();
+        let all = quorum(&c, Lie::Hide).outputs_of(&s, 0, 5_000, 32).unwrap();
         assert_eq!(all.iter().map(|o| o.1).collect::<Vec<_>>(), [5_000]);
         // A listing whose transaction pays nothing there makes no output up.
         let made_up = quorum(&c, Lie::History([9; 32]));
-        assert!(made_up.ever_listed(&s, T0).unwrap());
-        assert_eq!(made_up.outputs_of(&s).unwrap().len(), 1);
+        assert!(made_up.ever_listed(&s, 0).unwrap());
+        assert_eq!(made_up.outputs_of(&s, 0, 5_000, 32).unwrap().len(), 1);
+    }
+
+    /// A source of `inner`'s chain that lists `lists` too, and counts what it is asked for.
+    struct Counting {
+        inner: SimSource,
+        lists: Vec<Tx>,
+        reads: AtomicUsize,
+        proofs: AtomicUsize,
+    }
+
+    impl BitcoinSource for Counting {
+        fn name(&self) -> &'static str {
+            "counting"
+        }
+        fn tip(&self) -> Result<ChainTip> {
+            self.inner.tip()
+        }
+        fn block_hash(&self, h: u64) -> Result<[u8; 32]> {
+            self.inner.block_hash(h)
+        }
+        fn header(&self, h: &[u8; 32]) -> Result<[u8; 80]> {
+            self.inner.header(h)
+        }
+        fn tx(&self, t: &[u8; 32]) -> Result<Option<Tx>> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            let own = self.lists.iter().find(|x| x.txid() == *t);
+            own.map_or_else(|| self.inner.tx(t), |x| Ok(Some(x.clone())))
+        }
+        fn tx_status(&self, t: &[u8; 32]) -> Result<Option<TxStatus>> {
+            self.proofs.fetch_add(1, Ordering::SeqCst);
+            self.inner.tx_status(t)
+        }
+        fn merkle_proof(&self, t: &[u8; 32]) -> Result<Option<MerkleProof>> {
+            self.inner.merkle_proof(t)
+        }
+        fn script_utxos(&self, s: &[u8], since: u64) -> Result<Vec<ScriptUtxo>> {
+            self.inner.script_utxos(s, since)
+        }
+        fn script_history(&self, s: &[u8], since: u64) -> Result<Vec<[u8; 32]>> {
+            let real = self.inner.script_history(s, since)?;
+            Ok(self.lists.iter().map(Tx::txid).chain(real).collect())
+        }
+        fn outspend(&self, o: &OutPoint) -> Result<Option<[u8; 32]>> {
+            self.inner.outspend(o)
+        }
+        fn broadcast(&self, tx: &Tx) -> Result<[u8; 32]> {
+            self.inner.broadcast(tx)
+        }
+        fn fee_estimate(&self, t: u16) -> Result<FeeRate> {
+            self.inner.fee_estimate(t)
+        }
+    }
+
+    /// A transaction that is nowhere, with outputs of `values` to `script`.
+    fn paying(n: u8, script: &[u8], values: impl IntoIterator<Item = u64>) -> Tx {
+        let input = TxIn {
+            prevout: OutPoint {
+                txid: [n; 32],
+                vout: 0,
+            },
+            script_sig: vec![1],
+            sequence: 0,
+            witness: Witness::default(),
+        };
+        let output = |value| TxOut {
+            value,
+            script_pubkey: script.to_vec(),
+        };
+        Tx {
+            version: 2,
+            inputs: vec![input],
+            outputs: values.into_iter().map(output).collect(),
+            lock_time: 0,
+        }
+    }
+
+    fn counting(c: &SimBitcoin, lists: Vec<Tx>) -> (Arc<Counting>, BtcQuorum) {
+        let liar = Arc::new(Counting {
+            inner: c.source("b"),
+            lists,
+            reads: AtomicUsize::new(0),
+            proofs: AtomicUsize::new(0),
+        });
+        let sources: Vec<Arc<dyn BitcoinSource>> = vec![liar.clone(), Arc::new(c.source("a"))];
+        (liar, BtcQuorum::new(sources, BtcNetwork::Regtest).unwrap())
+    }
+
+    /// However many outputs one transaction has, it is proven once, its largest ones count, and it is not read
+    /// again: its id names them all.
+    #[test]
+    fn a_transaction_with_very_many_outputs_costs_one_proof() {
+        let c = chain();
+        let s = p2wsh();
+        c.fund(&s, 5_000).unwrap();
+        c.mine(1).unwrap();
+        for values in [vec![5_000; 20_000], (0..20_000).collect()] {
+            let (liar, q) = counting(&c, vec![paying(9, &s, values)]);
+            let proofs = || liar.proofs.load(Ordering::SeqCst);
+            // The lock that both show is a fact.
+            assert_eq!(q.lock_facts(&s, Some(5_000), 0).unwrap().len(), 1);
+            // (The transaction, and the lock.)
+            assert!(proofs() <= 2, "{}", proofs());
+            for _ in 0..3 {
+                let shown = q.outputs_shown(&s, None, 0);
+                assert_eq!(shown.iter().filter(|o| o.2).count(), 1);
+                assert!(shown.iter().any(|o| o.1 >= 5_000 && !o.2));
+                assert!(shown.len() <= SHOWN_BY_ONE + 1, "{}", shown.len());
+            }
+            assert!(proofs() <= 2 * 4, "{}", proofs());
+            // No more of it is kept than is looked at.
+            let kept = q.paid.lock().unwrap();
+            assert!(kept.values().all(|paid| paid.len() <= OUTPUTS_OF_ONE));
+            assert_eq!(liar.reads.load(Ordering::SeqCst), 2);
+        }
+    }
+
+    /// What a server is asked because of the blocks that another one names is no part of what it has for its own
+    /// answers: it is still heard in that step.
+    #[test]
+    fn what_one_server_names_uses_up_nothing_of_another() {
+        let c = chain();
+        let sources: Vec<Arc<dyn BitcoinSource>> =
+            vec![Arc::new(c.source("a")), Arc::new(c.source("b"))];
+        let q = BtcQuorum::new(sources, BtcNetwork::Regtest).unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(0));
+        let [honest, names] = [&q.sources[0], &q.sources[1]];
+        allowance::step(&clock, || {
+            for height in 0..=u64::from(OPERATOR.look.requests) {
+                assert!(!q.on_agreed_chain(names, height, &[1; 32]));
+            }
+            assert!(honest.tip().is_ok() && names.tip().is_err());
+        });
+    }
+
+    /// Outputs that one source makes up take no place of what the others show, whatever their amounts.
+    #[test]
+    fn made_up_outputs_take_no_place_of_real_ones() {
+        let c = chain();
+        let s = p2wsh();
+        let real = c.fund(&s, 5_000).unwrap();
+        let lies = (1..=80).map(|n| paying(n, &s, [5_000, 9_000]));
+        let (_, q) = counting(&c, lies.collect());
+        let all = q.outputs_of(&s, 0, 5_000, 32).unwrap();
+        assert!(all.iter().any(|(o, _)| o.txid == real.txid), "{all:?}");
+        assert_eq!(all.len(), 16 + 1);
+        let shown = q.outputs_shown(&s, None, 0);
+        assert!(shown.iter().any(|(o, _, _)| o.txid == real.txid));
     }
 
     /// `inner`, except that it shows `decoy` as the spend of the outpoint it spends, and the
     /// header `replaced.1` as the block at height `replaced.0`.
     struct Twisted {
-        inner: crate::btc::sim::SimSource,
+        inner: SimSource,
         decoy: Option<Tx>,
         replaced: Option<(u64, [u8; 80])>,
     }
@@ -1036,17 +1341,17 @@ mod tests {
             }
             self.inner.tx(txid)
         }
-        fn tx_status(&self, txid: &[u8; 32]) -> Result<Option<crate::btc::source::TxStatus>> {
+        fn tx_status(&self, txid: &[u8; 32]) -> Result<Option<TxStatus>> {
             self.inner.tx_status(txid)
         }
-        fn merkle_proof(&self, txid: &[u8; 32]) -> Result<Option<crate::btc::proof::MerkleProof>> {
+        fn merkle_proof(&self, txid: &[u8; 32]) -> Result<Option<MerkleProof>> {
             self.inner.merkle_proof(txid)
         }
-        fn script_utxos(&self, script_pubkey: &[u8]) -> Result<Vec<ScriptUtxo>> {
-            self.inner.script_utxos(script_pubkey)
+        fn script_utxos(&self, script_pubkey: &[u8], since: u64) -> Result<Vec<ScriptUtxo>> {
+            self.inner.script_utxos(script_pubkey, since)
         }
-        fn script_history(&self, script_pubkey: &[u8]) -> Result<Vec<[u8; 32]>> {
-            self.inner.script_history(script_pubkey)
+        fn script_history(&self, script_pubkey: &[u8], since: u64) -> Result<Vec<[u8; 32]>> {
+            self.inner.script_history(script_pubkey, since)
         }
         fn outspend(&self, outpoint: &OutPoint) -> Result<Option<[u8; 32]>> {
             if let Some(d) = self
@@ -1066,6 +1371,116 @@ mod tests {
         }
     }
 
+    /// A source that names a spend and does not show it has not answered; if none has, its own words say why.
+    #[test]
+    fn a_spend_that_is_not_shown_is_an_error() {
+        struct Names {
+            inner: SimSource,
+            named: Result<[u8; 32]>,
+        }
+        impl BitcoinSource for Names {
+            fn name(&self) -> &'static str {
+                "names"
+            }
+            fn tip(&self) -> Result<ChainTip> {
+                self.inner.tip()
+            }
+            fn block_hash(&self, height: u64) -> Result<[u8; 32]> {
+                self.inner.block_hash(height)
+            }
+            fn header(&self, hash: &[u8; 32]) -> Result<[u8; 80]> {
+                self.inner.header(hash)
+            }
+            fn tx(&self, txid: &[u8; 32]) -> Result<Option<Tx>> {
+                self.inner.tx(txid)
+            }
+            fn tx_status(&self, txid: &[u8; 32]) -> Result<Option<TxStatus>> {
+                self.inner.tx_status(txid)
+            }
+            fn merkle_proof(&self, txid: &[u8; 32]) -> Result<Option<MerkleProof>> {
+                self.inner.merkle_proof(txid)
+            }
+            fn script_utxos(&self, script_pubkey: &[u8], since: u64) -> Result<Vec<ScriptUtxo>> {
+                self.inner.script_utxos(script_pubkey, since)
+            }
+            fn script_history(&self, script_pubkey: &[u8], since: u64) -> Result<Vec<[u8; 32]>> {
+                self.inner.script_history(script_pubkey, since)
+            }
+            fn outspend(&self, _: &OutPoint) -> Result<Option<[u8; 32]>> {
+                match &self.named {
+                    Ok(txid) => Ok(Some(*txid)),
+                    Err(e) => Err(SwapError::Http(e.to_string())),
+                }
+            }
+            fn broadcast(&self, tx: &Tx) -> Result<[u8; 32]> {
+                self.inner.broadcast(tx)
+            }
+            fn fee_estimate(&self, target_blocks: u16) -> Result<FeeRate> {
+                self.inner.fee_estimate(target_blocks)
+            }
+        }
+        let c = chain();
+        let lock = c.fund(&p2wsh(), 50_000).unwrap();
+        c.mine(1).unwrap();
+        let own = |named| {
+            let inner = c.source("own");
+            let q = BtcQuorum::own_node(Arc::new(Names { inner, named }), BtcNetwork::Regtest);
+            q.find_spend(&lock).map(|t| t.map(|t| t.txid()))
+        };
+        // A transaction it does not have, and one that spends something else.
+        for named in [[7; 32], lock.txid] {
+            assert!(own(Ok(named)).is_err());
+        }
+        let why = own(Err(SwapError::Http("the filters are behind".into())));
+        let why = why.unwrap_err().to_string();
+        assert!(why.contains("the filters are behind"), "{why}");
+    }
+
+    /// The id of a transaction does not cover its witness: that a spend shows x, or none, holds only if the
+    /// sources agree on it.
+    #[test]
+    fn whether_a_spend_shows_x_is_not_one_sources_word() {
+        let c = chain();
+        let lock = c.fund(&p2wsh(), 50_000).unwrap();
+        c.mine(1).unwrap();
+        let x = [9u8; 32];
+        let h = ltr_crypto::hash::sha256(&x).to_bytes();
+        let spend = |value: u64, item: Vec<u8>| Tx {
+            version: 2,
+            inputs: vec![TxIn {
+                prevout: lock,
+                script_sig: vec![],
+                sequence: 0xFFFF_FFFD,
+                witness: vec![vec![1; 72], item, vec![1], vec![0x63]].into(),
+            }],
+            outputs: vec![TxOut {
+                value,
+                script_pubkey: p2wsh(),
+            }],
+            lock_time: 0,
+        };
+        let shown = |a: Tx, b: Tx| {
+            let sources = [a, b].map(|decoy| {
+                Arc::new(Twisted {
+                    inner: c.source("a"),
+                    decoy: Some(decoy),
+                    replaced: None,
+                }) as Arc<dyn BitcoinSource>
+            });
+            let q = BtcQuorum::new(sources.to_vec(), BtcNetwork::Regtest).unwrap();
+            q.spend_shown(&lock, &h).unwrap()
+        };
+        let (with, without) = (spend(40_000, x.to_vec()), spend(40_000, vec![]));
+        let txid = with.txid();
+        assert_eq!(txid, without.txid());
+        let agreed = |with_x| Some((txid, with_x));
+        assert_eq!(shown(with.clone(), with.clone()), agreed(Some(true)));
+        assert_eq!(shown(without.clone(), without.clone()), agreed(Some(false)));
+        assert_eq!(shown(with.clone(), without.clone()), agreed(None));
+        assert_eq!(shown(without, with.clone()), agreed(None));
+        assert_eq!(shown(with, spend(39_000, x.to_vec())), None, "two spends");
+    }
+
     #[test]
     fn a_source_listed_first_cannot_hide_the_preimage_behind_another_spend() {
         let c = chain();
@@ -1079,7 +1494,7 @@ mod tests {
                 prevout: lock,
                 script_sig: vec![],
                 sequence: 0xFFFF_FFFD,
-                witness,
+                witness: witness.into(),
             }],
             outputs: vec![TxOut {
                 value: 40_000,
@@ -1126,7 +1541,10 @@ mod tests {
         )
         .unwrap()
         .with_sim_work();
-        let f = honest.lock_fact(&p2wsh(), Some(50_000)).unwrap().unwrap();
+        let f = honest
+            .lock_fact(&p2wsh(), Some(50_000), 0)
+            .unwrap()
+            .unwrap();
         assert_eq!((f.outpoint, f.confirmations), (lock, 3));
         // Block at+1 as both servers show it: valid work, but its parent is not the lock's block.
         let a = c.source("a");
@@ -1147,7 +1565,7 @@ mod tests {
         let q = BtcQuorum::new(vec![twisted("a"), twisted("b")], BtcNetwork::Testnet)
             .unwrap()
             .with_sim_work();
-        let got = q.lock_fact(&p2wsh(), Some(50_000));
+        let got = q.lock_fact(&p2wsh(), Some(50_000), 0);
         assert!(
             !matches!(got, Ok(Some(f)) if f.confirmations >= 2),
             "{got:?}"
@@ -1174,25 +1592,25 @@ mod tests {
         fn tx(&self, _txid: &[u8; 32]) -> Result<Option<Tx>> {
             Ok(None)
         }
-        fn tx_status(&self, _txid: &[u8; 32]) -> Result<Option<crate::btc::source::TxStatus>> {
-            Ok(Some(crate::btc::source::TxStatus {
+        fn tx_status(&self, _txid: &[u8; 32]) -> Result<Option<TxStatus>> {
+            Ok(Some(TxStatus {
                 confirmed: true,
                 block_height: Some(100_000),
                 block_hash: Some(self.block_hash(100_000)?),
             }))
         }
-        fn merkle_proof(&self, _txid: &[u8; 32]) -> Result<Option<crate::btc::proof::MerkleProof>> {
+        fn merkle_proof(&self, _txid: &[u8; 32]) -> Result<Option<MerkleProof>> {
             let txids = crate::btc::proof::tests::block_100000().1;
-            Ok(Some(crate::btc::proof::MerkleProof {
+            Ok(Some(MerkleProof {
                 block_height: 100_000,
                 pos: 1,
                 merkle: crate::btc::proof::merkle_branch(&txids, 1).unwrap(),
             }))
         }
-        fn script_utxos(&self, _script_pubkey: &[u8]) -> Result<Vec<ScriptUtxo>> {
+        fn script_utxos(&self, _script_pubkey: &[u8], _since: u64) -> Result<Vec<ScriptUtxo>> {
             Ok(Vec::new())
         }
-        fn script_history(&self, _script_pubkey: &[u8]) -> Result<Vec<[u8; 32]>> {
+        fn script_history(&self, _script_pubkey: &[u8], _since: u64) -> Result<Vec<[u8; 32]>> {
             Ok(Vec::new())
         }
         fn outspend(&self, _outpoint: &OutPoint) -> Result<Option<[u8; 32]>> {
@@ -1214,7 +1632,7 @@ mod tests {
         )
         .unwrap();
         let txid = crate::btc::proof::tests::block_100000().1[1];
-        let got = q.proven_confirmations(&OldBlock, &txid, 100_000);
+        let got = q.proven_confirmations(&q.sources[0], &txid, 100_000);
         assert!(!matches!(got, Ok((n, p)) if n > 0 || p > 0), "{got:?}");
     }
 
@@ -1240,7 +1658,7 @@ mod tests {
 
     /// `inner` with a branch of its own on top: its headers from height `from`, the last its tip.
     struct OwnBranch {
-        inner: crate::btc::sim::SimSource,
+        inner: SimSource,
         from: u64,
         headers: Vec<[u8; 80]>,
     }
@@ -1248,7 +1666,7 @@ mod tests {
     impl OwnBranch {
         /// A branch replacing the last `times.len()` blocks of `inner`'s chain, its headers
         /// linked, with regtest work and these times.
-        fn new(inner: crate::btc::sim::SimSource, times: &[u64]) -> Self {
+        fn new(inner: SimSource, times: &[u64]) -> Self {
             let tip = inner.tip().unwrap().height;
             let from = tip + 1 - u64::try_from(times.len()).unwrap();
             let mut below = inner.block_hash(from - 1).unwrap();
@@ -1300,17 +1718,17 @@ mod tests {
         fn tx(&self, txid: &[u8; 32]) -> Result<Option<Tx>> {
             self.inner.tx(txid)
         }
-        fn tx_status(&self, txid: &[u8; 32]) -> Result<Option<crate::btc::source::TxStatus>> {
+        fn tx_status(&self, txid: &[u8; 32]) -> Result<Option<TxStatus>> {
             self.inner.tx_status(txid)
         }
-        fn merkle_proof(&self, txid: &[u8; 32]) -> Result<Option<crate::btc::proof::MerkleProof>> {
+        fn merkle_proof(&self, txid: &[u8; 32]) -> Result<Option<MerkleProof>> {
             self.inner.merkle_proof(txid)
         }
-        fn script_utxos(&self, script_pubkey: &[u8]) -> Result<Vec<ScriptUtxo>> {
-            self.inner.script_utxos(script_pubkey)
+        fn script_utxos(&self, script_pubkey: &[u8], since: u64) -> Result<Vec<ScriptUtxo>> {
+            self.inner.script_utxos(script_pubkey, since)
         }
-        fn script_history(&self, script_pubkey: &[u8]) -> Result<Vec<[u8; 32]>> {
-            self.inner.script_history(script_pubkey)
+        fn script_history(&self, script_pubkey: &[u8], since: u64) -> Result<Vec<[u8; 32]>> {
+            self.inner.script_history(script_pubkey, since)
         }
         fn outspend(&self, outpoint: &OutPoint) -> Result<Option<[u8; 32]>> {
             self.inner.outspend(outpoint)
@@ -1377,7 +1795,7 @@ mod tests {
     /// of three the others decide, of two nothing is decided.
     #[test]
     fn a_tip_without_its_headers_is_not_counted() {
-        struct NoWork(crate::btc::sim::SimSource);
+        struct NoWork(SimSource);
         impl BitcoinSource for NoWork {
             fn name(&self) -> &'static str {
                 "no work"
@@ -1396,17 +1814,17 @@ mod tests {
             fn tx(&self, txid: &[u8; 32]) -> Result<Option<Tx>> {
                 self.0.tx(txid)
             }
-            fn tx_status(&self, t: &[u8; 32]) -> Result<Option<crate::btc::source::TxStatus>> {
+            fn tx_status(&self, t: &[u8; 32]) -> Result<Option<TxStatus>> {
                 self.0.tx_status(t)
             }
-            fn merkle_proof(&self, t: &[u8; 32]) -> Result<Option<crate::btc::proof::MerkleProof>> {
+            fn merkle_proof(&self, t: &[u8; 32]) -> Result<Option<MerkleProof>> {
                 self.0.merkle_proof(t)
             }
-            fn script_utxos(&self, s: &[u8]) -> Result<Vec<ScriptUtxo>> {
-                self.0.script_utxos(s)
+            fn script_utxos(&self, s: &[u8], since: u64) -> Result<Vec<ScriptUtxo>> {
+                self.0.script_utxos(s, since)
             }
-            fn script_history(&self, s: &[u8]) -> Result<Vec<[u8; 32]>> {
-                self.0.script_history(s)
+            fn script_history(&self, s: &[u8], since: u64) -> Result<Vec<[u8; 32]>> {
+                self.0.script_history(s, since)
             }
             fn outspend(&self, o: &OutPoint) -> Result<Option<[u8; 32]>> {
                 self.0.outspend(o)
@@ -1447,13 +1865,13 @@ mod tests {
         let c = chain();
         c.fund(&p2wsh(), 50_000).unwrap();
         let q = quorum(&c, Lie::None);
-        let f = q.lock_fact(&p2wsh(), Some(50_000)).unwrap().unwrap();
+        let f = q.lock_fact(&p2wsh(), Some(50_000), 0).unwrap().unwrap();
         assert_eq!(f.confirmations, 0, "mempool");
         c.mine(2).unwrap();
-        let f = q.lock_fact(&p2wsh(), Some(50_000)).unwrap().unwrap();
+        let f = q.lock_fact(&p2wsh(), Some(50_000), 0).unwrap().unwrap();
         assert_eq!((f.value, f.confirmations), (50_000, 2));
         assert_eq!(
-            q.lock_fact(&p2wsh(), Some(49_999)).unwrap(),
+            q.lock_fact(&p2wsh(), Some(49_999), 0).unwrap(),
             None,
             "exact amount only"
         );
@@ -1469,17 +1887,17 @@ mod tests {
             let lock = c.fund(&p2wsh(), 50_000).unwrap();
             let q = quorum(&c, lie);
             if lie != Lie::BadProof {
-                let got = q.lock_fact(&p2wsh(), Some(50_000));
+                let got = q.lock_fact(&p2wsh(), Some(50_000), 0);
                 assert!(
                     !matches!(got, Ok(Some(_))),
                     "{lie:?} in the mempool: {got:?}"
                 );
             }
             c.mine(2).unwrap();
-            let f = q.lock_fact(&p2wsh(), Some(50_000)).unwrap().unwrap();
+            let f = q.lock_fact(&p2wsh(), Some(50_000), 0).unwrap().unwrap();
             assert_eq!((f.outpoint, f.value), (lock, 50_000), "{lie:?}");
             assert!(f.confirmations >= 1, "{lie:?}: {f:?}");
-            assert_eq!(q.lock_fact(&p2wsh(), Some(49_999)).ok().flatten(), None);
+            assert_eq!(q.lock_fact(&p2wsh(), Some(49_999), 0).ok().flatten(), None);
         }
     }
 
@@ -1491,10 +1909,10 @@ mod tests {
             let c = chain();
             let lock = c.fund(&p2wsh(), 50_000).unwrap();
             let q = quorum(&c, lie);
-            let f = q.lock_fact(&p2wsh(), Some(50_000)).unwrap().unwrap();
+            let f = q.lock_fact(&p2wsh(), Some(50_000), 0).unwrap().unwrap();
             assert_eq!(f.confirmations, 0, "{lie:?}: in the mempool");
             c.mine(1).unwrap();
-            let f = q.lock_fact(&p2wsh(), Some(50_000)).unwrap().unwrap();
+            let f = q.lock_fact(&p2wsh(), Some(50_000), 0).unwrap().unwrap();
             assert_eq!((f.outpoint, f.confirmations), (lock, 1), "{lie:?}");
         }
     }
@@ -1514,11 +1932,11 @@ mod tests {
         )
         .unwrap();
         c.fund(&p2wsh(), 50_000).unwrap();
-        let f = q.lock_fact(&p2wsh(), Some(50_000)).unwrap().unwrap();
+        let f = q.lock_fact(&p2wsh(), Some(50_000), 0).unwrap().unwrap();
         assert_eq!(f.confirmations, 0);
-        assert_eq!(q.lock_fact(&p2wsh(), Some(1)).unwrap(), None);
+        assert_eq!(q.lock_fact(&p2wsh(), Some(1), 0).unwrap(), None);
         c.mine(3).unwrap();
-        let f = q.lock_fact(&p2wsh(), Some(50_000)).unwrap().unwrap();
+        let f = q.lock_fact(&p2wsh(), Some(50_000), 0).unwrap().unwrap();
         assert_eq!(f.confirmations, 3);
     }
 
@@ -1556,7 +1974,7 @@ mod tests {
             .with_sim_work()
         };
         let depth = |q: &BtcQuorum| {
-            q.lock_fact(&p2wsh(), Some(50_000))
+            q.lock_fact(&p2wsh(), Some(50_000), 0)
                 .unwrap()
                 .unwrap()
                 .confirmations
@@ -1566,7 +1984,7 @@ mod tests {
         // Its own block in place of the lock's proves nothing either.
         assert_eq!(
             q(Some((at, own)))
-                .lock_fact(&p2wsh(), Some(50_000))
+                .lock_fact(&p2wsh(), Some(50_000), 0)
                 .ok()
                 .flatten(),
             None
@@ -1578,7 +1996,7 @@ mod tests {
     #[test]
     fn a_trace_is_listed_twice_or_proves_itself() {
         let trace = |q: &BtcQuorum| {
-            let h = q.script_history(&p2wsh())?;
+            let h = q.script_history(&p2wsh(), 0)?;
             q.trace(&h, &p2wsh())
         };
         let c = chain();
@@ -1586,7 +2004,10 @@ mod tests {
         c.mine(1).unwrap();
         for listed in [[0xAA; 32], other] {
             let q = quorum(&c, Lie::History(listed));
-            assert_eq!(q.script_history(&p2wsh()).unwrap().lists[1].1, vec![listed]);
+            assert_eq!(
+                q.script_history(&p2wsh(), 0).unwrap().lists[1].1,
+                vec![listed]
+            );
             assert_eq!(trace(&q).unwrap(), Trace::None);
         }
         assert_eq!(trace(&quorum(&c, Lie::None)).unwrap(), Trace::None);
@@ -1732,12 +2153,12 @@ mod tests {
         // One source's chain has other blocks: its proof is against a header the other source
         // does not have, so the lock is not confirmed.
         let f = quorum(&c, Lie::Fork)
-            .lock_fact(&p2wsh(), Some(50_000))
+            .lock_fact(&p2wsh(), Some(50_000), 0)
             .unwrap()
             .unwrap();
         assert_eq!(f.confirmations, 0);
         let f = quorum(&c, Lie::None)
-            .lock_fact(&p2wsh(), Some(50_000))
+            .lock_fact(&p2wsh(), Some(50_000), 0)
             .unwrap()
             .unwrap();
         assert_eq!(f.confirmations, 3);
@@ -1749,7 +2170,7 @@ mod tests {
         let op = c.fund(&p2wsh(), 50_000).unwrap();
         c.mine(1).unwrap();
         let q = quorum(&c, Lie::None);
-        assert_eq!(q.script_utxos(&p2wsh()).unwrap().len(), 1);
+        assert_eq!(q.script_utxos(&p2wsh(), 0).unwrap().len(), 1);
         assert_eq!(q.find_spend(&op).unwrap(), None);
         assert_eq!(q.confirmations(&op.txid).unwrap(), Some(1));
         // An unsigned spend of an HTLC is refused by every source.
@@ -1759,7 +2180,7 @@ mod tests {
                 prevout: op,
                 script_sig: vec![],
                 sequence: 0xFFFF_FFFD,
-                witness: vec![],
+                witness: Witness::default(),
             }],
             outputs: vec![TxOut {
                 value: 1_000,
@@ -1769,7 +2190,7 @@ mod tests {
         };
         assert!(q.broadcast(&tx).is_err());
         assert_eq!(q.fee_estimate(2), FeeRate(2_000));
-        assert_eq!(q.script_history(&p2wsh()).unwrap().lists[0].1.len(), 1);
+        assert_eq!(q.script_history(&p2wsh(), 0).unwrap().lists[0].1.len(), 1);
         assert_eq!(q.tx(&op.txid).unwrap().unwrap().txid(), op.txid);
     }
 }

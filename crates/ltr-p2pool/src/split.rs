@@ -105,20 +105,27 @@ impl FromIterator<(PayoutLock, U512)> for Window {
     }
 }
 
-/// `K_eff` (§6.2): `K` when `4B ≤ M`, `K / 2` when `4B > M` and `2B ≤ M`, `K / 4` when `2B > M`, where `B` is the
+/// `K_eff` (§6.2) with the steps 4 and 2: `K` when `4B ≤ M`, `K / 2` when `4B > M` and `2B ≤ M`, `K / 4` when `2B > M`, where `B` is the
 /// number of main-line shares of the parent's window that met their header's main target and
 /// `M = max(1, mh(P) − mh(O) + 1)` (never below 1, also when `mh(O) > mh(P)`).
-pub fn k_eff(k: u16, blocks: u64, mh_parent: u32, mh_oldest: u32) -> u16 {
+pub fn k_eff(k: u16, steps: [u8; 2], blocks: u64, mh_parent: u32, mh_oldest: u32) -> u16 {
     let m = (i64::from(mh_parent) - i64::from(mh_oldest) + 1).max(1);
     let b = i128::from(blocks);
     let m = i128::from(m);
-    if 4 * b <= m {
-        k
-    } else if 2 * b <= m {
-        k / 2
+    let [first, second] = steps.map(i128::from);
+    let [whole, half, quarter] = k_effs(k);
+    if first * b <= m {
+        whole
+    } else if second * b <= m {
+        half
     } else {
-        k / 4
+        quarter
     }
+}
+
+/// Every value that [`k_eff`] can have.
+pub(crate) const fn k_effs(k: u16) -> [u16; 3] {
+    [k, k / 2, k / 4]
 }
 
 /// The lottery's seed: `TaggedHash("LTR/p2plottery", chain id ‖ parent share id)` (§6.4).

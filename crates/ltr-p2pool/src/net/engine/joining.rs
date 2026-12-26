@@ -3,44 +3,54 @@
 //! A peer whose answer does not link to this node's chain is *apart*: nothing it says of its chain can be used. Its
 //! chain is loaded beside the node's own ([`Loader`]), one peer's at a time, as `getshares` gives it (§8.2), and takes
 //! the place of the node's own only if it is worth more ([`crate::fork`]). What the shares claim is weighed before any
-//! of them is hashed, so a peer has to forge what its chain lacks, and the first forged share found discourages it.
+//! of them is hashed, so a peer has to forge what its chain lacks, and the first forged share found discourages it. A few
+//! coinbases come before that: a header that was hashed for other data costs this node no hash.
 //!
 //! After joining, a node does not mine before it has heard from three groups of outbound peers: the first chain it was
 //! shown need not be the pool's.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
-use ltr_p2p::powbudget::REFERENCE_EXTRA;
 use ltr_p2p::util::PeerId;
 use ltr_primitives::{Block, BlockHash};
 
-use super::{ASK_AGAIN, BAN_SCORE, Engine, Kind, Origin, Output, Peer, QUIET, Request, origin};
+use super::{
+    ASK_AGAIN, BAN_SCORE, Engine, Kind, Origin, Output, Peer, QUIET, Request, ban_key, origin,
+};
 use crate::ShareId;
-use crate::chain::BlockFault;
+use crate::chain::Known;
 use crate::chain::join::{Fault, Loader, Step};
 use crate::fork::{self, ActiveMain};
+use crate::main_chain::BEHIND;
 use crate::net::message::Message;
 use crate::share::Share;
 
 /// How long one answer of the peer may take, and all of them.
 const ANSWER_FOR: Duration = Duration::from_secs(60);
 const LOAD_FOR: Duration = Duration::from_mins(10);
+/// What has come of a chain is kept so long after its peer is gone, or was too slow; and so many bytes of all of them, as
+/// much as is taken of one inbound peer's chain ([`Loader::is_oversized`]). A larger one begins anew.
+const REST_FOR: Duration = Duration::from_hours(1);
+const RESTING_BYTES: usize = 33_000_000;
 /// A chain that was no better is not loaded again for this long, then twice as long after every further time.
 const LEFT_ALONE: Duration = Duration::from_mins(10);
 /// An inbound peer gets this long to come over by itself first: most that are apart are behind, and join now.
 const INBOUND_FOR: Duration = Duration::from_mins(5);
-/// After an inbound peer's chain that was no better, no other of an inbound peer is loaded for so many times as long as
-/// that one took: whoever connects to this node takes a tenth of its time at most.
+/// After an inbound peer's chain that was no better, none of its network group is loaded for so many times as long as that
+/// one took, and none of any inbound peer for as long as it took: a group takes a tenth of this node's time at most, and
+/// all who connect to it a half.
 const INBOUND_REST: u32 = 9;
+/// Groups whose rest is remembered.
+const RESTING: usize = 1_024;
 /// Shares taken in at one time, and main parents looked up at the same time.
 const AT_ONCE: usize = 64;
 const LOOKUPS: usize = 8;
 /// Main block ids read at one time.
 const READ: u32 = 64;
 const READ_AGAIN: Duration = Duration::from_secs(5);
-/// The main chain is behind while its best block is older than this: nothing is decided then.
-const BEHIND: u64 = 3_600;
+
 /// How long a node waits for enough peers to hear from, if nothing is under way; and in any case.
 const HEAR_FOR: Duration = Duration::from_mins(2);
 const HEAR_AT_MOST: Duration = Duration::from_mins(30);
@@ -56,6 +66,34 @@ pub(super) struct Apart {
     times: u32,
 }
 
+/// When chains of inbound peers may be loaded.
+#[derive(Debug, Default)]
+pub(super) struct InboundTurns {
+    /// None before this.
+    next: Option<Instant>,
+    /// None of these groups before this. It stays when the time is over: the group whose turn was longest ago is next.
+    groups: HashMap<Vec<u8>, Instant>,
+}
+
+impl InboundTurns {
+    /// A chain of `group` that was no better took `took`.
+    fn rest(&mut self, group: &[u8], took: Duration, now: Instant) {
+        self.next = Some(now + took);
+        if self.groups.len() >= RESTING
+            && let Some(first) = self.groups.iter().min_by_key(|(_, t)| **t)
+        {
+            let first = first.0.clone();
+            self.groups.remove(&first);
+        }
+        self.groups
+            .insert(group.to_vec(), now + took * INBOUND_REST);
+    }
+
+    fn may_load(&self, group: &[u8], now: Instant) -> bool {
+        self.next <= Some(now) && self.groups.get(group) <= Some(&now)
+    }
+}
+
 /// Another chain on its way in.
 #[derive(Debug)]
 pub(super) struct Candidate {
@@ -69,6 +107,16 @@ pub(super) struct Candidate {
     arrived: VecDeque<Box<Share>>,
     /// Nothing is done before this.
     after: Instant,
+    /// A part of it came over an earlier connection. Its peer may follow another chain meanwhile.
+    resumed: bool,
+}
+
+/// What has come of the chain of a peer this node chose itself, until the peer is back. One for each host.
+#[derive(Debug)]
+pub(super) struct Rested {
+    host: IpAddr,
+    candidate: Candidate,
+    until: Instant,
 }
 
 #[derive(Debug)]
@@ -79,6 +127,8 @@ enum Stage {
     },
     /// It waits to be weighed by what it claims.
     Loaded,
+    /// A few of its coinbases are rebuilt.
+    Sampling,
     Proving,
     /// The blocks still to be seen, the next one last, and whether it was asked for.
     Blocks(Vec<ShareId>, bool),
@@ -92,6 +142,10 @@ enum Next {
     GoOn,
     /// It is given up; its peer is discouraged if there is a reason.
     Lost(Option<&'static str>),
+    /// Its peer is gone or too slow: it may go on later.
+    Rest,
+    /// What has come is of no use, and that is nobody's fault.
+    Drop,
     Won,
 }
 
@@ -142,7 +196,11 @@ impl Engine {
         let empty = self.chain.best() == *self.chain.chain_id();
         if away {
             self.main_line.remembered = None;
-            if self.ask_first.is_none() {
+            // While the main chain stood still it has heard its peers already, all but those whose chains can be weighed
+            // only now.
+            let heard = !self.main_line.followed
+                && !(self.peers.values()).any(|p| !p.inbound && p.ready && p.apart.is);
+            if self.ask_first.is_none() && !heard {
                 self.ask_first = Some(self.now.at);
                 self.heard.clear();
             }
@@ -160,6 +218,8 @@ impl Engine {
     }
 
     pub(super) fn tick_joining(&mut self) {
+        let now = self.now.at;
+        self.rested.retain(|r| now < r.until);
         self.read_active();
         self.remember_work();
         self.hear();
@@ -266,7 +326,7 @@ impl Engine {
             return;
         }
         let from = origin(id, p);
-        if from.inbound && now < self.inbound_chains {
+        if from.inbound && !self.has_turn(&from) {
             return;
         }
         match &self.candidate {
@@ -282,6 +342,11 @@ impl Engine {
             Some(_) => return,
             None => {}
         }
+        if let Some(at) = self.rested_at(&from) {
+            let rested = self.rested.swap_remove(at);
+            self.go_on_with(rested.candidate, from);
+            return;
+        }
         self.candidate = Some(Candidate {
             from,
             loader: Loader::new(&self.chain),
@@ -290,9 +355,72 @@ impl Engine {
             asked: now,
             arrived: VecDeque::new(),
             after: now,
+            resumed: false,
         });
         let locator = vec![*self.chain.chain_id()];
         self.ask_candidate(id, locator);
+    }
+
+    /// Whether the chain of the inbound peer `from` is the next to be loaded.
+    fn has_turn(&self, from: &Origin) -> bool {
+        let (now, turns) = (self.now.at, &self.inbound_turns);
+        let last = turns.groups.get(&from.group);
+        let mut waiting = self.peers.values().filter(|p| {
+            p.inbound && p.ready && p.request.is_none() && p.apart.is && p.apart.until <= Some(now)
+        });
+        turns.may_load(&from.group, now) && waiting.all(|p| turns.groups.get(&p.group) >= last)
+    }
+
+    /// Whether a part of the chain of `from` is here, from an earlier connection.
+    pub(super) fn has_rested(&self, from: &Origin) -> bool {
+        self.rested_at(from).is_some()
+    }
+
+    fn rested_at(&self, from: &Origin) -> Option<usize> {
+        let (host, now) = (ban_key(from.ip), self.now.at);
+        let mut rested = self.rested.iter();
+        rested.position(|r| !from.inbound && r.host == host && now < r.until)
+    }
+
+    /// Go on with what an earlier connection brought.
+    fn go_on_with(&mut self, mut c: Candidate, from: Origin) {
+        let (now, peer) = (self.now.at, from.peer);
+        (c.from, c.since, c.asked, c.after) = (from, now, now, now);
+        let mut locator = None;
+        match &mut c.stage {
+            Stage::Loading { ended } => {
+                *ended = false;
+                c.arrived.clear();
+                c.loader.go_on();
+                c.resumed = true;
+                locator = Some(c.loader.locator());
+            }
+            Stage::Blocks(_, asked) => *asked = false,
+            _ => {}
+        }
+        self.candidate = Some(c);
+        if let Some(locator) = locator {
+            self.ask_candidate(peer, locator);
+        }
+    }
+
+    /// Keep what has come of `c`, if this node chose its peer itself. Whoever hangs up in the middle of a long chain takes
+    /// no place from the others: each host has one, and when they are too large together, the largest goes.
+    fn rest(&mut self, c: Candidate) {
+        let now = self.now.at;
+        self.lose(&c.from, c.since, None);
+        if c.from.inbound {
+            return;
+        }
+        let host = ban_key(c.from.ip);
+        self.rested.retain(|r| r.host != host);
+        self.rested.push(Rested {
+            host,
+            candidate: c,
+            until: now + REST_FOR,
+        });
+        let size = |r: &Rested| r.candidate.loader.size();
+        drop_the_largest(&mut self.rested, size, RESTING_BYTES);
     }
 
     /// Whether the peer whose chain is to be loaded has sent nothing at all for [`QUIET`].
@@ -334,10 +462,18 @@ impl Engine {
                         let main = &s.header.prev_hash;
                         c.loader.knows_main(main) || self.main.parents.contains_key(main)
                     }),
-                    Stage::Proving | Stage::Checking => true,
+                    Stage::Sampling | Stage::Proving | Stage::Checking => true,
                     Stage::Loaded | Stage::Blocks(..) | Stage::Checked => false,
                 }
         })
+    }
+
+    /// The RandomX key under which a chain is being proved.
+    pub(super) fn proving_key(&self) -> Option<BlockHash> {
+        let c = self.candidate.as_ref();
+        c.filter(|c| matches!(c.stage, Stage::Proving))?
+            .loader
+            .next_key()
     }
 
     /// The next piece of work on the candidate: one hash at most.
@@ -346,6 +482,8 @@ impl Engine {
             match self.next_step(&mut c) {
                 Next::GoOn => self.candidate = Some(c),
                 Next::Lost(why) => self.lose(&c.from, c.since, why),
+                Next::Rest => self.rest(c),
+                Next::Drop => {}
                 Next::Won => self.go_over(c.loader),
             }
         }
@@ -355,6 +493,11 @@ impl Engine {
         let now = self.now.at;
         if now < c.after {
             return Next::GoOn;
+        }
+        if matches!(c.stage, Stage::Loading { .. } | Stage::Blocks(..))
+            && !self.peers.contains_key(&c.from.peer)
+        {
+            return Next::Rest;
         }
         match &mut c.stage {
             Stage::Loading { .. } => return self.load(c),
@@ -368,15 +511,19 @@ impl Engine {
                 if matches!(stage, Stage::Checked) {
                     return Next::Won;
                 }
-                *stage = Stage::Proving;
+                *stage = Stage::Sampling;
             }
+            Stage::Sampling => match c.loader.check_early() {
+                Step::Done | Step::Later => {}
+                Step::End => c.stage = Stage::Proving,
+                Step::Failed(_) => {
+                    return Next::Lost(Some("a share its header was not hashed for"));
+                }
+            },
             Stage::Proving => {
-                let (step, slow) = c.loader.prove(&*self.pow);
+                let (step, cost) = c.loader.prove(&*self.pow, &mut self.hashes);
                 match step {
-                    Step::Done => {
-                        let cost = slow.saturating_mul(REFERENCE_EXTRA).saturating_add(1);
-                        self.stats.hashes_joining += cost;
-                    }
+                    Step::Done => self.stats.hashes_joining += cost,
                     Step::Later => c.after = now + ASK_AGAIN,
                     Step::Failed(_) => {
                         self.stats.bad_work += 1;
@@ -402,7 +549,7 @@ impl Engine {
                     c.asked = now;
                     self.out.push(Output::FindBlock(BlockHash(*id)));
                 }
-                Some(_) if now.duration_since(c.asked) >= ANSWER_FOR => return Next::Lost(None),
+                Some(_) if now.duration_since(c.asked) >= ANSWER_FOR => return Next::Rest,
                 Some(_) => {}
             },
             Stage::Checking => match c.loader.check() {
@@ -431,17 +578,31 @@ impl Engine {
             let Some(share) = c.arrived.pop_front() else {
                 break;
             };
-            match c.loader.admit(*share, now.unix) {
+            let known = self.chain.knows(&share.id(), &share);
+            if known == Known::Refuted {
+                return Next::Lost(Some("another share under a header of this node's chain"));
+            }
+            match c.loader.admit(*share, known, now.unix) {
                 Ok(()) => {}
                 Err(Fault::Early) => {
                     c.stage = Stage::Loading { ended: true };
                     c.arrived.clear();
+                }
+                // It is on another chain than before: begin again.
+                Err(Fault::Order) if c.resumed => {
+                    if let Some(p) = self.peers.get_mut(&c.from.peer) {
+                        leave(p);
+                    }
+                    return Next::Drop;
                 }
                 Err(Fault::Order) => return Next::Lost(None),
                 Err(Fault::Invalid(_)) => {
                     return Next::Lost(Some("an invalid share in its chain"));
                 }
             }
+        }
+        if c.from.inbound && c.loader.is_oversized() {
+            return Next::Lost(None);
         }
         for id in c.needs() {
             self.look_up(id, Some(&c.from));
@@ -459,7 +620,7 @@ impl Engine {
             let slow = now.at.duration_since(c.asked) >= ANSWER_FOR
                 || now.at.duration_since(c.since) >= LOAD_FOR;
             // With that the time for its answer is over as well, and it is cut.
-            return if slow { Next::Lost(None) } else { Next::GoOn };
+            return if slow { Next::Rest } else { Next::GoOn };
         }
         if !c.arrived.is_empty() {
             return Next::GoOn;
@@ -501,16 +662,16 @@ impl Engine {
             self.send(from.peer, Message::GetFullBlock(*id));
             return;
         };
-        match loader.check_block(id, block, self.config.network) {
-            Ok(()) => {
-                left.pop();
-                *wanted = false;
+        if loader.check_block(id, block, self.config.network).is_ok() {
+            left.pop();
+            *wanted = false;
+            if peer {
+                // This node's main chain does not have it, and the next one that joins may ask this node.
+                self.hand_in_own(block);
             }
-            Err(BlockFault::Another) if !peer => {}
-            Err(_) => {
-                self.candidate = None;
-                self.lose(&from, since, Some("a share whose block is invalid"));
-            }
+        } else {
+            self.candidate = None;
+            self.lose(&from, since, Some("a share whose block is invalid"));
         }
     }
 
@@ -526,7 +687,8 @@ impl Engine {
     fn lose(&mut self, from: &Origin, since: Instant, why: Option<&'static str>) {
         let now = self.now.at;
         if from.inbound {
-            self.inbound_chains = now + now.duration_since(since) * INBOUND_REST;
+            let took = now.duration_since(since);
+            self.inbound_turns.rest(&from.group, took, now);
         }
         if let Some(p) = self.peers.get_mut(&from.peer) {
             leave(p);
@@ -550,6 +712,8 @@ impl Engine {
         }
         self.memory.past.forget();
         self.main_line.remembered = None;
+        self.rested.clear();
+        self.hashes.clear();
         self.parked.clear();
         self.woken.clear();
         self.held.clear();
@@ -615,6 +779,15 @@ impl Candidate {
     }
 }
 
+/// Until the rest of them have `most` together.
+fn drop_the_largest<T>(parts: &mut Vec<T>, size: impl Fn(&T) -> usize, most: usize) {
+    while parts.iter().map(&size).sum::<usize>() > most
+        && let Some((at, _)) = parts.iter().enumerate().max_by_key(|(_, p)| size(p))
+    {
+        parts.swap_remove(at);
+    }
+}
+
 /// Nothing of what `p` was asked for is wanted any more. The rest of its answer is still to come.
 fn leave(p: &mut Peer) {
     p.wants.clear();
@@ -623,5 +796,27 @@ fn leave(p: &mut Peer) {
     match &mut p.request {
         Some(r) if !r.left.as_ref().is_some_and(VecDeque::is_empty) => r.kind = Kind::Left,
         _ => p.request = None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn of_the_parts_of_chains_that_wait_the_largest_goes_first() {
+        let left = |mut parts: Vec<usize>, most| {
+            drop_the_largest(&mut parts, |p| *p, most);
+            parts.sort_unstable();
+            parts
+        };
+        assert_eq!(
+            left(vec![5, 20, 8], 33),
+            [5, 8, 20],
+            "no more than there may be"
+        );
+        assert_eq!(left(vec![5, 21, 8], 33), [5, 8]);
+        assert_eq!(left(vec![30, 6, 30, 7], 33), [6, 7]);
+        assert_eq!(left(vec![34], 33), [0; 0]);
     }
 }

@@ -37,6 +37,9 @@ pub fn easy(window: u32) -> ChainParams {
     p
 }
 
+/// The subsidy after every main block of these tests, the test network's first.
+pub const SUBSIDY: u64 = 500_000_000;
+
 pub fn lock(i: u16) -> PayoutLock {
     let mut program = [0u8; 32];
     program[..2].copy_from_slice(&i.to_le_bytes());
@@ -64,6 +67,8 @@ impl Main {
                     mtp: T0 - 1_000,
                     child_bits,
                     child_seed: BlockHash::ZERO,
+                    child_subsidy: SUBSIDY,
+                    after_start: true,
                 },
             );
         }
@@ -143,7 +148,7 @@ impl H {
             payout,
             uncles: Vec::new(),
             time,
-            coinbase_value: 500_000_000,
+            coinbase_value: SUBSIDY,
             extranonce: vec![0; 8],
             txs: Vec::new(),
         }

@@ -41,6 +41,11 @@ use crate::lataris::{
 pub trait LatarisNode: Send + Sync {
     /// The tip, with its median time past.
     fn tip(&self) -> Result<ChainTip>;
+    /// Whether the node has every block it knows of. The apps' own light client is taken to be at its
+    /// tip.
+    fn at_tip(&self) -> Result<bool> {
+        Ok(true)
+    }
     /// The tip's height.
     fn height(&self) -> Result<u64>;
     /// The hash of the active chain's block at `height`.
@@ -89,10 +94,16 @@ pub struct RpcNode {
     rpc: JsonRpc,
 }
 
+/// Largest answer read from `latarisd`: a block as hex. Each byte of it weighs at least one unit, and no block
+/// weighs more than [`ltr_consensus::params::MAX_BLOCK_WEIGHT`] on any network.
+const MAX_ANSWER: u64 = 2 * ltr_consensus::params::MAX_BLOCK_WEIGHT + (1 << 20);
+
 impl RpcNode {
     /// The node at `rpc`.
     pub const fn new(rpc: JsonRpc) -> Self {
-        Self { rpc }
+        Self {
+            rpc: rpc.with_max_body(MAX_ANSWER),
+        }
     }
 }
 
@@ -116,6 +127,12 @@ impl LatarisNode for RpcNode {
             time: num("time")?,
             mtp: num("mediantime")?,
         })
+    }
+
+    fn at_tip(&self) -> Result<bool> {
+        let info = self.rpc.call("getblockchaininfo", json!([]))?;
+        crate::chain::info_at_tip(&info)
+            .ok_or_else(|| err("latarisd does not say whether it is synced"))
     }
 
     fn height(&self) -> Result<u64> {
@@ -420,10 +437,11 @@ impl NodeLataris {
     /// Read new blocks and the mempool into the index.
     fn sync(&self) -> Result<MutexGuard<'_, Index>> {
         let mut ix = self.guard()?;
-        // A reorg below what was read: start again (regtest and testnet scale).
+        // A reorg below what was read: start again (regtest and testnet scale). A node that does not answer says
+        // nothing of the kind, and what was read stays.
         if let Some(last) = ix.last
             && ix.next > self.start
-            && self.node.block_hash(ix.next - 1).ok().flatten() != Some(last)
+            && self.node.block_hash(ix.next - 1)? != Some(last)
         {
             *ix = Index {
                 next: self.start,
@@ -675,6 +693,10 @@ impl LatarisChain for NodeLataris {
         self.node.tip()
     }
 
+    fn at_tip(&self) -> Result<bool> {
+        self.node.at_tip()
+    }
+
     fn build_fund_tree(
         &self,
         root: &[u8; 32],
@@ -873,5 +895,82 @@ impl LatarisChain for NodeLataris {
             Funds::OneKey { .. } => self.one_key_child(lock, rate, budget),
             Funds::Wallet(w) => w.lock_child(lock, rate, budget),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use ltr_consensus::params::build_genesis;
+
+    use super::*;
+    use crate::testutil::CannedHttp;
+
+    /// The heaviest block of any network is read to its end: what is said of this one comes from the decoder.
+    #[test]
+    fn the_heaviest_block_is_read() {
+        let http = Arc::new(CannedHttp::default());
+        let bytes = usize::try_from(ltr_consensus::params::MAX_BLOCK_WEIGHT).unwrap();
+        http.on_rpc("getblock", &format!("\"{}\"", "00".repeat(bytes)), None);
+        let node = RpcNode::new(JsonRpc::new("latarisd", "http://127.0.0.1:1", "u:p", http));
+        let e = node.block(&[7; 32]).unwrap_err();
+        assert!(matches!(e, SwapError::Source { .. }), "{e}");
+    }
+
+    /// A node with six blocks, which counts how often it was asked for one, and can be silent.
+    #[derive(Default)]
+    struct SixBlocks {
+        read: AtomicUsize,
+        silent: AtomicBool,
+    }
+
+    impl LatarisNode for SixBlocks {
+        fn tip(&self) -> Result<ChainTip> {
+            Err(err("not asked"))
+        }
+        fn height(&self) -> Result<u64> {
+            Ok(5)
+        }
+        fn block_hash(&self, height: u64) -> Result<Option<[u8; 32]>> {
+            if self.silent.load(Ordering::SeqCst) {
+                return Err(err("no answer"));
+            }
+            Ok(u8::try_from(height).ok().map(|h| [h; 32]))
+        }
+        fn block(&self, _: &[u8; 32]) -> Result<Block> {
+            self.read.fetch_add(1, Ordering::SeqCst);
+            Ok(build_genesis(Network::Regtest, 0, 0))
+        }
+        fn mempool(&self) -> Result<Vec<[u8; 32]>> {
+            Ok(vec![])
+        }
+        fn mempool_tx(&self, _: &[u8; 32]) -> Result<Option<Transaction>> {
+            Ok(None)
+        }
+        fn broadcast(&self, _: &RawLtrTx) -> Result<()> {
+            Err(err("not asked"))
+        }
+    }
+
+    /// A node that does not answer once says nothing of a reorganisation: the chain is not read again from its start.
+    #[test]
+    fn a_node_that_was_silent_is_not_read_again() {
+        let node = Arc::new(SixBlocks::default());
+        let key = SecretKey::from_seed(&[1; 32]);
+        let lock = OutputLock::p2pqh(&key.public_key());
+        let funds = Funds::OneKey {
+            key,
+            lock,
+            fee_rate: 1,
+        };
+        let ltr = NodeLataris::with_funds(node.clone(), Network::Regtest, funds, 0);
+        assert!(ltr.sync().is_ok());
+        node.silent.store(true, Ordering::SeqCst);
+        assert!(ltr.sync().is_err());
+        node.silent.store(false, Ordering::SeqCst);
+        assert!(ltr.sync().is_ok());
+        assert_eq!(node.read.load(Ordering::SeqCst), 6);
     }
 }

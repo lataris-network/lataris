@@ -9,7 +9,7 @@ use crate::btc::script::{
 };
 use crate::btc::sighash::bip143_all;
 use crate::btc::sign::sign_low_s;
-use crate::btc::tx::{OutPoint, Tx, TxIn, TxOut};
+use crate::btc::tx::{OutPoint, Tx, TxIn, TxOut, Witness};
 use crate::error::{Result, SwapError};
 use crate::keys::BtcKey;
 
@@ -51,7 +51,7 @@ fn input(prevout: OutPoint) -> TxIn {
         prevout,
         script_sig: Vec::new(),
         sequence: SEQ_RBF,
-        witness: Vec::new(),
+        witness: Witness::default(),
     }
 }
 
@@ -103,7 +103,7 @@ pub fn funding(
         lock_time: 0,
     };
     for i in &mut tx.inputs {
-        i.witness = vec![MAX_SIG.to_vec(), key.public().to_vec()];
+        i.witness = vec![MAX_SIG.to_vec(), key.public().to_vec()].into();
     }
     let fee_with_change = rate
         .fee_for(tx.vsize())
@@ -136,7 +136,7 @@ pub fn funding(
     for (index, u) in utxos.iter().enumerate() {
         let digest = bip143_all(&tx, index, &code, u.value)?;
         if let Some(i) = tx.inputs.get_mut(index) {
-            i.witness = vec![sign_low_s(key.secret(), &digest), key.public().to_vec()];
+            i.witness = vec![sign_low_s(key.secret(), &digest), key.public().to_vec()].into();
         }
     }
     Ok(tx)
@@ -185,7 +185,8 @@ pub fn claim(
             preimage.to_vec(),
             vec![1],
             script,
-        ];
+        ]
+        .into();
     }
     Ok(tx)
 }
@@ -200,7 +201,7 @@ pub fn refund(htlc_in: &HtlcSpend, key: &BtcKey, dest_script: &[u8], fee: u64) -
     let mut tx = htlc_spend(htlc_in, dest_script, fee, htlc_in.params.lock_time)?;
     let digest = bip143_all(&tx, 0, &script, htlc_in.value)?;
     if let Some(i) = tx.inputs.get_mut(0) {
-        i.witness = vec![sign_low_s(key.secret(), &digest), Vec::new(), script];
+        i.witness = vec![sign_low_s(key.secret(), &digest), Vec::new(), script].into();
     }
     Ok(tx)
 }
@@ -216,7 +217,7 @@ fn sized(htlc_in: &HtlcSpend, dest_script: &[u8], witness: Vec<Vec<u8>>) -> u64 
         lock_time: htlc_in.params.lock_time,
     };
     if let Some(i) = tx.inputs.get_mut(0) {
-        i.witness = witness;
+        i.witness = witness.into();
     }
     tx.vsize()
 }
@@ -269,7 +270,7 @@ pub fn sweep(
         lock_time: 0,
     };
     for i in &mut tx.inputs {
-        i.witness = vec![MAX_SIG.to_vec(), key.public().to_vec()];
+        i.witness = vec![MAX_SIG.to_vec(), key.public().to_vec()].into();
     }
     let fee = rate
         .fee_for(tx.vsize())
@@ -289,7 +290,7 @@ pub fn sweep(
     for (index, u) in utxos.iter().enumerate() {
         let digest = bip143_all(&tx, index, &code, u.value)?;
         if let Some(i) = tx.inputs.get_mut(index) {
-            i.witness = vec![sign_low_s(key.secret(), &digest), key.public().to_vec()];
+            i.witness = vec![sign_low_s(key.secret(), &digest), key.public().to_vec()].into();
         }
     }
     Ok((tx, fee))
@@ -324,7 +325,7 @@ pub fn cpfp(parent: &Tx, vout: u32, key: &BtcKey, dest_script: &[u8], fee: u64) 
     };
     let digest = bip143_all(&tx, 0, &p2wpkh_script_code(key.public()), out.value)?;
     if let Some(i) = tx.inputs.get_mut(0) {
-        i.witness = vec![sign_low_s(key.secret(), &digest), key.public().to_vec()];
+        i.witness = vec![sign_low_s(key.secret(), &digest), key.public().to_vec()].into();
     }
     Ok(tx)
 }
@@ -373,11 +374,12 @@ mod tests {
         assert_eq!(tx.outputs[0].script_pubkey, dest);
         let w = &tx.inputs[0].witness;
         assert_eq!(w.len(), 4);
-        assert_eq!(w[1], x.to_vec());
-        assert_eq!(w[2], vec![0x01]);
+        let w: Vec<&[u8]> = w.iter().collect();
+        assert_eq!(w[1], x);
+        assert_eq!(w[2], [0x01]);
         assert_eq!(w[3], htlc(&s.params));
-        let digest = bip143_all(&tx, 0, &w[3], s.value).unwrap();
-        assert!(verify(key(1).public(), &digest, &w[0]));
+        let digest = bip143_all(&tx, 0, w[3], s.value).unwrap();
+        assert!(verify(key(1).public(), &digest, w[0]));
         assert!(tx.vsize() <= claim_vsize(&s, &dest));
         assert!(
             claim(&s, &key(1), &[8; 32], &dest, 500).is_err(),
@@ -403,9 +405,10 @@ mod tests {
         assert_eq!(tx.version, TX_VERSION);
         let w = &tx.inputs[0].witness;
         assert_eq!(w.len(), 3);
+        let w: Vec<&[u8]> = w.iter().collect();
         assert_eq!(w[1].len(), 0);
-        let digest = bip143_all(&tx, 0, &w[2], s.value).unwrap();
-        assert!(verify(key(2).public(), &digest, &w[0]));
+        let digest = bip143_all(&tx, 0, w[2], s.value).unwrap();
+        assert!(verify(key(2).public(), &digest, w[0]));
         assert!(tx.vsize() <= refund_vsize(&s, &dest));
         assert!(
             refund(&s, &key(1), &dest, 300).is_err(),
@@ -450,8 +453,9 @@ mod tests {
         );
         for (i, u) in utxos.iter().enumerate() {
             let d = bip143_all(&tx, i, &p2wpkh_script_code(k.public()), u.value).unwrap();
-            assert!(verify(k.public(), &d, &tx.inputs[i].witness[0]));
-            assert_eq!(tx.inputs[i].witness[1], k.public().to_vec());
+            let w: Vec<&[u8]> = tx.inputs[i].witness.iter().collect();
+            assert!(verify(k.public(), &d, w[0]));
+            assert_eq!(w[1], k.public());
         }
         assert!(funding(&utxos, &k, &p, 130_000, &memo, &change, FeeRate(2_000)).is_err());
         assert!(funding(&[], &k, &p, 1, &memo, &change, FeeRate(2_000)).is_err());
@@ -497,7 +501,8 @@ mod tests {
             parent.outputs[0].value,
         )
         .unwrap();
-        assert!(verify(owner.public(), &d, &child.inputs[0].witness[0]));
+        let sig = child.inputs[0].witness.get(0).unwrap();
+        assert!(verify(owner.public(), &d, sig));
         assert!(
             cpfp(&parent, 0, &key(7), &dest, 2_000).is_err(),
             "not the output's key"
